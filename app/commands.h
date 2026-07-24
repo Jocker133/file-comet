@@ -24,7 +24,7 @@ extern Command g_commands[];
 
 // Raccourcis ALTERNATIFS non remappables : les combinaisons historiques de Windows
 // (Ctrl+Inser = copier, Maj+Inser = coller, Maj+Suppr = couper, Ctrl+R = actualiser). On les
-// accepte et les affiche a cote du raccourci principal ; elles ne passent pas par le rebind,
+// accepte et on les affiche a cote du raccourci principal ; elles ne passent pas par le rebind,
 // donc elles restent hors de la table g_commands.
 typedef struct CommandAlias { int mods, vk, action; } CommandAlias;   // action = CMDA_*
 

@@ -33,7 +33,7 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
 #define MENU_SEL_INSET (6.0f * g_dpi_scale)   // retrait lateral de la barre de surlignage
 #define MENU_SEL_RAD   (5.0f * g_dpi_scale)   // rayon des coins de la barre de surlignage
 #define MENU_X_X      (20.0f * g_dpi_scale)   // centre de la croix, depuis le bord DROIT
-// Colonnes : icone a +12 sur 16 px, libelle a +35 du bord du menu.
+// Deux colonnes : l'icone a +12 sur 16 px, le libelle a +35 -- soit 7 px d'air entre les deux.
 #define MENU_ICON_X   (12.0f * g_dpi_scale)
 #define MENU_ICON_SZ  (16.0f * g_dpi_scale)
 #define MENU_LABEL_X  (35.0f * g_dpi_scale)

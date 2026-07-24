@@ -48,7 +48,7 @@ static float menu_height(void)       { return menu_search_h() + panel_height(g_m
 static float menu_item_top(int index){ return panel_item_top(g_menu_items, index, g_menu_y + menu_search_h()); }
 
 // Bande de la fenetre reellement VISIBLE a l'ecran, en coordonnees client. Le menu est dessine
-// DANS notre fenetre (comme il se doit) : il ne peut pas en deborder. Mais si la fenetre
+// DANS notre fenetre : il ne peut pas en deborder. Mais si la fenetre
 // deborde de l'ecran -- typiquement posee en bas --, la zone client "existe" hors ecran et le
 // menu s'y retrouvait coupe. D'ou le recoupement fenetre x zone de travail de l'ecran.
 static void menu_visible_band(int h, float *top, float *bot) {
@@ -85,7 +85,7 @@ static int menu_viewport(int h) {
 // Ajuste la LARGEUR du menu au libelle le plus long (jamais coupe), bornee a la fenetre.
 static void menu_compute_width(int w) {
     float mw = 140.0f * g_dpi_scale;
-    // Palette de commandes : largeur mini genereuse, calee sur une allure aeree (~330 px).
+    // Palette de commandes : largeur mini genereuse, calee sur l'allure aeree (~330 px).
     if (g_menu_searchable) mw = 360.0f * g_dpi_scale;
     for (int i = 0; i < g_menu_count; i++) {
         const MenuItem *mi = &g_menu_items[i];
@@ -159,7 +159,7 @@ int draw_context_menu(const Theme *th, int w, int h) {
     float fw = (float)w, fh = (float)h;
 
     // Ombre portee en DEUX couches, comme un vrai menu Windows (une seule passe rendait un halo
-    // trop pale a cote) : un halo large et diffus qui detache la carte du fond, plus une
+    // trop pale) : un halo large et diffus qui detache la carte du fond, plus une
     // ombre serree juste sous le bord qui lui donne son epaisseur.
     // Profil (a droite du bord) : ~211/255 a 2 px, eteint vers 14 px --
     // donc SERREE et franche, pas un halo large et pale.

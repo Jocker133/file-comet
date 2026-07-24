@@ -65,7 +65,7 @@ typedef struct Pane {
     char     select_after_dir[1024];
     int      is_thispc;           // 1 = vue virtuelle "Ce PC" (liste des lecteurs)
     int      locked;              // cadenas de la barre d'outils (toggle visuel)
-    char     crumb[1024];         // fil d'Ariane PERSISTANT : chemin le plus profond affiche (
+    char     crumb[1024];         // fil d'Ariane PERSISTANT : chemin le plus profond affiche (,
                                   // remonter grise les segments au lieu de les retirer)
     ViewState viewcache[VIEWCACHE_CAP];   // etat de vue par dossier ; ring buffer
     int       viewcache_n;

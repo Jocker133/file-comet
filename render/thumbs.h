@@ -13,7 +13,7 @@
 //    des cellules recemment visibles. L'upload se fait sur le THREAD UI (thumbs_pump),
 //    le contexte D3D n'etant pas thread-safe.
 //  - Fraicheur par mtime (fichier ecrase -> re-extraction) + invalidation par le watcher
-// (une vignette perimee est le defaut le plus visible).
+//    (une vignette perimee est le defaut le plus visible).
 
 // Demarre le thread d'extraction et cree l'atlas. `msg` est poste a `hwnd` quand une
 // miniature est prete (le handler n'a qu'a demander un redessin).

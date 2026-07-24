@@ -243,7 +243,7 @@ void menu_action(int action) {
         }
         case ACT_PROPERTIES: {
             // Menu du FOND (target < 0) : proprietes du DOSSIER COURANT (g_menu_path), meme si
-            // des lignes sont encore selectionnees -- comme l'Explorateur.
+            // des lignes sont encore selectionnees --/l'Explorateur.
             if (t < 0 && !g_menu_tree && g_menu_path[0]) { fileops_properties(g_menu_path, g_hwnd); break; }
             n = collect_selected_paths(&paths);
             if (n > 0) fileops_properties(paths[0], g_hwnd);

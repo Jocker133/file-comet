@@ -56,7 +56,7 @@ int toolbar_button(const Theme *th, float x, float y, float bw, float bh,
     if (hov) *pcount += push_rect(&g_frame_arena, x, y, bw, bh, COL(theme_hover_fill(th)), 4.0f, clx, cly, clw, clh);  // fond #99DEF8, sans contour
     Color tc = enabled ? th->text : th->text_faint;
     // Icone vectorielle (police d'icones) centree dans le bouton.
-    // Glyphe REDUIT (~13px) : les fleches de nav sont plus petites que notre icon_em.
+    // Glyphe REDUIT (~13px) : les fleches de nav natives sont plus petites que notre icon_em.
     // Fleches de navigation : dessinees MAIN (fines) ; le reste = glyphe d'icone.
     // Couleurs des fleches : gris clair si inactives, gris un peu plus fonce sinon (jamais noir).
     if (icon_cp == ICON_BACK || icon_cp == ICON_FORWARD || icon_cp == ICON_UP) {

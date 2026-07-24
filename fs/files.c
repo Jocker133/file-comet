@@ -26,7 +26,7 @@ const char *files_extension(const char *name) {
 }
 
 // --- Noms de type CONVIVIAUX Windows ("Document texte", "Microsoft Edge PDF Document"...) ---
-// on demande au shell (SHGetFileInfoW + SHGFI_TYPENAME) le libelle qu'il
+// On demande au shell (SHGetFileInfoW + SHGFI_TYPENAME) le libelle qu'il
 // affiche dans l'Explorateur. SHGFI_USEFILEATTRIBUTES = on passe un chemin FICTIF + des
 // attributs (aucun acces disque). On met en cache par extension (cle ".txt" / "\\dir" /
 // "\\file") : ~1 appel shell par type distinct. Thread UI uniquement (rendu + tri + popup),
@@ -231,7 +231,7 @@ void files_format_time(unsigned long long filetime, char *out, int out_size) {
         return;
     }
     // Format des REGLAGES SYSTEME (date courte + heure sans secondes), comme l'Explorateur.
-    // (Piege connu : jj/mm/aaaa hh:mm code en dur, faux hors locale FR.)
+    // (Bug corrige : jj/mm/aaaa hh:mm code en dur, faux hors locale FR.)
     wchar_t wd[64], wt[64];
     if (GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &st, NULL, wd, 64, NULL) > 0 &&
         GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS,  &st, NULL, wt, 64) > 0) {

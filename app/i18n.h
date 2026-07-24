@@ -67,7 +67,7 @@ typedef enum {
     STR_OPT_THEME, STR_OPT_LANG, STR_OPT_ANIM, STR_OPT_FONTSIZE, STR_OPT_VSYNC, STR_OPT_RECENTS, STR_OPT_THUMBS,
     // Double panneau
     STR_CMD_COPYOTHER, STR_CMD_MOVEOTHER,
-    // Menu du fond de dossier (structure en sous-menus par categorie)
+    // Menu du fond de dossier (structure : sous-menus par categorie)
     STR_MENU_SORTBY, STR_MENU_GROUPBY, STR_MENU_NEW, STR_MENU_NONE,
     STR_MENU_FOLDER, STR_MENU_SHORTCUT, STR_NEW_PREFIX,
     STR_COUNT

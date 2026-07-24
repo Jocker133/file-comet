@@ -21,7 +21,7 @@ const Theme g_themes[] = {
         .file       = { 0.13f, 0.13f, 0.14f, 1.0f },
     },
     {
-        .name = "Umbra",                       // bleu-gris (sombre)
+        .name = "Umbra",                          // bleu-gris (sombre)
         .base       = { 0.10f, 0.11f, 0.14f, 1.0f },
         .sidebar    = { 0.15f, 0.16f, 0.20f, 1.0f },
         .panel      = { 0.13f, 0.14f, 0.17f, 1.0f },

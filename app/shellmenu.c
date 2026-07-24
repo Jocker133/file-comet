@@ -21,7 +21,7 @@
 // SetCursor n'affecte le curseur AFFICHE que s'il vient du thread qui possede la fenetre sous
 // le pointeur. Fait depuis le thread UI, il collait donc un curseur de chargement a chaque
 // clic droit (~100-160 ms mesures sur le menu d'item) ; fait depuis un thread a part, il reste
-// sans effet visible. Le parti pris ici est de n'en afficher aucun.
+// sans effet visible. C'est le comportement vise (aucun curseur d'attente parasite).
 //
 // Ce thread est une STA COM et devient le PROPRIETAIRE EXCLUSIF de tous les IContextMenu :
 // build, expand, invoke et free passent par lui (un objet COM STA n'est utilisable que depuis

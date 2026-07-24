@@ -209,7 +209,7 @@ static void size_cache_put(const char *path, unsigned long long size, unsigned n
 
 // Persistance du cache de tailles sur DISQUE (fichier binaire dans le CWD, comme le log).
 // Sauve a la fermeture, recharge au demarrage -> les tailles s'affichent instantanement
-// meme apres avoir ferme/rouvert l'app (comportement). On n'ecrit que les
+// meme apres avoir ferme/rouvert l'app (comportement vise). On n'ecrit que les
 // entrees occupees. Magic en tete pour ignorer un fichier d'un ancien format.
 #define SIZE_CACHE_FILE  "fc_sizecache.dat"
 #define SIZE_CACHE_MAGIC 0xFC517E01u
@@ -282,7 +282,7 @@ void kick_size_jobs(Pane *pane, int pane_idx, int force) {
                 pane->files.entries[i].size_ready = 1;
             }
         }
-        //... MAIS on enfile QUAND MEME un recalcul de fond : si le
+        // ... MAIS on enfile QUAND MEME un recalcul de fond (par prudence) : si le
         // dossier a change (notamment pendant que l'app etait fermee), la valeur affichee
         // se corrige toute seule quand le job finit. Le calcul reste gentil (3 simultanes,
         // priorite background, NtQuery) et invisible (la valeur en cache est deja affichee).

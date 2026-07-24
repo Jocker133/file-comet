@@ -252,7 +252,7 @@ static int idx_ci_find(const char *hay, const char *needle, int *lo) {
     return 0;
 }
 
-// Score de PERTINENCE (plus petit = meilleur), un match en PREFIXE bat tout,
+// Score de PERTINENCE (plus petit = meilleur) : un match en PREFIXE bat tout,
 // puis un chemin PEU PROFOND bat un chemin profond, puis un nom COURT bat un nom long.
 static int idx_score(const IdxEntry *e, const char *nm, int lo) {
     int pen = (lo == 0) ? 0 : 256 + (lo > 15 ? 15 : lo) * 8;   // penalite de position du match

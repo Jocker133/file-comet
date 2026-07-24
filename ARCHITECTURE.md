@@ -256,7 +256,7 @@ Files that are **already self-contained** (one concept = one file):
 | `theme.c/.h` | Color palettes. |
 | `i18n.c/.h` | FR/EN translations. |
 | `shellmenu.c/.h` | Windows context menu (shell verbs, submenus). |
-| `inspector.c/.h` | Preview pane (Space bar), WIC image decoding → preview texture (shape mode 4), procedural transparency checkerboard (mode 5), fit/1:1/fill zoom + % badge, auto/right/bottom placement with draggable divider, and a 2-level info card (basic + full shell property store). |
+| `inspector.c/.h` | Preview pane (Space bar): WIC image decoding → preview texture (shape mode 4), procedural transparency checkerboard (mode 5), fit/1:1/fill zoom + % badge, auto/right/bottom placement with draggable divider, and a 2-level info card (basic + full shell property store). |
 | `bookmarks.c/.h` | **(extracted from `main.c`)** Bookmarks: store + helpers. |
 | `pool.c/.h` | Small thread-pool wrapper. |
 | `gl_loader.c/.h` | Loads OpenGL function pointers. |

@@ -3,13 +3,13 @@
 
 // Modele de COLONNES configurable : liste ordonnee de colonnes, chacune
 // visible ou non, avec une largeur. Le rendu (main.c) itere les colonnes VISIBLES dans
-// l'ordre ; le menu clic-droit d'en-tete reordonne / masque / restaure.
+// l'ordre ; le menu clic-droit d'en-tete (menu d'options) reordonne / masque / restaure.
 // v1 : un seul jeu global (pas encore par-dossier). Persiste dans le JSON de reglages.
 
 #include "files.h"   // SortCol
 
 // Colonnes disponibles. L'ordre de l'enum = ordre "usine". Les 6 premieres (Nom..Taille)
-// sont nos colonnes historiques (visibles par defaut) ; les suivantes sont venues ensuite,
+// sont nos colonnes historiques (visibles par defaut) ; les suivantes sont des ajouts,
 // masquees par defaut (proposees dans la checklist du popup).
 typedef enum {
     COL_NAME = 0,       // toujours VISIBLE (non masquable) ; DEPLACABLE comme les autres.
@@ -17,8 +17,7 @@ typedef enum {
     COL_TYPE,
     COL_DATEMODIFIED,
     COL_TOTALITEMS,     // colonne COMBINEE "Dossiers | Fichiers" (2 sous-colonnes a l'affichage).
-                        // Dans le popup elle s'appelle "Total d'elements" :
-                        // UNE case a cocher qui pilote la paire.
+                        // Dans le popup elle s'appelle "Total d'elements", comme le "Total Items" : UNE case a cocher qui pilote la paire.
     COL_SIZE,
     COL_DATECREATED,
     COL_DATEACCESSED,
