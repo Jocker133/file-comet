@@ -1,0 +1,542 @@
+// fs/zipfmt.c — lecture d'archives ZIP + inflate RFC 1951 ecrit MAISON (zero dependance).
+//
+// L'inflate est une adaptation du decodage canonique de reference ("puff" de Mark Adler,
+// domaine public) : decodage des codes de Huffman bit a bit, sans tables accelerees.
+// C'est ~3-5x plus lent que zlib, largement suffisant pour ouvrir un fichier d'archive
+// (quelques Mo -> quelques ms) et surtout LISIBLE : chaque etape suit la RFC.
+//
+// Format ZIP (lecture) : on ne lit QUE le repertoire central (a la fin du fichier), la
+// source de verite -- les local headers ne servent qu'a retrouver le debut des donnees
+// (leur champ "extra" peut differer de celui du central directory).
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include "zipfmt.h"
+#include "files.h"   // files_long_wpath
+
+// ============================ § inflate (RFC 1951) ============================
+
+typedef struct {
+    const unsigned char *src; size_t srclen, pos;   // flux compresse
+    unsigned int bitbuf; int bitcnt;                // reservoir de bits (LSB-first)
+    unsigned char *dst; size_t dstcap, out;         // sortie (sert aussi de fenetre LZ77)
+} InfState;
+
+// Lit `need` bits (0..25), poids faible d'abord. -1 si le flux est epuise.
+static int inf_bits(InfState *s, int need) {
+    unsigned int val = s->bitbuf;
+    while (s->bitcnt < need) {
+        if (s->pos >= s->srclen) return -1;
+        val |= (unsigned int)s->src[s->pos++] << s->bitcnt;
+        s->bitcnt += 8;
+    }
+    s->bitbuf = val >> need;
+    s->bitcnt -= need;
+    return (int)(val & (((unsigned int)1 << need) - 1));
+}
+
+#define MAXBITS   15    // longueur max d'un code de Huffman
+#define MAXLCODES 286   // codes litteraux/longueurs
+#define MAXDCODES 30    // codes de distance
+#define MAXCODES  (MAXLCODES + MAXDCODES)
+#define FIXLCODES 288   // table litterale des blocs a Huffman FIXE
+
+// Table de Huffman CANONIQUE : count[l] = nb de codes de longueur l ; symbol[] = symboles
+// tries par (longueur, ordre d'apparition). Suffit a decoder bit a bit.
+typedef struct { short count[MAXBITS + 1]; short symbol[FIXLCODES]; } Huff;
+
+// Construit la table depuis les longueurs de codes. 0 = complet, >0 = incomplet (tolere
+// pour un code unique), <0 = sur-souscrit (flux invalide).
+static int huf_build(Huff *h, const short *length, int n) {
+    short offs[MAXBITS + 1];
+    for (int len = 0; len <= MAXBITS; len++) h->count[len] = 0;
+    for (int sym = 0; sym < n; sym++) h->count[length[sym]]++;
+    if (h->count[0] == n) return 0;                  // aucun code
+    int left = 1;                                    // codes restants possibles
+    for (int len = 1; len <= MAXBITS; len++) {
+        left <<= 1;
+        left -= h->count[len];
+        if (left < 0) return left;                   // plus de codes que de place
+    }
+    offs[1] = 0;
+    for (int len = 1; len < MAXBITS; len++) offs[len + 1] = (short)(offs[len] + h->count[len]);
+    for (int sym = 0; sym < n; sym++)
+        if (length[sym] != 0) h->symbol[offs[length[sym]]++] = (short)sym;
+    return left;
+}
+
+// Decode UN symbole (bit a bit, codes canoniques : a chaque longueur, les codes valides
+// forment une plage contigue -- si le code lu est dans la plage, c'est notre symbole).
+static int huf_decode(InfState *s, const Huff *h) {
+    int code = 0, first = 0, index = 0;
+    for (int len = 1; len <= MAXBITS; len++) {
+        int b = inf_bits(s, 1);
+        if (b < 0) return -1;
+        code |= b;
+        int count = h->count[len];
+        if (code - count < first) return h->symbol[index + (code - first)];
+        index += count;
+        first = (first + count) << 1;
+        code <<= 1;
+    }
+    return -1;   // aucun code de cette longueur : flux invalide
+}
+
+// Boucle de decodage d'un bloc compresse : litteraux + paires (longueur, distance).
+static int inf_codes(InfState *s, const Huff *lencode, const Huff *distcode) {
+    static const short lens_base[29] = {
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+        35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258 };
+    static const short lens_extra[29] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+        3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
+    static const short dist_base[30] = {
+        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+        257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577 };
+    static const short dist_extra[30] = {
+        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+        7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 };
+    for (;;) {
+        int sym = huf_decode(s, lencode);
+        if (sym < 0) return -1;
+        if (sym < 256) {                             // litteral
+            if (s->out >= s->dstcap) return -1;
+            s->dst[s->out++] = (unsigned char)sym;
+        } else if (sym == 256) {                     // fin de bloc
+            return 0;
+        } else {                                     // paire (longueur, distance)
+            sym -= 257;
+            if (sym >= 29) return -1;
+            int eb = lens_extra[sym], ev = 0;
+            if (eb) { ev = inf_bits(s, eb); if (ev < 0) return -1; }
+            int len = lens_base[sym] + ev;
+            int dsym = huf_decode(s, distcode);
+            if (dsym < 0 || dsym >= 30) return -1;
+            eb = dist_extra[dsym]; ev = 0;
+            if (eb) { ev = inf_bits(s, eb); if (ev < 0) return -1; }
+            size_t dist = (size_t)dist_base[dsym] + (size_t)ev;
+            if (dist > s->out) return -1;            // reference AVANT le debut de la sortie
+            if (s->out + (size_t)len > s->dstcap) return -1;
+            for (int k = 0; k < len; k++) {          // copie octet par octet : dist peut
+                s->dst[s->out] = s->dst[s->out - dist];   // chevaucher la zone ecrite (RLE)
+                s->out++;
+            }
+        }
+    }
+}
+
+// Bloc STORED (btype 00) : realigne a l'octet, LEN/~LEN, copie brute.
+static int inf_stored(InfState *s) {
+    s->bitbuf = 0; s->bitcnt = 0;
+    if (s->pos + 4 > s->srclen) return -1;
+    unsigned int len  = s->src[s->pos] | ((unsigned int)s->src[s->pos + 1] << 8);
+    unsigned int nlen = s->src[s->pos + 2] | ((unsigned int)s->src[s->pos + 3] << 8);
+    s->pos += 4;
+    if ((len ^ 0xFFFFu) != nlen) return -1;
+    if (s->pos + len > s->srclen || s->out + len > s->dstcap) return -1;
+    memcpy(s->dst + s->out, s->src + s->pos, len);
+    s->pos += len;
+    s->out += len;
+    return 0;
+}
+
+// Bloc a Huffman FIXE (btype 01) : tables imposees par la RFC (construites a la volee,
+// c'est trois boucles -- pas de static lazy-init, donc pas de course entre threads).
+static int inf_fixed(InfState *s) {
+    Huff lencode, distcode;
+    short lengths[FIXLCODES];
+    int sym = 0;
+    for (; sym < 144; sym++) lengths[sym] = 8;
+    for (; sym < 256; sym++) lengths[sym] = 9;
+    for (; sym < 280; sym++) lengths[sym] = 7;
+    for (; sym < FIXLCODES; sym++) lengths[sym] = 8;
+    huf_build(&lencode, lengths, FIXLCODES);
+    for (sym = 0; sym < MAXDCODES; sym++) lengths[sym] = 5;
+    huf_build(&distcode, lengths, MAXDCODES);
+    return inf_codes(s, &lencode, &distcode);
+}
+
+// Bloc a Huffman DYNAMIQUE (btype 10) : les tables sont transmises... compressees par un
+// troisieme code de Huffman (le "code des longueurs de codes"), avec repetitions 16/17/18.
+static int inf_dynamic(InfState *s) {
+    static const short ord[19] = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
+    short lengths[MAXCODES];
+    Huff lencode, distcode;
+    int nlen  = inf_bits(s, 5); if (nlen  < 0) return -1; nlen  += 257;
+    int ndist = inf_bits(s, 5); if (ndist < 0) return -1; ndist += 1;
+    int ncode = inf_bits(s, 4); if (ncode < 0) return -1; ncode += 4;
+    if (nlen > MAXLCODES || ndist > MAXDCODES) return -1;
+
+    for (int i = 0; i < ncode; i++) {
+        int b = inf_bits(s, 3);
+        if (b < 0) return -1;
+        lengths[ord[i]] = (short)b;
+    }
+    for (int i = ncode; i < 19; i++) lengths[ord[i]] = 0;
+    if (huf_build(&lencode, lengths, 19) != 0) return -1;   // ce code-la doit etre complet
+
+    int index = 0;
+    while (index < nlen + ndist) {
+        int sym = huf_decode(s, &lencode);
+        if (sym < 0) return -1;
+        if (sym < 16) {
+            lengths[index++] = (short)sym;
+        } else {
+            int len = 0, rep, b;
+            if (sym == 16) {
+                if (index == 0) return -1;               // rien a repeter
+                len = lengths[index - 1];
+                b = inf_bits(s, 2); if (b < 0) return -1; rep = 3 + b;
+            } else if (sym == 17) {
+                b = inf_bits(s, 3); if (b < 0) return -1; rep = 3 + b;
+            } else {
+                b = inf_bits(s, 7); if (b < 0) return -1; rep = 11 + b;
+            }
+            if (index + rep > nlen + ndist) return -1;
+            while (rep--) lengths[index++] = (short)len;
+        }
+    }
+    if (lengths[256] == 0) return -1;                    // il FAUT un code de fin de bloc
+
+    int e = huf_build(&lencode, lengths, nlen);
+    if (e < 0 || (e > 0 && nlen - lencode.count[0] != 1)) return -1;   // incomplet tolere si 1 code
+    e = huf_build(&distcode, lengths + nlen, ndist);
+    if (e < 0 || (e > 0 && ndist - distcode.count[0] != 1)) return -1;
+    return inf_codes(s, &lencode, &distcode);
+}
+
+long long zip_inflate(const unsigned char *src, size_t srclen, unsigned char *dst, size_t dstcap) {
+    InfState s = {0};
+    s.src = src; s.srclen = srclen;
+    s.dst = dst; s.dstcap = dstcap;
+    int last, type, err;
+    do {
+        last = inf_bits(&s, 1);       // 1 = dernier bloc
+        type = inf_bits(&s, 2);       // 00 stored / 01 fixe / 10 dynamique
+        if (last < 0 || type < 0) return -1;
+        err = (type == 0) ? inf_stored(&s)
+            : (type == 1) ? inf_fixed(&s)
+            : (type == 2) ? inf_dynamic(&s) : -1;
+        if (err) return -1;
+    } while (!last);
+    return (long long)s.out;
+}
+
+// ============================ § format ZIP ============================
+
+static unsigned int rd16(const unsigned char *p) { return (unsigned int)p[0] | ((unsigned int)p[1] << 8); }
+static unsigned int rd32(const unsigned char *p) {
+    return (unsigned int)p[0] | ((unsigned int)p[1] << 8) | ((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24);
+}
+
+static int zip_read_at(HANDLE h, unsigned long long off, void *buf, unsigned int len) {
+    LARGE_INTEGER li; li.QuadPart = (LONGLONG)off;
+    if (!SetFilePointerEx(h, li, NULL, FILE_BEGIN)) return 0;
+    DWORD got = 0;
+    return ReadFile(h, buf, len, &got, NULL) && got == len;
+}
+
+int zip_open(const char *path_utf8, ZipArchive *za) {
+    memset(za, 0, sizeof(*za));
+    wchar_t wp[1024];
+    if (files_long_wpath(path_utf8, wp, 1024) <= 0) return 0;
+    HANDLE h = CreateFileW(wp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    LARGE_INTEGER fsz;
+    if (!GetFileSizeEx(h, &fsz) || fsz.QuadPart < 22) { CloseHandle(h); return 0; }
+
+    // EOCD ("PK\5\6") : dans les 22 + 65535 derniers octets (le commentaire est borne a 64 Ko).
+    unsigned int tail = (fsz.QuadPart < 65557) ? (unsigned int)fsz.QuadPart : 65557u;
+    unsigned char *tb = (unsigned char *)malloc(tail);
+    if (!tb || !zip_read_at(h, (unsigned long long)fsz.QuadPart - tail, tb, tail)) {
+        free(tb); CloseHandle(h); return 0;
+    }
+    long long ep = -1;
+    for (long long i = (long long)tail - 22; i >= 0; i--)
+        if (tb[i] == 0x50 && tb[i + 1] == 0x4B && tb[i + 2] == 0x05 && tb[i + 3] == 0x06) { ep = i; break; }
+    if (ep < 0) { free(tb); CloseHandle(h); return 0; }
+    unsigned int n_entries = rd16(tb + ep + 10);
+    unsigned int cd_size   = rd32(tb + ep + 12);
+    unsigned int cd_off    = rd32(tb + ep + 16);
+    free(tb);
+    // Zip64 (marqueurs 0xFFFF/0xFFFFFFFF) : pas gere en v1 -- refus propre.
+    if (n_entries == 0xFFFFu || cd_off == 0xFFFFFFFFu || cd_size == 0xFFFFFFFFu) { CloseHandle(h); return 0; }
+
+    unsigned char *cd = (unsigned char *)malloc(cd_size ? cd_size : 1);
+    if (!cd || !zip_read_at(h, cd_off, cd, cd_size)) { free(cd); CloseHandle(h); return 0; }
+
+    ZipEntry *ents = (ZipEntry *)calloc(n_entries ? n_entries : 1, sizeof(ZipEntry));
+    if (!ents) { free(cd); CloseHandle(h); return 0; }
+    int n = 0;
+    unsigned int p = 0;
+    while (n < (int)n_entries && p + 46 <= cd_size) {
+        if (!(cd[p] == 0x50 && cd[p + 1] == 0x4B && cd[p + 2] == 0x01 && cd[p + 3] == 0x02)) break;
+        unsigned int flags  = rd16(cd + p + 8);
+        unsigned int method = rd16(cd + p + 10);
+        unsigned int dtime  = rd16(cd + p + 12);
+        unsigned int ddate  = rd16(cd + p + 14);
+        unsigned int csize  = rd32(cd + p + 20);
+        unsigned int usize  = rd32(cd + p + 24);
+        unsigned int nlen   = rd16(cd + p + 28);
+        unsigned int xlen   = rd16(cd + p + 30);
+        unsigned int clen   = rd16(cd + p + 32);
+        unsigned int lho    = rd32(cd + p + 42);
+        if (p + 46 + nlen > cd_size) break;
+        ZipEntry *e = &ents[n];
+
+        // Nom : bit 11 des flags = UTF-8 ; sinon encodage OEM historique (CP437 de fait).
+        {
+            char raw[520];
+            unsigned int cp = (nlen < sizeof(raw) - 1) ? nlen : (unsigned int)sizeof(raw) - 1;
+            memcpy(raw, cd + p + 46, cp);
+            raw[cp] = 0;
+            if (flags & (1u << 11)) {
+                snprintf(e->name, sizeof(e->name), "%s", raw);
+            } else {
+                wchar_t wn[520];
+                int wl = MultiByteToWideChar(437, 0, raw, -1, wn, 520);
+                if (wl <= 0) wl = MultiByteToWideChar(CP_OEMCP, 0, raw, -1, wn, 520);
+                if (wl > 0) WideCharToMultiByte(CP_UTF8, 0, wn, -1, e->name, sizeof(e->name), NULL, NULL);
+                else snprintf(e->name, sizeof(e->name), "%s", raw);
+            }
+        }
+        for (char *q = e->name; *q; q++) if (*q == '\\') *q = '/';   // separateur unique
+        size_t el = strlen(e->name);
+        e->is_dir = (el > 0 && e->name[el - 1] == '/');
+        if (e->is_dir) e->name[el - 1] = 0;
+
+        e->usize  = usize;
+        e->csize  = csize;
+        e->lho    = lho;
+        e->method = (unsigned short)method;
+        e->encrypted = (flags & 1u) ? 1 : 0;
+        e->crc32 = rd32(cd + p + 16);
+        {
+            FILETIME ft;
+            if (DosDateTimeToFileTime((WORD)ddate, (WORD)dtime, &ft))
+                e->mtime = ((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+        }
+        if (e->name[0]) n++;   // entree sans nom : ignoree
+        p += 46 + nlen + xlen + clen;
+    }
+    free(cd);
+    za->h = h;
+    za->entries = ents;
+    za->count = n;
+    return 1;
+}
+
+void zip_close(ZipArchive *za) {
+    if (!za) return;
+    if (za->h && za->h != INVALID_HANDLE_VALUE) CloseHandle(za->h);
+    free(za->entries);
+    memset(za, 0, sizeof(*za));
+}
+
+// CRC-32 zip (reflechi, polynome 0xEDB88320). La table est construite LOCALEMENT a
+// chaque appel (2k operations, negligeable devant la boucle de donnees) : appelable de
+// n'importe quel thread sans lazy-init a proteger.
+unsigned int zip_crc32(const void *data, size_t n) {
+    unsigned int table[256];
+    for (unsigned int i = 0; i < 256; i++) {
+        unsigned int c = i;
+        for (int k = 0; k < 8; k++) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+        table[i] = c;
+    }
+    unsigned int crc = 0xFFFFFFFFu;
+    const unsigned char *q = (const unsigned char *)data;
+    for (size_t i = 0; i < n; i++) crc = table[(crc ^ q[i]) & 0xFFu] ^ (crc >> 8);
+    return crc ^ 0xFFFFFFFFu;
+}
+
+int zip_extract(ZipArchive *za, int i, void **out) {
+    if (out) *out = NULL;
+    if (!za || !out || i < 0 || i >= za->count) return 0;
+    ZipEntry *e = &za->entries[i];
+    if (e->is_dir || e->encrypted) return 0;
+    if (e->method != 0 && e->method != 8) return 0;
+    if (e->usize > (1ull << 31)) return 0;   // garde v1 : extraction en memoire, 2 Go max
+
+    // Le local header peut avoir un champ "extra" DIFFERENT du central directory : on le
+    // relit pour trouver le vrai debut des donnees.
+    unsigned char lh[30];
+    if (!zip_read_at(za->h, e->lho, lh, 30)) return 0;
+    if (!(lh[0] == 0x50 && lh[1] == 0x4B && lh[2] == 0x03 && lh[3] == 0x04)) return 0;
+    unsigned int lnlen = rd16(lh + 26), lxlen = rd16(lh + 28);
+    unsigned long long data = (unsigned long long)e->lho + 30 + lnlen + lxlen;
+
+    unsigned char *comp = (unsigned char *)malloc(e->csize ? e->csize : 1);
+    if (!comp || !zip_read_at(za->h, data, comp, e->csize)) { free(comp); return 0; }
+    unsigned char *dst = (unsigned char *)malloc(e->usize ? (size_t)e->usize : 1);
+    if (!dst) { free(comp); return 0; }
+
+    int ok;
+    if (e->method == 0) {
+        ok = (e->csize == e->usize);
+        if (ok) memcpy(dst, comp, (size_t)e->usize);
+    } else {
+        long long got = zip_inflate(comp, e->csize, dst, (size_t)e->usize);
+        ok = (got == (long long)e->usize);
+    }
+    free(comp);
+    // Verification d'integrite (CRC 0 tolere : certains ecrivains laissent le champ vide).
+    if (ok && e->crc32 != 0)
+        ok = (zip_crc32(dst, (size_t)e->usize) == e->crc32);
+    if (!ok) { free(dst); return 0; }
+    *out = dst;
+    return 1;
+}
+
+// ============================ § navigation virtuelle ============================
+
+int zip_is_archive_name(const char *name) {
+    size_t l = strlen(name);
+    return l > 4 && _stricmp(name + l - 4, ".zip") == 0;
+}
+
+int zip_split_path(const char *path, char *zippath, int zcap, char *inner, int icap) {
+    size_t n = strlen(path);
+    for (size_t i = 1; i <= n; i++) {
+        if (i < n && path[i] != '\\') continue;      // frontiere de composant (ou fin)
+        if (i <= 4 || _strnicmp(path + i - 4, ".zip", 4) != 0) continue;
+        char cand[1024];
+        if (i >= sizeof(cand)) return 0;
+        memcpy(cand, path, i);
+        cand[i] = 0;
+        wchar_t wp[1200];
+        if (files_long_wpath(cand, wp, 1200) <= 0) continue;
+        DWORD at = GetFileAttributesW(wp);
+        if (at == INVALID_FILE_ATTRIBUTES || (at & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        snprintf(zippath, (size_t)zcap, "%s", cand);   // FICHIER .zip reel : chemin virtuel
+        const char *rest = path + i;
+        while (*rest == '\\') rest++;
+        snprintf(inner, (size_t)icap, "%s", rest);
+        for (char *q = inner; *q; q++) if (*q == '\\') *q = '/';
+        size_t il = strlen(inner);
+        while (il > 0 && inner[il - 1] == '/') inner[--il] = 0;
+        return 1;
+    }
+    return 0;
+}
+
+FileList zip_scan(Arena *entries_arena, Arena *str_arena, const char *zippath, const char *inner) {
+    FileList fl = {0};
+    ZipArchive za;
+    if (!zip_open(zippath, &za)) return fl;
+    size_t il = strlen(inner);
+
+    // Dedup des enfants directs par table de hachage ouverte (FNV du nom, casse ASCII
+    // ignoree) : de nombreuses entrees partagent le meme premier composant.
+    unsigned int cap = 64;
+    while (cap < (unsigned int)za.count * 2 + 16) cap <<= 1;
+    int *ht = (int *)malloc((size_t)cap * sizeof(int));
+    if (!ht) { zip_close(&za); return fl; }
+    for (unsigned int k = 0; k < cap; k++) ht[k] = -1;
+
+    FileEntry *base = NULL;
+    int count = 0;
+    for (int i = 0; i < za.count; i++) {
+        ZipEntry *e = &za.entries[i];
+        const char *nm = e->name;
+        if (il) {                                      // ne garder que le sous-arbre `inner`
+            if (_strnicmp(nm, inner, il) != 0 || nm[il] != '/') continue;
+            nm += il + 1;
+        }
+        if (!nm[0]) continue;                          // l'entree du dossier lui-meme
+        const char *slash = strchr(nm, '/');
+        size_t cl = slash ? (size_t)(slash - nm) : strlen(nm);
+        if (cl == 0) continue;
+        int child_is_dir = (slash != NULL) || e->is_dir;
+
+        unsigned int hv = 2166136261u;
+        for (size_t k = 0; k < cl; k++) {
+            unsigned char c = (unsigned char)nm[k];
+            if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+            hv = (hv ^ c) * 16777619u;
+        }
+        unsigned int slot = hv & (cap - 1);
+        int found = -1;
+        while (ht[slot] >= 0) {
+            const FileEntry *fe = &base[ht[slot]];
+            if (strlen(fe->name) == cl && _strnicmp(fe->name, nm, cl) == 0) { found = ht[slot]; break; }
+            slot = (slot + 1) & (cap - 1);
+        }
+        if (found >= 0) {
+            FileEntry *fe = &base[found];
+            if (child_is_dir) {                        // complete un dossier deja synthetise
+                fe->is_dir = 1;
+                if (!fe->mtime) fe->mtime = e->mtime;
+            }
+            if (slash) {                               // descendant : compteurs + taille recursive
+                if (e->is_dir) fe->nfolders++;
+                else { fe->nfiles++; fe->size += e->usize; }
+            }
+            continue;
+        }
+        char *ns = (char *)arena_push(str_arena, cl + 1, 1);
+        memcpy(ns, nm, cl);
+        ns[cl] = 0;
+        FileEntry *fe = arena_push_struct(entries_arena, FileEntry);
+        if (count == 0) base = fe;
+        memset(fe, 0, sizeof(*fe));
+        fe->name       = ns;
+        fe->is_dir     = child_is_dir;
+        fe->size       = child_is_dir ? 0 : e->usize;
+        fe->mtime      = e->mtime;
+        fe->size_ready = 1;   // taille/compteurs recursifs accumules pendant CE parcours
+        if (slash) {                                   // 1re entree vue de ce dossier synthetise
+            if (e->is_dir) fe->nfolders++;
+            else { fe->nfiles++; fe->size += e->usize; }
+        }
+        ht[slot] = count;
+        count++;
+    }
+    free(ht);
+    zip_close(&za);
+    fl.entries = base;
+    fl.count = count;
+    return fl;
+}
+
+// Extrait l'entree d'un chemin virtuel vers %TEMP%\FileComet-Zip\<nom de base> (ecrase).
+// Utilise par fileops_open (ouvrir avec l'app par defaut) ET par l'Inspector (preview).
+int zip_materialize(const char *path, char *out, int cap) {
+    char zpath[1024], inner[1024];
+    if (!zip_split_path(path, zpath, sizeof(zpath), inner, sizeof(inner))) return 0;
+    if (!inner[0]) return 0;
+    ZipArchive za;
+    if (!zip_open(zpath, &za)) return 0;
+    int ok = 0;
+    int idx = -1;
+    for (int i = 0; i < za.count; i++)
+        if (!za.entries[i].is_dir && _stricmp(za.entries[i].name, inner) == 0) { idx = i; break; }
+    void *data = NULL;
+    if (idx >= 0 && zip_extract(&za, idx, &data)) {
+        const char *bn = strrchr(inner, '/');
+        bn = bn ? bn + 1 : inner;
+        wchar_t wdir[MAX_PATH];
+        GetTempPathW(MAX_PATH, wdir);
+        wcscat_s(wdir, MAX_PATH, L"FileComet-Zip");
+        CreateDirectoryW(wdir, NULL);
+        char dir8[1024];
+        WideCharToMultiByte(CP_UTF8, 0, wdir, -1, dir8, sizeof(dir8), NULL, NULL);
+        snprintf(out, (size_t)cap, "%s\\%s", dir8, bn);
+        wchar_t wout[1024];
+        if (MultiByteToWideChar(CP_UTF8, 0, out, -1, wout, 1024) > 0) {
+            HANDLE h = CreateFileW(wout, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (h != INVALID_HANDLE_VALUE) {
+                DWORD wr = 0;
+                WriteFile(h, data, (DWORD)za.entries[idx].usize, &wr, NULL);
+                CloseHandle(h);
+                ok = (wr == (DWORD)za.entries[idx].usize);
+            }
+        }
+    }
+    free(data);
+    zip_close(&za);
+    return ok;
+}

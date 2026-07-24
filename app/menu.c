@@ -1,0 +1,911 @@
+// app/menu.c — menu contextuel : construction (arbre MNode -> liste aplatie), rendu,
+// hit-test, verbes du shell Windows. Extrait de main.c. Code deplace VERBATIM ; voir menu.h.
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include "menu.h"
+#include "app.h"
+#include "ui_state.h"
+#include "scan.h"       // sort_current_view (items "Trier par" du menu de fond)
+static void menu_bg_sync_radios(void);   // defini pres de menu_open_for_bg
+static void restore_arrow_cursor(void);  // defini pres des sous-menus statiques
+
+// Modeles "Nouveau" du menu ouvert : offset de commande shell de chaque entree, pour que
+// menu_action puisse invoquer celle choisie (action ACT_NEWFROM_BASE + index).
+int  g_shellnew_cmd[SHELLNEW_CAP];
+char g_shellnew_ext[SHELLNEW_CAP][32];
+char g_shellnew_label[SHELLNEW_CAP][128];
+int  g_shellnew_n = 0;
+#include "ui.h"
+#include "font.h"
+#include "theme.h"
+#include "i18n.h"
+#include "shellmenu.h"
+#include "icons.h"
+#include "places.h"
+
+// =============================== § Menu : rendu ===============================
+static float panel_height(const MenuItem *items, int count) {
+    float hgt = MENU_PAD_V * 2.0f;
+    for (int i = 0; i < count; i++) { hgt += MENU_ITEM_H; if (items[i].sep_after) hgt += MENU_SEP_H; }
+    return hgt;
+}
+// Y du bord HAUT de l'item `idx` (AVANT defilement) dans un menu place a `panel_y`.
+static float panel_item_top(const MenuItem *items, int idx, float panel_y) {
+    float y = panel_y + MENU_PAD_V;
+    for (int i = 0; i < idx; i++) { y += MENU_ITEM_H; if (items[i].sep_after) y += MENU_SEP_H; }
+    return y;
+}
+// Hauteur de l'en-tete de recherche (0 si le menu n'est pas une palette de commandes).
+static float menu_search_h(void)     { return g_menu_searchable ? MENU_SEARCH_H : 0.0f; }
+// Hauteur totale du menu = en-tete de recherche + items.
+static float menu_height(void)       { return menu_search_h() + panel_height(g_menu_items, g_menu_count); }
+// Les items demarrent SOUS l'en-tete de recherche.
+static float menu_item_top(int index){ return panel_item_top(g_menu_items, index, g_menu_y + menu_search_h()); }
+
+// Bande de la fenetre reellement VISIBLE a l'ecran, en coordonnees client. Le menu est dessine
+// DANS notre fenetre (comme il se doit) : il ne peut pas en deborder. Mais si la fenetre
+// deborde de l'ecran -- typiquement posee en bas --, la zone client "existe" hors ecran et le
+// menu s'y retrouvait coupe. D'ou le recoupement fenetre x zone de travail de l'ecran.
+static void menu_visible_band(int h, float *top, float *bot) {
+    *top = 0.0f; *bot = (float)h;
+    RECT wr;
+    HMONITOR hm = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi; mi.cbSize = sizeof(mi);
+    POINT org = { 0, 0 };
+    if (!GetWindowRect(g_hwnd, &wr) || !GetMonitorInfo(hm, &mi) || !ClientToScreen(g_hwnd, &org)) return;
+    float top_c = (float)(mi.rcWork.top    - org.y);
+    float bot_c = (float)(mi.rcWork.bottom - org.y);
+    if (top_c > *top) *top = top_c;
+    if (bot_c < *bot) *bot = bot_c;
+    if (*bot - *top < 80.0f) { *top = 0.0f; *bot = (float)h; }   // garde-fou (fenetre minuscule)
+}
+
+// Calcule la hauteur VISIBLE du menu et borne le scroll. L'en-tete de recherche est FIXE
+// (collant) ; seuls les items defilent. Ecrit g_menu_view_h ; renvoie 1 s'il faut une barre.
+static int menu_viewport(int h) {
+    float sh = menu_search_h();
+    float items_content = panel_height(g_menu_items, g_menu_count);
+    float vtop, vbot; menu_visible_band(h, &vtop, &vbot);
+    float avail = vbot - 8.0f - g_menu_y;           // du sommet du menu au bas VISIBLE
+    if (avail < 60.0f) avail = 60.0f;
+    float items_avail = avail - sh; if (items_avail < 24.0f) items_avail = 24.0f;
+    float items_view = items_content < items_avail ? items_content : items_avail;
+    float maxsc = items_content - items_view; if (maxsc < 0.0f) maxsc = 0.0f;
+    if (g_menu_scroll < 0.0f)  g_menu_scroll = 0.0f;
+    if (g_menu_scroll > maxsc) g_menu_scroll = maxsc;
+    g_menu_view_h = sh + items_view;
+    return items_content > items_view + 0.5f;
+}
+
+// Ajuste la LARGEUR du menu au libelle le plus long (jamais coupe), bornee a la fenetre.
+static void menu_compute_width(int w) {
+    float mw = 140.0f * g_dpi_scale;
+    // Palette de commandes : largeur mini genereuse, calee sur une allure aeree (~330 px).
+    if (g_menu_searchable) mw = 360.0f * g_dpi_scale;
+    for (int i = 0; i < g_menu_count; i++) {
+        const MenuItem *mi = &g_menu_items[i];
+        float need = MENU_LABEL_X + (float)mi->depth * MENU_INDENT
+                   + font_text_width(&g_menu_font, mi->label) + MENU_RIGHT_PAD;
+        if (mi->submenu) need += 18.0f;
+        if (mi->shortcut && mi->shortcut[0]) {
+            // Les '\t' separent des raccourcis alternatifs : chacun garde son propre ecart.
+            float sw = 0.0f;
+            const char *s = mi->shortcut;
+            char part[64];
+            while (*s) {
+                const char *t = strchr(s, '\t');
+                int ln = t ? (int)(t - s) : (int)strlen(s);
+                if (ln > (int)sizeof(part) - 1) ln = (int)sizeof(part) - 1;
+                memcpy(part, s, (size_t)ln); part[ln] = 0;
+                sw += font_text_width(&g_menu_font, part) + MENU_SC_GAP;
+                if (!t) break;
+                s = t + 1;
+            }
+            // Le libelle a deja MENU_RIGHT_PAD ; on complete jusqu'a l'ecart minimal voulu.
+            need += sw + MENU_SC_PAD + (MENU_SC_MINGAP - MENU_RIGHT_PAD);
+        }
+        if (need > mw) mw = need;
+    }
+    float maxw = (float)w - 16.0f;
+    if (mw > maxw) mw = maxw;
+    g_menu_w = mw;
+}
+
+// Largeur de la BANDE ajoutee a droite quand une barre de defilement est necessaire (0 sinon).
+// g_menu_w reste la largeur du CONTENU ; la carte fait g_menu_w + cette bande.
+static float menu_bar_band(int h) { return menu_viewport(h) ? MENU_SBAR_BAND : 0.0f; }
+
+// Index de l'item du menu sous la souris (tient compte de l'en-tete fixe + defilement),
+// ou -1 (souris hors items : en-tete de recherche, bande de la barre, ou en dehors).
+int menu_hit(int h) {
+    menu_viewport(h);   // rafraichit g_menu_view_h / borne le scroll
+    float sh = menu_search_h();
+    // Les items occupent la largeur du CONTENU (g_menu_w) ; la barre est au-dela, dans la bande.
+    if (g_mouse_x < g_menu_x || g_mouse_x >= g_menu_x + g_menu_w) return -1;
+    if (g_mouse_y < g_menu_y + sh || g_mouse_y >= g_menu_y + g_menu_view_h) return -1;   // hors zone items
+    for (int i = 0; i < g_menu_count; i++) {
+        float top = panel_item_top(g_menu_items, i, g_menu_y + sh) - g_menu_scroll;
+        if (g_mouse_y >= top && g_mouse_y < top + MENU_ITEM_H) return i;
+    }
+    return -1;
+}
+
+// 1 si la souris est sur la croix de fermeture du champ de recherche.
+int menu_x_hit(void) {
+    if (!g_menu_searchable) return 0;
+    RECT rc; GetClientRect(g_hwnd, &rc);
+    float cardw = g_menu_w + menu_bar_band(rc.bottom - rc.top);   // croix alignee sur le bord carte
+    float xbtn = g_menu_x + cardw - MENU_X_X;
+    return (g_mouse_x >= xbtn - 10.0f && g_mouse_x <= xbtn + 10.0f &&
+            g_mouse_y >= g_menu_y && g_mouse_y < g_menu_y + MENU_SEARCH_H);
+}
+
+// Dessine le menu contextuel : carte + ombre + items (icone indentee, libelle, pastille de
+// raccourci, fleche de sous-menu, separateurs, survol) + barre de defilement si besoin.
+// Texte rendu avec g_menu_font (police plus petite) -> dessine dans une passe dediee.
+int draw_context_menu(const Theme *th, int w, int h) {
+    int cnt = 0;
+    int hs = menu_viewport(h);
+    // mw = largeur du CONTENU ; la CARTE s'elargit d'une bande a droite quand une barre apparait
+    // (le contenu ne bouge pas, la barre vit dans la bande, separee par un espace).
+    float mx = g_menu_x, my = g_menu_y, mw = g_menu_w, vh = g_menu_view_h;
+    float band = hs ? MENU_SBAR_BAND : 0.0f;
+    float mwc = mw + band;                 // largeur totale de la carte
+    float fw = (float)w, fh = (float)h;
+
+    // Ombre portee en DEUX couches, comme un vrai menu Windows (une seule passe rendait un halo
+    // trop pale a cote) : un halo large et diffus qui detache la carte du fond, plus une
+    // ombre serree juste sous le bord qui lui donne son epaisseur.
+    // Profil (a droite du bord) : ~211/255 a 2 px, eteint vers 14 px --
+    // donc SERREE et franche, pas un halo large et pale.
+    cnt += push_shadow(&g_frame_arena, mx, my + 5.0f, mwc, vh, MENU_RADIUS, 20.0f, 0.85f, 0, 0, fw, fh);
+    cnt += push_shadow(&g_frame_arena, mx, my + 3.0f, mwc, vh, MENU_RADIUS, 10.0f, 0.80f, 0, 0, fw, fh);
+    cnt += push_shadow(&g_frame_arena, mx, my + 1.0f, mwc, vh, MENU_RADIUS,  4.0f, 0.55f, 0, 0, fw, fh);
+    Color edge = th->text_faint; edge.a = 0.20f;
+    cnt += push_rect(&g_frame_arena, mx, my, mwc, vh, COL(edge), MENU_RADIUS, 0, 0, fw, fh);
+    cnt += push_rect(&g_frame_arena, mx + 1, my + 1, mwc - 2, vh - 2, COL(th->menu_bg), MENU_RADIUS - 1.0f, 0, 0, fw, fh);
+
+    float sh = menu_search_h();
+
+    // En-tete de recherche (collant) : loupe + texte/placeholder + curseur + croix + separateur.
+    if (sh > 0.0f) {
+        // Fond BLANC du champ de recherche (#FFFFFF contre #F8F8F8 des items),
+        // coins hauts arrondis pour epouser la carte, coins bas droits (le separateur suit).
+        float rtop = MENU_RADIUS - 1.0f;
+        cnt += push_rect4(&g_frame_arena, mx + 1, my + 1, mwc - 2, sh - 1,
+                          1, 1, 1, 1, rtop, rtop, 0, 0, mx, my, mwc, sh);
+        float icx = mx + 12.0f;
+        cnt += font_emit_icon_sized(&g_frame_arena, &g_menu_font, ICON_M_SEARCH,
+                    icx, my, 16.0f, sh, 13.0f, COL(th->text_dim), mx, my, mwc, sh);
+        float tx  = icx + 22.0f;
+        float tcy = my + (sh - g_menu_font.line_height) * 0.5f;
+        // Croix alignee sur le bord de la CARTE (contenu + bande) : quand la barre apparait, la
+        // carte s'elargit et la croix SUIT vers la droite ; quand la barre disparait, mwc == mw
+        // et elle reprend sa position. (Elle est dans l'en-tete, au-dessus de la zone barre, donc
+        // pas de conflit avec la barre elle-meme.)
+        float xbtn = mx + mwc - MENU_X_X;
+        float crx;
+        if (g_menu_search[0]) {
+            cnt += font_emit_text(&g_frame_arena, &g_menu_font, g_menu_search, tx, tcy,
+                                  COL(th->text), mx, my, xbtn - 12.0f - tx, sh);
+            crx = tx + font_text_width(&g_menu_font, g_menu_search) + 1.0f;
+        } else {
+            cnt += font_emit_text(&g_frame_arena, &g_menu_font, tr(STR_MENU_SEARCH), tx, tcy,
+                                  COL(th->text_faint), mx, my, xbtn - 12.0f - tx, sh);
+            crx = tx;
+        }
+        cnt += push_rect(&g_frame_arena, crx, tcy, 1.2f, g_menu_font.line_height, COL(th->text_dim), 0, mx, my, mwc, sh);
+        // Croix de fermeture : ferme la recherche si texte, sinon ferme le menu.
+        int xhov = (g_mouse_x >= xbtn - 10.0f && g_mouse_x <= xbtn + 10.0f &&
+                    g_mouse_y >= my && g_mouse_y < my + sh);
+        cnt += font_emit_icon_sized(&g_frame_arena, &g_menu_font, ICON_CLOSE,
+                    xbtn - 8.0f, my, 16.0f, sh, 9.0f,   // croix petite (~8 px)
+                    COL(xhov ? th->text : th->text_dim), mx, my, mwc, sh);
+        Color sep0 = th->text_faint; sep0.a = 0.18f;
+        cnt += push_rect(&g_frame_arena, mx + 1.0f, my + sh - 1.0f, mwc - 2.0f, 1.0f, COL(sep0), 0, mx, my, mwc, sh);
+    }
+
+    // Clip des items sur toute la carte (haut/bas). Le CONTENU, lui, s'aligne sur la largeur du
+    // contenu (row_w = mw) : chevrons/raccourcis/survol ne debordent pas dans la bande de la barre.
+    float clx = mx, cly = my + sh, clw = mwc, clh = vh - sh;
+    float row_w = mw;
+    float th_off = (MENU_ITEM_H - g_menu_font.line_height) * 0.5f;
+
+    // Le survol DEPLACE le courant -- calcule AVANT la boucle de dessin. (Le faire dans la boucle
+    // laissait deux items surlignes : l'item deja dessine avec l'ancien courant, plus le nouveau.)
+    if (g_mouse_x >= mx && g_mouse_x < mx + row_w &&
+        g_mouse_y >= my + sh && g_mouse_y < my + vh) {
+        int hit = menu_hit(h);
+        if (hit >= 0 && !g_menu_items[hit].dis) g_menu_cur = hit;
+    }
+
+    for (int it = 0; it < g_menu_count; it++) {
+        const MenuItem *mi = &g_menu_items[it];
+        float top = panel_item_top(g_menu_items, it, my + sh) - g_menu_scroll;
+        if (top + MENU_ITEM_H <= my + sh || top >= my + vh) continue;   // hors viewport items
+        // Item "courant" surligne, meme sans souris : 1er a l'ouverture, dernier survole ensuite.
+        int ihov = (!mi->dis && g_menu_cur == it);
+        if (ihov) {
+            float bx = mx + MENU_SEL_INSET, bw = row_w - 2.0f * MENU_SEL_INSET;
+            cnt += push_rect(&g_frame_arena, bx, top, bw, MENU_ITEM_H,
+                             COL(th->accent), MENU_SEL_RAD, clx, cly, clw, clh);
+        }
+        Color fg = mi->dis ? th->text_faint : ihov ? (Color){ 1,1,1,1 } : th->text;
+        float indent = (float)mi->depth * MENU_INDENT;
+
+        if (mi->img) {   // vraie icone d'app (atlas RGBA), centree dans la colonne d'icone
+            float isz = MENU_ICON_SZ + 1.0f;
+            float ix = (float)(int)(mx + MENU_ICON_X + indent + (MENU_ICON_SZ - isz) * 0.5f + 0.5f);
+            float iy = (float)(int)(top + (MENU_ITEM_H - isz) * 0.5f + 0.5f);
+            cnt += push_icon(&g_frame_arena, ix, iy, isz, mi->u0, mi->v0, mi->u1, mi->v1, clx, cly, clw, clh);
+        } else if (mi->icon)
+            cnt += font_emit_icon_sized(&g_frame_arena, &g_menu_font, mi->icon,
+                        mx + MENU_ICON_X + indent, top, MENU_ICON_SZ, MENU_ITEM_H, MENU_ICON_SZ,
+                        COL(fg), clx, cly, clw, clh);
+        cnt += font_emit_text(&g_frame_arena, &g_menu_font, mi->label,
+                        mx + MENU_LABEL_X + indent, top + th_off, COL(fg), clx, cly, clw, clh);
+
+        float right = mx + row_w - 10.0f;
+        if (mi->submenu) {   // fleche : bas si deplie, droite si replie
+            cnt += font_emit_icon_sized(&g_frame_arena, &g_menu_font,
+                        mi->expanded ? ICON_CHEVRON_DOWN : ICON_CHEVRON_RIGHT,
+                        right - 13.0f, top, 13.0f, MENU_ITEM_H, 9.0f, COL(fg), clx, cly, clw, clh);
+            right -= 17.0f;
+        }
+        if (mi->radio) {
+            // PASTILLE radio : cercle a droite. Pleine = choix actif ; sur le TRI
+            // actif elle porte une fleche de direction (asc/desc) -- re-cliquer inverse.
+            float rs = 14.0f, rxc = right - rs, ryc = top + (MENU_ITEM_H - rs) * 0.5f;
+            if (mi->radio >= 2) {
+                Color rf = ihov ? (Color){ 1, 1, 1, 1 } : th->accent;    // inversee sur fond accent
+                Color in = ihov ? th->accent : (Color){ 1, 1, 1, 1 };
+                cnt += push_rect(&g_frame_arena, rxc, ryc, rs, rs, COL(rf), rs * 0.5f, clx, cly, clw, clh);
+                if (mi->radio >= 3)
+                    cnt += font_emit_icon_sized(&g_frame_arena, &g_menu_font,
+                                mi->radio == 3 ? ICON_CHEVRON_UP : ICON_CHEVRON_DOWN,
+                                rxc, ryc, rs, rs, 8.0f, COL(in), clx, cly, clw, clh);
+                else
+                    cnt += push_rect(&g_frame_arena, rxc + rs * 0.5f - 2.0f, ryc + rs * 0.5f - 2.0f,
+                                     4.0f, 4.0f, COL(in), 2.0f, clx, cly, clw, clh);
+            } else {
+                Color ring = ihov ? (Color){ 1, 1, 1, 0.9f } : th->text_faint;
+                if (!ihov) ring.a = 0.55f;
+                cnt += push_ring4(&g_frame_arena, rxc, ryc, rs, rs, ring.r, ring.g, ring.b, ring.a,
+                                  rs * 0.5f, rs * 0.5f, rs * 0.5f, rs * 0.5f, 1.2f, clx, cly, clw, clh);
+            }
+            right = rxc - 8.0f;
+        }
+        // Raccourcis : texte gris aligne a droite, SANS pastille. Un item peut
+        // en porter plusieurs (alternatives Windows : "Ctrl+V   Shift+Insert") ; ils sont
+        // separes par '\t' dans la chaine et poses de droite a gauche.
+        if (mi->shortcut && mi->shortcut[0]) {
+            Color sct = ihov ? (Color){ 1,1,1,0.92f } : th->text_dim;
+            float chy = top + (MENU_ITEM_H - g_menu_font.line_height) * 0.5f;
+            float py0 = chy > cly ? chy : cly;
+            float py1 = (chy + g_menu_font.line_height < cly + clh) ? (chy + g_menu_font.line_height) : (cly + clh);
+            float pch = py1 - py0;
+            if (pch > 0.0f) {
+                float rx = right - MENU_SC_PAD;
+                const char *s = mi->shortcut;
+                char part[64];
+                int nparts = 0;
+                const char *seg[4];
+                int seglen[4];
+                while (*s && nparts < 4) {             // decoupe sur '\t'
+                    const char *t = strchr(s, '\t');
+                    seg[nparts] = s;
+                    seglen[nparts] = t ? (int)(t - s) : (int)strlen(s);
+                    nparts++;
+                    if (!t) break;
+                    s = t + 1;
+                }
+                for (int k = nparts - 1; k >= 0; k--) {   // de droite a gauche
+                    int ln = seglen[k] < (int)sizeof(part) - 1 ? seglen[k] : (int)sizeof(part) - 1;
+                    memcpy(part, seg[k], (size_t)ln); part[ln] = 0;
+                    float tw = font_text_width(&g_menu_font, part);
+                    rx -= tw;
+                    cnt += font_emit_text(&g_frame_arena, &g_menu_font, part,
+                                          rx, chy, COL(sct), rx, py0, tw, pch);
+                    rx -= MENU_SC_GAP;
+                }
+            }
+        }
+        if (mi->sep_after) {
+            Color sep = th->text_faint; sep.a = 0.16f;
+            cnt += push_rect(&g_frame_arena, mx + 10.0f, top + MENU_ITEM_H + MENU_SEP_H * 0.5f,
+                             row_w - 20.0f, 1.0f, COL(sep), 0, clx, cly, clw, clh);
+        }
+    }
+
+    // Barre de defilement (piste + curseur) dans la BANDE ajoutee a droite, separee du
+    // contenu par MENU_SBAR_GAP : elle ne mord pas sur les chevrons/raccourcis.
+    if (hs) {
+        float items_content = panel_height(g_menu_items, g_menu_count);
+        float items_view = vh - sh;
+        float bx = mx + mw + MENU_SBAR_GAP, by = my + sh + 3.0f, bh = items_view - 6.0f;
+        Color trk = th->text_faint; trk.a = 0.10f;
+        cnt += push_rect(&g_frame_arena, bx, by, MENU_SBAR_W, bh, COL(trk), MENU_SBAR_W * 0.5f, 0, 0, fw, fh);
+        float thh = bh * (items_view / items_content); if (thh < 22.0f) thh = 22.0f;
+        float maxsc = items_content - items_view;
+        float ty = by + (bh - thh) * (maxsc > 0.0f ? g_menu_scroll / maxsc : 0.0f);
+        Color thmb = th->text_faint; thmb.a = 0.45f;
+        cnt += push_rect(&g_frame_arena, bx, ty, MENU_SBAR_W, thh, COL(thmb), MENU_SBAR_W * 0.5f, 0, 0, fw, fh);
+    }
+    return cnt;
+}
+
+// La souris est-elle AU-DESSUS du menu contextuel ouvert ? Sert a neutraliser le survol
+// des lignes de la liste situees DERRIERE (sinon elles s'allument en bleu).
+int mouse_over_menu(void) {
+    if (!g_menu_open) return 0;
+    RECT rc; GetClientRect(g_hwnd, &rc);
+    float cardw = g_menu_w + menu_bar_band(rc.bottom - rc.top);   // carte = contenu + bande barre
+    return g_mouse_x >= g_menu_x && g_mouse_x < g_menu_x + cardw &&
+           g_mouse_y >= g_menu_y && g_mouse_y < g_menu_y + g_menu_view_h;
+}
+
+// Positionne le menu en (mx,my). Horizontalement on garde tout a l'ecran. Verticalement on
+// ne remonte QUE si le menu (collapse) deborde vers le bas a l'ouverture ; ensuite il reste
+// en place et un depassement (depliage) est gere par le defilement (cf. menu_viewport).
+void menu_place(float mx, float my, int w, int h) {
+    float mh = menu_height();
+    g_menu_open = 1;
+    g_menu_scroll = 0.0f;
+    g_menu_x = mx; g_menu_y = my;
+
+    float vis_top, vis_bot; menu_visible_band(h, &vis_top, &vis_bot);
+    float pad = 8.0f;
+    float avail = vis_bot - vis_top - 2.0f * pad;
+
+    // Largeur REELLE de la carte : contenu + bande de la barre si elle apparait (le menu peut
+    // deborder verticalement -> barre -> carte plus large).
+    float cardw = g_menu_w + (mh > avail ? MENU_SBAR_BAND : 0.0f);
+    if (g_menu_x + cardw > w) g_menu_x = w - cardw;
+    if (g_menu_x < 0) g_menu_x = 0;
+
+    // Vertical : on essaie sous le curseur ; sinon on remonte juste ce qu'il faut ; et si le
+    // menu est plus HAUT que la place disponible, on le colle en haut pour exposer le maximum
+    // de lignes (le defilement fait le reste) -- c'est le comportement vise. Avant, ce dernier cas
+    // n'etait pas traite : le menu restait sous le curseur et se retrouvait tronque.
+    if (g_menu_y + mh > vis_bot - pad) {
+        if (mh <= avail) g_menu_y = vis_bot - pad - mh;   // tient : on remonte
+        else             g_menu_y = vis_top + pad;        // trop grand : colle en haut + scroll
+    }
+    if (g_menu_y < vis_top + pad) g_menu_y = vis_top + pad;
+
+    menu_viewport(h);   // initialise g_menu_view_h des l'ouverture (survol de la liste correct)
+}
+
+// Chemin absolu UTF-8 de l'entree d'index `ei` dans la source active du panneau (gere le
+// mode recherche : racine + reldir + nom). Sert a alimenter le menu shell.
+void entry_abs_path(Pane *pane, int ei, char *out, int cap) {
+    FileList *fl = pane_list(pane);
+    if (ei < 0 || ei >= fl->count) { out[0] = 0; return; }
+    if (pane->search_mode) {
+        char dir[1024];
+        const char *rel = pane->search_reldir[ei];
+        if (rel && rel[0]) files_path_join(dir, sizeof(dir), pane->search_root, rel);
+        else               snprintf(dir, sizeof(dir), "%s", pane->search_root);
+        files_path_join(out, cap, dir, fl->entries[ei].name);
+    } else {
+        files_path_join(out, cap, pane->dir, fl->entries[ei].name);
+    }
+}
+
+// Verbe deja fourni par NOS actions (a ne pas dupliquer depuis le menu shell) ?
+static int is_core_verb(const char *v) {
+    if (!v || !v[0]) return 0;
+    static const char *core[] = { "open", "cut", "copy", "paste", "delete", "rename", "properties" };
+    for (int i = 0; i < (int)(sizeof(core) / sizeof(core[0])); i++)
+        if (_stricmp(v, core[i]) == 0) return 1;
+    return 0;
+}
+
+// --- Arbre du menu (MNode) : construction, aplatissement, depliage ---------------------
+static MNode *mnode_new(void) {
+    MNode *n = arena_push_struct(&g_menu_arena, MNode);
+    memset(n, 0, sizeof(*n));
+    n->shell_cmd = -1;
+    return n;
+}
+// Cree un noeud RACINE simple (action interne, ex. nos verbes).
+static MNode *mroot_add(const char *label, int action, unsigned int icon, const char *shortcut) {
+    MNode *n = mnode_new();
+    snprintf(n->label, sizeof(n->label), "%s", label);
+    n->action = action; n->icon = icon; n->shortcut = shortcut;
+    if (g_menu_nroots < 64) g_menu_roots[g_menu_nroots++] = n;
+    return n;
+}
+// Aplati un noeud (et ses enfants s'il est deplie) dans la liste d'affichage.
+static void menu_flatten_node(MNode *n, int depth) {
+    if (g_menu_count >= MENU_MAX) return;
+    MenuItem *mi = &g_menu_items[g_menu_count++];
+    memset(mi, 0, sizeof(*mi));
+    mi->label = n->label; mi->action = n->action; mi->icon = n->icon; mi->shortcut = n->shortcut;
+    mi->submenu = n->is_submenu; mi->sep_after = n->sep_after; mi->shell_cmd = n->shell_cmd;
+    mi->depth = depth; mi->expanded = n->expanded; mi->node = n;
+    mi->img = n->img; mi->u0 = n->u0; mi->v0 = n->v0; mi->u1 = n->u1; mi->v1 = n->v1;
+    mi->radio = n->radio; mi->dis = n->dis;
+    if (n->expanded)
+        for (int i = 0; i < n->nkids; i++) menu_flatten_node(n->kids[i], depth + 1);
+}
+// Sous-chaine insensible a la casse (ASCII). Renvoie 1 si `needle` est dans `hay`.
+static int ci_contains(const char *hay, const char *needle) {
+    if (!needle[0]) return 1;
+    for (const char *h = hay; *h; h++) {
+        const char *a = h, *b = needle;
+        while (*a && *b) {
+            char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+            char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+            if (ca != cb) break;
+            a++; b++;
+        }
+        if (!*b) return 1;
+    }
+    return 0;
+}
+// Ajoute un noeud comme ligne PLATE (resultat de recherche : pas d'indentation ni separateur).
+static void menu_add_flat(MNode *n) {
+    if (g_menu_count >= MENU_MAX) return;
+    MenuItem *mi = &g_menu_items[g_menu_count++];
+    memset(mi, 0, sizeof(*mi));
+    mi->label = n->label; mi->action = n->action; mi->icon = n->icon; mi->shortcut = n->shortcut;
+    mi->shell_cmd = n->shell_cmd; mi->node = n; mi->depth = 0;
+    mi->img = n->img; mi->u0 = n->u0; mi->v0 = n->v0; mi->u1 = n->u1; mi->v1 = n->v1;
+    mi->radio = n->radio; mi->dis = n->dis;
+}
+// Recherche : on remonte les FEUILLES (commandes) dont le libelle matche, dans tout l'arbre
+// charge (les sous-menus non encore deplies ne sont pas indexes -- limite connue).
+static void menu_flatten_filtered(MNode *n) {
+    if (!n->is_submenu) {
+        if (ci_contains(n->label, g_menu_search)) menu_add_flat(n);
+    } else if (n->loaded) {
+        for (int i = 0; i < n->nkids; i++) menu_flatten_filtered(n->kids[i]);
+    }
+}
+// Place le "courant" sur le 1er item selectionnable a partir de `from` (>= 0), ou -1 si aucun.
+// Les separateurs n'existent pas dans la liste plate ; seuls les items grises sont sautes.
+static int menu_first_selectable(int from) {
+    for (int i = from < 0 ? 0 : from; i < g_menu_count; i++)
+        if (!g_menu_items[i].dis) return i;
+    return -1;
+}
+static void menu_reflatten(void) {
+    g_menu_count = 0;
+    if (g_menu_searchable && g_menu_search[0]) {
+        for (int i = 0; i < g_menu_nroots; i++) menu_flatten_filtered(g_menu_roots[i]);
+    } else {
+        for (int i = 0; i < g_menu_nroots; i++) menu_flatten_node(g_menu_roots[i], 0);
+    }
+    // Le courant reste valide s'il pointe encore un item actif ; sinon on retombe sur le 1er
+    // (ex. apres un filtre de recherche qui a change la liste).
+    if (g_menu_cur < 0 || g_menu_cur >= g_menu_count || g_menu_items[g_menu_cur].dis)
+        g_menu_cur = menu_first_selectable(0);
+}
+// Deplie/replie un noeud sous-menu (recupere ses enfants du shell au 1er depliage).
+static void mnode_toggle(MNode *n) {
+    if (!n || !n->is_submenu) return;
+    if (!n->loaded) {
+        ShellMenuItem tmp[64];
+        int c = shellmenu_expand(n->hsub, n->pos, tmp, 64);
+        MNode **kids = arena_push_array(&g_menu_arena, MNode *, c > 0 ? c : 1);
+        int k = 0;
+        for (int i = 0; i < c; i++) {
+            ShellMenuItem *s = &tmp[i];
+            if (s->cmd == -1) { if (k > 0) kids[k - 1]->sep_after = 1; continue; }  // separateur
+            if (!s->label[0]) continue;
+            MNode *kid = mnode_new();
+            snprintf(kid->label, sizeof(kid->label), "%s", s->label);
+            kid->action = ACT_SHELL;
+            if (s->submenu) { kid->is_submenu = 1; kid->hsub = s->hsub; kid->pos = s->pos; }
+            else            kid->shell_cmd = s->cmd;
+            if (icons_add_bitmap_keyed(s->verb, s->hbmp, &kid->u0, &kid->v0, &kid->u1, &kid->v1)) kid->img = 1;
+            kids[k++] = kid;
+        }
+        n->kids = kids; n->nkids = k; n->loaded = 1;
+        restore_arrow_cursor();   // shellmenu_expand est du COM : meme curseur d'attente parasite
+    }
+    n->expanded = !n->expanded;
+    menu_reflatten();
+}
+
+// Apres une frappe dans le champ de recherche : re-filtre + recalcule largeur + remet le scroll.
+void menu_search_changed(void) {
+    RECT rc; GetClientRect(g_hwnd, &rc);
+    g_menu_cur = -1;             // apres une frappe : le 1er resultat redevient courant
+    menu_reflatten();
+    menu_compute_width(rc.right - rc.left);
+    g_menu_scroll = 0.0f;
+    g_dirty = 1;
+}
+
+// Navigation clavier dans la palette : deplace le courant vers le prochain item actif.
+void menu_move_cur(int dir) {
+    if (g_menu_count == 0) return;
+    int i = g_menu_cur;
+    for (int step = 0; step < g_menu_count; step++) {
+        i += dir;
+        if (i < 0) i = g_menu_count - 1;
+        if (i >= g_menu_count) i = 0;
+        if (!g_menu_items[i].dis) { g_menu_cur = i; break; }
+    }
+    g_dirty = 1;
+}
+
+// Execute l'item `it` du menu. Renvoie 1 si le menu doit se FERMER, 0 s'il reste ouvert.
+int menu_activate(int it, int w) {
+    if (it < 0 || it >= g_menu_count) return 1;
+    MenuItem *mi = &g_menu_items[it];
+    if (mi->dis) return 0;   // item grise (ex. Coller sans presse-papiers) : inerte
+    if (mi->submenu) { mnode_toggle((MNode *)mi->node); menu_compute_width(w); return 0; }   // (re)plie en place
+    if (mi->action == ACT_NAV_RECENT) { snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_menu_paths[it]); return 1; }
+    if (mi->action == ACT_SHELL)      { shellmenu_invoke(mi->shell_cmd, g_hwnd); return 1; }
+    // Items RADIO du menu de fond : appliques ICI (etat de vue du panneau), et le menu RESTE
+    // ouvert -- la pastille suit, comme la checklist de colonnes. Re-cliquer le tri actif
+    // inverse sa direction (la fleche de la pastille bascule).
+    if (mi->action >= ACT_VIEW_BASE && mi->action < ACT_VIEW_BASE + 6) {
+        static const int zoom[6] = { 0, 10, 20, 30, 65, 100 };   // memes paliers que cmd_run (main.c)
+        P->view_zoom = zoom[mi->action - ACT_VIEW_BASE];
+        menu_bg_sync_radios(); menu_reflatten(); g_dirty = 1;
+        return 0;
+    }
+    if (mi->action >= ACT_SORT_BASE && mi->action < ACT_SORT_BASE + 8) {
+        SortCol sc = (SortCol)(mi->action - ACT_SORT_BASE);
+        if (P->sort_col == sc) P->sort_desc = !P->sort_desc;
+        else { P->sort_col = sc; P->sort_desc = 0; }
+        sort_current_view(P);
+        menu_bg_sync_radios(); menu_reflatten(); g_dirty = 1;
+        return 0;
+    }
+    if (mi->action == ACT_GROUP_NONE || mi->action == ACT_GROUP_DATE) {
+        P->group_date = (mi->action == ACT_GROUP_DATE);
+        menu_bg_sync_radios(); menu_reflatten(); g_dirty = 1;
+        return 0;
+    }
+    menu_action(mi->action);
+    return 1;
+}
+
+// Menu pour un clic droit SUR une entree (`ei` = index dans P->files).
+void menu_open_for_item(int ei, int w, int h) {
+    // En mode recherche : Ouvrir/Copier/Couper/Coller/Supprimer (Coller colle dans le dossier
+    // de depart de la recherche). SEUL Renommer est exclu (UI inline qui suppose le listing
+    // normal -- a faire en suivi).
+    if (!g_menu_arena.base) g_menu_arena = arena_create(2 * 1024 * 1024);
+    else                    arena_reset(&g_menu_arena);
+    g_menu_nroots = 0;
+    g_menu_searchable = 1; g_menu_search[0] = 0; g_menu_cur = -1;   // palette de commandes : champ de recherche en haut
+    MNode *last;
+
+    // Groupe 1 : Ouvrir.
+    last = mroot_add(tr(STR_MENU_OPEN), ACT_OPEN, ICON_M_OPEN, NULL); last->sep_after = 1;
+    // Groupe 2 : presse-papier.
+    mroot_add(tr(STR_MENU_CUT),   ACT_CUT,   ICON_M_CUT,   "Ctrl + X	Maj + Suppr");
+    mroot_add(tr(STR_MENU_COPY),  ACT_COPY,  ICON_M_COPY,  "Ctrl + C	Ctrl + Inser");
+    last = mroot_add(tr(STR_MENU_PASTE), ACT_PASTE, ICON_M_PASTE, "Ctrl + V	Maj + Inser"); last->sep_after = 1;
+    // Groupe 3 : Supprimer / Renommer.
+    last = mroot_add(tr(STR_MENU_DELETE), ACT_DELETE, ICON_M_DELETE, "Suppr");
+    if (!P->search_mode && !(g_menu_tree && g_menu_rename_idx < 0))
+        last = mroot_add(tr(STR_MENU_RENAME), ACT_RENAME, ICON_M_RENAME, "F2");
+    last->sep_after = 1;
+    // Groupe 4 : chemin.
+    mroot_add(tr(STR_MENU_COPYPATH), ACT_COPYPATH, ICON_M_COPYPATH, NULL);
+    // Raccourci .lnk : ouvrir le dossier de sa CIBLE (facon "Ouvrir l'emplacement du fichier").
+    {
+        size_t pl3 = strlen(g_menu_path);
+        if (pl3 > 4 && _stricmp(g_menu_path + pl3 - 4, ".lnk") == 0)
+            mroot_add(tr(STR_MENU_OPENTARGET), ACT_OPENTARGET, ICON_M_OPEN, NULL);
+    }
+
+    // --- Verbes du SHELL Windows (apps tierces, sous-menus, "Restaurer les versions"...) ---
+    g_shellitem_n = 0;
+    if (g_menu_path[0]) {
+        g_shellitem_n = shellmenu_build(g_menu_path, g_shellitems,
+                                        (int)(sizeof(g_shellitems) / sizeof(g_shellitems[0])));
+        int started = 0;
+        for (int i = 0; i < g_shellitem_n; i++) {
+            ShellMenuItem *si = &g_shellitems[i];
+            if (si->cmd == -1) {                  // separateur shell -> marque le noeud precedent
+                if (started && g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 1;
+                continue;
+            }
+            if (!si->label[0]) continue;
+            if (!si->submenu && is_core_verb(si->verb)) continue;  // doublon de nos actions
+            if (!started) { if (g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 1; started = 1; }
+            MNode *node = mroot_add(si->label, ACT_SHELL, 0, NULL);
+            if (si->submenu) { node->is_submenu = 1; node->hsub = si->hsub; node->pos = si->pos; }
+            else             node->shell_cmd = si->cmd;
+            if (icons_add_bitmap_keyed(si->verb, si->hbmp, &node->u0, &node->v0, &node->u1, &node->v1)) node->img = 1;
+            else if (si->verb[0]) {   // pas de bitmap fourni : icone du verbe lue au registre
+                HICON hv = (HICON)shellmenu_verb_icon(si->verb);
+                if (hv) {
+                    if (icons_add_hicon_keyed(si->verb, hv, &node->u0, &node->v0, &node->u1, &node->v1)) node->img = 1;
+                    DestroyIcon(hv);
+                }
+            }
+        }
+        if (started && g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 0;
+    }
+
+    // Proprietes en DERNIERE position (separateur juste au-dessus).
+    if (g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 1;
+    mroot_add(tr(STR_MENU_PROPERTIES), ACT_PROPERTIES, ICON_M_PROPS, "Alt + Entrée");
+
+    menu_reflatten();
+    menu_compute_width(w);
+    g_menu_target = ei;
+    menu_place((float)g_mouse_x, (float)g_mouse_y, w, h);
+    restore_arrow_cursor();   // efface le curseur d'attente laisse par les extensions shell
+}
+
+// Verbe de FOND a ne pas reprendre (deja fourni, ou bruit type "Affichage/Trier/Actualiser").
+static int is_bg_skip_verb(const char *v) {
+    if (!v || !v[0]) return 0;   // sans verbe canonique -> souvent un verbe tiers : on GARDE
+    static const char *skip[] = { "paste", "pastelink", "view", "arrange", "groupby", "sortby",
+                                  "refresh", "undo", "redo", "new", "properties" };
+    for (int i = 0; i < (int)(sizeof(skip) / sizeof(skip[0])); i++)
+        if (_stricmp(v, skip[i]) == 0) return 1;
+    return 0;
+}
+
+// Menu pour un clic droit dans le VIDE (fond du dossier).
+// --- Sous-menus STATIQUES du menu de fond (accordeon par categorie). Contrairement
+// aux sous-menus du shell (charges a la demande via mnode_toggle), leurs enfants sont poses a la
+// construction : loaded=1, mnode_toggle ne fait alors que plier/deplier. ---
+// Assez large pour le sous-menu "Nouveau" : Dossier + Raccourci + tous les modeles ShellNew.
+#define MCHILD_CAP (SHELLNEW_CAP + 4)
+
+// Les extensions du shell posent leur PROPRE curseur d'attente pendant QueryContextMenu (elles
+// ignorent qu'on ne dessine pas de menu Windows). Comme notre fenetre ne remet le curseur qu'au
+// prochain WM_SETCURSOR -- donc au prochain mouvement de souris -- le petit rond de chargement
+// restait affiche sous le pointeur immobile apres l'ouverture du menu. On le remet nous-memes.
+static void restore_arrow_cursor(void) {
+    SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_ARROW));
+}
+static MNode *mroot_sub(const char *label) {
+    MNode *n = mroot_add(label, 0, 0, NULL);
+    n->is_submenu = 1; n->loaded = 1;
+    n->kids = arena_push_array(&g_menu_arena, MNode *, MCHILD_CAP);
+    n->nkids = 0;
+    return n;
+}
+static MNode *mchild_add(MNode *parent, const char *label, int action, unsigned int icon, const char *shortcut) {
+    if (!parent || parent->nkids >= MCHILD_CAP) return NULL;
+    MNode *n = mnode_new();
+    snprintf(n->label, sizeof(n->label), "%s", label);
+    n->action = action; n->icon = icon; n->shortcut = shortcut;
+    parent->kids[parent->nkids++] = n;
+    return n;
+}
+
+// Etat des PASTILLES radio du menu de fond, relu depuis le panneau actif. Appele a la
+// construction ET apres chaque clic radio (le menu reste ouvert, la pastille doit suivre).
+static void menu_bg_sync_radios(void) {
+    // view_zoom -> mode : memes paliers que cmd_run (main.c).
+    int vz = P->view_zoom;
+    int vmode = (vz >= 100) ? 5 : (vz >= 65) ? 4 : (vz >= 30) ? 3 : (vz >= 20) ? 2 : (vz >= 10) ? 1 : 0;
+    for (int r = 0; r < g_menu_nroots; r++) {
+        MNode *root = g_menu_roots[r];
+        if (!root->is_submenu) continue;
+        for (int i = 0; i < root->nkids; i++) {
+            MNode *n = root->kids[i];
+            if (n->action >= ACT_VIEW_BASE && n->action < ACT_VIEW_BASE + 6)
+                n->radio = (n->action - ACT_VIEW_BASE == vmode) ? 2 : 1;
+            else if (n->action >= ACT_SORT_BASE && n->action < ACT_SORT_BASE + 8) {
+                int sc = n->action - ACT_SORT_BASE;
+                n->radio = ((int)P->sort_col == sc) ? (P->sort_desc ? 4 : 3) : 1;
+            }
+            else if (n->action == ACT_GROUP_NONE) n->radio = P->group_date ? 1 : 2;
+            else if (n->action == ACT_GROUP_DATE) n->radio = P->group_date ? 2 : 1;
+        }
+    }
+}
+
+void menu_open_for_bg(int w, int h) {
+    if (!g_menu_arena.base) g_menu_arena = arena_create(2 * 1024 * 1024);
+    else                    arena_reset(&g_menu_arena);
+    g_menu_nroots = 0;
+    g_menu_tree   = 0;   // menu de fond : pas de contexte arbre
+    g_menu_searchable = 1; g_menu_search[0] = 0; g_menu_cur = -1;
+    MNode *last;
+
+    // Structure du menu du FOND : categories en ACCORDEON
+    // (Affichage / Trier par / Regrouper par), Actualiser, puis Coller (grise si presse-papiers
+    // vide), les verbes shell, Nouveau, et Proprietes du dossier.
+    if (!P->search_mode) {
+        MNode *sub;
+        sub = mroot_sub(tr(STR_CMD_VIEW));                       // Affichage : 6 modes + radio
+        mchild_add(sub, tr(STR_VIEW_DETAILS), ACT_VIEW_BASE + 0, ICON_VIEWDET,   "Ctrl + Maj + 1");
+        mchild_add(sub, tr(STR_VIEW_LIST),    ACT_VIEW_BASE + 1, ICON_VIEWLIST,  "Ctrl + Maj + 2");
+        mchild_add(sub, tr(STR_VIEW_COLUMNS), ACT_VIEW_BASE + 2, ICON_VIEWCOL,   "Ctrl + Maj + 3");
+        mchild_add(sub, tr(STR_VIEW_M),       ACT_VIEW_BASE + 3, ICON_VIEWPHOTO, "Ctrl + Maj + 4");
+        mchild_add(sub, tr(STR_VIEW_L),       ACT_VIEW_BASE + 4, ICON_VIEWPHOTO, "Ctrl + Maj + 5");
+        mchild_add(sub, tr(STR_VIEW_XL),      ACT_VIEW_BASE + 5, ICON_VIEWPHOTO, "Ctrl + Maj + 6");
+        sub = mroot_sub(tr(STR_MENU_SORTBY));                    // Trier par : radio + direction
+        mchild_add(sub, tr(STR_COL_NAME),     ACT_SORT_BASE + SORT_NAME, 0, NULL);
+        mchild_add(sub, tr(STR_COL_TYPE),     ACT_SORT_BASE + SORT_TYPE, 0, NULL);
+        mchild_add(sub, tr(STR_COL_MODIFIED), ACT_SORT_BASE + SORT_DATE, 0, NULL);
+        mchild_add(sub, tr(STR_COL_SIZE),     ACT_SORT_BASE + SORT_SIZE, 0, NULL);
+        sub = mroot_sub(tr(STR_MENU_GROUPBY));                   // Regrouper par : Aucun / date
+        mchild_add(sub, tr(STR_MENU_NONE),    ACT_GROUP_NONE, 0, NULL);
+        mchild_add(sub, tr(STR_COL_MODIFIED), ACT_GROUP_DATE, 0, NULL);
+        last = mroot_add(tr(STR_CMDA_REFRESH), ACT_REFRESH, 0, "Ctrl + R	F5"); last->sep_after = 1;
+        menu_bg_sync_radios();
+    }
+    // Coller : grise quand le presse-papiers ne contient pas de fichiers.
+    last = mroot_add(tr(STR_MENU_PASTE), ACT_PASTE, ICON_M_PASTE, "Ctrl + V	Maj + Inser");
+    last->dis = !IsClipboardFormatAvailable(CF_HDROP);
+
+    // Verbes du FOND de dossier (Ouvrir dans le Terminal, Git Bash here, Ouvrir avec Code...).
+    // On saute les sous-menus (Affichage/Trier/Nouveau = bruit) et les verbes deja fournis.
+    g_shellitem_n = 0;
+    if (!P->search_mode && P->dir[0]) {
+        g_shellitem_n = shellmenu_build_bg(P->dir, g_shellitems,
+                                           (int)(sizeof(g_shellitems) / sizeof(g_shellitems[0])));
+        int started = 0;
+        for (int i = 0; i < g_shellitem_n; i++) {
+            ShellMenuItem *si = &g_shellitems[i];
+            if (si->cmd == -1) { if (started && g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 1; continue; }
+            if (!si->label[0] || si->submenu) continue;
+            if (is_bg_skip_verb(si->verb)) continue;
+            if (!started) { if (g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 1; started = 1; }
+            MNode *node = mroot_add(si->label, ACT_SHELL, 0, NULL);
+            node->shell_cmd = si->cmd;
+            if (icons_add_bitmap_keyed(si->verb, si->hbmp, &node->u0, &node->v0, &node->u1, &node->v1)) node->img = 1;
+            else if (si->verb[0]) {   // pas de bitmap fourni : icone du verbe lue au registre
+                HICON hv = (HICON)shellmenu_verb_icon(si->verb);
+                if (hv) {
+                    if (icons_add_hicon_keyed(si->verb, hv, &node->u0, &node->v0, &node->u1, &node->v1)) node->img = 1;
+                    DestroyIcon(hv);
+                }
+            }
+        }
+        if (started && g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 0;
+    }
+
+    // Queue du menu : | Nouveau > (Dossier / Fichier) | Proprietes du dossier.
+    if (!P->search_mode) {
+        if (g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 1;
+        // "Nouveau" = Dossier / Raccourci, puis les MODELES du registre (ShellNew), comme
+        // l'Explorateur. Les modeles portent l'icone reelle de leur type de fichier.
+        MNode *nsub = mroot_sub(tr(STR_MENU_NEW));
+        // Contenu fourni par le handler shell (identique a l'Explorateur) : Dossier, Raccourci,
+        // separateur, puis les modeles de fichiers. On garde NOTRE "Dossier" en tete (il enchaine
+        // sur le renommage inline et porte Ctrl+Maj+N) et on prend le reste du shell tel quel.
+        // "Dossier" : vraie icone de dossier du shell, pas notre glyphe.
+        MNode *ndir = mchild_add(nsub, tr(STR_MENU_FOLDER), ACT_NEWDIR, ICON_M_NEWDIR, "Ctrl + Maj + N");
+        if (ndir) {
+            icons_get("\\dir", 1, 0, &ndir->u0, &ndir->v0, &ndir->u1, &ndir->v1);
+            ndir->img = 1; ndir->icon = 0;
+        }
+        ShellMenuItem nw[SHELLNEW_CAP];
+        int nn = shellnew_build(P->dir, nw, SHELLNEW_CAP);
+        g_shellnew_n = 0;
+        int first_tpl = 1;
+        for (int i = 0; i < nn; i++) {
+            if (nw[i].cmd == -1) continue;                  // separateur du shell : on pose le notre
+            if (!nw[i].label[0] || nw[i].submenu) continue;
+            if (i == 0) continue;                           // "Dossier" du shell : remplace par le notre
+            if (g_shellnew_n >= SHELLNEW_CAP) break;
+            MNode *t = mchild_add(nsub, nw[i].label, ACT_NEWFROM_BASE + g_shellnew_n, ICON_M_NEWFILE, NULL);
+            if (!t) break;
+            // Icone : le bitmap fourni par le handler si present, sinon l'icone du TYPE deduite
+            // du verbe -- le handler "Nouveau" renvoie l'extension (".docx", ".txt"...).
+            if (nw[i].hbmp && icons_add_bitmap_keyed(nw[i].verb, nw[i].hbmp, &t->u0, &t->v0, &t->u1, &t->v1)) {
+                t->img = 1; t->icon = 0;
+            } else if (nw[i].verb[0] == '.') {
+                char fake[64];
+                snprintf(fake, sizeof(fake), "x%s", nw[i].verb);
+                icons_get(fake, 0, 0, &t->u0, &t->v0, &t->u1, &t->v1);
+                t->img = 1; t->icon = 0;
+            }
+            if (first_tpl && i > 1) { first_tpl = 0; }      // (le separateur suit "Raccourci")
+            // On memorise aussi le VERBE (= l'extension) et le LIBELLE : c'est NOUS qui creons
+            // le fichier (le handler shell refuse d'agir sans site IShellView), a partir du
+            // modele ShellNew de l'extension et du nom "Nouveau <libelle><ext>".
+            snprintf(g_shellnew_ext[g_shellnew_n],   sizeof(g_shellnew_ext[0]),   "%s", nw[i].verb);
+            snprintf(g_shellnew_label[g_shellnew_n], sizeof(g_shellnew_label[0]), "%s", nw[i].label);
+            g_shellnew_cmd[g_shellnew_n++] = nw[i].cmd;
+        }
+        // Separateur apres "Raccourci" (2e entree), comme l'Explorateur.
+        if (nsub->nkids >= 2) nsub->kids[1]->sep_after = 1;
+        nsub->sep_after = 1;
+        mroot_add(tr(STR_MENU_PROPERTIES), ACT_PROPERTIES, ICON_M_PROPS, NULL);
+        // Cible des "Proprietes" du fond = le DOSSIER COURANT (pas une eventuelle selection).
+        snprintf(g_menu_path, sizeof(g_menu_path), "%s", P->dir);
+        g_menu_is_dir = 1;
+    }
+
+    menu_reflatten();
+    menu_compute_width(w);
+    g_menu_target = -1;
+    menu_place((float)g_mouse_x, (float)g_mouse_y, w, h);
+    restore_arrow_cursor();   // efface le curseur d'attente laisse par les extensions shell
+}
+
+// Menu contextuel dans la vue virtuelle "Ce PC" : agit sur un CHEMIN (lecteur "C:\" ou objet
+// shell "Ce PC"), pas sur une entree de liste. with_open=1 ajoute "Ouvrir" (navigation interne).
+void menu_open_for_drive(const char *path, int with_open, int w, int h) {
+    if (!g_menu_arena.base) g_menu_arena = arena_create(2 * 1024 * 1024);
+    else                    arena_reset(&g_menu_arena);
+    g_menu_nroots = 0;
+    g_menu_tree   = 0;
+    g_menu_searchable = 1; g_menu_search[0] = 0; g_menu_cur = -1;
+    g_menu_target = -1;
+    snprintf(g_menu_path, sizeof(g_menu_path), "%s", path);
+    MNode *last = NULL;
+
+    if (with_open) { last = mroot_add(tr(STR_MENU_OPEN), ACT_OPEN, ICON_M_OPEN, NULL); last->sep_after = 1; }
+
+    // Verbes du shell pour ce chemin (Formater, Analyser, Ejecter, Epingler, Gerer...).
+    g_shellitem_n = shellmenu_build(g_menu_path, g_shellitems,
+                                    (int)(sizeof(g_shellitems) / sizeof(g_shellitems[0])));
+    int started = 0;
+    for (int i = 0; i < g_shellitem_n; i++) {
+        ShellMenuItem *si = &g_shellitems[i];
+        if (si->cmd == -1) { if (started && g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 1; continue; }
+        if (!si->label[0]) continue;
+        if (!si->submenu && is_core_verb(si->verb)) continue;   // "open" : on fournit deja notre Ouvrir
+        if (!started) { if (g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 1; started = 1; }
+        MNode *node = mroot_add(si->label, ACT_SHELL, 0, NULL);
+        if (si->submenu) { node->is_submenu = 1; node->hsub = si->hsub; node->pos = si->pos; }
+        else             node->shell_cmd = si->cmd;
+        if (icons_add_bitmap_keyed(si->verb, si->hbmp, &node->u0, &node->v0, &node->u1, &node->v1)) node->img = 1;
+            else if (si->verb[0]) {   // pas de bitmap fourni : icone du verbe lue au registre
+                HICON hv = (HICON)shellmenu_verb_icon(si->verb);
+                if (hv) {
+                    if (icons_add_hicon_keyed(si->verb, hv, &node->u0, &node->v0, &node->u1, &node->v1)) node->img = 1;
+                    DestroyIcon(hv);
+                }
+            }
+    }
+    if (started && g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 0;
+
+    // Proprietes en derniere position.
+    if (g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 1;
+    mroot_add(tr(STR_MENU_PROPERTIES), ACT_PROPERTIES, ICON_M_PROPS, "Alt + Entrée");
+
+    menu_reflatten();
+    menu_compute_width(w);
+    menu_place((float)g_mouse_x, (float)g_mouse_y, w, h);
+}
+
+// Menu de l'historique de navigation (ouvert au clic sur le chevron de la barre d'outils).
+// Liste la pile "precedent" du plus recent au plus ancien ; clic -> navigation vers le chemin.
+void menu_open_for_recent(Pane *pane, float mx, float my, int w, int h) {
+    int n = 0;
+    for (int i = pane->back_n - 1; i >= 0 && n < MENU_MAX; i--, n++) {
+        snprintf(g_menu_paths[n], sizeof(g_menu_paths[n]), "%s", pane->back[i]);
+        // Libelle = dernier composant du chemin (concis), ou le chemin entier si racine.
+        const char *p = pane->back[i], *name = p;
+        for (const char *q = p; *q; q++) if ((*q == '\\' || *q == '/') && q[1]) name = q + 1;
+        snprintf(g_menu_labels[n], sizeof(g_menu_labels[n]), "%s", name[0] ? name : p);
+        g_menu_items[n] = (MenuItem){ g_menu_labels[n], ACT_NAV_RECENT };
+    }
+    if (n == 0) return;   // pas d'historique -> rien a ouvrir
+    g_menu_count  = n;
+    g_menu_target = -1;
+    g_menu_searchable = 0;   // menu simple (historique) : pas de champ de recherche
+    menu_compute_width(w);
+    menu_place(mx, my, w, h);
+}
+
+// Menu de selection de langue (ouvert au clic sur la ligne "Langue" de la sidebar).
+// Chaque item = nom natif de la langue + action ACT_LANG_BASE + index.
+void menu_open_for_lang(float mx, float my, int w, int h) {
+    int n = LANG_COUNT < MENU_MAX ? LANG_COUNT : MENU_MAX;
+    for (int l = 0; l < n; l++)
+        g_menu_items[l] = (MenuItem){ i18n_lang_name((Lang)l), ACT_LANG_BASE + l };
+    g_menu_count  = n;
+    g_menu_target = -1;
+    g_menu_searchable = 0;   // menu simple (langues) : pas de champ de recherche
+    menu_compute_width(w);
+    menu_place(mx, my, w, h);
+}
+
+// Theme courant.

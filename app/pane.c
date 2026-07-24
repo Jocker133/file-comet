@@ -1,0 +1,60 @@
+// app/pane.c — accesseurs d'affichage d'un panneau + selection. Extrait de main.c (VERBATIM).
+// La "source d'affichage" abstrait 3 cas : listing normal, resultats de recherche, arbre aplati
+// (mode Details). Tout le hit-testing / la selection / le rendu passe par pane_disp_entry.
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include "app.h"
+#include "ui_state.h"   // g_sb_sel_path
+
+// Source d'affichage active d'un panneau : le listing normal, ou les resultats de
+// recherche recursive quand `searching`. Toute la selection/le rendu passe par la.
+FileList *pane_list(Pane *p)   { return p->search_mode ? &p->search_files     : &p->files; }   // extern app.h
+int      *pane_filt(Pane *p)   { return p->search_mode ? p->search_filtered    : p->filtered; }
+int       pane_fcount(Pane *p) { return p->search_mode ? p->search_filtered_count : p->filtered_count; }
+
+// Source d'AFFICHAGE aplatie : en mode Details (hors recherche) on passe par `disp` (qui
+// peut contenir des enfants de dossiers deplies) ; sinon c'est la liste filtree classique.
+int pane_disp_count(Pane *p) { return p->disp_active ? p->disp_count : pane_fcount(p); }
+FileEntry *pane_disp_entry(Pane *p, int di) {
+    if (p->disp_active) {
+        if (di < 0 || di >= p->disp_count) return NULL;
+        return p->disp[di].e;
+    }
+    int fc = pane_fcount(p);
+    if (di < 0 || di >= fc) return NULL;
+    return &pane_list(p)->entries[pane_filt(p)[di]];
+}
+
+// Vide la selection de toutes les entrees affichees d'un panneau.
+void selection_clear(Pane *p) {
+    int n = pane_disp_count(p);
+    for (int i = 0; i < n; i++) { FileEntry *e = pane_disp_entry(p, i); if (e) e->selected = 0; }
+}
+
+// Applique une selection a l'index d'affichage `di` d'un panneau, selon les modificateurs :
+// Maj = plage depuis l'ancre, Ctrl = bascule, sinon = unique. (L'entree reelle est resolue
+// via pane_disp_entry : marche aussi bien pour la liste plate que pour l'arbre.)
+void apply_selection(Pane *p, int di, int ctrl, int shift) {
+    g_sb_sel_path[0] = 0;   // selectionner dans la liste defocalise la sidebar (l'entree courante repasse en gris)
+    int n = pane_disp_count(p);
+    if (di < 0 || di >= n) return;
+    FileEntry *e = pane_disp_entry(p, di);
+
+    if (shift && p->anchor >= 0 && p->anchor < n) {
+        selection_clear(p);
+        int lo = p->anchor < di ? p->anchor : di;
+        int hi = p->anchor < di ? di : p->anchor;
+        for (int i = lo; i <= hi; i++) { FileEntry *x = pane_disp_entry(p, i); if (x) x->selected = 1; }
+        p->selected = di;                 // l'ancre ne bouge pas
+    } else if (ctrl) {
+        if (e) e->selected = !e->selected;
+        p->selected = di;
+        p->anchor   = di;
+    } else {
+        selection_clear(p);
+        if (e) e->selected = 1;
+        p->selected = di;
+        p->anchor   = di;
+    }
+}

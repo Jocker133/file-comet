@@ -1,0 +1,493 @@
+// app/settings.c — persistance JSON (FileComet-UserData.json). Remplace l'ancien stockage au
+// registre. Parsing/serialisation via core/json.c (maison, sur arene). Ecriture ATOMIQUE
+// (.tmp + rename) pour ne jamais laisser un fichier a moitie ecrit. Chargement avec fallback
+// sur defauts ; au 1er lancement sans JSON, migration unique depuis l'ancien registre.
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shlobj.h>     // SHGetKnownFolderPath, FOLDERID_RoamingAppData
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "settings.h"
+#include "commands.h"   // g_commands (persistance des raccourcis remappes)
+#include "app.h"
+#include "theme.h"
+#include "i18n.h"
+#include "sizes.h"
+#include "bookmarks.h"
+#include "columns.h"
+#include "json.h"
+
+#pragma comment(lib, "advapi32.lib")   // registre (migration uniquement)
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")      // CoTaskMemFree
+#pragma comment(lib, "uuid.lib")       // FOLDERID_*
+
+#define UD_FILENAME L"FileComet-UserData.json"
+
+// =============================== § Etat charge ================================
+static Arena      g_sarena;             // arene du JSON parse (vit tant que l'app tourne)
+static int        g_sarena_made = 0;
+static JsonValue *g_sroot   = NULL;     // racine JSON (NULL si absent/corrompu)
+static int        g_sloaded = 0;
+static int        g_migrate = 0;        // pas de JSON -> migrer une fois depuis le registre
+static char       g_spath[1024] = "";   // chemin du fichier (resolu une fois, UTF-8)
+
+// Debounce de sauvegarde.
+static int    g_dirty_pending = 0;
+static double g_dirty_since    = 0.0;
+#define SAVE_DEBOUNCE_MS 1000.0
+
+// =============================== § Chemin du fichier ==========================
+static int dir_writable(const wchar_t *dir) {
+    wchar_t probe[1100];
+    _snwprintf(probe, 1100, L"%ls\\.fc_wtest", dir); probe[1099] = 0;
+    HANDLE h = CreateFileW(probe, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    CloseHandle(h);
+    return 1;
+}
+
+// Resout (une seule fois) le chemin du fichier de reglages : portable a cote de l'exe si
+// inscriptible, sinon %APPDATA%\FileComet\.
+static const char *settings_path(void) {
+    if (g_spath[0]) return g_spath;
+    wchar_t full[1200] = {0};
+
+    // 1) Portable : dossier de l'exe.
+    wchar_t exe[1024];
+    DWORD n = GetModuleFileNameW(NULL, exe, 1024);
+    if (n > 0 && n < 1024) {
+        wchar_t *bs = wcsrchr(exe, L'\\');
+        if (bs) {
+            *bs = 0;
+            if (dir_writable(exe)) {
+                _snwprintf(full, 1200, L"%ls\\%ls", exe, UD_FILENAME);
+            }
+        }
+    }
+    // 2) Sinon : %APPDATA%\FileComet\.
+    if (!full[0]) {
+        PWSTR ad = NULL;
+        if (SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, NULL, &ad) == S_OK && ad) {
+            wchar_t dir[1100];
+            _snwprintf(dir, 1100, L"%ls\\FileComet", ad); dir[1099] = 0;
+            CoTaskMemFree(ad);
+            CreateDirectoryW(dir, NULL);
+            _snwprintf(full, 1200, L"%ls\\%ls", dir, UD_FILENAME);
+        }
+    }
+    if (!full[0]) _snwprintf(full, 1200, L"%ls", UD_FILENAME);   // dernier recours : dossier courant
+    full[1199] = 0;
+    WideCharToMultiByte(CP_UTF8, 0, full, -1, g_spath, sizeof(g_spath), NULL, NULL);
+    return g_spath;
+}
+
+// =============================== § E/S fichier ================================
+static char *read_all(const char *path_utf8, int *out_len) {
+    wchar_t wp[1024];
+    MultiByteToWideChar(CP_UTF8, 0, path_utf8, -1, wp, 1024);
+    HANDLE h = CreateFileW(wp, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > 16 * 1024 * 1024) { CloseHandle(h); return NULL; }
+    int len = (int)sz.QuadPart;
+    char *buf = (char *)malloc((size_t)len + 1);
+    if (!buf) { CloseHandle(h); return NULL; }
+    DWORD rd = 0;
+    BOOL ok = ReadFile(h, buf, (DWORD)len, &rd, NULL);
+    CloseHandle(h);
+    if (!ok) { free(buf); return NULL; }
+    buf[rd] = 0;
+    *out_len = (int)rd;
+    return buf;
+}
+
+// Ecriture ATOMIQUE : on ecrit dans <path>.tmp, on flushe, puis rename atomique par-dessus
+// le vrai fichier. Si l'app crashe pendant l'ecriture du .tmp, le vrai fichier reste intact.
+static int write_atomic(const char *path_utf8, const char *data, int len) {
+    wchar_t wp[1024], wtmp[1100];
+    MultiByteToWideChar(CP_UTF8, 0, path_utf8, -1, wp, 1024);
+    _snwprintf(wtmp, 1100, L"%ls.tmp", wp); wtmp[1099] = 0;
+
+    HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    DWORD wr = 0;
+    BOOL ok = WriteFile(h, data, (DWORD)len, &wr, NULL) && wr == (DWORD)len;
+    FlushFileBuffers(h);
+    CloseHandle(h);
+    if (!ok) { DeleteFileW(wtmp); return 0; }
+
+    if (!MoveFileExW(wtmp, wp, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(wtmp);
+        return 0;
+    }
+    return 1;
+}
+
+// =============================== § Chargement (parse 1x) ======================
+static int registry_present(void) {
+    HKEY k;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, REG_PATH, 0, KEY_READ, &k) == ERROR_SUCCESS) { RegCloseKey(k); return 1; }
+    return 0;
+}
+
+static void settings_ensure_loaded(void) {
+    if (g_sloaded) return;
+    g_sloaded = 1;
+    int len = 0;
+    char *txt = read_all(settings_path(), &len);
+    if (txt) {
+        g_sarena = arena_create(8 * 1024 * 1024);
+        g_sarena_made = 1;
+        g_sroot = json_parse(&g_sarena, txt, len);
+        free(txt);
+    }
+    if (!g_sroot) g_migrate = registry_present();   // pas de JSON valide -> migration unique
+}
+
+// =============================== § Layout (arbre) =============================
+static void save_node_json(JsonW *w, PaneNode *n) {
+    json_w_obj_begin(w);
+    if (n->kind == NODE_LEAF) {
+        json_w_kv_str(w, "kind", "leaf");
+        json_w_kv_int(w, "active", n->active);
+        json_w_key(w, "tabs");
+        json_w_arr_begin(w);
+        for (int i = 0; i < n->ntabs; i++) json_w_str(w, g_tabs[n->tabs[i]].dir);
+        json_w_arr_end(w);
+    } else {
+        json_w_kv_str(w, "kind", "split");
+        json_w_kv_int(w, "dir", (n->dir == SPLIT_H) ? 1 : 0);
+        json_w_kv_num(w, "ratio", n->ratio);
+        json_w_key(w, "a"); save_node_json(w, n->a);
+        json_w_key(w, "b"); save_node_json(w, n->b);
+    }
+    json_w_obj_end(w);
+}
+
+static PaneNode *load_node_json(JsonValue *o) {
+    if (!o || o->type != JSON_OBJ) return NULL;
+    PaneNode *n = node_alloc();
+    if (!n) return NULL;
+    const char *kind = json_get_str(o, "kind", "leaf");
+    if (strcmp(kind, "split") == 0) {
+        n->kind  = NODE_SPLIT;
+        n->dir   = json_get_int(o, "dir", 0) ? SPLIT_H : SPLIT_V;
+        n->ratio = (float)json_get_num(o, "ratio", 0.5);
+        if (n->ratio < 0.1f || n->ratio > 0.9f) n->ratio = 0.5f;
+        n->a = load_node_json(json_obj_get(o, "a"));
+        n->b = load_node_json(json_obj_get(o, "b"));
+        if (!n->a || !n->b) { node_free(n); return NULL; }
+        n->a->parent = n; n->b->parent = n;
+    } else {
+        n->kind = NODE_LEAF;
+        JsonValue *tabs = json_obj_get(o, "tabs");
+        int tc = json_arr_count(tabs);
+        for (int i = 0; i < tc && n->ntabs < MAX_TABS; i++) {
+            const char *d = json_str(json_arr_at(tabs, i), NULL);
+            if (d && d[0]) { int t = tab_alloc(d); if (t >= 0) n->tabs[n->ntabs++] = t; }
+        }
+        if (n->ntabs == 0) { int t = tab_alloc("C:\\"); if (t >= 0) n->tabs[n->ntabs++] = t; }
+        int act = json_get_int(o, "active", 0);
+        n->active = (act < n->ntabs) ? act : 0;
+    }
+    return n;
+}
+
+// Feuille dont l'onglet actif affiche `dir` (pour restaurer le focus apres chargement).
+static PaneNode *leaf_with_active_dir(PaneNode *n, const char *dir) {
+    if (!n) return NULL;
+    if (n->kind == NODE_LEAF)
+        return (n->ntabs > 0 && strcmp(g_tabs[n->tabs[n->active]].dir, dir) == 0) ? n : NULL;
+    PaneNode *r = leaf_with_active_dir(n->a, dir);
+    return r ? r : leaf_with_active_dir(n->b, dir);
+}
+
+// =============================== § Migration registre (1x) ====================
+// Ancien lecteur de layout au registre, conserve UNIQUEMENT pour migrer les utilisateurs
+// existants au 1er lancement post-JSON.
+static PaneNode *reg_load_node(HKEY parent, const char *name) {
+    HKEY k;
+    if (RegOpenKeyExA(parent, name, 0, KEY_READ, &k) != ERROR_SUCCESS) return NULL;
+    DWORD kind = 0, sz = sizeof(DWORD);
+    RegQueryValueExA(k, "Kind", NULL, NULL, (BYTE *)&kind, &sz);
+    PaneNode *n = node_alloc();
+    if (!n) { RegCloseKey(k); return NULL; }
+    if (kind == 0) {
+        n->kind = NODE_LEAF;
+        DWORD act = 0; sz = sizeof(DWORD);
+        RegQueryValueExA(k, "Active", NULL, NULL, (BYTE *)&act, &sz);
+        char buf[MAX_TABS * 1024 + 2];
+        DWORD type = 0, blen = sizeof(buf);
+        if (RegQueryValueExA(k, "Tabs", NULL, &type, (BYTE *)buf, &blen) == ERROR_SUCCESS && type == REG_MULTI_SZ) {
+            const char *s = buf;
+            while (*s && n->ntabs < MAX_TABS) { int t = tab_alloc(s); if (t >= 0) n->tabs[n->ntabs++] = t; s += strlen(s) + 1; }
+        }
+        if (n->ntabs == 0) { int t = tab_alloc("C:\\"); if (t >= 0) n->tabs[n->ntabs++] = t; }
+        n->active = ((int)act < n->ntabs) ? (int)act : 0;
+    } else {
+        n->kind = NODE_SPLIT;
+        DWORD dir = 0, ratio = 5000; sz = sizeof(DWORD);
+        RegQueryValueExA(k, "Dir", NULL, NULL, (BYTE *)&dir, &sz);
+        sz = sizeof(DWORD);
+        RegQueryValueExA(k, "Ratio", NULL, NULL, (BYTE *)&ratio, &sz);
+        n->dir = dir ? SPLIT_H : SPLIT_V;
+        n->ratio = (float)ratio / 10000.0f;
+        if (n->ratio < 0.1f || n->ratio > 0.9f) n->ratio = 0.5f;
+        n->a = reg_load_node(k, "A");
+        n->b = reg_load_node(k, "B");
+        if (!n->a || !n->b) { RegCloseKey(k); node_free(n); return NULL; }
+        n->a->parent = n; n->b->parent = n;
+    }
+    RegCloseKey(k);
+    return n;
+}
+
+// =============================== § API publique ==============================
+int settings_get_lang(void) {
+    settings_ensure_loaded();
+    if (g_sroot) {
+        JsonValue *l = json_obj_get(g_sroot, "lang");
+        if (l && l->type == JSON_NUM) return json_int(l, -1);
+        return -1;
+    }
+    if (g_migrate) {
+        HKEY k;
+        if (RegOpenKeyExA(HKEY_CURRENT_USER, REG_PATH, 0, KEY_READ, &k) == ERROR_SUCCESS) {
+            DWORD lang = 0, sz = sizeof(lang);
+            int got = (RegQueryValueExA(k, "Lang", NULL, NULL, (BYTE *)&lang, &sz) == ERROR_SUCCESS);
+            RegCloseKey(k);
+            if (got) return (int)lang;
+        }
+    }
+    return -1;
+}
+
+void settings_load(void) {
+    settings_ensure_loaded();
+
+    // --- Source JSON ---
+    if (g_sroot) {
+        int th = json_get_int(g_sroot, "theme", -1);
+        if (th >= 0 && th < g_theme_count) g_theme_idx = th;
+        g_anim_enabled = json_get_int(g_sroot, "animations", 1);   // animations UI (defaut: ON)
+        g_font_delta   = json_get_int(g_sroot, "font_delta", 0);    // taille de police UI (delta px)
+        if (g_font_delta < -3) g_font_delta = -3;
+        if (g_font_delta >  6) g_font_delta =  6;
+        g_vsync_on     = json_get_int(g_sroot, "vsync", 1);         // vsync (defaut: ON)
+        g_recents_track = json_get_int(g_sroot, "recents_track", 1); // suivi des recents (defaut: ON)
+        g_thumbs_on     = json_get_int(g_sroot, "thumbs", 1);        // miniatures (defaut: ON)
+        {   // Colonnes (ordre + visibilite) ; absent -> on garde cols_default().
+            JsonValue *cols = json_obj_get(g_sroot, "columns");
+            int cn = json_arr_count(cols);
+            if (cn > 0) {
+                // Colonnes reperees par CLE ("type", "totalitems"...) et non par l'entier de
+                // l'enum : une cle inconnue (colonne retiree d'une version a l'autre) est
+                // simplement ignoree, au lieu de decaler toute la configuration.
+                ColId ids[COL_COUNT]; unsigned char vis[COL_COUNT]; int m = 0;
+                for (int i = 0; i < cn && m < COL_COUNT; i++) {
+                    JsonValue *e = json_arr_at(cols, i);
+                    const char *key = json_get_str(e, "col", NULL);
+                    ColId id = col_from_key(key);
+                    if (id >= COL_COUNT) continue;          // cle absente ou obsolete
+                    ids[m] = id;
+                    vis[m] = (unsigned char)json_get_int(e, "visible", 1);
+                    m++;
+                }
+                if (m > 0) cols_apply_saved(ids, vis, m);
+            }
+        }
+
+        // Raccourcis remappes : surcharge le (mods,vk) EFFECTIF de g_commands, par id stable.
+        {
+            JsonValue *sc = json_obj_get(g_sroot, "shortcuts");
+            for (int i = 0, c = json_arr_count(sc); i < c; i++) {
+                JsonValue *o = json_arr_at(sc, i);
+                const char *id = json_get_str(o, "id", NULL);
+                if (!id) continue;
+                for (int k = 0; k < command_count(); k++)
+                    if (strcmp(g_commands[k].id, id) == 0) {
+                        g_commands[k].mods = json_get_int(o, "mods", g_commands[k].mods);
+                        g_commands[k].vk   = json_get_int(o, "vk",   g_commands[k].vk);
+                        break;
+                    }
+            }
+        }
+
+        g_root = load_node_json(json_obj_get(g_sroot, "layout"));
+
+        // Marque-pages (liste vide au demarrage -> bookmark_toggle ajoute).
+        JsonValue *bm = json_obj_get(g_sroot, "bookmarks");
+        for (int i = 0, c = json_arr_count(bm); i < c; i++) {
+            const char *p = json_get_str(json_arr_at(bm, i), "path", NULL);
+            if (p && p[0]) bookmark_toggle(p);
+        }
+        // Recents (ordre du fichier = plus recent en tete).
+        JsonValue *rc = json_obj_get(g_sroot, "recents");
+        for (int i = 0, c = json_arr_count(rc); i < c; i++) {
+            const char *p = json_str(json_arr_at(rc, i), NULL);
+            if (p && p[0]) recents_load_append(p);
+        }
+
+        if (g_root) {
+            const char *focus = json_get_str(g_sroot, "focus", "");
+            g_focus_leaf = focus[0] ? leaf_with_active_dir(g_root, focus) : NULL;
+            if (!g_focus_leaf) g_focus_leaf = leftmost_leaf(g_root);
+            g_active = g_focus_leaf->tabs[g_focus_leaf->active];
+            P = &g_tabs[g_active];
+            return;
+        }
+    }
+    // --- Migration registre (1er lancement post-JSON) ---
+    else if (g_migrate) {
+        HKEY root;
+        if (RegOpenKeyExA(HKEY_CURRENT_USER, REG_PATH, 0, KEY_READ, &root) == ERROR_SUCCESS) {
+            DWORD th = 0, sz = sizeof(DWORD);
+            if (RegQueryValueExA(root, "Theme", NULL, NULL, (BYTE *)&th, &sz) == ERROR_SUCCESS && (int)th < g_theme_count)
+                g_theme_idx = (int)th;
+            char focus[1024] = ""; DWORD fsz = sizeof(focus);
+            RegQueryValueExA(root, "Focus", NULL, NULL, (BYTE *)focus, &fsz);
+            g_root = reg_load_node(root, "Layout");
+            RegCloseKey(root);
+            if (g_root) {
+                g_focus_leaf = focus[0] ? leaf_with_active_dir(g_root, focus) : NULL;
+                if (!g_focus_leaf) g_focus_leaf = leftmost_leaf(g_root);
+                g_active = g_focus_leaf->tabs[g_focus_leaf->active];
+                P = &g_tabs[g_active];
+                return;
+            }
+        }
+    }
+
+    // --- Defaut : un panneau, un onglet sur C:\ ---
+    int t0 = tab_alloc("C:\\");
+    g_root = node_alloc();
+    g_root->kind = NODE_LEAF; g_root->ntabs = 1; g_root->tabs[0] = t0; g_root->active = 0;
+    g_focus_leaf = g_root; g_active = t0; P = &g_tabs[t0];
+}
+
+void restore_window(HWND hwnd) {
+    settings_ensure_loaded();
+    RECT rc; int have = 0, wmax = 0;
+
+    if (g_sroot) {
+        JsonValue *win = json_obj_get(g_sroot, "window");
+        if (win && win->type == JSON_OBJ) {
+            int x = json_get_int(win, "x", 0), y = json_get_int(win, "y", 0);
+            int ww = json_get_int(win, "w", 0), hh = json_get_int(win, "h", 0);
+            if (ww > 0 && hh > 0) {
+                rc.left = x; rc.top = y; rc.right = x + ww; rc.bottom = y + hh;
+                wmax = json_get_bool(win, "max", 0);
+                have = 1;
+            }
+        }
+    } else if (g_migrate) {
+        HKEY k;
+        if (RegOpenKeyExA(HKEY_CURRENT_USER, REG_PATH, 0, KEY_READ, &k) == ERROR_SUCCESS) {
+            DWORD sz = sizeof(rc), m = 0, msz = sizeof(m);
+            if (RegQueryValueExA(k, "WinRect", NULL, NULL, (BYTE *)&rc, &sz) == ERROR_SUCCESS && sz == sizeof(rc)) {
+                RegQueryValueExA(k, "WinMax", NULL, NULL, (BYTE *)&m, &msz);
+                wmax = (int)m; have = 1;
+            }
+            RegCloseKey(k);
+        }
+    }
+
+    if (have) {
+        WINDOWPLACEMENT wp; memset(&wp, 0, sizeof(wp));
+        wp.length = sizeof(wp);
+        wp.rcNormalPosition = rc;
+        wp.showCmd = wmax ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+        SetWindowPlacement(hwnd, &wp);   // positionne ET affiche (clampe a un ecran valide)
+        return;
+    }
+    ShowWindow(hwnd, SW_SHOW);
+}
+
+void settings_save(HWND hwnd) {
+    JsonW w; json_w_init(&w);
+    json_w_obj_begin(&w);
+
+    json_w_kv_int(&w, "theme", g_theme_idx);
+    json_w_kv_int(&w, "lang",  (int)i18n_get_lang());
+    json_w_kv_int(&w, "animations", g_anim_enabled);
+    json_w_kv_int(&w, "font_delta", g_font_delta);
+    json_w_kv_int(&w, "vsync", g_vsync_on);
+    json_w_kv_int(&w, "recents_track", g_recents_track);
+    json_w_kv_int(&w, "thumbs", g_thumbs_on);
+    json_w_key(&w, "columns");
+    json_w_arr_begin(&w);
+    for (int i = 0; i < COL_COUNT; i++) {
+        json_w_obj_begin(&w);
+        json_w_kv_str(&w, "col", col_key(g_cols[i].id));   // cle stable (cf. col_key)
+        json_w_kv_int(&w, "visible", g_cols[i].visible);
+        json_w_obj_end(&w);
+    }
+    json_w_arr_end(&w);
+
+    json_w_key(&w, "shortcuts");   // raccourcis EFFECTIFS de g_commands (remappables, cle = id)
+    json_w_arr_begin(&w);
+    for (int i = 0; i < command_count(); i++) {
+        json_w_obj_begin(&w);
+        json_w_kv_str(&w, "id",   g_commands[i].id);
+        json_w_kv_int(&w, "mods", g_commands[i].mods);
+        json_w_kv_int(&w, "vk",   g_commands[i].vk);
+        json_w_obj_end(&w);
+    }
+    json_w_arr_end(&w);
+    json_w_kv_str(&w, "focus", P->dir);
+
+    WINDOWPLACEMENT wp; wp.length = sizeof(wp);
+    if (GetWindowPlacement(hwnd, &wp)) {
+        RECT r = wp.rcNormalPosition;
+        json_w_key(&w, "window");
+        json_w_obj_begin(&w);
+        json_w_kv_int(&w, "x", r.left);
+        json_w_kv_int(&w, "y", r.top);
+        json_w_kv_int(&w, "w", r.right - r.left);
+        json_w_kv_int(&w, "h", r.bottom - r.top);
+        json_w_kv_bool(&w, "max", (wp.showCmd == SW_SHOWMAXIMIZED || wp.showCmd == SW_MAXIMIZE));
+        json_w_obj_end(&w);
+    }
+
+    json_w_key(&w, "layout");
+    save_node_json(&w, g_root);
+
+    json_w_key(&w, "bookmarks");
+    json_w_arr_begin(&w);
+    for (int i = 0; i < g_bm_n; i++) {
+        json_w_obj_begin(&w);
+        json_w_kv_str(&w, "path", g_bm[i].path);
+        json_w_kv_bool(&w, "thispc", g_bm[i].is_thispc);
+        json_w_obj_end(&w);
+    }
+    json_w_arr_end(&w);
+
+    json_w_key(&w, "recents");
+    json_w_arr_begin(&w);
+    for (int i = 0, c = recents_count(); i < c; i++) json_w_str(&w, recents_at(i));
+    json_w_arr_end(&w);
+
+    json_w_obj_end(&w);
+
+    write_atomic(settings_path(), json_w_cstr(&w), w.len);
+    json_w_free(&w);
+
+    size_cache_save();   // tailles de dossiers (fichier separe)
+}
+
+// =============================== § Debounce ===================================
+void settings_mark_dirty(void) {
+    g_dirty_pending = 1;
+    g_dirty_since = now_ms();
+}
+
+void settings_flush_if_due(HWND hwnd) {
+    if (!g_dirty_pending) return;
+    if (now_ms() - g_dirty_since < SAVE_DEBOUNCE_MS) return;
+    g_dirty_pending = 0;
+    settings_save(hwnd);
+}

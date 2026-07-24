@@ -1,0 +1,19 @@
+#ifndef SIZES_H
+#define SIZES_H
+
+// Calcul recursif des tailles de dossiers (jobs threadpool) + cache par chemin, extrait de
+// main.c dans sizes.c. Le parcours d'un dossier (taille + nb dossiers/fichiers) tourne en
+// arriere-plan, borne a quelques jobs simultanes ; les resultats reviennent par une file et
+// sont fusionnes dans les entrees du panneau cote UI. Cache persiste dans fc_sizecache.dat.
+
+#include "app.h"   // Pane
+
+void kick_size_jobs(Pane *pane, int pane_idx, int force);  // lance les jobs de taille du panneau
+unsigned consume_size_results(void);                       // (thread UI) fusionne les resultats prets ; renvoie le masque des panneaux modifies
+void size_cache_save(void);                                // persiste le cache (fichier separe)
+void size_cache_load(void);                                // recharge le cache au demarrage
+
+void sizes_init(void);       // init la section critique du module (appele par main au demarrage)
+void sizes_shutdown(void);   // detruit la section critique (appele par main a la fermeture)
+
+#endif // SIZES_H

@@ -1,0 +1,11 @@
+# Artefacts de build : TOUT se regenere via build.bat (exe, obj, pdb, res, icone comprise)
+build/
+
+# Ateliers IDE
+.vs/
+
+# Fichiers d'EXECUTION (produits par l'app au lancement, propres a la machine)
+fc_debug.log
+fc_sizecache.dat
+FileComet-UserData.json
+*.dmp

@@ -1,0 +1,40 @@
+// Ressources Win32 embarquees dans FileComet.exe :
+//   - l'icone (visible dans l'Explorateur, la barre des taches, Alt+Tab)
+//   - les infos de version (onglet "Details" des proprietes du fichier)
+//   - le manifeste d'application
+// Ces metadonnees rendent aussi le binaire moins "suspect" pour les antivirus heuristiques.
+#include <windows.h>
+
+// L'icone la plus basse en numero d'ID est celle que l'Explorateur affiche pour l'exe.
+1 ICON "build\\comet.ico"
+
+// Manifeste (asInvoker + compat Windows 10/11).
+1 RT_MANIFEST "app.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    0,1,0,0
+ PRODUCTVERSION 0,1,0,0
+ FILEFLAGSMASK  0x3fL
+ FILEFLAGS      0x0L
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       VFT_APP
+ FILESUBTYPE    0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040c04b0"   // langue francaise (0x040C), charset Unicode (1200)
+        BEGIN
+            VALUE "CompanyName",      "File Comet"
+            VALUE "FileDescription",  "File Comet - gestionnaire de fichiers"
+            VALUE "FileVersion",      "0.1.0.0"
+            VALUE "InternalName",     "FileComet"
+            VALUE "OriginalFilename", "FileComet.exe"
+            VALUE "ProductName",      "File Comet"
+            VALUE "ProductVersion",   "0.1.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x040c, 1200
+    END
+END

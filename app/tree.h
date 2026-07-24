@@ -1,0 +1,25 @@
+#ifndef TREE_H
+#define TREE_H
+
+// Vue arborescente (mode Details) : pliage/depliage de dossiers EN PLACE. Un dossier deplie
+// est scanne et garde en cache (liste chainee TreeDir accrochee au panneau) tant qu'il reste
+// ouvert ; tree_flatten reconstruit chaque frame la liste d'affichage aplatie (p->disp) a
+// partir du dossier racine + des dossiers deplies. Extrait de main.c dans tree.c.
+
+#include "app.h"   // Pane, TreeDir, DispRow
+
+#define TREE_INDENT (16.0f * g_dpi_scale)   // decalage horizontal par niveau (partage avec le rendu de main.c)
+#define TREE_CHEV_W (16.0f * g_dpi_scale)   // largeur de la colonne du chevron (avant l'icone)
+
+void tree_free_all(Pane *p);                      // libere tous les dossiers deplies du panneau
+void tree_toggle_path(Pane *p, const char *path); // plie/deplie le dossier `path`
+int  tree_is_expanded(Pane *p, const char *path);  // le dossier est-il deplie ?
+void tree_expand_path(Pane *p, const char *path);   // deplie (si pas deja) -- anim de revelation
+void tree_collapse_path(Pane *p, const char *path); // replie -- commit differe de l'anim
+void tree_flatten(Pane *p);                       // (re)construit p->disp depuis racine + deplies
+
+// Chronologie : (re)construit p->disp par SECTIONS de date de modification (en-tetes
+// repliables). Meme contrat que tree_flatten ; appele quand pane->group_date est actif.
+void timeline_flatten(Pane *p);
+
+#endif // TREE_H

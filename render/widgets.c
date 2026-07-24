@@ -1,0 +1,159 @@
+// render/widgets.c — widgets de dessin immediate-mode (au-dessus des primitives de ui.c).
+// Extrait de main.c (VERBATIM). Voir widgets.h.
+
+#include <string.h>
+#include <stdio.h>
+#include "widgets.h"
+#include "ui.h"          // push_rect
+#include "ui_state.h"    // g_frame_arena, g_font, g_mouse_*, g_click, g_dblclick
+#include "font.h"        // font_emit_icon*, font_text_width
+#include "theme.h"       // Theme, Color, COL
+#include "utf8.h"        // utf8_next
+#include "glyphs.h"      // ICON_CHECK (push_checkbox)
+
+// Dessine un bouton de barre d'outils (fond + glyphe centre). Ajoute ses shapes a
+// *pcount et renvoie 1 s'il est clique cette frame (seulement s'il est actif).
+// Fleches de navigation FINES (tige ~11px epaisse de 2px,
+// tete en chevron de ~4.5px a 45 deg). dir : 0 = gauche, 1 = droite, 2 = haut.
+int draw_nav_arrow(Arena *a, float cx, float cy, int dir, Color ink,
+                   float clx, float cly, float clw, float clh) {
+    int n = 0;
+    float s = g_dpi_scale;
+    float half = 5.5f * s, head = 4.5f * s, ts = 1.5f * s, th2 = 0.9f * s;
+    cx = (float)(int)(cx + 0.5f); cy = (float)(int)(cy + 0.5f);   // ancre au pixel : tige 2px nette
+    if (dir == 2) {   // haut
+        n += push_line(a, cx, cy - half, cx, cy + half, ts, ink.r, ink.g, ink.b, ink.a, clx, cly, clw, clh);
+        n += push_line(a, cx, cy - half, cx - head, cy - half + head, th2, ink.r, ink.g, ink.b, ink.a, clx, cly, clw, clh);
+        n += push_line(a, cx, cy - half, cx + head, cy - half + head, th2, ink.r, ink.g, ink.b, ink.a, clx, cly, clw, clh);
+    } else {          // gauche / droite
+        float d = (dir == 0) ? -1.0f : 1.0f;
+        float tipx = cx + d * half;
+        n += push_line(a, cx - half, cy, cx + half, cy, ts, ink.r, ink.g, ink.b, ink.a, clx, cly, clw, clh);
+        n += push_line(a, tipx, cy, tipx - d * head, cy - head, th2, ink.r, ink.g, ink.b, ink.a, clx, cly, clw, clh);
+        n += push_line(a, tipx, cy, tipx - d * head, cy + head, th2, ink.r, ink.g, ink.b, ink.a, clx, cly, clw, clh);
+    }
+    return n;
+}
+
+// Croix fine (2 diagonales, ~9x9, trait ~1.3px).
+int draw_cross_icon(Arena *a, float cx, float cy, Color ink,
+                    float clx, float cly, float clw, float clh) {
+    int n = 0;
+    float s = g_dpi_scale, r = 4.3f * s, t = 0.75f * s;
+    cx = (float)(int)(cx + 0.5f); cy = (float)(int)(cy + 0.5f);
+    n += push_line(a, cx - r, cy - r, cx + r, cy + r, t, ink.r, ink.g, ink.b, ink.a, clx, cly, clw, clh);
+    n += push_line(a, cx - r, cy + r, cx + r, cy - r, t, ink.r, ink.g, ink.b, ink.a, clx, cly, clw, clh);
+    return n;
+}
+
+int toolbar_button(const Theme *th, float x, float y, float bw, float bh,
+                          unsigned int icon_cp, int enabled,
+                          float clx, float cly, float clw, float clh, int *pcount) {
+    int hov = enabled && g_mouse_x >= x && g_mouse_x < x + bw &&
+              g_mouse_y >= y && g_mouse_y < y + bh;
+    // Pas de curseur "main" sur les boutons de barre d'outils : on garde la fleche standard.
+    // Fond seulement au survol (plat au repos, facon native) : plus propre que des boites.
+    if (hov) *pcount += push_rect(&g_frame_arena, x, y, bw, bh, COL(theme_hover_fill(th)), 4.0f, clx, cly, clw, clh);  // fond #99DEF8, sans contour
+    Color tc = enabled ? th->text : th->text_faint;
+    // Icone vectorielle (police d'icones) centree dans le bouton.
+    // Glyphe REDUIT (~13px) : les fleches de nav sont plus petites que notre icon_em.
+    // Fleches de navigation : dessinees MAIN (fines) ; le reste = glyphe d'icone.
+    // Couleurs des fleches : gris clair si inactives, gris un peu plus fonce sinon (jamais noir).
+    if (icon_cp == ICON_BACK || icon_cp == ICON_FORWARD || icon_cp == ICON_UP) {
+        int dir = (icon_cp == ICON_BACK) ? 0 : (icon_cp == ICON_FORWARD) ? 1 : 2;
+        Color ac = enabled ? (Color){ th->text_faint.r * 0.7f + th->text.r * 0.3f,
+                                      th->text_faint.g * 0.7f + th->text.g * 0.3f,
+                                      th->text_faint.b * 0.7f + th->text.b * 0.3f, 1.0f }
+                           : (Color){ th->text_faint.r, th->text_faint.g, th->text_faint.b, 0.45f };
+        *pcount += draw_nav_arrow(&g_frame_arena, x + bw * 0.5f, y + bh * 0.5f, dir, ac, clx, cly, clw, clh);
+    } else
+        *pcount += font_emit_icon_sized(&g_frame_arena, &g_font, icon_cp, x, y, bw, bh, bh * 0.65f,
+                                        COL(tc), clx, cly, clw, clh);
+    return hov && (g_click || g_dblclick);   // g_dblclick : le 2e clic d'un double-clic compte comme un clic normal
+}
+
+// Dessine une case a cocher de cote `sz`. Cochee -> fond accent + coche ; sinon -> anneau.
+int push_checkbox(float x, float y, float sz, int checked, const Theme *th,
+                         float clx, float cly, float clw, float clh) {
+    int n = 0;
+    if (checked) {
+        n += push_rect(&g_frame_arena, x, y, sz, sz, COL(th->accent), 5.0f, clx, cly, clw, clh);
+        n += font_emit_icon(&g_frame_arena, &g_font, ICON_CHECK, x, y, sz, sz,
+                            1.0f, 1.0f, 1.0f, 1.0f, clx, cly, clw, clh);
+    } else {
+        Color ring = th->text_faint; ring.a = 0.38f;   // contour FIN et clair (1px, ni trait fonce ni ombre)
+        n += push_rect(&g_frame_arena, x, y, sz, sz, COL(ring), 5.0f, clx, cly, clw, clh);   // coins ARRONDIS
+        n += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, sz - 2.0f, sz - 2.0f,
+                       COL(th->panel), 4.0f, clx, cly, clw, clh);   // interieur blanc (anneau de 1px seulement)
+    }
+    return n;
+}
+
+// Tronque `src` (UTF-8) pour tenir dans `maxw` px ; ajoute "..." si coupe. Ecrit dans out (cap octets).
+void name_ellide(char *out, int cap, const char *src, float maxw) {
+    if (font_text_width(&g_font, src) <= maxw || cap < 8) { snprintf(out, (size_t)cap, "%s", src); return; }
+    float ew = font_text_width(&g_font, "...");
+    char tmp[512]; int len = 0;
+    for (int i = 0; src[i] && len < (int)sizeof(tmp) - 6 && len < cap - 6; ) {
+        int j = utf8_next(src, i);
+        if (j <= i) break;
+        int adv = j - i;
+        memcpy(tmp + len, src + i, (size_t)adv);
+        tmp[len + adv] = 0;
+        if (font_text_width(&g_font, tmp) > maxw - ew) { tmp[len] = 0; break; }
+        len += adv; i = j;
+    }
+    snprintf(out, (size_t)cap, "%s...", tmp);
+}
+
+// Dessine une petite loupe : un anneau (disque plein `c` + disque interieur `bg`)
+// + un manche en "escalier" (3 carres en diagonale). Renvoie le nb de shapes.
+int push_search_icon(Arena *a, float x, float y, float sz, Color c, Color bg,
+                            float cx, float cy, float cw, float ch) {
+    int n = 0;
+    float d = sz * 0.66f;     // diametre de la lentille
+    float t = 1.5f;           // epaisseur de l'anneau
+    n += push_rect(a, x, y, d, d, COL(c), d * 0.5f, cx, cy, cw, ch);
+    n += push_rect(a, x + t, y + t, d - 2 * t, d - 2 * t, COL(bg), (d - 2 * t) * 0.5f, cx, cy, cw, ch);
+    float hx = x + d - t, hy = y + d - t, step = sz * 0.14f, hs = 2.2f;
+    for (int i = 0; i < 3; i++)
+        n += push_rect(a, hx + i * step, hy + i * step, hs, hs, COL(c), 1.0f, cx, cy, cw, ch);
+    return n;
+}
+
+// Dessine une petite "arborescence" : un tronc vertical + deux branches vers des
+// noeuds. Sert d'icone du bouton "recherche dans les sous-dossiers".
+int push_tree_icon(Arena *a, float x, float y, float sz, Color c,
+                          float cx, float cy, float cw, float ch) {
+    int n = 0;
+    float t = 1.4f;
+    n += push_rect(a, x, y, t, sz, COL(c), 0, cx, cy, cw, ch);               // tronc
+    float by1 = y + sz * 0.30f, by2 = y + sz * 0.78f, bx = x + t, bw = sz * 0.42f;
+    n += push_rect(a, bx, by1, bw, t, COL(c), 0, cx, cy, cw, ch);            // branche haute
+    n += push_rect(a, bx, by2, bw, t, COL(c), 0, cx, cy, cw, ch);            // branche basse
+    float ns = sz * 0.26f, nx = x + t + bw;
+    n += push_rect(a, nx, by1 - ns * 0.5f + t * 0.5f, ns, ns, COL(c), 1.5f, cx, cy, cw, ch);
+    n += push_rect(a, nx, by2 - ns * 0.5f + t * 0.5f, ns, ns, COL(c), 1.5f, cx, cy, cw, ch);
+    return n;
+}
+
+// Spinner anime facon "chase dots" : 8 points en cercle dont la luminosite tourne avec
+// le temps. Le renderer ne dessine que des rects (pas de rotation), donc on simule la
+// rotation en faisant tourner le point le plus brillant. `tick` = millisecondes.
+int push_spinner(Arena *a, float cx_, float cy_, float radius, Color c, unsigned tick,
+                        float clx, float cly, float clw, float clh) {
+    static const float DX[8] = { 0.000f, 0.707f, 1.000f, 0.707f, 0.000f, -0.707f, -1.000f, -0.707f };
+    static const float DY[8] = { -1.000f, -0.707f, 0.000f, 0.707f, 1.000f, 0.707f, 0.000f, -0.707f };
+    int n = 0;
+    int head = (int)((tick / 90u) % 8u);        // la tete avance d'un point toutes les 90 ms
+    float dot = radius * 0.55f;
+    for (int i = 0; i < 8; i++) {
+        int behind = (head - i + 8) % 8;        // 0 = tete (point le plus brillant)
+        float a01 = 1.0f - (float)behind / 8.0f;
+        Color cc = c; cc.a = c.a * (0.15f + 0.85f * a01);
+        float px = cx_ + DX[i] * radius - dot * 0.5f;
+        float py = cy_ + DY[i] * radius - dot * 0.5f;
+        n += push_rect(a, px, py, dot, dot, COL(cc), dot * 0.5f, clx, cly, clw, clh);
+    }
+    return n;
+}

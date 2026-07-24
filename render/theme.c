@@ -1,0 +1,97 @@
+#include "theme.h"
+
+// Palettes nommees d'apres des etoiles. Toutes "sombres" :
+// le texte reste clair, donc lisible aussi bien sur le fond que sur la surbrillance
+// de selection (pas besoin d'inverser le texte selon l'etat de la ligne).
+const Theme g_themes[] = {
+    {
+        .name = "Vega",                           // clair (#F8F8F8 / blanc / #00ADEE)
+        .base       = { 0.973f, 0.973f, 0.973f, 1.0f },  // chrome (barre d'onglets) = #F8F8F8
+        .sidebar    = { 0.973f, 0.973f, 0.973f, 1.0f },  // sidebar = #F8F8F8
+        .panel      = { 1.00f, 1.00f, 1.00f, 1.0f },     // liste/contenu = blanc
+        .accent     = { 0.0f, 0.678f, 0.933f, 1.0f },    // accent = #00ADEE (cyan-bleu)
+        .accent_dim = { 0.82f, 0.94f, 0.99f, 1.0f },     // teinte douce (survol/courant)
+        .hover      = { 0.0f, 0.678f, 0.933f, 0.10f },   // voile accent au survol
+        .stripe     = { 0.00f, 0.00f, 0.00f, 0.0f },     // pas de zebrures (lignes toutes blanches)
+        .menu_bg    = { 0.973f, 0.973f, 0.973f, 1.0f },  // menus/popups = #F8F8F8
+        .text       = { 0.13f, 0.13f, 0.14f, 1.0f },     // quasi noir neutre
+        .text_dim   = { 0.40f, 0.40f, 0.42f, 1.0f },
+        .text_faint = { 0.58f, 0.58f, 0.60f, 1.0f },
+        .dir        = { 0.13f, 0.13f, 0.14f, 1.0f },     // noms en noir (l'icone donne la couleur)
+        .file       = { 0.13f, 0.13f, 0.14f, 1.0f },
+    },
+    {
+        .name = "Umbra",                       // bleu-gris (sombre)
+        .base       = { 0.10f, 0.11f, 0.14f, 1.0f },
+        .sidebar    = { 0.15f, 0.16f, 0.20f, 1.0f },
+        .panel      = { 0.13f, 0.14f, 0.17f, 1.0f },
+        .accent     = { 0.26f, 0.42f, 0.66f, 1.0f },
+        .accent_dim = { 0.20f, 0.34f, 0.55f, 1.0f },
+        .hover      = { 1.0f, 1.0f, 1.0f, 0.08f },
+        .stripe     = { 1.0f, 1.0f, 1.0f, 0.03f },
+        .menu_bg    = { 0.18f, 0.19f, 0.23f, 1.0f },
+        .text       = { 0.90f, 0.90f, 0.95f, 1.0f },
+        .text_dim   = { 0.70f, 0.72f, 0.78f, 1.0f },
+        .text_faint = { 0.58f, 0.60f, 0.66f, 1.0f },
+        .dir        = { 0.95f, 0.80f, 0.45f, 1.0f },
+        .file       = { 0.82f, 0.84f, 0.88f, 1.0f },
+    },
+    {
+        .name = "Sirius",                         // bleu froid, accent vif
+        .base       = { 0.07f, 0.09f, 0.13f, 1.0f },
+        .sidebar    = { 0.10f, 0.13f, 0.19f, 1.0f },
+        .panel      = { 0.09f, 0.11f, 0.16f, 1.0f },
+        .accent     = { 0.18f, 0.50f, 0.80f, 1.0f },
+        .accent_dim = { 0.14f, 0.36f, 0.58f, 1.0f },
+        .hover      = { 1.0f, 1.0f, 1.0f, 0.08f },
+        .stripe     = { 1.0f, 1.0f, 1.0f, 0.03f },
+        .menu_bg    = { 0.12f, 0.16f, 0.22f, 1.0f },
+        .text       = { 0.88f, 0.92f, 0.97f, 1.0f },
+        .text_dim   = { 0.66f, 0.72f, 0.80f, 1.0f },
+        .text_faint = { 0.52f, 0.58f, 0.68f, 1.0f },
+        .dir        = { 0.55f, 0.80f, 0.95f, 1.0f },
+        .file       = { 0.82f, 0.86f, 0.92f, 1.0f },
+    },
+    {
+        .name = "Pollux",                         // gris chaud, accent ambre
+        .base       = { 0.13f, 0.12f, 0.10f, 1.0f },
+        .sidebar    = { 0.19f, 0.17f, 0.14f, 1.0f },
+        .panel      = { 0.16f, 0.15f, 0.12f, 1.0f },
+        .accent     = { 0.72f, 0.48f, 0.18f, 1.0f },
+        .accent_dim = { 0.48f, 0.32f, 0.14f, 1.0f },
+        .hover      = { 1.0f, 1.0f, 1.0f, 0.07f },
+        .stripe     = { 1.0f, 1.0f, 1.0f, 0.03f },
+        .menu_bg    = { 0.22f, 0.20f, 0.16f, 1.0f },
+        .text       = { 0.95f, 0.93f, 0.88f, 1.0f },
+        .text_dim   = { 0.80f, 0.76f, 0.68f, 1.0f },
+        .text_faint = { 0.66f, 0.62f, 0.54f, 1.0f },
+        .dir        = { 0.95f, 0.82f, 0.50f, 1.0f },
+        .file       = { 0.90f, 0.87f, 0.80f, 1.0f },
+    },
+    {
+        .name = "Eridanus",                       // vert-sarcelle
+        .base       = { 0.08f, 0.12f, 0.12f, 1.0f },
+        .sidebar    = { 0.11f, 0.17f, 0.17f, 1.0f },
+        .panel      = { 0.10f, 0.15f, 0.15f, 1.0f },
+        .accent     = { 0.16f, 0.55f, 0.50f, 1.0f },
+        .accent_dim = { 0.12f, 0.38f, 0.35f, 1.0f },
+        .hover      = { 1.0f, 1.0f, 1.0f, 0.08f },
+        .stripe     = { 1.0f, 1.0f, 1.0f, 0.03f },
+        .menu_bg    = { 0.13f, 0.20f, 0.20f, 1.0f },
+        .text       = { 0.88f, 0.95f, 0.93f, 1.0f },
+        .text_dim   = { 0.66f, 0.78f, 0.75f, 1.0f },
+        .text_faint = { 0.52f, 0.64f, 0.62f, 1.0f },
+        .dir        = { 0.60f, 0.90f, 0.78f, 1.0f },
+        .file       = { 0.84f, 0.90f, 0.88f, 1.0f },
+    },
+};
+
+const int g_theme_count = (int)(sizeof(g_themes) / sizeof(g_themes[0]));
+
+Color theme_hover_fill(const Theme *th) {
+    const float a = 0.40f;   // 40% : accent sur panel blanc = #99DEF8 pile (verifie sur les 3 canaux)
+    Color c = { th->panel.r * (1.0f - a) + th->accent.r * a,
+                th->panel.g * (1.0f - a) + th->accent.g * a,
+                th->panel.b * (1.0f - a) + th->accent.b * a, 1.0f };
+    return c;
+}

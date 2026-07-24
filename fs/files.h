@@ -1,0 +1,84 @@
+#ifndef FILES_H
+#define FILES_H
+
+#include "arena.h"
+#include <wchar.h>   // wchar_t (files_long_wpath)
+
+// Une entree de dossier (nom ASCII, taille, dossier ou non).
+typedef struct FileEntry {
+    const char        *name;        // nom UTF-8 (longueur variable, empaquete dans une arene)
+    unsigned long long size;        // taille en octets (dossier : 0 puis taille recursive)
+    unsigned long long mtime;       // date de derniere modification (FILETIME sur 64 bits)
+    unsigned long long ctime;       // date de creation
+    unsigned long long atime;       // date de dernier acces -- souvent EGALE a ctime/mtime :
+                                    // Windows desactive par defaut la mise a jour de ce champ
+                                    // sur NTFS (NtfsDisableLastAccessUpdate), ce n'est pas un bug
+    int                is_dir;
+    int                size_ready;  // 1 si `size`/compteurs connus (fichiers : toujours 1)
+    int                selected;    // 1 si l'entree est selectionnee
+    unsigned           nfolders;    // dossiers (recursif) ; rempli avec la taille
+    unsigned           nfiles;      // fichiers (recursif) ; rempli avec la taille
+} FileEntry;
+
+typedef struct FileList {
+    FileEntry *entries;   // tableau contigu, alloue dans l'arene
+    int        count;
+} FileList;
+
+// Colonne de tri.
+// SORT_DATE = date de MODIFICATION (historique). Les deux dernieres valeurs sont AJOUTEES EN FIN
+// exprès : `sort_col` est persiste tel quel dans le JSON, donc renumeroter casserait les reglages
+// deja enregistres.
+typedef enum SortCol {
+    SORT_NAME = 0, SORT_TYPE, SORT_DATE, SORT_SIZE,
+    SORT_DATECREATED, SORT_DATEACCESSED
+} SortCol;
+
+// Scanne un dossier (chemin UTF-8) en UNE passe. Les FileEntry vont dans `entries_arena`
+// (contigus, indexables) ; les noms (longueur variable) dans `str_arena`. Deux arenes
+// distinctes pour que les entrees restent contigues pendant qu'on empaquette les noms.
+FileList files_scan(Arena *entries_arena, Arena *str_arena, const char *dir_path);
+
+// Trie un tableau d'INDICES (vers list->entries) : dossiers d'abord, puis selon
+// `col` ; `desc` inverse l'ordre a l'interieur. N'ordonne PAS list lui-meme.
+void files_sort_indices(const FileList *list, int *indices, int count, SortCol col, int desc);
+
+// Trie par NOM via des cles binaires DEJA calculees (memcmp, instantane). `keyp[i]`
+// (indexe par index d'entree) pointe vers un enregistrement [int longueur][octets cle]
+// (cle = LCMapStringW/LCMAP_SORTKEY). Dossiers d'abord, `desc` inverse l'ordre.
+void files_sort_prekeyed(const FileList *list, int *indices, int count, int desc,
+                         const unsigned char *const *keyp);
+
+// Regroupement dossiers/fichiers applique aux tris SUIVANTS (etat global, thread UI) :
+//   0 = dossiers en premier (defaut)  1 = dossiers en dernier  2 = melanges (pas de separation)
+void files_set_dir_order(int order);
+
+// Extension d'un nom (pointeur apres le dernier '.'), ou "" si aucune.
+const char *files_extension(const char *name);
+
+// Libelle de type ("Dossier", l'extension, ou "Fichier") dans `out`.
+void files_type_label(const FileEntry *e, char *out, int out_size);
+
+// Formate une taille en octets de facon lisible (ex: "1.5 Ko") dans `out`.
+void files_format_size(unsigned long long bytes, char *out, int out_size);
+
+// Formate un compteur de fa\xC3\xA7on compacte (1234 -> "1.2K", 29561 -> "29K",
+// 1234567 -> "1.2M") dans `out` ; < 1000 reste un nombre exact. Troncature (pas d'arrondi).
+void files_format_count(unsigned n, char *out, int out_size);
+
+// Formate une date (FILETIME 64 bits) en "AAAA-MM-JJ HH:MM" (heure locale).
+void files_format_time(unsigned long long filetime, char *out, int out_size);
+
+// Concatene un chemin et un nom (gere le backslash). `out` != `dir`.
+void files_path_join(char *out, int out_size, const char *dir, const char *name);
+
+// Remonte d'un cran dans le chemin (modifie `path` en place). S'arrete a la racine.
+void files_path_up(char *path);
+
+// Convertit un chemin UTF-8 absolu en chemin wide PREFIXE "\\?\" (debride la limite
+// MAX_PATH=260 -> jusqu'a ~32767 caracteres). "C:\x" -> "\\?\C:\x" ; "\\srv\p" ->
+// "\\?\UNC\srv\p". Deja prefixe -> inchange. Renvoie le nb de wchar ecrits (hors '\0'),
+// 0 si echec. Pur (testable sans disque).
+int files_long_wpath(const char *utf8_dir, wchar_t *out, int out_cap);
+
+#endif // FILES_H

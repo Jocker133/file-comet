@@ -1,0 +1,293 @@
+// app/fileactions.c — operations sur fichiers + dispatch du menu contextuel. Extrait de main.c (VERBATIM).
+// Voir fileactions.h (+ menu.h pour menu_action). S'appuie sur fileops.* et l'etat d'edition de ui_state.h.
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shlobj.h>     // IShellLinkW (resolution de la cible d'un .lnk)
+#include <string.h>
+#include <stdio.h>
+#include "fileactions.h"
+#include "app.h"
+#include "ui_state.h"   // g_rename_*, g_nav_into, g_tree_open_*, g_nav_path, g_dirty, g_frame_arena
+#include "files.h"      // files_path_join, FileList
+#include "fileops.h"    // fileops_* (appels shell)
+#include "scan.h"       // request_scan
+#include "search.h"     // cancel_search
+#include "menu.h"       // ACT_*, g_menu_*, menu_action
+#include "i18n.h"       // tr, i18n_set_lang, Lang, STR_MENU_*
+#include "places.h"     // places_init
+#include "arena.h"
+
+void refresh_current_dir(void) {
+    char tmp[1024];
+    snprintf(tmp, sizeof(tmp), "%s", P->dir);
+    request_scan(tmp);
+}
+
+// Rassemble les chemins UTF-8 des entrees selectionnees dans l'arene de frame.
+// Renvoie le nombre d'entrees ; *out pointe vers un tableau de `count` chemins.
+int collect_selected_paths(const char ***out) {
+    // Mode arbre (Details) : on parcourt l'affichage aplati, chaque ligne porte son chemin
+    // absolu (racine OU enfant d'un dossier deplie) -- indispensable pour les enfants.
+    if (P->disp_active) {
+        int count = 0;
+        for (int i = 0; i < P->disp_count; i++) if (P->disp[i].e->selected) count++;
+        if (count == 0) { *out = NULL; return 0; }
+        const char **arr = arena_push_array(&g_frame_arena, const char *, count);
+        int w = 0;
+        for (int i = 0; i < P->disp_count; i++) {
+            if (!P->disp[i].e->selected) continue;
+            char *p = arena_push_array(&g_frame_arena, char, 1024);
+            snprintf(p, 1024, "%s", P->disp[i].path);
+            arr[w++] = p;
+        }
+        *out = arr;
+        return count;
+    }
+
+    FileList *fl = pane_list(P);   // listing normal OU resultats de recherche selon le mode
+    int count = 0;
+    for (int i = 0; i < fl->count; i++) if (fl->entries[i].selected) count++;
+    if (count == 0) { *out = NULL; return 0; }
+
+    const char **arr = arena_push_array(&g_frame_arena, const char *, count);
+    int w = 0;
+    for (int i = 0; i < fl->count; i++) {
+        if (!fl->entries[i].selected) continue;
+        char *p = arena_push_array(&g_frame_arena, char, 1024);
+        if (P->search_mode) {
+            // Chemin absolu d'un resultat = search_root + reldir[i] + name.
+            char dir[1024];
+            const char *rel = P->search_reldir[i];
+            if (rel && rel[0]) files_path_join(dir, sizeof(dir), P->search_root, rel);
+            else               snprintf(dir, sizeof(dir), "%s", P->search_root);
+            files_path_join(p, 1024, dir, fl->entries[i].name);
+        } else {
+            files_path_join(p, 1024, P->dir, fl->entries[i].name);
+        }
+        arr[w++] = p;
+    }
+    *out = arr;
+    return count;
+}
+
+// Ouvre le champ d'edition sur l'entree `ei` (index dans P->files).
+void start_rename(int ei) {
+    if (ei < 0 || ei >= P->files.count) return;
+    g_rename_active = 1;
+    g_rename_index  = ei;
+    snprintf(g_rename_buf, sizeof(g_rename_buf), "%s", P->files.entries[ei].name);
+
+    // Curseur place juste avant l'extension (dernier '.' qui n'est pas en tete),
+    // pour pouvoir editer le nom sans toucher au ".ext". Sinon, en fin de chaine.
+    // Selectionne le radical (nom sans extension), comme l'Explorateur : le nom
+    // apparait surligne, taper le remplace, et ".ext" est preserve.
+    int len = (int)strlen(g_rename_buf);
+    int dot = -1;
+    for (int i = 1; i < len; i++) if (g_rename_buf[i] == '.') dot = i;
+    int stem_end = (dot > 0) ? dot : len;
+    g_rename_sel   = 0;          // ancre au debut
+    g_rename_caret = stem_end;   // curseur en fin de radical -> tout le radical selectionne
+
+    g_menu_open = 0;
+}
+
+// Valide le renommage : applique le nouveau nom au fichier puis re-scanne.
+void commit_rename(void) {
+    if (!g_rename_active) return;
+    int ei = g_rename_index;
+    g_rename_active = 0;
+    if (ei < 0 || ei >= P->files.count) return;
+    if (g_rename_buf[0] == 0) return;                                  // nom vide -> on annule
+    if (strcmp(g_rename_buf, P->files.entries[ei].name) == 0) return;   // inchange -> rien
+
+    char oldp[1024], newp[1024];
+    files_path_join(oldp, sizeof(oldp), P->dir, P->files.entries[ei].name);
+    files_path_join(newp, sizeof(newp), P->dir, g_rename_buf);
+    if (fileops_rename(oldp, newp, g_hwnd)) refresh_current_dir();
+}
+
+// "Nouveau > <modele>" : le handler shell nous a donne la LISTE (libelles localises, icones,
+// extension via son verbe) ; la CREATION est a nous -- son InvokeCommand renvoie E_FAIL tant
+// qu'on ne lui fournit pas un site IShellView. On produit le meme resultat que l'Explorateur :
+// "Nouveau <libelle><ext>" en nom unique, contenu issu du modele ShellNew, puis renommage inline.
+void create_new_from_template(int idx) {
+    if (idx < 0 || idx >= g_shellnew_n || P->search_mode) return;
+    const char *ext = g_shellnew_ext[idx];
+    if (ext[0] != '.') {   // "Raccourci" & co : pas d'extension exploitable -> assistant du shell
+        shellnew_invoke(g_shellnew_cmd[idx], g_hwnd);
+        refresh_current_dir();
+        return;
+    }
+    char stem[256];
+    snprintf(stem, sizeof(stem), "%s %s", tr(STR_NEW_PREFIX), g_shellnew_label[idx]);
+
+    char name[768], path[1024];
+    int n = 1;
+    do {
+        fileops_new_name(name, sizeof(name), stem, ext, n);
+        files_path_join(path, sizeof(path), P->dir, name);
+        n++;
+    } while (fileops_exists(path));
+
+    if (shellnew_create(ext, path)) {
+        snprintf(g_rename_pending, sizeof(g_rename_pending), "%s", name);
+        snprintf(g_rename_pending_dir, sizeof(g_rename_pending_dir), "%s", P->dir);
+        refresh_current_dir();
+    }
+}
+
+// Cree un dossier (is_dir=1) ou un fichier vide dans le dossier courant, avec un
+// nom unique, puis re-scanne. La nouvelle entree sera selectionnee + renommee a
+// l'arrivee du scan (g_rename_pending, consomme dans consume_scan_result).
+void create_new_entry(int is_dir) {
+    const char *stem = is_dir ? tr(STR_MENU_NEWDIR) : tr(STR_MENU_NEWFILE);
+    const char *ext  = is_dir ? "" : ".txt";
+
+    char name[768], path[1024];
+    int n = 1;
+    do {
+        fileops_new_name(name, sizeof(name), stem, ext, n);
+        files_path_join(path, sizeof(path), P->dir, name);
+        n++;
+    } while (fileops_exists(path));
+
+    int ok = is_dir ? fileops_create_dir(path) : fileops_create_file(path);
+    if (ok) {
+        snprintf(g_rename_pending, sizeof(g_rename_pending), "%s", name);
+        snprintf(g_rename_pending_dir, sizeof(g_rename_pending_dir), "%s", P->dir);
+        refresh_current_dir();   // le re-scan (ou celui du watcher) ouvrira le renommage
+    }
+}
+
+// Execute l'action du menu contextuel (par id ACT_*, pas par position).
+void menu_action(int action) {
+    // Selection de langue : action >= ACT_LANG_BASE. On change la langue, on reconstruit
+    // la sidebar (ses libelles sont batis via tr() dans places_init) et on redessine.
+    // L'UI etant immediate-mode, tout le reste se retraduit a la frame suivante.
+    // "Nouveau > <modele>" : action = ACT_NEWFROM_BASE + index du modele. A tester AVANT
+    // les plages plus basses (ACT_LANG_BASE...), sinon leur borne ouverte l'avale.
+    if (action >= ACT_NEWFROM_BASE) { create_new_from_template(action - ACT_NEWFROM_BASE); return; }
+    if (action >= ACT_LANG_BASE && action < ACT_LANG_BASE + LANG_COUNT) {
+        i18n_set_lang((Lang)(action - ACT_LANG_BASE));
+        places_init();
+        g_dirty = 1;
+        return;
+    }
+
+    int t = g_menu_target;
+    const char **paths = NULL;
+    int n;
+    switch (action) {
+        case ACT_OPEN:
+            if (g_menu_tree) {                                       // arbre : ouvrir via le chemin (gere les enfants)
+                snprintf(g_tree_open_path, sizeof(g_tree_open_path), "%s", g_menu_path);
+                g_tree_open_is_dir = g_menu_is_dir;
+            } else if (t >= 0 && t < pane_list(P)->count) g_nav_into = t;   // dossier -> entrer ; fichier -> ouvrir (gere la recherche)
+            else if (g_menu_path[0]) snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_menu_path);  // pas d'entree (ex: lecteur "Ce PC") -> naviguer vers le chemin
+            break;
+        case ACT_COPY:
+            n = collect_selected_paths(&paths);
+            if (n > 0) fileops_clipboard_set(paths, n, 0, g_hwnd);
+            break;
+        case ACT_CUT:
+            n = collect_selected_paths(&paths);
+            if (n > 0) fileops_clipboard_set(paths, n, 1, g_hwnd);
+            break;
+        case ACT_PASTE:
+            if (fileops_paste(P->dir, g_hwnd)) {
+                if (P->search_mode) {
+                    // Le fichier est colle dans le dossier de depart de la recherche
+                    // (search_root = P->dir), INVISIBLE dans la vue resultats. On QUITTE donc
+                    // la recherche et on rafraichit ce dossier pour que le user voie le collage.
+                    cancel_search(P, g_active);
+                    P->search_mode = 0;
+                }
+                refresh_current_dir();
+            }
+            break;
+        case ACT_DELETE:
+            n = collect_selected_paths(&paths);
+            if (n > 0 && fileops_delete(paths, n, g_hwnd)) {
+                if (P->search_mode) {
+                    // Retire les resultats supprimes de la liste affichee EN PLACE (instant,
+                    // pas de re-index). Les entrees restent en memoire mais hors `filtered`.
+                    int *flt = P->search_filtered, fc = P->search_filtered_count, w2 = 0;
+                    for (int i = 0; i < fc; i++)
+                        if (!P->search_files.entries[flt[i]].selected) flt[w2++] = flt[i];
+                    P->search_filtered_count = w2;
+                    P->selected = -1; P->anchor = -1;
+                } else {
+                    refresh_current_dir();
+                }
+            }
+            break;
+        case ACT_RENAME:
+            if (g_menu_tree) { if (g_menu_rename_idx >= 0) start_rename(g_menu_rename_idx); }
+            else             start_rename(t);
+            break;
+        case ACT_NEWDIR:  create_new_entry(1); break;
+        case ACT_NEWFILE: create_new_entry(0); break;
+        case ACT_REFRESH: refresh_current_dir(); break;
+        case ACT_COPYPATH: {
+            n = collect_selected_paths(&paths);
+            if (n > 0) {
+                int cap = n * 1100 + 1;
+                char *buf = arena_push_array(&g_frame_arena, char, cap);
+                int off = 0;
+                for (int i = 0; i < n; i++)   // un chemin par ligne, entre guillemets (facon Explorateur)
+                    off += snprintf(buf + off, (size_t)(cap - off), "%s\"%s\"", i ? "\r\n" : "", paths[i]);
+                fileops_copy_text(buf, g_hwnd);
+            }
+            break;
+        }
+        case ACT_PROPERTIES: {
+            // Menu du FOND (target < 0) : proprietes du DOSSIER COURANT (g_menu_path), meme si
+            // des lignes sont encore selectionnees -- comme l'Explorateur.
+            if (t < 0 && !g_menu_tree && g_menu_path[0]) { fileops_properties(g_menu_path, g_hwnd); break; }
+            n = collect_selected_paths(&paths);
+            if (n > 0) fileops_properties(paths[0], g_hwnd);
+            else if (g_menu_path[0]) fileops_properties(g_menu_path, g_hwnd);  // pas de selection (vue "Ce PC") -> proprietes du chemin
+            break;
+        }
+        case ACT_OPENTARGET: {   // .lnk : resoudre la CIBLE, aller a son dossier, l'y selectionner
+            // GUID locaux (uuid.lib pas garanti au link, meme parade que dragdrop.c).
+            static const GUID s_CLSID_ShellLink =
+                { 0x00021401, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+            static const GUID s_IID_IShellLinkW =
+                { 0x000214F9, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+            static const GUID s_IID_IPersistFile =
+                { 0x0000010b, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+            if (!g_menu_path[0]) break;
+            wchar_t wl[1024];
+            if (MultiByteToWideChar(CP_UTF8, 0, g_menu_path, -1, wl, 1024) <= 0) break;
+            IShellLinkW *sl = NULL;
+            if (SUCCEEDED(CoCreateInstance(&s_CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                           &s_IID_IShellLinkW, (void **)&sl)) && sl) {
+                IPersistFile *pf = NULL;
+                if (SUCCEEDED(sl->lpVtbl->QueryInterface(sl, &s_IID_IPersistFile, (void **)&pf)) && pf) {
+                    wchar_t wt[1024]; wt[0] = 0;
+                    if (SUCCEEDED(pf->lpVtbl->Load(pf, wl, 0)) &&
+                        SUCCEEDED(sl->lpVtbl->GetPath(sl, wt, 1024, NULL, SLGP_UNCPRIORITY)) && wt[0]) {
+                        char full[1024];
+                        if (WideCharToMultiByte(CP_UTF8, 0, wt, -1, full, sizeof(full), NULL, NULL) > 0) {
+                            char *bs = strrchr(full, '\\');
+                            if (bs) {
+                                char tname[520];
+                                snprintf(tname, sizeof(tname), "%s", bs + 1);
+                                int keep = (int)(bs - full);
+                                if (keep == 2 && full[1] == ':') keep = 3;   // racine : garder "C:\"
+                                full[keep] = 0;
+                                locnav_request(full, tname);
+                            }
+                        }
+                    }
+                    pf->lpVtbl->Release(pf);
+                }
+                sl->lpVtbl->Release(sl);
+            }
+            break;
+        }
+        default: break;
+    }
+}

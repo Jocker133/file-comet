@@ -1,0 +1,31 @@
+#ifndef NAMEINDEX_H
+#define NAMEINDEX_H
+
+// Index GLOBAL des noms de fichiers/dossiers de tous les lecteurs FIXES (facon Everything).
+// v1.5 :
+//   - PERSISTE dans %LOCALAPPDATA%\FileComet-NameIndex.bin : au lancement, le cache est
+//     recharge en <1 s -> resultats INSTANTANES, pendant qu'un re-scan silencieux rafraichit
+//     l'index en arriere-plan (bascule atomique a la fin, nouveau cache ecrit).
+//   - Enumeration recursive FindFirstFileEx (aucun droit admin, contrairement a la MFT).
+//   - Recherche LINEAIRE sur les noms (casse ASCII ignoree), classee par PERTINENCE
+//     (prefixe, profondeur du chemin, longueur du nom), top-K par tas borne.
+
+typedef struct {
+    const char *name;   // nom (UTF-8), pointe dans le pool de l'index (stable)
+    int isdir;
+    int id;             // pour nameindex_path
+    int gen;            // generation d'index du hit (a repasser a nameindex_path)
+} NameHit;
+
+void nameindex_start(void);    // lance chargement du cache + re-scan en arriere-plan (idempotent)
+int  nameindex_count(void);    // nb d'entrees VISIBLES (cache ou scan en cours)
+int  nameindex_busy(void);     // 1 = scan/rafraichissement encore en cours
+
+// Remplit `out` (max cap) avec les meilleures entrees dont le NOM contient `needle`
+// (casse ignoree), classees par pertinence. Renvoie le nombre. Thread UI uniquement.
+int  nameindex_search(const char *needle, NameHit *out, int cap);
+
+// Reconstruit le chemin complet ("C:\...") de l'entree `id` de la generation `gen`.
+int  nameindex_path(int gen, int id, char *out, int cap);
+
+#endif // NAMEINDEX_H

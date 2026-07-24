@@ -1,0 +1,461 @@
+// app/dragdrop.c — cible OLE de drag-and-drop (drop ENTRANT depuis l'Explorateur & co).
+// IDropTarget en C pur : vtable posee a la main, objet STATIQUE (jamais libere), meme
+// style que IContextMenu dans shellmenu.c. Les callbacks OLE arrivent sur le thread UI
+// (appartement STA de la fenetre), donc les hooks de main.c peuvent toucher l'etat/rendu.
+//
+// Effet choisi comme l'Explorateur : MEME lecteur -> deplacer, lecteur different -> copier ;
+// Ctrl force la copie, Maj force le deplacement. L'operation reelle passe par
+// fileops_copy_move (SHFileOperation : progression, conflits et annulation natifs).
+
+#define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
+#include <windows.h>
+#include <ole2.h>
+#include <shellapi.h>
+#include <shlobj.h>     // IDropTargetHelper (image FANTOME du drag, rendue par le shell)
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "dragdrop.h"
+#include "fileops.h"
+
+#pragma comment(lib, "ole32.lib")
+
+int  g_dnd_active = 0;
+char g_dnd_target[1024] = "";
+float g_dnd_px = 0.0f, g_dnd_py = 0.0f;
+int  g_dnd_effect = 0;
+
+typedef struct {
+    IDropTarget it;      // DOIT etre le 1er membre (le this des methodes)
+    LONG refs;
+    HWND hwnd;
+    int  has_files;      // l'objet traine bien du CF_HDROP ?
+    int  src_drive;      // lettre (maj) du lecteur du 1er fichier source ; 0 = inconnu
+    int  right_drag;     // le drag porte le BOUTON DROIT (menu Copier/Deplacer ici au lacher)
+} DropTarget;
+
+static DropTarget g_dt;   // objet unique, statique
+
+// Helper du shell qui dessine l'IMAGE DE DRAG (icones translucides + badge copier/deplacer)
+// au-dessus de notre fenetre -- sans lui, seul le curseur bouge (petit rectangle nu). Il faut
+// lui RELAYER chaque evenement (DragEnter/Over/Leave/Drop) pour qu'il peigne le fantome.
+static IDropTargetHelper *g_dth = NULL;
+
+// Chemins SOURCES de NOTRE drag sortant en cours (NULL hors drag) : sert a refuser de
+// deposer un element dans lui-meme (ou dans un de ses propres sous-dossiers).
+static const char *const *g_src_paths = NULL;
+static int                g_src_n     = 0;
+
+// --- Molette pendant un drag ---
+// La boucle modale de DoDragDrop CONSOMME tous les messages souris (elle les peek pour
+// suivre le drag) : WM_MOUSEWHEEL n'atteint donc JAMAIS notre WndProc pendant un drag.
+// Parade : hook souris BAS-NIVEAU, installe a DragEnter et retire a DragLeave/Drop (donc
+// actif uniquement pendant qu'un drag survole notre fenetre). Le callback tourne sur notre
+// thread UI (il pompe : boucle normale en drag entrant, boucle modale OLE en drag sortant).
+static HHOOK g_wheel_hook = NULL;
+
+static LRESULT CALLBACK dd_wheel_proc(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION && wp == WM_MOUSEWHEEL && g_dt.hwnd) {
+        MSLLHOOKSTRUCT *ms = (MSLLHOOKSTRUCT *)lp;
+        POINT pt = ms->pt;
+        if (WindowFromPoint(pt) == g_dt.hwnd) {   // molette AU-DESSUS de notre fenetre seulement
+            ScreenToClient(g_dt.hwnd, &pt);
+            dnd_wheel(pt.x, pt.y, (int)(short)HIWORD(ms->mouseData));
+        }
+    }
+    return CallNextHookEx(g_wheel_hook, code, wp, lp);
+}
+
+static void dd_wheel_hook_set(int on) {
+    if (on && !g_wheel_hook)
+        g_wheel_hook = SetWindowsHookExW(WH_MOUSE_LL, dd_wheel_proc, GetModuleHandleW(NULL), 0);
+    else if (!on && g_wheel_hook) {
+        UnhookWindowsHookEx(g_wheel_hook);
+        g_wheel_hook = NULL;
+    }
+}
+
+// --- Drop par BOUTON DROIT : l'operation attend le choix du user (menu dans main.c) ---
+static char **g_rdrop_paths = NULL;   // chemins UTF-8 (malloc), possession ici
+static int    g_rdrop_n = 0;
+static char   g_rdrop_dest[1024] = "";
+int   g_rdrop_pending = 0;
+float g_rdrop_x = 0.0f, g_rdrop_y = 0.0f;
+int   g_rdrop_move_default = 0;
+
+// Resout l'attente : 0 = annuler, 1 = copier, 2 = deplacer. Appele par main.c (clic sur un
+// item du menu, Echap, clic ailleurs) et par dt_Drop (purge d'une attente precedente).
+void dnd_rdrop_finish(int action) {
+    // DETACHER d'abord : fileops_copy_move bloque (dialogues shell) et pompe des rendus
+    // re-entrants -- ils doivent voir pending=0 (menu ferme, pas de re-execution possible).
+    char **paths = g_rdrop_paths;
+    int    n     = g_rdrop_n;
+    char   dest[1024];
+    snprintf(dest, sizeof(dest), "%s", g_rdrop_dest);
+    g_rdrop_paths = NULL; g_rdrop_n = 0;
+    g_rdrop_pending = 0; g_rdrop_dest[0] = 0;
+
+    if (action > 0 && n > 0 && dest[0]) {
+        int skip = 0;
+        if (action == 2) {   // deplacer vers le dossier ou on est DEJA : rien a faire
+            char parent[1024], destn[1024];
+            snprintf(parent, sizeof(parent), "%s", paths[0]);
+            char *bs = strrchr(parent, '\\');
+            if (bs) {
+                if (bs - parent == 2 && parent[1] == ':') bs[1] = 0;   // racine : garder "C:\"
+                else *bs = 0;
+                snprintf(destn, sizeof(destn), "%s", dest);
+                size_t dl = strlen(destn);
+                while (dl > 3 && destn[dl - 1] == '\\') destn[--dl] = 0;
+                if (_stricmp(parent, destn) == 0) skip = 1;
+            }
+        }
+        if (!skip) {
+            fileops_copy_move((const char *const *)paths, n, dest, action == 2, g_dt.hwnd);
+            dnd_after_drop(dest);
+        }
+    }
+    for (int i = 0; i < n; i++) free(paths[i]);
+    free(paths);
+}
+
+// --- Utilitaires ---
+
+static int dt_query_files(IDataObject *dobj) {
+    FORMATETC fmt = { CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    return dobj->lpVtbl->QueryGetData(dobj, &fmt) == S_OK;
+}
+
+// Lecteur (lettre maj) du 1er fichier de l'objet ; 0 si inconnu.
+static int dt_src_drive(IDataObject *dobj) {
+    FORMATETC fmt = { CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    STGMEDIUM med = {0};
+    int drive = 0;
+    if (SUCCEEDED(dobj->lpVtbl->GetData(dobj, &fmt, &med))) {
+        wchar_t w[8];
+        if (DragQueryFileW((HDROP)med.hGlobal, 0, w, 8) >= 2 && w[1] == L':')
+            drive = (int)towupper(w[0]);
+        ReleaseStgMedium(&med);
+    }
+    return drive;
+}
+
+static DWORD dt_choose_effect(DWORD keys, DWORD allowed, int same_drive) {
+    DWORD eff;
+    if      (keys & MK_CONTROL) eff = DROPEFFECT_COPY;
+    else if (keys & MK_SHIFT)   eff = DROPEFFECT_MOVE;
+    else                        eff = same_drive ? DROPEFFECT_MOVE : DROPEFFECT_COPY;  // comme l'Explorateur
+    if (!(allowed & eff))
+        eff = (allowed & DROPEFFECT_COPY) ? DROPEFFECT_COPY :
+              (allowed & DROPEFFECT_MOVE) ? DROPEFFECT_MOVE : DROPEFFECT_NONE;
+    return eff;
+}
+
+// Resout la cible sous le point ECRAN `pt` et pose l'effet. Met a jour g_dnd_target.
+static void dt_update(DropTarget *dt, POINTL pt, DWORD keys, DWORD *eff) {
+    POINT p = { pt.x, pt.y };
+    ScreenToClient(dt->hwnd, &p);
+    g_dnd_px = (float)p.x; g_dnd_py = (float)p.y;   // le badge suit le curseur
+    char dest[1024];
+    int ok = dt->has_files && dnd_resolve_target(p.x, p.y, dest, sizeof(dest));
+    // Cible = un des elements DRAGGES, ou un de ses descendants : interdit (un dossier ne
+    // peut pas etre depose dans lui-meme). Ne concerne que NOS drags sortants.
+    for (int i = 0; ok && i < g_src_n; i++) {
+        size_t sl = strlen(g_src_paths[i]);
+        if (_strnicmp(dest, g_src_paths[i], sl) == 0 && (dest[sl] == 0 || dest[sl] == '\\')) ok = 0;
+    }
+    // Pseudo-cibles "::..." (bouton <- de la barre d'outils) : valides pour le SPRING et le
+    // surlignage, mais on ne peut rien y DEPOSER.
+    int droppable = ok && dest[0] != ':';
+    if (ok) snprintf(g_dnd_target, sizeof(g_dnd_target), "%s", dest);
+    else    g_dnd_target[0] = 0;
+    if (droppable) {
+        int same = dt->src_drive && dest[1] == ':' && towupper((wint_t)dest[0]) == dt->src_drive;
+        *eff = dt_choose_effect(keys, *eff, same);
+    } else {
+        *eff = DROPEFFECT_NONE;
+    }
+    g_dnd_effect = (*eff == DROPEFFECT_MOVE) ? 2 : (*eff == DROPEFFECT_COPY) ? 1 : 0;
+}
+
+// --- IDropTarget ---
+
+static HRESULT STDMETHODCALLTYPE dt_QueryInterface(IDropTarget *self, REFIID riid, void **out) {
+    if (!out) return E_POINTER;
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IDropTarget)) {
+        *out = self;
+        self->lpVtbl->AddRef(self);
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE dt_AddRef(IDropTarget *self)  { return (ULONG)InterlockedIncrement(&((DropTarget *)self)->refs); }
+static ULONG STDMETHODCALLTYPE dt_Release(IDropTarget *self) { return (ULONG)InterlockedDecrement(&((DropTarget *)self)->refs); }
+
+static HRESULT STDMETHODCALLTYPE dt_DragEnter(IDropTarget *self, IDataObject *dobj, DWORD keys, POINTL pt, DWORD *eff) {
+    DropTarget *dt = (DropTarget *)self;
+    dt->has_files = dobj && dt_query_files(dobj);
+    dt->src_drive = dt->has_files ? dt_src_drive(dobj) : 0;
+    dt->right_drag = (keys & MK_RBUTTON) != 0;
+    g_dnd_active = dt->has_files;
+    dd_wheel_hook_set(dt->has_files);
+    dt_update(dt, pt, keys, eff);
+    if (g_dth) g_dth->lpVtbl->DragEnter(g_dth, dt->hwnd, dobj, (POINT *)&pt, *eff);
+    dnd_repaint();
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE dt_DragOver(IDropTarget *self, DWORD keys, POINTL pt, DWORD *eff) {
+    DropTarget *dt = (DropTarget *)self;
+    POINT ap = { pt.x, pt.y };
+    ScreenToClient(dt->hwnd, &ap);
+    if (keys & MK_RBUTTON) dt->right_drag = 1;   // colle : au Drop les boutons sont relaches
+    dnd_autoscroll(ap.x, ap.y);
+    dt_update(dt, pt, keys, eff);
+    if (dt->has_files) dnd_spring_tick(ap.x, ap.y);   // survol prolonge = naviguer (+ touches)
+    if (g_dth) g_dth->lpVtbl->DragOver(g_dth, (POINT *)&pt, *eff);
+    dnd_repaint();   // continu : le badge suit le curseur, le remplissage du spring s'anime
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE dt_DragLeave(IDropTarget *self) {
+    (void)self;
+    g_dnd_active = 0;
+    g_dnd_target[0] = 0;
+    g_dnd_effect = 0;
+    dd_wheel_hook_set(0);
+    dnd_drag_end(0);   // parti ailleurs / annule : la vue revient au dossier initial
+    if (g_dth) g_dth->lpVtbl->DragLeave(g_dth);
+    dnd_repaint();
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE dt_Drop(IDropTarget *self, IDataObject *dobj, DWORD keys, POINTL pt, DWORD *eff) {
+    DropTarget *dt = (DropTarget *)self;
+    dt_update(dt, pt, keys, eff);
+    if (g_dth) g_dth->lpVtbl->Drop(g_dth, dobj, (POINT *)&pt, *eff);
+    char dest[1024];
+    snprintf(dest, sizeof(dest), "%s", g_dnd_target);
+    g_dnd_active = 0;
+    g_dnd_target[0] = 0;
+    dd_wheel_hook_set(0);
+
+    if (!dobj || !dest[0] || *eff == DROPEFFECT_NONE) { dnd_drag_end(0); dnd_repaint(); return S_OK; }
+
+    FORMATETC fmt = { CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    STGMEDIUM med = {0};
+    if (FAILED(dobj->lpVtbl->GetData(dobj, &fmt, &med))) { dnd_drag_end(1); dnd_repaint(); return S_OK; }
+
+    HDROP hd = (HDROP)med.hGlobal;
+    // DEPLACER dans le dossier ou les fichiers sont DEJA (drop interne sur place) : ne rien
+    // faire, comme l'Explorateur (sinon SHFileOperation racle une erreur inutile).
+    if (*eff == DROPEFFECT_MOVE && !dt->right_drag) {   // (drag droit : Copier ici a un sens sur place)
+        wchar_t w0[1024];
+        if (DragQueryFileW(hd, 0, w0, 1024)) {
+            wchar_t wdest[1024];
+            if (MultiByteToWideChar(CP_UTF8, 0, dest, -1, wdest, 1024) > 0) {
+                wchar_t *bs = wcsrchr(w0, L'\\');
+                if (bs) {
+                    *bs = 0;
+                    size_t dl = wcslen(wdest);
+                    while (dl > 3 && wdest[dl - 1] == L'\\') wdest[--dl] = 0;   // normalise
+                    if (_wcsicmp(w0, wdest) == 0) {
+                        ReleaseStgMedium(&med);
+                        dnd_drag_end(1);   // depot volontaire (meme sans effet) : la vue reste
+                        dnd_repaint();
+                        return S_OK;
+                    }
+                }
+            }
+        }
+    }
+    UINT n = DragQueryFileW(hd, 0xFFFFFFFF, NULL, 0);
+    if (n > 0) {
+        // Chemins UTF-8 (tableau + buffers), passes a fileops_copy_move.
+        char **paths = (char **)calloc(n, sizeof(char *));
+        UINT ok = 0;
+        if (paths) {
+            for (UINT i = 0; i < n; i++) {
+                wchar_t w[1024];
+                if (!DragQueryFileW(hd, i, w, 1024)) continue;
+                int need = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+                if (need <= 0) continue;
+                paths[ok] = (char *)malloc((size_t)need);
+                if (!paths[ok]) break;
+                WideCharToMultiByte(CP_UTF8, 0, w, -1, paths[ok], need, NULL, NULL);
+                ok++;
+            }
+            if (ok > 0) {
+                if (dt->right_drag) {
+                    // BOUTON DROIT : on DIFFERE -- main.c affiche "Copier ici / Deplacer ici /
+                    // Annuler" au point du lacher et rappelle dnd_rdrop_finish avec le choix.
+                    dnd_rdrop_finish(0);                    // purge une eventuelle attente
+                    g_rdrop_paths = paths; g_rdrop_n = (int)ok;
+                    snprintf(g_rdrop_dest, sizeof(g_rdrop_dest), "%s", dest);
+                    g_rdrop_x = g_dnd_px; g_rdrop_y = g_dnd_py;
+                    g_rdrop_move_default = (*eff == DROPEFFECT_MOVE);
+                    g_rdrop_pending = 1;
+                    *eff = DROPEFFECT_COPY;   // jamais MOVE ici : la source ne doit rien supprimer
+                    paths = NULL;             // possession transferee a l'attente
+                } else {
+                    fileops_copy_move((const char *const *)paths, (int)ok, dest,
+                                      *eff == DROPEFFECT_MOVE, dt->hwnd);
+                }
+            }
+            if (paths) {
+                for (UINT i = 0; i < ok; i++) free(paths[i]);
+                free(paths);
+            }
+        }
+    }
+    ReleaseStgMedium(&med);
+    dnd_drag_end(1);   // depot reussi : on RESTE dans le dossier atteint par le spring
+    if (dt->right_drag) dnd_repaint();   // le menu s'affiche a la frame suivante
+    else                dnd_after_drop(dest);
+    return S_OK;
+}
+
+// ======================= Phase 2 : drag SORTANT =======================
+// IDropSource minimal : Echap = annuler, bouton relache = lacher, curseurs par defaut.
+typedef struct { IDropSource is; LONG refs; } DropSource;
+
+static HRESULT STDMETHODCALLTYPE ds_QueryInterface(IDropSource *self, REFIID riid, void **out) {
+    if (!out) return E_POINTER;
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IDropSource)) {
+        *out = self;
+        self->lpVtbl->AddRef(self);
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE ds_AddRef(IDropSource *self)  { return (ULONG)InterlockedIncrement(&((DropSource *)self)->refs); }
+static ULONG STDMETHODCALLTYPE ds_Release(IDropSource *self) { return (ULONG)InterlockedDecrement(&((DropSource *)self)->refs); }
+static int g_ds_right = 0;   // le drag sortant courant a demarre au bouton DROIT
+static HRESULT STDMETHODCALLTYPE ds_QueryContinueDrag(IDropSource *self, BOOL esc, DWORD keys) {
+    (void)self;
+    DWORD btn   = g_ds_right ? MK_RBUTTON : MK_LBUTTON;   // bouton porteur
+    DWORD other = g_ds_right ? MK_LBUTTON : MK_RBUTTON;   // l'autre presse = annuler (standard)
+    if (esc || (keys & other)) return DRAGDROP_S_CANCEL;
+    if (!(keys & btn)) return DRAGDROP_S_DROP;
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE ds_GiveFeedback(IDropSource *self, DWORD eff) {
+    (void)self; (void)eff;
+    return DRAGDROP_S_USEDEFAULTCURSORS;
+}
+static IDropSourceVtbl g_ds_vtbl = {
+    ds_QueryInterface, ds_AddRef, ds_Release, ds_QueryContinueDrag, ds_GiveFeedback,
+};
+
+// BHID_DataObject : defini localement (present dans les headers recents seulement).
+static const GUID s_BHID_DataObject =
+    { 0xb8c0bd9f, 0xed24, 0x455c, { 0x83, 0xe6, 0xd5, 0x39, 0x0c, 0x4f, 0xe8, 0xc4 } };
+
+// Data object COMPLET du shell pour ces chemins (CF_HDROP + formats shell + support d'image
+// de drag) : PIDLs -> IShellItemArray -> BindToHandler(BHID_DataObject).
+static IDataObject *ds_make_dataobject(const char *const *paths, int count) {
+    LPITEMIDLIST *pidls = (LPITEMIDLIST *)calloc((size_t)count, sizeof(LPITEMIDLIST));
+    if (!pidls) return NULL;
+    int n = 0;
+    for (int i = 0; i < count; i++) {
+        wchar_t w[1024];
+        if (MultiByteToWideChar(CP_UTF8, 0, paths[i], -1, w, 1024) <= 0) continue;
+        LPITEMIDLIST p = NULL;
+        if (SUCCEEDED(SHParseDisplayName(w, NULL, &p, 0, NULL)) && p) pidls[n++] = p;
+    }
+    IDataObject *dobj = NULL;
+    if (n > 0) {
+        IShellItemArray *sia = NULL;
+        if (SUCCEEDED(SHCreateShellItemArrayFromIDLists((UINT)n, (LPCITEMIDLIST *)pidls, &sia)) && sia) {
+            sia->lpVtbl->BindToHandler(sia, NULL, &s_BHID_DataObject, &IID_IDataObject, (void **)&dobj);
+            sia->lpVtbl->Release(sia);
+        }
+    }
+    for (int i = 0; i < n; i++) CoTaskMemFree(pidls[i]);
+    free(pidls);
+    return dobj;
+}
+
+// Image fantome du drag SORTANT : icone 32px du 1er fichier sur bitmap 32 bits, confiee au
+// data object via IDragSourceHelper (la cible cooperante -- Explorateur, nous -- l'affiche).
+static void ds_set_drag_image(IDataObject *dobj, const char *first_path) {
+    IDragSourceHelper *dsh = NULL;
+    if (FAILED(CoCreateInstance(&CLSID_DragDropHelper, NULL, CLSCTX_INPROC_SERVER,
+                                &IID_IDragSourceHelper, (void **)&dsh)) || !dsh) return;
+    wchar_t w[1024];
+    SHFILEINFOW sfi = {0};
+    if (MultiByteToWideChar(CP_UTF8, 0, first_path, -1, w, 1024) > 0 &&
+        SHGetFileInfoW(w, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) && sfi.hIcon) {
+        int sz = 32;
+        BITMAPINFO bi = {0};
+        bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+        bi.bmiHeader.biWidth = sz; bi.bmiHeader.biHeight = -sz;   // top-down
+        bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+        void *bits = NULL;
+        HDC hdc = CreateCompatibleDC(NULL);
+        HBITMAP hbm = CreateDIBSection(hdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+        if (hbm) {
+            HGDIOBJ old = SelectObject(hdc, hbm);
+            DrawIconEx(hdc, 0, 0, sfi.hIcon, sz, sz, 0, NULL, DI_NORMAL);
+            SelectObject(hdc, old);
+            SHDRAGIMAGE img = {0};
+            img.sizeDragImage.cx = sz; img.sizeDragImage.cy = sz;
+            img.ptOffset.x = sz / 2; img.ptOffset.y = sz / 2;
+            img.hbmpDragImage = hbm;                 // possede par le helper en cas de succes
+            img.crColorKey = CLR_NONE;
+            if (FAILED(dsh->lpVtbl->InitializeFromBitmap(dsh, &img, dobj)))
+                DeleteObject(hbm);
+        }
+        DeleteDC(hdc);
+        DestroyIcon(sfi.hIcon);
+    }
+    dsh->lpVtbl->Release(dsh);
+}
+
+static int dd_begin(const char *const *paths, int count, HWND hwnd, int right) {
+    (void)hwnd;
+    if (count <= 0) return 0;
+    g_ds_right = right;
+    IDataObject *dobj = ds_make_dataobject(paths, count);
+    if (!dobj) return 0;
+    ds_set_drag_image(dobj, paths[0]);
+
+    DropSource src2 = {0};
+    src2.is.lpVtbl = &g_ds_vtbl;
+    src2.refs = 1;
+
+    DWORD eff = DROPEFFECT_NONE;
+    g_src_paths = paths; g_src_n = count;   // publies pour la garde "dans soi-meme" (drag interne)
+    HRESULT hr = DoDragDrop(dobj, &src2.is, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &eff);
+    g_src_paths = NULL; g_src_n = 0;
+    dobj->lpVtbl->Release(dobj);
+    g_ds_right = 0;
+    if (hr != DRAGDROP_S_DROP) return 0;
+    return (eff & DROPEFFECT_MOVE) ? 2 : (eff & DROPEFFECT_COPY) ? 1 : 0;
+}
+
+int dragdrop_begin(const char *const *paths, int count, HWND hwnd)       { return dd_begin(paths, count, hwnd, 0); }
+int dragdrop_begin_right(const char *const *paths, int count, HWND hwnd) { return dd_begin(paths, count, hwnd, 1); }
+
+static IDropTargetVtbl g_dt_vtbl = {
+    dt_QueryInterface, dt_AddRef, dt_Release,
+    dt_DragEnter, dt_DragOver, dt_DragLeave, dt_Drop,
+};
+
+int dragdrop_register(HWND hwnd) {
+    g_dt.it.lpVtbl = &g_dt_vtbl;
+    g_dt.refs = 1;
+    g_dt.hwnd = hwnd;
+    // Helper d'image de drag du shell (best-effort : sans lui, drop OK mais pas de fantome).
+    CoCreateInstance(&CLSID_DragDropHelper, NULL, CLSCTX_INPROC_SERVER,
+                     &IID_IDropTargetHelper, (void **)&g_dth);
+    return SUCCEEDED(RegisterDragDrop(hwnd, &g_dt.it));
+}
+
+void dragdrop_unregister(HWND hwnd) {
+    dd_wheel_hook_set(0);
+    RevokeDragDrop(hwnd);
+}

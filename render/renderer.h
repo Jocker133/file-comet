@@ -1,0 +1,96 @@
+#ifndef RENDERER_H
+#define RENDERER_H
+
+// ============================ Frontiere du MOTEUR DE RENDU ============================
+// Cette API est la SEULE chose que le reste de l'app connait du GPU. Tout passe par des
+// Shapes (rectangles instancies) et des handles de texture opaques. Le backend (OpenGL
+// hier, Direct3D 11 aujourd'hui) vit derriere ; le porter = reimplementer CE fichier.
+
+// Inclus aussi par du C++ (font.cpp) : linkage C explicite.
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Une Shape = un rectangle colore, l'unite de base du rendu.
+typedef struct Shape {
+    float x, y, w, h;                     // rectangle en pixels (origine haut-gauche)
+    float r, g, b, a;                     // couleur, composantes 0..1
+    // Rayon de chaque coin INDEPENDAMMENT (0 = coin droit). Ordre : haut-gauche, haut-droit,
+    // bas-droit, bas-gauche. Permet p.ex. un onglet arrondi en haut, droit en bas.
+    float radius_tl, radius_tr, radius_br, radius_bl;
+    float clip_x, clip_y, clip_w, clip_h; // rect de decoupe : pixels hors zone = jetes
+    float tex_u0, tex_v0, tex_u1, tex_v1; // coords dans l'atlas (texte ou icone)
+    // 0 = rect plein ; 1 = glyphe (atlas R8, teinte par la couleur) ; 2 = icone (atlas RGBA) ;
+    // 3 = ombre portee (halo SDF, flou dans tex_u0) ; 4 = image de PREVIEW (texture t2, pleine) ;
+    // 5 = damier de transparence (procedural ; taille de case dans tex_u0, 2 nuances de la couleur) ;
+    // 6 = SEGMENT antialise : P0 dans (radius_tl,radius_tr), P1 dans (radius_br,radius_bl) en px
+    //     ecran ; demi-epaisseur dans tex_u0 (== tex_u1 -> constante sous interpolation) ; x/y/w/h = bbox.
+    float use_texture;
+} Shape;
+
+// --- Cycle de vie / presentation (le renderer POSSEDE le device et la presentation) ---
+
+// Cree le device GPU + la chaine de presentation sur la fenetre. Renvoie 1 si OK.
+// `hwnd` est un HWND (void* pour ne pas trainer windows.h ici).
+int  renderer_create(void *hwnd);
+
+// La fenetre a change de taille (WM_SIZE) : redimensionne les buffers de presentation.
+void renderer_resize(int w, int h);
+
+// Debut de frame : viewport + efface l'ecran a la couleur donnee.
+void renderer_begin(int w, int h, float r, float g, float b, float a);
+
+// Fin de frame : presente l'image (vsync gere par le backend).
+void renderer_present(void);
+
+// 1 si le device GPU a ete PERDU au dernier Present (veille/hibernation, reset du driver) :
+// il faut TOUT recreer (renderer_destroy + renderer_create + re-upload des atlas).
+int  renderer_device_lost(void);
+
+// Active/coupe l'attente de la synchro verticale au present. COUPER pendant un
+// redimensionnement interactif (WM_ENTERSIZEMOVE) : un present bloquant prend du retard
+// sur la souris et DWM comble les zones manquantes en NOIR ; sans vsync le rendu suit.
+void renderer_set_vsync(int on);
+
+// Liberation (fin de programme).
+void renderer_destroy(void);
+
+// --- Textures (handles opaques ; 0 = invalide) ---
+
+enum { RTEX_R8 = 0,        // monochrome 8 bits (atlas de glyphes ; .r = couverture)
+       RTEX_BGRA_MIPS = 1  // BGRA 8 bits + mipmaps (atlas d'icones)
+};
+
+// Cree une texture w x h du format donne (contenu initial : zero).
+unsigned int renderer_texture_create(int w, int h, int format);
+
+// Met a jour la sous-region (x,y,w,h). `pixels` est SERRE (pitch = w * taille_pixel).
+void renderer_texture_update(unsigned int tex, int x, int y, int w, int h, const void *pixels);
+
+// Regenere les mipmaps (apres une ou plusieurs mises a jour d'une texture RTEX_BGRA_MIPS).
+void renderer_texture_gen_mips(unsigned int tex);
+
+void renderer_texture_destroy(unsigned int tex);
+
+// --- Dessin ---
+
+// Texture de l'atlas de glyphes (monochrome) pour les Shapes use_texture=1.
+void renderer_set_atlas(unsigned int atlas_tex);
+
+// Texture de l'atlas d'icones (RGBA) pour les Shapes use_texture=2.
+void renderer_set_icon_atlas(unsigned int icon_tex);
+
+// Texture de l'image de PREVIEW (inspector) pour les Shapes use_texture=4 (0 = aucune).
+void renderer_set_preview(unsigned int preview_tex);
+
+// Atlas des MINIATURES (vue grille) pour les Shapes use_texture=8 (0 = aucun).
+void renderer_set_thumbs(unsigned int thumbs_tex);
+
+// Dessine TOUTES les shapes en un seul appel instancie.
+void renderer_draw(const Shape *shapes, int count, int screen_w, int screen_h);
+
+#ifdef __cplusplus
+}   // extern "C"
+#endif
+
+#endif // RENDERER_H

@@ -1,0 +1,30 @@
+#ifndef WATCHER_H
+#define WATCHER_H
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+// Surveillance de PLUSIEURS dossiers via un thread dedie (un ReadDirectoryChangesW
+// par dossier, tous attendus ensemble par WaitForMultipleObjects). A chaque
+// changement, le thread memorise le dossier concerne et poste `notify_msg` a `hwnd` ;
+// l'UI recupere la liste via watcher_take_changes et re-scanne les panneaux voulus.
+// Meme esprit que le scan async (un producteur sur son thread qui reveille l'UI),
+// avec un thread persistant.
+
+#define WATCH_MAX 32   // nombre max de dossiers surveilles simultanement (A2 : tous les onglets)
+
+// Demarre le thread de surveillance (aucun dossier au depart).
+void watcher_start(HWND hwnd, UINT notify_msg);
+
+// Definit l'ENSEMBLE des dossiers a surveiller (chemins UTF-8). Thread-safe ; ne fait
+// rien si l'ensemble est inchange cote appelant (a lui de ne pas appeler pour rien).
+void watcher_set_dirs(const char *const *dirs, int n);
+
+// Recupere (et vide) la liste des dossiers ayant change depuis le dernier appel.
+// Copie jusqu'a `max` chemins dans `out` ; renvoie le nombre copie.
+int  watcher_take_changes(char (*out)[1024], int max);
+
+// Arrete le thread et le joint.
+void watcher_stop(void);
+
+#endif // WATCHER_H

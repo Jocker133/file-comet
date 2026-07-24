@@ -1,0 +1,25 @@
+#ifndef SETTINGS_H
+#define SETTINGS_H
+
+// Persistance des reglages dans un FICHIER JSON ecrit/lu a la main (FileComet-UserData.json) :
+// theme, langue, geometrie de fenetre, arbre de panneaux/onglets, marque-pages, recents.
+// Emplacement : "portable" a cote de l'exe si le dossier est inscriptible, sinon
+// %APPDATA%\FileComet\. Ecriture ATOMIQUE (fichier .tmp + rename) pour ne jamais corrompre.
+// Au 1er lancement sans JSON, on migre une fois les anciens reglages du registre Windows.
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>   // HWND
+
+#define REG_PATH "Software\\FileComet"   // ancien stockage : lu UNE FOIS pour migration
+
+void settings_save(HWND hwnd);   // serialise tout l'etat -> JSON (ecriture atomique)
+void settings_load(void);        // recharge layout + theme + bookmarks + recents au demarrage
+void restore_window(HWND hwnd);  // positionne/affiche la fenetre depuis le JSON (ou defaut)
+int  settings_get_lang(void);    // langue sauvegardee (avant places_init) ; -1 si aucune
+
+// Marque "etat modifie" -> sauvegarde differee (debounce) geree par la boucle principale.
+void settings_mark_dirty(void);
+// A appeler regulierement dans la boucle : ecrit si une modif attend depuis > delai d'inactivite.
+void settings_flush_if_due(HWND hwnd);
+
+#endif // SETTINGS_H

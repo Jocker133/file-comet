@@ -1,0 +1,43 @@
+#include "filter.h"
+#include "search_match.h"
+#include <string.h>
+
+static int has_non_ascii(const char *s) {
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) if (*p >= 0x80) return 1;
+    return 0;
+}
+
+FilterRelation filter_relation(const char *old_f, const char *new_f) {
+    if (strcmp(old_f, new_f) == 0) return FILTER_IDENTICAL;
+
+    // Le repli (casse + accents) n'est pas monotone sous concatenation : un prefixe d'octets
+    // ne garantit plus l'inclusion des ensembles de resultats des qu'il y a de l'Unicode.
+    // -> par securite, si l'un des filtres est non-ASCII, on force une re-evaluation complete.
+    if (has_non_ascii(old_f) || has_non_ascii(new_f)) return FILTER_DISJOINT;
+
+    size_t lo = strlen(old_f);
+    size_t ln = strlen(new_f);
+
+    // new commence par old -> on a juste ajoute des caracteres a la fin.
+    if (ln > lo && strncmp(new_f, old_f, lo) == 0) return FILTER_EXTENSION;
+    // old commence par new -> on a retire des caracteres a la fin.
+    if (lo > ln && strncmp(old_f, new_f, ln) == 0) return FILTER_REDUCTION;
+
+    return FILTER_DISJOINT;
+}
+
+// Sous-chaine insensible a la casse ET aux accents (cf. search_match.c). On met en cache
+// l'aiguille PAR THREAD : la requete n'est repliee qu'une fois par passe de filtrage, et
+// chaque entree ne paie que le test (voie chaude ASCII = simple minuscule, zero syscall).
+int filter_match(const char *name, const char *filter) {
+    if (filter[0] == 0) return 1;   // filtre vide : tout passe
+    static __declspec(thread) SMatchNeedle q;
+    static __declspec(thread) char last[300] = { 1, 0 };   // sentinelle != "" pour forcer 1er prepare
+    static __declspec(thread) int  ready = 0;
+    if (!ready || strcmp(last, filter) != 0) {
+        int i = 0; for (; filter[i] && i < 299; i++) last[i] = filter[i]; last[i] = 0;
+        smatch_prepare(&q, filter);
+        ready = 1;
+    }
+    return smatch_test(&q, name);
+}

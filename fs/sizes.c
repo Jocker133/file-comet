@@ -1,0 +1,333 @@
+// fs/sizes.c — calcul recursif des tailles de dossiers (jobs) + cache (extrait de main.c).
+// Code deplace VERBATIM ; voir sizes.h pour l'API.
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdio.h>
+#include "sizes.h"
+#include "zipfmt.h"   // zip_split_path (dossiers virtuels : pas de jobs de taille)
+#include "app.h"
+#include "ntdll_dir.h"
+#include "files.h"
+#include "pool.h"
+
+// --- Tailles recursives de dossiers (jobs en arriere-plan) ---
+typedef struct SizeRequest { char path[1024]; int index; int gen; int pane; } SizeRequest;
+typedef struct SizeResult  { int gen; int index; unsigned long long size; unsigned nfolders, nfiles; int pane; } SizeResult;
+
+#define SIZE_QUEUE_CAP 4096
+static CRITICAL_SECTION g_size_lock;
+static SizeResult g_size_queue[SIZE_QUEUE_CAP];
+static int g_size_queue_count = 0;
+
+// Concurrence LIMITEE des jobs de taille : sans ca, naviguer sur C:\ lance ~30 parcours
+// recursifs EN PARALLELE (16 threads du pool) -> disque + CPU satures = ventilateur. On
+// borne a SIZE_MAX_INFLIGHT parcours simultanes ; le reste attend dans g_size_pending et
+// est lance au fur et a mesure. A la re-navigation, on abandonne les requetes en attente.
+#define SIZE_MAX_INFLIGHT 3
+static SizeRequest *g_size_pending[SIZE_QUEUE_CAP];
+static int g_size_pending_count = 0;
+static int g_size_inflight = 0;
+static void size_pump(void);   // interne : lance la prochaine requete en attente
+
+// =============================== § Tailles de dossiers ========================
+// === Calcul recursif des tailles de dossiers (jobs threadpool) ===
+
+// Parcourt recursivement `dir` (chemin wide) et somme la taille de tous les fichiers.
+// Accumule taille + nombre de dossiers + nombre de fichiers (recursif) en une passe.
+// Utilise NtQueryDirectoryFile (buffer 64 Ko -> ~700 entrees par syscall) au lieu de
+// FindNextFileW (1 entree par syscall) : ~700x moins de transitions kernel -> bien moins
+// de CPU, parcours beaucoup plus rapide (meme gain que pour la recherche). Le buffer est
+// sur le HEAP (pas la pile) : la recursion en garde un par niveau, 64 Ko x profondeur ;
+// sur la pile ca deborderait (cf. le bug de stack overflow corrige dans search_walk).
+static void dir_stats_w(const wchar_t *dir, unsigned long long *size,
+                        unsigned *nfold, unsigned *nfile) {
+    size_t dl = wcslen(dir);
+    if (dl == 0 || dl + 1 >= MAX_PATH) return;
+
+    // Racine de lecteur "X:" -> "X:\\" (sinon CreateFileW ouvre le CWD du lecteur).
+    const wchar_t *openpath = dir;
+    wchar_t rootbuf[4];
+    if (dl == 2 && dir[1] == L':') {
+        rootbuf[0] = dir[0]; rootbuf[1] = L':'; rootbuf[2] = L'\\'; rootbuf[3] = 0;
+        openpath = rootbuf;
+    }
+    HANDLE h = CreateFileW(openpath, FILE_LIST_DIRECTORY,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+
+    char *buffer = (char *)malloc(65536);
+    if (!buffer) { CloseHandle(h); return; }
+
+    IO_STATUS_BLOCK_LOCAL iosb;
+    BOOLEAN restart = TRUE;
+    for (;;) {
+        NTSTATUS st = pNtQueryDirectoryFile(h, NULL, NULL, NULL, &iosb,
+                                            buffer, 65536, FileDirectoryInformation,
+                                            FALSE, NULL, restart);
+        if (!NT_SUCCESS(st)) break;   // STATUS_NO_MORE_FILES ou erreur -> fin
+        restart = FALSE;
+
+        FILE_DIRECTORY_INFORMATION_LOCAL *fdi = (FILE_DIRECTORY_INFORMATION_LOCAL *)buffer;
+        for (;;) {
+            int nchars = (int)(fdi->FileNameLength / sizeof(wchar_t));
+            int skip = (nchars == 1 && fdi->FileName[0] == L'.') ||
+                       (nchars == 2 && fdi->FileName[0] == L'.' && fdi->FileName[1] == L'.');
+            if (!skip && nchars > 0) {
+                if (fdi->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                    (*nfold)++;
+                    // Compte le dossier mais ne descend PAS dans les reparse points
+                    // (jonctions/liens : evite boucles et double-comptage).
+                    if (!(fdi->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+                        && dl + 1 + (size_t)nchars < MAX_PATH) {
+                        wchar_t child[MAX_PATH];
+                        memcpy(child, dir, dl * sizeof(wchar_t));
+                        child[dl] = L'\\';
+                        memcpy(child + dl + 1, fdi->FileName, (size_t)nchars * sizeof(wchar_t));
+                        child[dl + 1 + (size_t)nchars] = 0;
+                        dir_stats_w(child, size, nfold, nfile);
+                    }
+                } else {
+                    (*nfile)++;
+                    *size += (unsigned long long)fdi->EndOfFile.QuadPart;
+                }
+            }
+            if (fdi->NextEntryOffset == 0) break;
+            fdi = (FILE_DIRECTORY_INFORMATION_LOCAL *)((char *)fdi + fdi->NextEntryOffset);
+        }
+    }
+
+    free(buffer);
+    CloseHandle(h);
+}
+
+// Tourne sur un THREAD DU POOL. Ne touche JAMAIS P->files : il calcule depuis une
+// copie du chemin, puis publie {gen, index, taille} dans la file de resultats.
+static void CALLBACK size_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
+    (void)inst;
+    SizeRequest *req = (SizeRequest *)ctx;
+
+    wchar_t wdir[MAX_PATH];
+    unsigned long long total = 0;
+    unsigned nf = 0, nfi = 0;
+    if (MultiByteToWideChar(CP_UTF8, 0, req->path, -1, wdir, MAX_PATH) != 0) {
+        // Le calcul recursif de taille parcourt potentiellement TOUT un sous-arbre (ex.
+        // C:\Windows = des centaines de milliers de fichiers). On le fait en MODE
+        // BACKGROUND : Windows baisse la priorite CPU *et* I/O du thread -> calcul poli
+        // qui ne sature plus le disque/CPU (fini le ventilateur). On RESTAURE la priorite
+        // normale avant de rendre le thread au pool (sinon une recherche ulterieure sur ce
+        // meme thread tournerait au ralenti).
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+        dir_stats_w(wdir, &total, &nf, &nfi);
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+    }
+
+    EnterCriticalSection(&g_size_lock);
+    if (g_size_queue_count < SIZE_QUEUE_CAP) {
+        g_size_queue[g_size_queue_count].gen      = req->gen;
+        g_size_queue[g_size_queue_count].index    = req->index;
+        g_size_queue[g_size_queue_count].size     = total;
+        g_size_queue[g_size_queue_count].nfolders = nf;
+        g_size_queue[g_size_queue_count].nfiles   = nfi;
+        g_size_queue[g_size_queue_count].pane     = req->pane;
+        g_size_queue_count++;
+    }
+    LeaveCriticalSection(&g_size_lock);
+
+    free(req);
+    EnterCriticalSection(&g_size_lock);
+    g_size_inflight--;
+    LeaveCriticalSection(&g_size_lock);
+    PostMessageA(g_hwnd, WM_APP, 0, 0);
+    size_pump();   // lance la prochaine requete en attente (concurrence bornee)
+    CloseThreadpoolWork(work);
+}
+
+// Lance des requetes de taille en attente tant qu'on est sous le plafond de concurrence.
+// Appele a la fin de chaque job (relais) et apres kick_size_jobs (amorcage).
+static void size_pump(void) {
+    for (;;) {
+        SizeRequest *req = NULL;
+        EnterCriticalSection(&g_size_lock);
+        if (g_size_inflight < SIZE_MAX_INFLIGHT && g_size_pending_count > 0) {
+            req = g_size_pending[--g_size_pending_count];   // LIFO (l'ordre importe peu)
+            g_size_inflight++;
+        }
+        LeaveCriticalSection(&g_size_lock);
+        if (!req) break;
+        pool_submit(size_work, req);
+    }
+}
+
+// === Cache des tailles de dossiers (par chemin) ===
+// Evite de RECALCULER la taille d'un dossier deja calcule quand on y re-navigue (gros
+// gain : plus de pics CPU redondants). Accede UNIQUEMENT depuis le thread UI
+// (kick_size_jobs / consume_size_results) -> aucun lock. Table de hachage a sondage
+// lineaire (capacite puissance de 2), avec un TTL pour la fraicheur.
+typedef struct SizeCacheEntry {
+    char     path[1024];
+    unsigned long long size;
+    unsigned nfolders, nfiles;
+    unsigned long long stamp;   // GetTickCount64 au moment du calcul (pour l'eviction LRU)
+    int      used;
+} SizeCacheEntry;
+#define SIZE_CACHE_CAP    4096                 // puissance de 2 (masque & (CAP-1))
+static SizeCacheEntry g_size_cache[SIZE_CACHE_CAP];
+
+static unsigned size_cache_hash(const char *s) {
+    unsigned h = 2166136261u;                  // FNV-1a
+    for (; *s; s++) { h ^= (unsigned char)*s; h *= 16777619u; }
+    return h;
+}
+static int size_cache_find(const char *path) {
+    unsigned base = size_cache_hash(path);
+    for (unsigned i = 0; i < SIZE_CACHE_CAP; i++) {
+        int s = (int)((base + i) & (SIZE_CACHE_CAP - 1));
+        if (!g_size_cache[s].used) return -1;
+        if (strcmp(g_size_cache[s].path, path) == 0) return s;
+    }
+    return -1;
+}
+static void size_cache_put(const char *path, unsigned long long size, unsigned nf, unsigned nfi) {
+    unsigned base = size_cache_hash(path);
+    int slot = -1, oldest = -1; unsigned long long oldest_stamp = ~0ULL;
+    for (unsigned i = 0; i < SIZE_CACHE_CAP; i++) {
+        int s = (int)((base + i) & (SIZE_CACHE_CAP - 1));
+        if (!g_size_cache[s].used || strcmp(g_size_cache[s].path, path) == 0) { slot = s; break; }
+        if (g_size_cache[s].stamp < oldest_stamp) { oldest_stamp = g_size_cache[s].stamp; oldest = s; }
+    }
+    if (slot < 0) slot = oldest;               // sondage plein -> evince le plus vieux
+    SizeCacheEntry *e = &g_size_cache[slot];
+    snprintf(e->path, sizeof(e->path), "%s", path);
+    e->size = size; e->nfolders = nf; e->nfiles = nfi;
+    e->stamp = GetTickCount64(); e->used = 1;
+}
+
+// Persistance du cache de tailles sur DISQUE (fichier binaire dans le CWD, comme le log).
+// Sauve a la fermeture, recharge au demarrage -> les tailles s'affichent instantanement
+// meme apres avoir ferme/rouvert l'app (comportement). On n'ecrit que les
+// entrees occupees. Magic en tete pour ignorer un fichier d'un ancien format.
+#define SIZE_CACHE_FILE  "fc_sizecache.dat"
+#define SIZE_CACHE_MAGIC 0xFC517E01u
+void size_cache_save(void) {
+    FILE *f = NULL;
+    if (fopen_s(&f, SIZE_CACHE_FILE, "wb") != 0 || !f) return;
+    unsigned magic = SIZE_CACHE_MAGIC;
+    fwrite(&magic, sizeof(magic), 1, f);
+    for (int i = 0; i < SIZE_CACHE_CAP; i++)
+        if (g_size_cache[i].used) fwrite(&g_size_cache[i], sizeof(SizeCacheEntry), 1, f);
+    fclose(f);
+}
+void size_cache_load(void) {
+    FILE *f = NULL;
+    if (fopen_s(&f, SIZE_CACHE_FILE, "rb") != 0 || !f) return;
+    unsigned magic = 0;
+    if (fread(&magic, sizeof(magic), 1, f) == 1 && magic == SIZE_CACHE_MAGIC) {
+        SizeCacheEntry e;
+        while (fread(&e, sizeof(e), 1, f) == 1) {
+            if (!e.used || !e.path[0]) continue;
+            // Purge des ORPHELINS : un dossier supprime ou deplace depuis la derniere session
+            // laissait son entree dans le cache (jamais invalidee) -> valeur perimee au premier
+            // affichage, et fichier de cache qui gonfle. On ne recharge que ce qui existe encore
+            // en tant que dossier. (Cout : un GetFileAttributes par entree, au demarrage.)
+            wchar_t wp[1024];
+            if (MultiByteToWideChar(CP_UTF8, 0, e.path, -1, wp, 1024) <= 0) continue;
+            DWORD att = GetFileAttributesW(wp);
+            if (att == INVALID_FILE_ATTRIBUTES || !(att & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            size_cache_put(e.path, e.size, e.nfolders, e.nfiles);
+        }
+    }
+    fclose(f);
+}
+
+// Sur le thread UI : pour chaque dossier du listing, applique la taille DEPUIS LE CACHE si
+// elle est fraiche (affichage instantane, aucun job), sinon enfile un job de calcul.
+// `force` = 1 (refresh F5 / watcher) -> ignore le cache et recalcule tout.
+void kick_size_jobs(Pane *pane, int pane_idx, int force) {
+    {   // Dossier VIRTUEL (dans une archive .zip) : zip_scan a DEJA rempli tailles et
+        // compteurs exacts ; un job disque sur un chemin virtuel echouerait puis
+        // ecraserait ces valeurs a zero via consume_size_results. Rien a faire.
+        char zp[1024], zi[1024];
+        if (zip_split_path(pane->dir, zp, sizeof(zp), zi, sizeof(zi))) return;
+    }
+    pane->size_gen++;   // invalide les resultats des jobs precedents de ce panneau
+
+    EnterCriticalSection(&g_size_lock);
+    // Abandonner les requetes EN ATTENTE de ce panneau (re-navigation -> obsoletes).
+    // Les jobs deja EN VOL finiront mais leurs resultats seront jetes (gen perimee).
+    int w = 0;
+    for (int r = 0; r < g_size_pending_count; r++) {
+        if (g_size_pending[r]->pane == pane_idx) free(g_size_pending[r]);
+        else                                     g_size_pending[w++] = g_size_pending[r];
+    }
+    g_size_pending_count = w;
+
+    for (int i = 0; i < pane->files.count; i++) {
+        if (!pane->files.entries[i].is_dir) continue;
+        char fpath[1024];
+        files_path_join(fpath, sizeof(fpath), pane->dir, pane->files.entries[i].name);
+
+        // Cache hit (et pas de recalcul force) -> on AFFICHE la valeur en cache IMMEDIATEMENT
+        // (pas de "...", meme apres fermeture/reouverture grace a la persistance disque)...
+        if (!force) {
+            int cs = size_cache_find(fpath);
+            if (cs >= 0) {
+                pane->files.entries[i].size       = g_size_cache[cs].size;
+                pane->files.entries[i].nfolders   = g_size_cache[cs].nfolders;
+                pane->files.entries[i].nfiles     = g_size_cache[cs].nfiles;
+                pane->files.entries[i].size_ready = 1;
+            }
+        }
+        //... MAIS on enfile QUAND MEME un recalcul de fond : si le
+        // dossier a change (notamment pendant que l'app etait fermee), la valeur affichee
+        // se corrige toute seule quand le job finit. Le calcul reste gentil (3 simultanes,
+        // priorite background, NtQuery) et invisible (la valeur en cache est deja affichee).
+        if (g_size_pending_count >= SIZE_QUEUE_CAP) break;
+        SizeRequest *req = (SizeRequest *)malloc(sizeof(SizeRequest));
+        snprintf(req->path, sizeof(req->path), "%s", fpath);
+        req->index = i;
+        req->gen   = pane->size_gen;
+        req->pane  = pane_idx;
+        g_size_pending[g_size_pending_count++] = req;
+    }
+    LeaveCriticalSection(&g_size_lock);
+
+    size_pump();
+}
+
+// Sur le thread UI : applique les tailles arrivees, chacune routee vers SON panneau. Renvoie
+// un MASQUE des panneaux effectivement modifies (bit `p` = panneau p) : l'appelant peut ainsi
+// re-trier ceux tries par taille (une taille qui arrive apres coup changeait l'ordre voulu mais
+// laissait la ligne a sa place -> liste mal triee jusqu'a un re-tri manuel).
+unsigned consume_size_results(void) {
+    unsigned changed = 0;
+    EnterCriticalSection(&g_size_lock);
+    for (int i = 0; i < g_size_queue_count; i++) {
+        SizeResult r = g_size_queue[i];
+        if (r.pane < 0 || r.pane >= MAX_TABS || !g_tab_used[r.pane]) continue;
+        Pane *pn = &g_tabs[r.pane];
+        if (r.gen == pn->size_gen && r.index >= 0 && r.index < pn->files.count) {
+            pn->files.entries[r.index].size       = r.size;
+            pn->files.entries[r.index].nfolders   = r.nfolders;
+            pn->files.entries[r.index].nfiles     = r.nfiles;
+            pn->files.entries[r.index].size_ready = 1;
+            changed |= (1u << r.pane);
+            // Memoriser dans le cache (chemin reconstruit) -> re-navigation instantanee.
+            char fpath[1024];
+            files_path_join(fpath, sizeof(fpath), pn->dir, pn->files.entries[r.index].name);
+            size_cache_put(fpath, r.size, r.nfolders, r.nfiles);
+        }
+    }
+    g_size_queue_count = 0;
+    LeaveCriticalSection(&g_size_lock);
+    return changed;
+}
+
+
+// Init/teardown de la section critique du module (appeles par main()).
+void sizes_init(void)     { InitializeCriticalSection(&g_size_lock); }
+void sizes_shutdown(void) { DeleteCriticalSection(&g_size_lock); }

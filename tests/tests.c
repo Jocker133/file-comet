@@ -1,0 +1,950 @@
+#include "test.h"
+#include "arena.h"
+#include "ui.h"
+#include "files.h"
+#include "filter.h"
+#include "search_match.h"
+#include "utf8.h"
+#include "fileops.h"
+#include "i18n.h"
+#include <stdint.h>
+#include <wchar.h>
+
+// Definition unique des compteurs declares en extern dans test.h.
+int g_check_count = 0;
+int g_fail_count  = 0;
+
+// Hypothese : page de 4096 octets (vrai sur Windows x64).
+#define PAGE 4096
+
+static void test_create_reserves_without_commit(void) {
+    Arena a = arena_create(1 << 20);   // 1 Mio
+    CHECK(a.base != NULL);
+    CHECK_EQ(a.pos, 0);
+    CHECK_EQ(a.committed, 0);           // RIEN de commite tant qu'on n'a pas alloue
+    CHECK_EQ(a.reserved, 1 << 20);
+    arena_destroy(&a);
+}
+
+static void test_push_advances_cursor(void) {
+    Arena a = arena_create(1 << 20);
+    void *p = arena_push(&a, 100, 1);
+    CHECK(p == a.base);                 // la 1re alloc part du debut
+    CHECK_EQ(a.pos, 100);
+    CHECK_EQ(a.committed, PAGE);        // une page entiere commitee, pas 100 octets
+    arena_destroy(&a);
+}
+
+static void test_alignment(void) {
+    Arena a = arena_create(1 << 20);
+    arena_push(&a, 1, 1);                          // pos = 1 (non aligne)
+    uint64_t *p = (uint64_t *)arena_push(&a, sizeof(uint64_t), 8);
+    CHECK_EQ((uintptr_t)p % 8, 0);                 // doit etre aligne sur 8
+    CHECK_EQ(a.pos, 8 + sizeof(uint64_t));         // padding insere : 1 -> 8, puis +8
+    arena_destroy(&a);
+}
+
+static void test_commit_grows_across_pages(void) {
+    Arena a = arena_create(1 << 20);
+    arena_push(&a, 5000, 1);            // > 1 page
+    CHECK_EQ(a.pos, 5000);
+    CHECK_EQ(a.committed, 2 * PAGE);    // 2 pages necessaires
+    arena_destroy(&a);
+}
+
+static void test_reset_reuses_memory(void) {
+    Arena a = arena_create(1 << 20);
+    void *first = arena_push(&a, 256, 1);
+    arena_push(&a, 4096, 1);
+    size_t committed_before = a.committed;
+
+    arena_reset(&a);
+    CHECK_EQ(a.pos, 0);                       // curseur rembobine
+    CHECK_EQ(a.committed, committed_before);  // RAM conservee pour reutilisation
+
+    void *reused = arena_push(&a, 256, 1);
+    CHECK(reused == first);                   // meme adresse qu'avant le reset
+    arena_destroy(&a);
+}
+
+static void test_pop_to(void) {
+    Arena a = arena_create(1 << 20);
+    arena_push(&a, 50, 1);
+    size_t mark = a.pos;                 // point de sauvegarde
+    arena_push(&a, 1000, 1);
+    CHECK_EQ(a.pos, mark + 1000);
+
+    arena_pop_to(&a, mark);
+    CHECK_EQ(a.pos, mark);              // tout ce qui suivait mark est libere
+    arena_destroy(&a);
+}
+
+// --- Tests du layout d'UI (logique pure, sans GPU) ---
+
+static void test_ui_vertical_flow(void) {
+    Arena a = arena_create(1 << 16);
+    UiContext ui;
+    ui_begin(&ui, &a, 0, 0, 100, 100);
+    ui.root->axis = UI_AXIS_Y;
+    ui.root->pad  = 10;
+    ui.root->gap  = 5;
+
+    Box *b1 = ui_push(&ui, 80, 20); ui_pop(&ui);
+    Box *b2 = ui_push(&ui, 80, 30); ui_pop(&ui);
+
+    CHECK_EQ((int)b1->x, 10);             // pad
+    CHECK_EQ((int)b1->y, 10);             // pad
+    CHECK_EQ((int)b2->x, 10);             // meme colonne
+    CHECK_EQ((int)b2->y, 35);             // 10 + 20 (h de b1) + 5 (gap)
+    arena_destroy(&a);
+}
+
+static void test_ui_horizontal_flow(void) {
+    Arena a = arena_create(1 << 16);
+    UiContext ui;
+    ui_begin(&ui, &a, 0, 0, 200, 100);
+    ui.root->axis = UI_AXIS_X;
+    ui.root->pad  = 4;
+    ui.root->gap  = 8;
+
+    Box *b1 = ui_push(&ui, 50, 30); ui_pop(&ui);
+    Box *b2 = ui_push(&ui, 60, 30); ui_pop(&ui);
+
+    CHECK_EQ((int)b1->x, 4);              // pad
+    CHECK_EQ((int)b2->x, 62);            // 4 + 50 (w de b1) + 8 (gap)
+    CHECK_EQ((int)b1->y, 4);
+    CHECK_EQ((int)b2->y, 4);
+    arena_destroy(&a);
+}
+
+static void test_ui_nested(void) {
+    Arena a = arena_create(1 << 16);
+    UiContext ui;
+    ui_begin(&ui, &a, 0, 0, 200, 200);
+    ui.root->axis = UI_AXIS_X; ui.root->pad = 10; ui.root->gap = 10;
+
+    Box *panel = ui_push(&ui, 100, 180);   // x=10, y=10 (dans root)
+    panel->axis = UI_AXIS_Y; panel->pad = 5; panel->gap = 4;
+        Box *c1 = ui_push(&ui, 90, 20); ui_pop(&ui);   // x=15, y=15
+        Box *c2 = ui_push(&ui, 90, 20); ui_pop(&ui);   // y=15+20+4=39
+    ui_pop(&ui);
+
+    CHECK_EQ((int)panel->x, 10); CHECK_EQ((int)panel->y, 10);
+    CHECK_EQ((int)c1->x, 15);    CHECK_EQ((int)c1->y, 15);
+    CHECK_EQ((int)c2->x, 15);    CHECK_EQ((int)c2->y, 39);
+    arena_destroy(&a);
+}
+
+static void test_ui_emit_only_colored(void) {
+    Arena a = arena_create(1 << 16);
+    UiContext ui;
+    ui_begin(&ui, &a, 0, 0, 100, 100);
+
+    Box *b1 = ui_push(&ui, 10, 10); b1->a = 1.0f; ui_pop(&ui);   // emis
+    ui_push(&ui, 10, 10); ui_pop(&ui);                           // a==0 : pas emis
+    ui_end(&ui);
+
+    int count = 0;
+    Shape *s = ui_emit_shapes(&ui, &a, &count);
+    CHECK_EQ(count, 1);
+    CHECK(s != NULL);
+    CHECK_EQ((int)s[0].w, 10);
+    arena_destroy(&a);
+}
+
+static void test_ui_clip_intersect(void) {
+    Arena a = arena_create(1 << 16);
+    UiContext ui;
+    ui_begin(&ui, &a, 0, 0, 100, 100);   // clip racine = (0,0,100,100)
+
+    Box *p = ui_push(&ui, 50, 50);       // panel a (0,0,50,50)
+        // enfant volontairement plus grand que le parent
+        Box *c = ui_push(&ui, 200, 200); // doit etre clippe au rect du parent
+        ui_pop(&ui);
+    ui_pop(&ui);
+
+    // clip de p = inter(clip racine, rect racine) = (0,0,100,100)
+    CHECK_EQ((int)p->clip_w, 100);
+    CHECK_EQ((int)p->clip_h, 100);
+    // clip de c = inter(clip de p, rect de p) = (0,0,50,50)
+    CHECK_EQ((int)c->clip_x, 0);
+    CHECK_EQ((int)c->clip_y, 0);
+    CHECK_EQ((int)c->clip_w, 50);
+    CHECK_EQ((int)c->clip_h, 50);
+    arena_destroy(&a);
+}
+
+// --- Tests de l'enumeration de fichiers (logique pure) ---
+
+static void test_format_size(void) {
+    char out[32];
+    files_format_size(0, out, sizeof(out));        CHECK_STR(out, "0 B");
+    files_format_size(512, out, sizeof(out));      CHECK_STR(out, "512 B");
+    files_format_size(1024, out, sizeof(out));     CHECK_STR(out, "1.0 kB");
+    files_format_size(1536, out, sizeof(out));     CHECK_STR(out, "1.5 kB");
+    files_format_size(1048576, out, sizeof(out));  CHECK_STR(out, "1.0 MB");
+}
+
+static void set_entry(FileEntry *e, const char *name, int is_dir) {
+    memset(e, 0, sizeof(*e));
+    e->is_dir = is_dir;
+    e->name = name;   // name est un pointeur (les litteraux des tests persistent)
+}
+
+static void test_files_sort_by_name(void) {
+    Arena a = arena_create(1 << 16);
+    FileList list;
+    list.count = 4;
+    list.entries = arena_push_array(&a, FileEntry, 4);
+    set_entry(&list.entries[0], "banana.txt", 0);
+    set_entry(&list.entries[1], "Zeta",       1);
+    set_entry(&list.entries[2], "adam.txt",   0);
+    set_entry(&list.entries[3], "alpha",      1);
+
+    int idx[4] = {0, 1, 2, 3};
+    files_sort_indices(&list, idx, 4, SORT_NAME, 0);
+
+    // Dossiers d'abord (alpha, Zeta), puis fichiers (adam, banana), insensible casse.
+    CHECK_STR(list.entries[idx[0]].name, "alpha");
+    CHECK_STR(list.entries[idx[1]].name, "Zeta");
+    CHECK_STR(list.entries[idx[2]].name, "adam.txt");
+    CHECK_STR(list.entries[idx[3]].name, "banana.txt");
+
+    // Ordre descendant : les fichiers s'inversent, mais les dossiers restent devant.
+    files_sort_indices(&list, idx, 4, SORT_NAME, 1);
+    CHECK_STR(list.entries[idx[0]].name, "Zeta");
+    CHECK_STR(list.entries[idx[1]].name, "alpha");
+    CHECK_STR(list.entries[idx[2]].name, "banana.txt");
+    CHECK_STR(list.entries[idx[3]].name, "adam.txt");
+    arena_destroy(&a);
+}
+
+static void test_files_sort_by_size(void) {
+    Arena a = arena_create(1 << 16);
+    FileList list;
+    list.count = 3;
+    list.entries = arena_push_array(&a, FileEntry, 3);
+    set_entry(&list.entries[0], "big.bin",   0); list.entries[0].size = 5000;
+    set_entry(&list.entries[1], "small.bin", 0); list.entries[1].size = 10;
+    set_entry(&list.entries[2], "mid.bin",   0); list.entries[2].size = 500;
+
+    int idx[3] = {0, 1, 2};
+    files_sort_indices(&list, idx, 3, SORT_SIZE, 0);
+    CHECK_STR(list.entries[idx[0]].name, "small.bin");
+    CHECK_STR(list.entries[idx[1]].name, "mid.bin");
+    CHECK_STR(list.entries[idx[2]].name, "big.bin");
+    arena_destroy(&a);
+}
+
+// Tri par date de CREATION / d'ACCES (colonnes "Créé le" / "Accédé le"), et surtout le
+// DEPARTAGE par nom des ex aequo : Windows donne tres souvent la meme date d'acces a toutes
+// les entrees, et sans departage l'ordre etait arbitraire (qsort n'est pas stable).
+static void test_files_sort_by_dates(void) {
+    Arena a = arena_create(1 << 16);
+    FileList list;
+    list.count = 3;
+    list.entries = arena_push_array(&a, FileEntry, 3);
+    set_entry(&list.entries[0], "charlie.txt", 0); list.entries[0].ctime = 300; list.entries[0].atime = 77;
+    set_entry(&list.entries[1], "alpha.txt",   0); list.entries[1].ctime = 100; list.entries[1].atime = 77;
+    set_entry(&list.entries[2], "bravo.txt",   0); list.entries[2].ctime = 200; list.entries[2].atime = 77;
+
+    int idx[3] = {0, 1, 2};
+    files_sort_indices(&list, idx, 3, SORT_DATECREATED, 0);
+    CHECK_STR(list.entries[idx[0]].name, "alpha.txt");     // ctime 100
+    CHECK_STR(list.entries[idx[1]].name, "bravo.txt");     // ctime 200
+    CHECK_STR(list.entries[idx[2]].name, "charlie.txt");   // ctime 300
+
+    files_sort_indices(&list, idx, 3, SORT_DATECREATED, 1);   // descendant
+    CHECK_STR(list.entries[idx[0]].name, "charlie.txt");
+
+    // atime IDENTIQUE partout -> l'ordre doit retomber sur le nom, de facon deterministe.
+    files_sort_indices(&list, idx, 3, SORT_DATEACCESSED, 0);
+    CHECK_STR(list.entries[idx[0]].name, "alpha.txt");
+    CHECK_STR(list.entries[idx[1]].name, "bravo.txt");
+    CHECK_STR(list.entries[idx[2]].name, "charlie.txt");
+    arena_destroy(&a);
+}
+
+static void test_extension(void) {
+    CHECK_STR(files_extension("readme.txt"), "txt");
+    CHECK_STR(files_extension("archive.tar.gz"), "gz");
+    CHECK_STR(files_extension("noext"), "");
+    CHECK_STR(files_extension(".gitignore"), "");   // nom cache, pas une extension
+}
+
+static void test_clamp_scroll(void) {
+    // contenu 1000, viewport 300 -> max = 700
+    CHECK_EQ((int)ui_clamp_scroll(-50, 1000, 300), 0);
+    CHECK_EQ((int)ui_clamp_scroll(500, 1000, 300), 500);
+    CHECK_EQ((int)ui_clamp_scroll(900, 1000, 300), 700);   // borne au max
+    // contenu plus petit que le viewport -> max = 0
+    CHECK_EQ((int)ui_clamp_scroll(123, 100, 300), 0);
+}
+
+static void test_visible_range(void) {
+    int first, vis;
+    // 100 lignes de 20px, viewport 200px (=10 lignes), scroll 0
+    ui_visible_range(0, 200, 20, 100, &first, &vis);
+    CHECK_EQ(first, 0);
+    CHECK_EQ(vis, 12);                  // 10 + 2 de marge
+    // scroll de 100px -> on saute 5 lignes
+    ui_visible_range(100, 200, 20, 100, &first, &vis);
+    CHECK_EQ(first, 5);
+    CHECK_EQ(vis, 12);
+    // pres de la fin : on ne depasse pas count
+    ui_visible_range(1960, 200, 20, 100, &first, &vis);
+    CHECK_EQ(first, 98);
+    CHECK_EQ(vis, 2);
+    // liste vide
+    ui_visible_range(0, 200, 20, 0, &first, &vis);
+    CHECK_EQ(vis, 0);
+}
+
+static void test_path_join(void) {
+    char out[300];
+    files_path_join(out, sizeof(out), "C:\\Windows", "System32");
+    CHECK_STR(out, "C:\\Windows\\System32");
+    files_path_join(out, sizeof(out), "C:\\", "Users");   // racine : pas de double backslash
+    CHECK_STR(out, "C:\\Users");
+}
+
+static void test_path_up(void) {
+    char p1[300]; snprintf(p1, sizeof(p1), "%s", "C:\\Windows\\System32");
+    files_path_up(p1); CHECK_STR(p1, "C:\\Windows");
+    char p2[300]; snprintf(p2, sizeof(p2), "%s", "C:\\Windows");
+    files_path_up(p2); CHECK_STR(p2, "C:\\");            // s'arrete a la racine
+    char p3[300]; snprintf(p3, sizeof(p3), "%s", "C:\\");
+    files_path_up(p3); CHECK_STR(p3, "C:\\");            // deja a la racine
+}
+
+// Prefixage \\?\ des chemins longs (logique pure, sans disque).
+static void test_long_wpath(void) {
+    wchar_t wp[64];
+    int n = files_long_wpath("C:\\foo\\bar", wp, 64);
+    CHECK(wcscmp(wp, L"\\\\?\\C:\\foo\\bar") == 0);
+    CHECK_EQ(n, (int)wcslen(L"\\\\?\\C:\\foo\\bar"));
+    files_long_wpath("D:\\", wp, 64);
+    CHECK(wcscmp(wp, L"\\\\?\\D:\\") == 0);
+    files_long_wpath("\\\\srv\\share\\x", wp, 64);             // UNC
+    CHECK(wcscmp(wp, L"\\\\?\\UNC\\srv\\share\\x") == 0);
+    files_long_wpath("\\\\?\\C:\\already", wp, 64);            // deja prefixe -> inchange
+    CHECK(wcscmp(wp, L"\\\\?\\C:\\already") == 0);
+}
+
+static void test_filter_relation(void) {
+    CHECK_EQ(filter_relation("doc",  "doc"),   FILTER_IDENTICAL);
+    CHECK_EQ(filter_relation("doc",  "docu"),  FILTER_EXTENSION);
+    CHECK_EQ(filter_relation("docu", "doc"),   FILTER_REDUCTION);
+    CHECK_EQ(filter_relation("docu", "image"), FILTER_DISJOINT);
+    CHECK_EQ(filter_relation("",     "a"),     FILTER_EXTENSION);   // 1re lettre
+    CHECK_EQ(filter_relation("a",    ""),      FILTER_REDUCTION);   // tout efface
+}
+
+static void test_filter_match(void) {
+    CHECK(filter_match("Readme.txt", ""));        // filtre vide : tout passe
+    CHECK(filter_match("Readme.txt", "adm"));     // sous-chaine au milieu
+    CHECK(filter_match("Readme.txt", "TXT"));     // insensible a la casse
+    CHECK(filter_match("Readme.txt", "Readme"));  // au debut
+    CHECK(!filter_match("Readme.txt", "xyz"));    // absent
+}
+
+// Matcher Unicode (search_match.c) : insensible casse + accents, voie chaude ASCII.
+static void test_smatch(void) {
+    // ASCII : casse + sous-chaine
+    CHECK(smatch("Readme.txt", "readme"));
+    CHECK(smatch("Readme.txt", "TXT"));
+    CHECK(smatch("abcdef", "cde"));
+    CHECK(!smatch("abc", "abd"));
+    CHECK(smatch("peu importe", ""));            // requete vide -> tout passe
+
+    // Accents : requete SANS accent trouve le nom accentue, et reciproquement
+    CHECK(smatch("Café.txt", "cafe"));
+    CHECK(smatch("cafe.txt", "café"));
+    CHECK(smatch("CAFÉ", "cafe"));               // casse + accent combines
+    CHECK(smatch("naïve", "naive"));
+    CHECK(smatch("Élément", "element"));
+    CHECK(smatch("Crème brûlée", "creme brulee"));
+    CHECK(smatch("Über", "uber"));
+    CHECK(smatch("señor", "senor"));
+    CHECK(!smatch("café", "cofe"));
+
+    // Ligature NFKD : U+FB01 (ﬁ) -> "fi"
+    CHECK(smatch("ﬁle.txt", "file"));
+
+    // Forme repliee attendue
+    char f[256];
+    smatch_fold("Café", f, sizeof(f));    CHECK_STR(f, "cafe");
+    smatch_fold("HELLO", f, sizeof(f));   CHECK_STR(f, "hello");
+    smatch_fold("Éà", f, sizeof(f));      CHECK_STR(f, "ea");
+
+    // Aiguille pre-preparee : meme resultat que smatch, replie la requete une seule fois
+    SMatchNeedle q; smatch_prepare(&q, "cafe");
+    CHECK(smatch_test(&q, "Café au lait"));
+    CHECK(!smatch_test(&q, "the bar"));
+
+    // Chemin recherche recursive : repli depuis UTF-16 (smatch_fold_w) + test sur nom pre-replie
+    wchar_t wn[] = L"Éléphant";
+    char wf[256]; smatch_fold_w(wn, wf, sizeof(wf));   CHECK_STR(wf, "elephant");
+    SMatchNeedle q2; smatch_prepare(&q2, "elephant");
+    CHECK(smatch_test_folded(&q2, wf));
+    CHECK(!smatch_test_folded(&q2, "souris"));
+
+    // Position du match pour le SURLIGNAGE : plage d'OCTETS dans le nom ORIGINAL.
+    int lo = -1, hi = -1;
+    CHECK(smatch_find_range("Readme.txt", "read", &lo, &hi));   // ASCII : offsets directs
+    CHECK_EQ(lo, 0); CHECK_EQ(hi, 4);
+    CHECK(smatch_find_range("abcdef", "CDE", &lo, &hi));
+    CHECK_EQ(lo, 2); CHECK_EQ(hi, 5);
+    CHECK(smatch_find_range("École.txt", "ecole", &lo, &hi));   // E accentue = 2 octets UTF-8
+    CHECK_EQ(lo, 0); CHECK_EQ(hi, 6);                           // "École" = 6 octets
+    CHECK(smatch_find_range("Crème brûlée", "brulee", &lo, &hi));
+    CHECK_EQ(lo, 7); CHECK_EQ(hi, 15);                          // "brûlée" = 8 octets (2 accents)
+    CHECK(smatch_find_range("café.txt", "afé", &lo, &hi));      // requete accentuee aussi
+    CHECK_EQ(lo, 1); CHECK_EQ(hi, 5);
+    CHECK(smatch_find_range("ﬁle.txt", "fil", &lo, &hi));       // ligature : ﬁ (3 octets) -> "fi"
+    CHECK_EQ(lo, 0); CHECK_EQ(hi, 4);                           // couvre la ligature + le l
+    CHECK(!smatch_find_range("abc", "zz", &lo, &hi));
+    CHECK(!smatch_find_range("abc", "", &lo, &hi));             // requete vide -> pas de plage
+}
+
+static void test_scroll_to_reveal(void) {
+    // viewport 200, lignes de 20 -> 10 lignes visibles
+    CHECK_EQ((int)ui_scroll_to_reveal(0,   200, 20, 0),  0);    // deja en haut
+    CHECK_EQ((int)ui_scroll_to_reveal(0,   200, 20, 15), 120);  // ligne 15 (320) en bas -> 320-200
+    CHECK_EQ((int)ui_scroll_to_reveal(100, 200, 20, 2),  40);   // ligne 2 (40) au-dessus -> remonte
+    CHECK_EQ((int)ui_scroll_to_reveal(100, 200, 20, 6),  100);  // ligne 6 (120..140) deja visible
+}
+
+static void test_format_count(void) {
+    char b[16];
+    files_format_count(0, b, sizeof b);        CHECK_STR(b, "0");
+    files_format_count(999, b, sizeof b);      CHECK_STR(b, "999");
+    files_format_count(1000, b, sizeof b);     CHECK_STR(b, "1.0K");
+    files_format_count(1234, b, sizeof b);     CHECK_STR(b, "1.2K");
+    files_format_count(6500, b, sizeof b);     CHECK_STR(b, "6.5K");
+    files_format_count(29561, b, sizeof b);    CHECK_STR(b, "29K");
+    files_format_count(1234567, b, sizeof b);  CHECK_STR(b, "1.2M");
+    files_format_count(12000000, b, sizeof b); CHECK_STR(b, "12M");
+}
+
+static void test_split_clamp_ratio(void) {
+    CHECK_EQ((int)(ui_split_clamp_ratio(0.5f, 0.1f, 0.9f) * 100), 50);  // dans la plage
+    CHECK_EQ((int)(ui_split_clamp_ratio(0.0f, 0.1f, 0.9f) * 100), 10);  // sous le mini
+    CHECK_EQ((int)(ui_split_clamp_ratio(1.0f, 0.1f, 0.9f) * 100), 90);  // au-dessus du maxi
+}
+
+static void test_split_left_width(void) {
+    // 1000 de large, separateur 6 -> 994 utiles. Ratio 0.5 -> 497 a gauche.
+    CHECK_EQ((int)ui_split_left_width(1000, 6, 0.5f, 120), 497);
+    // Ratio 0.0 borne au mini de 120.
+    CHECK_EQ((int)ui_split_left_width(1000, 6, 0.0f, 120), 120);
+    // Ratio 1.0 borne pour laisser 120 a droite : 994 - 120 = 874.
+    CHECK_EQ((int)ui_split_left_width(1000, 6, 1.0f, 120), 874);
+}
+
+static void test_drop_zone(void) {
+    // Rectangle 200x100 a l'origine, bandes de bord = 30%.
+    CHECK_EQ(ui_drop_zone(0, 0, 200, 100, 100, 50, 0.30f), 0);  // centre
+    CHECK_EQ(ui_drop_zone(0, 0, 200, 100, 5,   50, 0.30f), 1);  // bord gauche
+    CHECK_EQ(ui_drop_zone(0, 0, 200, 100, 195, 50, 0.30f), 2);  // bord droit
+    CHECK_EQ(ui_drop_zone(0, 0, 200, 100, 100, 2,  0.30f), 3);  // bord haut
+    CHECK_EQ(ui_drop_zone(0, 0, 200, 100, 100, 98, 0.30f), 4);  // bord bas
+}
+
+// Primitives de dessin (deplacees dans ui.c) : la Shape emise a les bons champs.
+static void test_push_primitives(void) {
+    Arena a = arena_create(1 << 16);
+    int n = push_rect(&a, 1, 2, 3, 4, 0.5f, 0.6f, 0.7f, 0.8f, 9.0f, 0, 0, 100, 100);
+    CHECK_EQ(n, 1);
+    Shape *s = (Shape *)a.base;
+    CHECK_EQ((int)s->x, 1);  CHECK_EQ((int)s->w, 3);
+    CHECK(s->radius_tl == 9.0f && s->radius_br == 9.0f);
+    CHECK(s->use_texture == 0);                 // rectangle plein, pas de texture
+
+    push_icon(&a, 5, 6, 16, 0.1f, 0.2f, 0.3f, 0.4f, 0, 0, 50, 50);
+    Shape *ic = ((Shape *)a.base) + 1;
+    CHECK(ic->use_texture == 2.0f);             // icone : shape texturee
+    CHECK(ic->tex_u0 == 0.1f && ic->tex_v1 == 0.4f);
+    CHECK_EQ((int)ic->w, 16);
+    arena_destroy(&a);
+}
+
+// Culling/clamping CPU contre le rect de clip (shape_clip_clamp, ui.c).
+static void test_shape_clip_clamp(void) {
+    // 1) Entierement DANS le clip : gardee, intacte.
+    Shape s = {0};
+    s.x = 10; s.y = 10; s.w = 20; s.h = 20;
+    s.clip_x = 0; s.clip_y = 0; s.clip_w = 100; s.clip_h = 100;
+    s.tex_u0 = 0.0f; s.tex_v0 = 0.0f; s.tex_u1 = 1.0f; s.tex_v1 = 1.0f;
+    CHECK_EQ(shape_clip_clamp(&s), 1);
+    CHECK(s.x == 10.0f && s.w == 20.0f && s.tex_u0 == 0.0f && s.tex_u1 == 1.0f);
+
+    // 2) Entierement HORS clip (a droite) : jetee.
+    s.x = 200;
+    CHECK_EQ(shape_clip_clamp(&s), 0);
+
+    // 3) Coupee a GAUCHE de moitie : rect reduit, u0 avance au prorata.
+    s.x = -10; s.y = 10; s.w = 20; s.h = 20;
+    s.tex_u0 = 0.0f; s.tex_u1 = 1.0f; s.tex_v0 = 0.0f; s.tex_v1 = 1.0f;
+    CHECK_EQ(shape_clip_clamp(&s), 1);
+    CHECK(s.x == 0.0f && s.w == 10.0f);
+    CHECK(s.tex_u0 == 0.5f && s.tex_u1 == 1.0f);    // moitie gauche du texel perdue
+    CHECK(s.tex_v0 == 0.0f && s.tex_v1 == 1.0f);    // vertical intact
+
+    // 4) Coupee en BAS : v1 recule au prorata.
+    s.x = 10; s.y = 90; s.w = 20; s.h = 20;
+    s.tex_u0 = 0.0f; s.tex_u1 = 1.0f; s.tex_v0 = 0.0f; s.tex_v1 = 1.0f;
+    CHECK_EQ(shape_clip_clamp(&s), 1);
+    CHECK(s.h == 10.0f && s.tex_v1 == 0.5f);
+
+    // 5) Coupee des DEUX cotes (clip plus etroit que la shape) : fenetre UV centrale.
+    s.x = -10; s.y = 10; s.w = 40; s.h = 20;       // shape de -10 a 30
+    s.clip_x = 0; s.clip_w = 20;                   // clip de 0 a 20
+    s.tex_u0 = 0.0f; s.tex_u1 = 1.0f; s.tex_v0 = 0.0f; s.tex_v1 = 1.0f;
+    CHECK_EQ(shape_clip_clamp(&s), 1);
+    CHECK(s.x == 0.0f && s.w == 20.0f);
+    CHECK(s.tex_u0 == 0.25f && s.tex_u1 == 0.75f); // garde le milieu de la texture
+
+    // 6) Coins ARRONDIS : jamais reduite (le SDF a besoin du rect original)...
+    s.x = -10; s.y = 10; s.w = 40; s.h = 20;
+    s.radius_tl = 4.0f;
+    CHECK_EQ(shape_clip_clamp(&s), 1);
+    CHECK(s.x == -10.0f && s.w == 40.0f);          // intacte
+    // ...mais culling quand meme si entierement hors clip.
+    s.x = 500;
+    CHECK_EQ(shape_clip_clamp(&s), 0);
+
+    // 7) Les emetteurs ne poussent RIEN pour une shape hors clip (l'arene ne bouge pas).
+    Arena a = arena_create(1 << 16);
+    size_t before = a.pos;
+    int n = push_rect(&a, 500, 500, 10, 10, 1, 1, 1, 1, 0.0f, 0, 0, 100, 100);
+    CHECK_EQ(n, 0);
+    CHECK(a.pos == before);
+    arena_destroy(&a);
+}
+
+static void test_utf8_decode(void) {
+    const char *p;
+    unsigned char s1[] = { 'A', 0 };
+    p = (const char *)s1; CHECK_EQ(utf8_decode(&p), 0x41u);   CHECK_EQ((int)(p - (const char *)s1), 1);
+
+    unsigned char s2[] = { 0xC3, 0xA9, 0 };                   // 'e' accent aigu (U+00E9)
+    p = (const char *)s2; CHECK_EQ(utf8_decode(&p), 0xE9u);   CHECK_EQ((int)(p - (const char *)s2), 2);
+
+    unsigned char s3[] = { 0xE2, 0x82, 0xAC, 0 };             // signe euro (U+20AC)
+    p = (const char *)s3; CHECK_EQ(utf8_decode(&p), 0x20ACu); CHECK_EQ((int)(p - (const char *)s3), 3);
+
+    unsigned char s4[] = { 0xF0, 0x9F, 0x98, 0x80, 0 };       // emoji (U+1F600)
+    p = (const char *)s4; CHECK_EQ(utf8_decode(&p), 0x1F600u); CHECK_EQ((int)(p - (const char *)s4), 4);
+
+    unsigned char s5[] = { 0xC3, 'x', 0 };   // sequence invalide -> remplacement, avance de 1
+    p = (const char *)s5; CHECK_EQ(utf8_decode(&p), 0xFFFDu); CHECK_EQ((int)(p - (const char *)s5), 1);
+}
+
+static void test_fileops_pathlist(void) {
+    const char *paths[2] = { "C:\\a.txt", "C:\\dir\\sous\\b.txt" };
+
+    wchar_t buf[64];
+    int n = fileops_make_pathlist(paths, 2, buf, 64);
+    CHECK(n > 0);
+
+    // Format attendu : "C:\a.txt\0C:\dir\sous\b.txt\0\0"
+    CHECK(wcscmp(buf, L"C:\\a.txt") == 0);
+    const wchar_t *second = buf + wcslen(buf) + 1;
+    CHECK(wcscmp(second, L"C:\\dir\\sous\\b.txt") == 0);
+    const wchar_t *after = second + wcslen(second) + 1;
+    CHECK_EQ(*after, 0);   // double-null terminal
+
+    // Tampon trop petit -> echec (retourne 0).
+    CHECK_EQ(fileops_make_pathlist(paths, 2, buf, 5), 0);
+}
+
+static void test_utf8_edit(void) {
+    char buf[32];
+
+    // Insertion au curseur (offset d'octet).
+    strcpy(buf, "");
+    int c = 0;
+    c = utf8_insert_cp(buf, sizeof(buf), c, 'a');   // "a",  c=1
+    c = utf8_insert_cp(buf, sizeof(buf), c, 'c');   // "ac", c=2
+    c = utf8_insert_cp(buf, sizeof(buf), 1, 'b');   // insere 'b' en 1 -> "abc"
+    CHECK_STR(buf, "abc");
+    CHECK_EQ(c, 2);
+
+    // Insertion multi-octets au milieu : "ae" -> "aée".
+    strcpy(buf, "ae");
+    int r = utf8_insert_cp(buf, sizeof(buf), 1, 0xE9);   // 'e' accent aigu (2 octets)
+    CHECK_EQ((unsigned char)buf[1], 0xC3);
+    CHECK_EQ((unsigned char)buf[2], 0xA9);
+    CHECK_EQ(buf[3], 'e');
+    CHECK_EQ(r, 3);                                  // 1 + 2 octets
+
+    // Insertion d'un caractere ASTRAL (hors BMP) : emoji U+1F600 -> 4 octets UTF-8.
+    strcpy(buf, "");
+    int ec = utf8_insert_cp(buf, sizeof(buf), 0, 0x1F600);
+    CHECK_EQ(ec, 4);
+    CHECK_EQ((unsigned char)buf[0], 0xF0);
+    CHECK_EQ((unsigned char)buf[1], 0x9F);
+    CHECK_EQ((unsigned char)buf[2], 0x98);
+    CHECK_EQ((unsigned char)buf[3], 0x80);
+    { const char *p = buf; CHECK_EQ(utf8_decode(&p), 0x1F600u); }   // round-trip
+    strcpy(buf, "aée");   // restaure l'etat attendu par les verifications prev/next suivantes
+
+    // prev / next sautent les caracteres entiers. buf="aée": 'a'(0) e(1..2) 'e'(3), len=4.
+    CHECK_EQ(utf8_next(buf, 0), 1);
+    CHECK_EQ(utf8_next(buf, 1), 3);                  // saute les 2 octets de 'e' accentue
+    CHECK_EQ(utf8_next(buf, 4), 4);                  // deja a la fin
+    CHECK_EQ(utf8_prev(buf, 3), 1);
+    CHECK_EQ(utf8_prev(buf, 1), 0);
+    CHECK_EQ(utf8_prev(buf, 0), 0);                  // deja au debut
+
+    // Retour arriere : supprime le caractere AVANT pos.
+    strcpy(buf, "aée");
+    int nc = utf8_delete_before(buf, 3);            // supprime 'e' accentue -> "ae"
+    CHECK_STR(buf, "ae");
+    CHECK_EQ(nc, 1);
+    CHECK_EQ(utf8_delete_before(buf, 0), 0);        // au debut : sans effet
+
+    // Suppr : supprime le caractere A pos.
+    strcpy(buf, "aée");
+    utf8_delete_at(buf, 1);                          // supprime 'e' accentue -> "ae"
+    CHECK_STR(buf, "ae");
+    utf8_delete_at(buf, 2);                          // pos = fin -> sans effet
+    CHECK_STR(buf, "ae");
+
+    // Debordement : insertion refusee, curseur inchange.
+    char small[3] = "a";                            // place pour 1 octet de plus + '\0'
+    int sc = utf8_insert_cp(small, sizeof(small), 1, 0x20AC);   // euro = 3 octets
+    CHECK_STR(small, "a");
+    CHECK_EQ(sc, 1);
+
+    // Suppression de plage (selection).
+    strcpy(buf, "abcdef");
+    utf8_delete_range(buf, 1, 4);                    // retire "bcd" -> "aef"
+    CHECK_STR(buf, "aef");
+    utf8_delete_range(buf, 2, 2);                    // plage vide -> sans effet
+    CHECK_STR(buf, "aef");
+    strcpy(buf, "aéb");                              // a(0) e-accent(1,2) b(3)
+    utf8_delete_range(buf, 1, 3);                    // retire le caractere accentue -> "ab"
+    CHECK_STR(buf, "ab");
+}
+
+static void test_fileops_new_name(void) {
+    char b[64];
+    fileops_new_name(b, sizeof(b), "Nouveau dossier", "", 1);
+    CHECK_STR(b, "Nouveau dossier");
+    fileops_new_name(b, sizeof(b), "Nouveau dossier", "", 2);
+    CHECK_STR(b, "Nouveau dossier (2)");
+    fileops_new_name(b, sizeof(b), "Nouveau fichier", ".txt", 1);
+    CHECK_STR(b, "Nouveau fichier.txt");
+    fileops_new_name(b, sizeof(b), "Nouveau fichier", ".txt", 3);
+    CHECK_STR(b, "Nouveau fichier (3).txt");
+}
+
+static void test_fileops_copy_name(void) {
+    char b[128];
+    // Premier niveau de copie.
+    fileops_copy_name(b, sizeof(b), "a.txt", 1);            CHECK_STR(b, "a - Copie.txt");
+    fileops_copy_name(b, sizeof(b), "a.txt", 2);            CHECK_STR(b, "a - Copie (2).txt");
+    // Copier une copie : on indexe au lieu d'empiler les "- Copie".
+    fileops_copy_name(b, sizeof(b), "a - Copie.txt", 1);    CHECK_STR(b, "a - Copie.txt");
+    fileops_copy_name(b, sizeof(b), "a - Copie.txt", 2);    CHECK_STR(b, "a - Copie (2).txt");
+    fileops_copy_name(b, sizeof(b), "a - Copie (2).txt", 3);CHECK_STR(b, "a - Copie (3).txt");
+    // Sans extension (dossier).
+    fileops_copy_name(b, sizeof(b), "dossier", 1);          CHECK_STR(b, "dossier - Copie");
+    // Un index qui n'est PAS une copie est conserve dans la base.
+    fileops_copy_name(b, sizeof(b), "report (2).txt", 1);   CHECK_STR(b, "report (2) - Copie.txt");
+}
+
+// --- i18n ---
+
+static void test_i18n_basic(void) {
+    Lang saved = i18n_get_lang();
+
+    i18n_set_lang(LANG_EN);
+    CHECK_STR(tr(STR_COL_NAME), "Name");
+    CHECK_STR(tr(STR_MENU_OPEN), "Open");
+
+    i18n_set_lang(LANG_FR);
+    CHECK_STR(tr(STR_COL_NAME), "Nom");
+    CHECK_STR(tr(STR_MENU_OPEN), "Ouvrir");
+
+    // i18n_set_lang ignore les valeurs hors bornes (la langue reste FR).
+    i18n_set_lang((Lang)999);
+    CHECK_EQ(i18n_get_lang(), LANG_FR);
+
+    i18n_set_lang(saved);
+}
+
+// L'anglais est le filet de securite (fallback) : il ne doit avoir AUCUN trou.
+// Si une chaine EN manque, tr() renvoie "?" -> on le detecte ici.
+static void test_i18n_completeness_en(void) {
+    Lang saved = i18n_get_lang();
+    i18n_set_lang(LANG_EN);
+    for (int id = 0; id < STR_COUNT; id++) {
+        const char *s = tr((StrId)id);
+        CHECK(strcmp(s, "?") != 0);
+    }
+    i18n_set_lang(saved);
+}
+
+// Mapping PRIMARYLANGID -> Lang. Valeurs Win32 : LANG_ENGLISH=0x09, LANG_FRENCH=0x0C,
+// LANG_GERMAN=0x07 (on n'inclut pas windows.h dans les tests, donc litteraux).
+static void test_i18n_langid(void) {
+    CHECK_EQ(i18n_lang_from_langid(0x0C), LANG_FR);   // francais
+    CHECK_EQ(i18n_lang_from_langid(0x09), LANG_EN);   // anglais
+    CHECK_EQ(i18n_lang_from_langid(0x07), LANG_EN);   // allemand -> fallback EN
+    CHECK_EQ(i18n_lang_from_langid(0xFFFF), LANG_EN); // inconnu -> fallback EN
+}
+
+// --- zipfmt (archives ZIP + inflate RFC 1951 maison) ---
+#include "zipfmt.h"
+
+// inflate : bloc STORED forge a la main (bit final + type 00, LEN/~LEN, donnees brutes).
+static void test_zip_inflate_stored(void) {
+    const unsigned char stream[] = { 0x01, 0x05, 0x00, 0xFA, 0xFF, 'H', 'e', 'l', 'l', 'o' };
+    unsigned char out[16];
+    long long n = zip_inflate(stream, sizeof(stream), out, sizeof(out));
+    CHECK_EQ(n, 5);
+    CHECK(memcmp(out, "Hello", 5) == 0);
+    // Sortie trop petite -> erreur propre (pas d'ecriture hors bornes).
+    CHECK_EQ((unsigned long long)zip_inflate(stream, sizeof(stream), out, 3), (unsigned long long)-1);
+    // LEN/~LEN incoherents -> flux rejete.
+    const unsigned char bad[] = { 0x01, 0x05, 0x00, 0x00, 0x00, 'H', 'e', 'l', 'l', 'o' };
+    CHECK_EQ((unsigned long long)zip_inflate(bad, sizeof(bad), out, sizeof(out)), (unsigned long long)-1);
+}
+
+// Petit constructeur d'octets little-endian pour forger une archive en memoire.
+typedef struct { unsigned char b[4096]; unsigned int n; } ZBuf;
+static void zb8(ZBuf *z, unsigned int v)  { z->b[z->n++] = (unsigned char)v; }
+static void zb16(ZBuf *z, unsigned int v) { zb8(z, v & 255); zb8(z, (v >> 8) & 255); }
+static void zb32(ZBuf *z, unsigned int v) { zb16(z, v & 0xFFFF); zb16(z, (v >> 16) & 0xFFFF); }
+static void zbs(ZBuf *z, const char *s)   { while (*s) zb8(z, (unsigned char)*s++); }
+
+// Archive STORED complete forgee octet par octet : un repertoire + un fichier dedans.
+// Valide le parseur de bout en bout (EOCD, central directory, local header, extraction).
+static void test_zip_stored_archive(void) {
+    ZBuf z = {0};
+    const char *data = "Bonjour zip";   // 11 octets
+    unsigned int crc = zip_crc32(data, 11);   // v2 : le CRC est VERIFIE a l'extraction
+
+    unsigned int lho_dir = z.n;         // local header "dir/" (entree repertoire, vide)
+    zb32(&z, 0x04034B50); zb16(&z, 20); zb16(&z, 1u << 11); zb16(&z, 0);
+    zb16(&z, 0); zb16(&z, 0x2921);
+    zb32(&z, 0); zb32(&z, 0); zb32(&z, 0);
+    zb16(&z, 4); zb16(&z, 0);
+    zbs(&z, "dir/");
+
+    unsigned int lho_file = z.n;        // local header "dir/a.txt" (stored)
+    zb32(&z, 0x04034B50); zb16(&z, 20); zb16(&z, 1u << 11); zb16(&z, 0);
+    zb16(&z, 0); zb16(&z, 0x2921);
+    zb32(&z, crc); zb32(&z, 11); zb32(&z, 11);
+    zb16(&z, 9); zb16(&z, 0);
+    zbs(&z, "dir/a.txt");
+    zbs(&z, data);
+
+    unsigned int cd_off = z.n;          // central directory (2 entrees, 46 octets + nom)
+    zb32(&z, 0x02014B50); zb16(&z, 20); zb16(&z, 20); zb16(&z, 1u << 11); zb16(&z, 0);
+    zb16(&z, 0); zb16(&z, 0x2921); zb32(&z, 0); zb32(&z, 0); zb32(&z, 0);
+    zb16(&z, 4); zb16(&z, 0); zb16(&z, 0); zb16(&z, 0); zb16(&z, 0); zb32(&z, 0x10);
+    zb32(&z, lho_dir);
+    zbs(&z, "dir/");
+    zb32(&z, 0x02014B50); zb16(&z, 20); zb16(&z, 20); zb16(&z, 1u << 11); zb16(&z, 0);
+    zb16(&z, 0); zb16(&z, 0x2921); zb32(&z, crc); zb32(&z, 11); zb32(&z, 11);
+    zb16(&z, 9); zb16(&z, 0); zb16(&z, 0); zb16(&z, 0); zb16(&z, 0); zb32(&z, 0);
+    zb32(&z, lho_file);
+    zbs(&z, "dir/a.txt");
+    unsigned int cd_size = z.n - cd_off;
+
+    zb32(&z, 0x06054B50);               // EOCD
+    zb16(&z, 0); zb16(&z, 0);
+    zb16(&z, 2); zb16(&z, 2);
+    zb32(&z, cd_size); zb32(&z, cd_off);
+    zb16(&z, 0);
+
+    char path[MAX_PATH];
+    GetTempPathA(MAX_PATH, path);
+    strcat_s(path, sizeof(path), "fc_test_stored.zip");
+    FILE *f = NULL;
+    fopen_s(&f, path, "wb");
+    CHECK(f != NULL);
+    if (f) { fwrite(z.b, 1, z.n, f); fclose(f); }
+
+    ZipArchive za;
+    CHECK_EQ(zip_open(path, &za), 1);
+    CHECK_EQ(za.count, 2);
+    CHECK_STR(za.entries[0].name, "dir");
+    CHECK_EQ(za.entries[0].is_dir, 1);
+    CHECK_STR(za.entries[1].name, "dir/a.txt");
+    CHECK_EQ(za.entries[1].is_dir, 0);
+    CHECK_EQ(za.entries[1].usize, 11);
+    CHECK(za.entries[1].mtime != 0);            // date DOS convertie
+    void *out = NULL;
+    CHECK_EQ(zip_extract(&za, 1, &out), 1);
+    CHECK(out != NULL && memcmp(out, data, 11) == 0);
+    free(out);
+    CHECK_EQ(zip_extract(&za, 0, &out), 0);     // repertoire : refus propre
+    zip_close(&za);
+    // CRC corrompu -> extraction refusee (v2 : integrite verifiee).
+    {
+        FILE *f2 = NULL;
+        fopen_s(&f2, path, "r+b");
+        CHECK(f2 != NULL);
+        if (f2) {
+            fseek(f2, (long)(cd_off + 46 + 4 + 16), SEEK_SET);   // champ crc de la 2e entree du CD
+            unsigned char bad = (unsigned char)(crc ^ 0xFF);
+            fwrite(&bad, 1, 1, f2);
+            fclose(f2);
+            ZipArchive zb2;
+            CHECK_EQ(zip_open(path, &zb2), 1);
+            void *o2 = NULL;
+            CHECK_EQ(zip_extract(&zb2, 1, &o2), 0);   // CRC faux -> refus
+            zip_close(&zb2);
+        }
+    }
+    remove(path);
+}
+
+// zip_scan : listing d'un "dossier" d'archive, sous-dossiers synthetises + compteurs.
+static void test_zip_scan(void) {
+    // Reutilise l'archive forgee du test precedent ("dir/" + "dir/a.txt" 11 octets stored).
+    ZBuf z = {0};
+    const char *data = "Bonjour zip";
+    unsigned int crc = zip_crc32(data, 11);
+    unsigned int lho_file = z.n;
+    zb32(&z, 0x04034B50); zb16(&z, 20); zb16(&z, 1u << 11); zb16(&z, 0);
+    zb16(&z, 0); zb16(&z, 0x2921);
+    zb32(&z, crc); zb32(&z, 11); zb32(&z, 11);
+    zb16(&z, 9); zb16(&z, 0);
+    zbs(&z, "dir/a.txt");
+    zbs(&z, data);
+    unsigned int cd_off = z.n;
+    zb32(&z, 0x02014B50); zb16(&z, 20); zb16(&z, 20); zb16(&z, 1u << 11); zb16(&z, 0);
+    zb16(&z, 0); zb16(&z, 0x2921); zb32(&z, crc); zb32(&z, 11); zb32(&z, 11);
+    zb16(&z, 9); zb16(&z, 0); zb16(&z, 0); zb16(&z, 0); zb16(&z, 0); zb32(&z, 0);
+    zb32(&z, lho_file);
+    zbs(&z, "dir/a.txt");
+    unsigned int cd_size = z.n - cd_off;
+    zb32(&z, 0x06054B50); zb16(&z, 0); zb16(&z, 0);
+    zb16(&z, 1); zb16(&z, 1);
+    zb32(&z, cd_size); zb32(&z, cd_off);
+    zb16(&z, 0);
+
+    char path[MAX_PATH];
+    GetTempPathA(MAX_PATH, path);
+    strcat_s(path, sizeof(path), "fc_test_scan.zip");
+    FILE *f = NULL;
+    fopen_s(&f, path, "wb");
+    CHECK(f != NULL);
+    if (f) { fwrite(z.b, 1, z.n, f); fclose(f); }
+
+    Arena ea = arena_create(1 << 20), sa = arena_create(1 << 20);
+    FileList fl = zip_scan(&ea, &sa, path, "");
+    CHECK_EQ(fl.count, 1);                    // racine : le dossier synthetise "dir"
+    if (fl.count == 1) {
+        CHECK_STR(fl.entries[0].name, "dir");
+        CHECK_EQ(fl.entries[0].is_dir, 1);
+        CHECK_EQ(fl.entries[0].nfiles, 1);    // 1 fichier descendant
+        CHECK_EQ(fl.entries[0].size, 11);     // taille recursive accumulee
+        CHECK_EQ(fl.entries[0].size_ready, 1);
+    }
+    FileList fl2 = zip_scan(&ea, &sa, path, "dir");
+    CHECK_EQ(fl2.count, 1);                   // dans dir : a.txt
+    if (fl2.count == 1) {
+        CHECK_STR(fl2.entries[0].name, "a.txt");
+        CHECK_EQ(fl2.entries[0].is_dir, 0);
+        CHECK_EQ(fl2.entries[0].size, 11);
+    }
+    arena_destroy(&ea); arena_destroy(&sa);
+    remove(path);
+}
+
+// Le CRC-32 de reference : valeur connue de "123456789" (test canonique du polynome).
+static void test_zip_crc32(void) {
+    CHECK_EQ(zip_crc32("123456789", 9), 0xCBF43926u);
+    CHECK_EQ(zip_crc32("", 0), 0u);
+}
+
+// Fixture DEFLATE reelle generee par test.bat (Compress-Archive) : exerce l'inflate sur
+// des blocs a Huffman dynamique produits par un vrai compresseur. Absente -> saute.
+static void test_zip_deflate_fixture(void) {
+    ZipArchive za;
+    if (!zip_open("build\\fixture.zip", &za)) {
+        printf("  (fixture.zip absente : test saute)\n");
+        return;
+    }
+    CHECK_EQ(za.count, 1);
+    CHECK_STR(za.entries[0].name, "fixture.txt");
+    CHECK_EQ(za.entries[0].usize, 4200);
+    CHECK_EQ(za.entries[0].method, 8);          // bien du deflate (sinon le test ne prouve rien)
+    void *out = NULL;
+    CHECK_EQ(zip_extract(&za, 0, &out), 1);
+    int ok = (out != NULL);
+    if (ok) {
+        const char *pat = "Bonjour File Comet ! ";   // 21 octets x 200
+        for (int i = 0; i < 200 && ok; i++)
+            ok = memcmp((char *)out + (size_t)i * 21, pat, 21) == 0;
+    }
+    CHECK(ok);
+    free(out);
+    zip_close(&za);
+}
+
+int main(void) {
+    RUN_TEST(test_create_reserves_without_commit);
+    RUN_TEST(test_push_advances_cursor);
+    RUN_TEST(test_alignment);
+    RUN_TEST(test_commit_grows_across_pages);
+    RUN_TEST(test_reset_reuses_memory);
+    RUN_TEST(test_pop_to);
+
+    RUN_TEST(test_ui_vertical_flow);
+    RUN_TEST(test_ui_horizontal_flow);
+    RUN_TEST(test_ui_nested);
+    RUN_TEST(test_ui_emit_only_colored);
+    RUN_TEST(test_ui_clip_intersect);
+
+    RUN_TEST(test_format_size);
+    RUN_TEST(test_files_sort_by_name);
+    RUN_TEST(test_files_sort_by_size);
+    RUN_TEST(test_files_sort_by_dates);
+    RUN_TEST(test_extension);
+
+    RUN_TEST(test_clamp_scroll);
+    RUN_TEST(test_visible_range);
+    RUN_TEST(test_scroll_to_reveal);
+    RUN_TEST(test_format_count);
+    RUN_TEST(test_split_clamp_ratio);
+    RUN_TEST(test_split_left_width);
+    RUN_TEST(test_drop_zone);
+    RUN_TEST(test_push_primitives);
+    RUN_TEST(test_shape_clip_clamp);
+
+    RUN_TEST(test_path_join);
+    RUN_TEST(test_path_up);
+    RUN_TEST(test_long_wpath);
+
+    RUN_TEST(test_filter_relation);
+    RUN_TEST(test_filter_match);
+    RUN_TEST(test_smatch);
+
+    RUN_TEST(test_utf8_decode);
+    RUN_TEST(test_utf8_edit);
+
+    RUN_TEST(test_fileops_pathlist);
+    RUN_TEST(test_fileops_new_name);
+    RUN_TEST(test_fileops_copy_name);
+
+    RUN_TEST(test_i18n_basic);
+    RUN_TEST(test_i18n_completeness_en);
+    RUN_TEST(test_i18n_langid);
+
+    RUN_TEST(test_zip_inflate_stored);
+    RUN_TEST(test_zip_stored_archive);
+    RUN_TEST(test_zip_deflate_fixture);
+    RUN_TEST(test_zip_crc32);
+    RUN_TEST(test_zip_scan);
+
+    printf("\n%d verifications, %d echec(s)\n", g_check_count, g_fail_count);
+    return g_fail_count == 0 ? 0 : 1;   // code retour non-zero si un test echoue
+}

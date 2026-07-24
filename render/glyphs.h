@@ -1,0 +1,42 @@
+#ifndef GLYPHS_H
+#define GLYPHS_H
+
+// Codepoints d'icones de la police "Segoe Fluent Icons" / "Segoe MDL2 Assets" (glyphes
+// vectoriels rendus via font_emit_icon*). Vocabulaire d'icones partage de l'UI (barre d'outils,
+// barre du bas, popup taille d'affichage). Distinct de icons.h (atlas d'icones SHELL par fichier).
+// Extrait de main.c pour etre partage avec render/widgets.c.
+
+#define ICON_BACK     0xE72B
+#define ICON_FORWARD  0xE72A
+#define ICON_UP       0xE74A
+#define ICON_CHEVRON_UP   0xE70E   // chevron haut (fleche de tri ascendant)
+#define ICON_FILTER   0xE71C   // entonnoir (filtre par type)
+#define ICON_ADD      0xE710   // "+" (nouvel onglet)
+#define ICON_CHECK    0xE73E   // coche
+#define ICON_CANCEL   0xE711   // croix (tout decocher)
+#define ICON_CLOSE    0xE8BB   // fermer
+// --- Barre du bas (compteurs + ordre dossiers/fichiers + taille d'affichage) ---
+#define ICON_BFOLDER  0xE8B7   // dossier (compteur de dossiers)
+#define ICON_BFILE    0xE7C3   // page/fichier (compteur de fichiers)
+#define ICON_ORDER    0xE8CB   // tri (bascule ordre dossiers/fichiers)
+#define ICON_VIEWPHOTO 0xE8B9  // image/photo (modes "icones")
+#define ICON_VIEWCOL  0xF246   // colonnes
+#define ICON_VIEWLIST 0xE8FD   // liste
+#define ICON_VIEWDET  0xE9D5   // details (liste detaillee)
+#define ICON_CHEVRON_LEFT  0xE76B   // chevron gauche (double chevron du menu de colonnes)
+#define ICON_CHEVRON_RIGHT 0xE76C   // chevron droite (sous-menu replie / sections sidebar / inspector)
+#define ICON_CHEVRON_DOWN  0xE70D   // chevron bas (sous-menu deplie / fleche nav / inspector)
+// --- Inspector (preview) ---
+#define ICON_I_AUTO   0xE8A9   // placement automatique (droite ou bas selon l'espace)
+#define ICON_I_RIGHT  0xE90D   // forcer a droite (dock right)
+#define ICON_I_BOTTOM 0xE90E   // forcer en bas (dock bottom)
+#define ICON_I_FIT    0xE9A6   // zoom : ajuster a la fenetre (sans agrandir)
+#define ICON_I_FILL   0xE740   // zoom : remplir la fenetre (agrandissement permis)
+#define ICON_I_INFO   0xE946   // bascule carte d'infos basique <-> complete
+// --- Boutons de fenetre (frame custom, glyphes Segoe MDL2 "Chrome*") ---
+#define ICON_WIN_MIN     0xE921   // reduire
+#define ICON_WIN_MAX     0xE922   // agrandir (carre)
+#define ICON_WIN_RESTORE 0xE923   // restaurer (2 carres)
+#define ICON_WIN_CLOSE   0xE8BB   // fermer (croix)
+
+#endif // GLYPHS_H

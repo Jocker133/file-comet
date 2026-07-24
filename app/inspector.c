@@ -1,0 +1,1058 @@
+// app/inspector.c — panneau de PREVIEW. Voir inspector.h pour le modele.
+// Decodage d'images via WIC (Windows Imaging Component) : le decodeur natif de Windows,
+// qui lit PNG/JPEG/BMP/GIF/TIFF/ICO (+ WebP/AVIF/HEIF si les codecs systeme sont installes).
+// Metadonnees completes via le PROPERTY STORE du shell (les memes proprietes, avec les memes
+// libelles localises, que l'onglet "Details" de l'Explorateur).
+
+#define COBJMACROS
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <initguid.h>     // DEFINIT les GUID des headers suivants dans CE .obj (pas de lib GUID)
+#include <wincodec.h>     // WIC : IWICImagingFactory & co
+#include <shobjidl.h>     // SHGetPropertyStoreFromParsingName
+#include <propsys.h>      // IPropertyStore, PSGetPropertyDescription, PSFormatForDisplayAlloc
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "inspector.h"
+#include "zipfmt.h"   // preview des entrees d'archive .zip (copie extraite dans %TEMP%)
+#include "app.h"
+#include "ui_state.h"
+#include "ui.h"           // push_rect, push_shadow, shape_clip_clamp
+#include "widgets.h"      // toolbar_button
+#include "font.h"
+#include "theme.h"
+#include "glyphs.h"       // ICON_CLOSE, ICON_I_*, ICON_CHEVRON_*
+#include "icons.h"        // icons_get_file (grande icone pour les non-images)
+#include "files.h"        // files_format_size / files_format_time
+#include "fileops.h"      // fileops_copy_text (copie de la selection texte)
+#include "utf8.h"         // utf8_next (hit-test du caret dans le texte)
+#include "renderer.h"     // renderer_texture_*, renderer_set_preview
+#include "arena.h"
+
+#pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "propsys.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
+
+// ============================== Etat ==============================
+
+static int   g_open  = 0;
+static int   g_mode  = 0;        // placement : 0 = auto, 1 = force droite, 2 = force bas
+static int   g_side_right = 1;   // cote EFFECTIF de la frame courante (1 = droite, 0 = bas)
+static float g_ratio = 0.42f;    // part du contenu occupee par l'inspector
+
+// Fichier courant.
+static char  g_path[1024] = "";
+static char  g_name[768]  = "";
+static char  g_type[48]   = "";
+static int   g_is_dir     = 0;
+static unsigned long long g_size = 0;
+static char  g_created[64]  = "";  // dates formatees (niveau 1 de la carte d'infos)
+static char  g_modified[64] = "";
+
+// Image decodee (0 si le fichier n'est pas une image decodable).
+static unsigned int g_tex = 0;
+static int   g_img_w = 0, g_img_h = 0;
+static int   g_zoom_mode = 0;    // 0 = ajuste (jamais agrandi), 1 = 1:1, 2 = etendre (taille figee)
+static float g_ext_scale = 0.0f; // mode "etendre" : echelle FIGEE (= "ajuste" au moment du clic)
+static int   g_ext_capture = 0;  // 1 = re-capturer g_ext_scale a la prochaine frame
+static int   g_checker   = 1;    // damier de transparence
+static int   g_dark_bg   = 0;    // fond sombre (quand le damier est coupe)
+
+// PDF : rendu page a page via pdfview.cpp ; la page rendue DEVIENT l'image de preview
+// (g_tex), donc les modes de zoom et la minimap marchent dessus gratuitement.
+static int   g_pdf_pages = 0;    // > 0 : le fichier courant est un PDF
+static int   g_pdf_page  = 0;    // page affichee (0-based)
+
+// Texte (.txt & co) : contenu + index des debuts de ligne + defilement + selection.
+#define TXT_MAX (1024 * 1024)    // on charge au plus 1 Mo (largement assez pour un apercu)
+static char  *g_txt = NULL;          // contenu NORMALISE : UTF-8, \n seuls, tabs -> espaces
+static int    g_txt_len = 0;
+static int   *g_txt_lines = NULL;    // offset du DEBUT de chaque ligne dans g_txt
+static int    g_txt_nlines = 0;
+static int    g_txt_active = 0;      // 1 = le fichier courant s'affiche en mode texte
+static float  g_txt_scroll = 0.0f;
+static int    g_txt_sel_a = 0, g_txt_sel_b = 0;   // selection en offsets d'OCTETS (a = ancre)
+static float  g_tx_x, g_tx_y, g_tx_w, g_tx_h;     // zone de texte de la derniere frame (hit-test)
+
+// LIGNES D'AFFICHAGE : les lignes du fichier, re-coupees a la largeur du cadre (word-wrap).
+// Recalculees quand la largeur change (drag du separateur) ; la selection, en offsets
+// GLOBAUX dans g_txt, survit telle quelle a un re-wrap.
+typedef struct WrapLine { int a, b; } WrapLine;   // segment [a, b) dans g_txt
+static WrapLine *g_wraps = NULL;
+static int       g_nwraps = 0;
+static float     g_wrap_w = -1.0f;   // largeur pour laquelle g_wraps est valide
+
+// Carte d'infos : 0 = fermee, 1 = basique (chemin/type/taille/dates), 2 = complete (shell).
+static int   g_info = 0;
+#define META_MAX 40
+static char  g_meta_label[META_MAX][64];
+static char  g_meta_value[META_MAX][160];
+static int   g_meta_n = 0;
+static int   g_props_loaded = 0;   // les proprietes shell sont chargees PARESSEUSEMENT
+
+// Rects de la frame courante (poses par inspector_split, lus par build/emit/divider).
+static float g_ix, g_iy, g_iw, g_ih;       // zone de l'inspector
+static float g_dx, g_dy, g_dw, g_dh;       // separateur
+static float g_ccx, g_ccy, g_ccw, g_cch;   // zone de contenu COMPLETE (pour le drag du separateur)
+
+static IWICImagingFactory *g_wic = NULL;
+
+// ============================== Chargement ==============================
+
+static void drop_image(void) {
+    if (g_tex) { renderer_texture_destroy(g_tex); renderer_set_preview(0); g_tex = 0; }
+    g_img_w = g_img_h = 0;
+}
+
+// Decode `wpath` via WIC -> texture GPU BGRA mipmappee. Echec silencieux (pas une image).
+static void load_image(const wchar_t *wpath) {
+    drop_image();
+    if (!g_wic &&
+        FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+                                &IID_IWICImagingFactory, (void **)&g_wic))) return;
+
+    IWICBitmapDecoder     *dec   = NULL;
+    IWICBitmapFrameDecode *frame = NULL;
+    IWICBitmapSource      *src   = NULL;   // source courante (frame, puis scaler eventuel)
+    IWICBitmapScaler      *scal  = NULL;
+    IWICBitmapSource      *conv  = NULL;
+
+    if (FAILED(IWICImagingFactory_CreateDecoderFromFilename(g_wic, wpath, NULL, GENERIC_READ,
+                                                            WICDecodeMetadataCacheOnDemand, &dec)))
+        return;   // pas un format d'image connu de WIC
+    if (FAILED(IWICBitmapDecoder_GetFrame(dec, 0, &frame))) { IWICBitmapDecoder_Release(dec); return; }
+
+    UINT w = 0, h = 0;
+    IWICBitmapFrameDecode_GetSize(frame, &w, &h);
+    src = (IWICBitmapSource *)frame;
+
+    // Tres grandes images : reduites a 4096 max (limite raisonnable de texture + de RAM).
+    if (w > 4096 || h > 4096) {
+        float s = (w > h) ? 4096.0f / (float)w : 4096.0f / (float)h;
+        UINT nw = (UINT)((float)w * s), nh = (UINT)((float)h * s);
+        if (SUCCEEDED(IWICImagingFactory_CreateBitmapScaler(g_wic, &scal)) &&
+            SUCCEEDED(IWICBitmapScaler_Initialize(scal, src, nw, nh, WICBitmapInterpolationModeFant))) {
+            src = (IWICBitmapSource *)scal;
+            w = nw; h = nh;
+        }
+    }
+
+    // Conversion vers BGRA 8 bits (notre format de texture), quel que soit le format source.
+    if (SUCCEEDED(WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, src, &conv)) && w > 0 && h > 0) {
+        unsigned char *px = (unsigned char *)malloc((size_t)w * h * 4);
+        if (px && SUCCEEDED(IWICBitmapSource_CopyPixels(conv, NULL, w * 4, w * h * 4, px))) {
+            g_tex = renderer_texture_create((int)w, (int)h, RTEX_BGRA_MIPS);
+            if (g_tex) {
+                renderer_texture_update(g_tex, 0, 0, (int)w, (int)h, px);
+                renderer_texture_gen_mips(g_tex);   // mips : reduction propre aux petits zooms
+                g_img_w = (int)w; g_img_h = (int)h;
+            }
+        }
+        free(px);
+    }
+
+    if (conv)  IWICBitmapSource_Release(conv);
+    if (scal)  IWICBitmapScaler_Release(scal);
+    if (frame) IWICBitmapFrameDecode_Release(frame);
+    if (dec)   IWICBitmapDecoder_Release(dec);
+}
+
+static void drop_text(void) {
+    free(g_txt);       g_txt = NULL;       g_txt_len = 0;
+    free(g_txt_lines); g_txt_lines = NULL; g_txt_nlines = 0;
+    free(g_wraps);     g_wraps = NULL;     g_nwraps = 0;
+    g_wrap_w = -1.0f;
+    g_txt_active = 0;
+    g_txt_scroll = 0.0f;
+    g_txt_sel_a = g_txt_sel_b = 0;
+}
+
+// Avance d'UN caractere (pointe par s+off, longueur nx-off octets). Voie rapide ASCII via
+// une petite table (l'essentiel d'un fichier texte), mesure par glyphe sinon.
+static float g_adv_ascii[95];   // avances de ' ' (32) a '~' (126), remplies par wrap_rebuild
+static float char_advance(const char *s, int off, int nx) {
+    unsigned char c = (unsigned char)s[off];
+    if (c >= 32 && c < 127) return g_adv_ascii[c - 32];
+    char ch[8];
+    int cl = nx - off;
+    if (cl > 7) cl = 7;
+    memcpy(ch, s + off, (size_t)cl);
+    ch[cl] = 0;
+    return font_text_width(&g_menu_font, ch);
+}
+
+// (Re)decoupe toutes les lignes du fichier en SEGMENTS qui tiennent dans `width` px :
+// word-wrap glouton (coupe au dernier espace, ou en plein mot si un mot depasse a lui
+// seul la largeur). Appele quand la largeur du cadre change (drag du separateur).
+static void wrap_rebuild(float width) {
+    free(g_wraps); g_wraps = NULL; g_nwraps = 0;
+    g_wrap_w = width;
+    if (!g_txt || width < 8.0f) return;
+
+    for (int i = 0; i < 95; i++) {   // table ASCII (rapide : les glyphes sont deja en cache)
+        char ch[2] = { (char)(32 + i), 0 };
+        g_adv_ascii[i] = font_text_width(&g_menu_font, ch);
+    }
+
+    int cap = 512;
+    g_wraps = (WrapLine *)malloc(sizeof(WrapLine) * (size_t)cap);
+    if (!g_wraps) return;
+
+    for (int li = 0; li < g_txt_nlines; li++) {
+        int ls = g_txt_lines[li];
+        int le = (li + 1 < g_txt_nlines) ? g_txt_lines[li + 1] - 1 : g_txt_len;
+
+        int seg = ls;                 // debut du segment courant
+        float pen = 0.0f;
+        int last_sp = -1;             // dernier espace (point de coupe propre)
+        for (int off = ls; off < le; ) {
+            int nx = ((unsigned char)g_txt[off] < 0x80) ? off + 1 : utf8_next(g_txt, off);
+            float adv = char_advance(g_txt, off, nx);
+            if (pen + adv > width && off > seg) {
+                int cut = (last_sp > seg) ? last_sp + 1 : off;   // apres l'espace, sinon plein mot
+                if (g_nwraps == cap) {
+                    cap *= 2;
+                    WrapLine *nw = (WrapLine *)realloc(g_wraps, sizeof(WrapLine) * (size_t)cap);
+                    if (!nw) return;
+                    g_wraps = nw;
+                }
+                g_wraps[g_nwraps].a = seg;
+                g_wraps[g_nwraps].b = cut;
+                g_nwraps++;
+                seg = cut;
+                last_sp = -1;
+                // re-mesurer le debut du nouveau segment (de cut a off exclus)
+                pen = 0.0f;
+                for (int k = seg; k < off; ) {
+                    int kn = ((unsigned char)g_txt[k] < 0x80) ? k + 1 : utf8_next(g_txt, k);
+                    pen += char_advance(g_txt, k, kn);
+                    k = kn;
+                }
+            }
+            if (g_txt[off] == ' ') last_sp = off;
+            pen += adv;
+            off = nx;
+        }
+        // dernier segment de la ligne (eventuellement vide : ligne vide du fichier)
+        if (g_nwraps == cap) {
+            cap *= 2;
+            WrapLine *nw = (WrapLine *)realloc(g_wraps, sizeof(WrapLine) * (size_t)cap);
+            if (!nw) return;
+            g_wraps = nw;
+        }
+        g_wraps[g_nwraps].a = seg;
+        g_wraps[g_nwraps].b = le;
+        g_nwraps++;
+    }
+}
+
+// Le nom a-t-il une extension de fichier TEXTE connue ?
+static int is_text_ext(const char *name) {
+    const char *dot = strrchr(name, '.');
+    if (!dot) return 0;
+    static const char *exts[] = {
+        ".txt", ".md", ".log", ".json", ".xml", ".html", ".htm", ".css", ".js", ".ts",
+        ".c", ".h", ".cpp", ".hpp", ".cs", ".java", ".py", ".rs", ".go", ".lua",
+        ".ini", ".cfg", ".conf", ".bat", ".cmd", ".ps1", ".sh", ".yml", ".yaml",
+        ".toml", ".csv", ".sql", ".gitignore", ".rc",
+    };
+    for (int i = 0; i < (int)(sizeof(exts) / sizeof(exts[0])); i++)
+        if (_stricmp(dot, exts[i]) == 0) return 1;
+    return 0;
+}
+
+// Charge un fichier texte : detection d'encodage pragmatique (BOM UTF-8 / UTF-16 LE,
+// sinon UTF-8 tente, sinon ANSI), puis NORMALISATION (\r\n -> \n, tab -> 4 espaces) et
+// index des lignes. Au plus TXT_MAX octets (apercu, pas editeur).
+static void load_text(const wchar_t *wpath) {
+    drop_text();
+    HANDLE f = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD got = 0;
+    char *raw = (char *)malloc(TXT_MAX + 2);
+    if (!raw || !ReadFile(f, raw, TXT_MAX, &got, NULL)) { free(raw); CloseHandle(f); return; }
+    CloseHandle(f);
+    raw[got] = 0;
+
+    // --- Detection d'encodage -> tout converge vers de l'UTF-8 dans `utf8` ---
+    char *utf8 = NULL;
+    int   ulen = 0;
+    if (got >= 2 && (unsigned char)raw[0] == 0xFF && (unsigned char)raw[1] == 0xFE) {
+        // UTF-16 LE (BOM) -> UTF-8.
+        int wchars = (int)(got - 2) / 2;
+        ulen = WideCharToMultiByte(CP_UTF8, 0, (wchar_t *)(raw + 2), wchars, NULL, 0, NULL, NULL);
+        utf8 = (char *)malloc((size_t)ulen + 1);
+        if (utf8) WideCharToMultiByte(CP_UTF8, 0, (wchar_t *)(raw + 2), wchars, utf8, ulen, NULL, NULL);
+    } else {
+        const char *src = raw;
+        int slen = (int)got;
+        if (got >= 3 && (unsigned char)raw[0] == 0xEF && (unsigned char)raw[1] == 0xBB &&
+            (unsigned char)raw[2] == 0xBF) { src += 3; slen -= 3; }   // BOM UTF-8 saute
+        // UTF-8 valide ? (MB_ERR_INVALID_CHARS le dit). Sinon : c'est de l'ANSI.
+        if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, src, slen, NULL, 0) > 0 || slen == 0) {
+            utf8 = (char *)malloc((size_t)slen + 1);
+            if (utf8) { memcpy(utf8, src, (size_t)slen); ulen = slen; }
+        } else {
+            int wn = MultiByteToWideChar(CP_ACP, 0, src, slen, NULL, 0);
+            wchar_t *wbuf = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)(wn + 1));
+            if (wbuf) {
+                MultiByteToWideChar(CP_ACP, 0, src, slen, wbuf, wn);
+                ulen = WideCharToMultiByte(CP_UTF8, 0, wbuf, wn, NULL, 0, NULL, NULL);
+                utf8 = (char *)malloc((size_t)ulen + 1);
+                if (utf8) WideCharToMultiByte(CP_UTF8, 0, wbuf, wn, utf8, ulen, NULL, NULL);
+                free(wbuf);
+            }
+        }
+    }
+    free(raw);
+    if (!utf8) return;
+
+    // --- Normalisation : \r jetes, \t -> 4 espaces (notre rendu n'a ni l'un ni l'autre) ---
+    g_txt = (char *)malloc((size_t)ulen * 4 + 1);
+    if (!g_txt) { free(utf8); return; }
+    int w = 0;
+    for (int i = 0; i < ulen; i++) {
+        char c = utf8[i];
+        if (c == '\r') continue;
+        if (c == '\t') { for (int k = 0; k < 4; k++) g_txt[w++] = ' '; continue; }
+        g_txt[w++] = c;
+    }
+    g_txt[w] = 0;
+    g_txt_len = w;
+    free(utf8);
+
+    // --- Index des lignes ---
+    int cap = 256, n = 0;
+    g_txt_lines = (int *)malloc(sizeof(int) * (size_t)cap);
+    if (!g_txt_lines) { drop_text(); return; }
+    g_txt_lines[n++] = 0;
+    for (int i = 0; i < g_txt_len; i++) {
+        if (g_txt[i] == '\n') {
+            if (n == cap) {
+                cap *= 2;
+                int *nl = (int *)realloc(g_txt_lines, sizeof(int) * (size_t)cap);
+                if (!nl) break;
+                g_txt_lines = nl;
+            }
+            g_txt_lines[n++] = i + 1;
+        }
+    }
+    g_txt_nlines = n;
+    g_txt_active = 1;
+}
+
+// Installe des pixels BGRA comme image de preview (mutualise images WIC et pages PDF).
+static void set_preview_pixels(const unsigned char *px, int w, int h) {
+    g_tex = renderer_texture_create(w, h, RTEX_BGRA_MIPS);
+    if (g_tex) {
+        renderer_texture_update(g_tex, 0, 0, w, h, px);
+        renderer_texture_gen_mips(g_tex);
+        g_img_w = w; g_img_h = h;
+    }
+}
+
+#include "pdfview.h"
+
+// Rend la page `page` du PDF courant comme image de preview. 1 si OK.
+static int load_pdf_page(const wchar_t *wpath, int page) {
+    int w = 0, h = 0, pages = 0;
+    unsigned char *px = pdfview_render(wpath, page, 1600, &w, &h, &pages);
+    g_pdf_pages = pages;
+    if (!px) return 0;
+    drop_image();
+    set_preview_pixels(px, w, h);
+    free(px);
+    g_pdf_page = page;
+    return g_tex != 0;
+}
+
+// Charge TOUTES les proprietes shell du fichier (libelles localises + valeurs formatees),
+// comme l'onglet "Details" de l'Explorateur. Appele paresseusement (carte niveau 2).
+static void load_props(const wchar_t *wpath) {
+    g_meta_n = 0;
+    IPropertyStore *ps = NULL;
+    if (FAILED(SHGetPropertyStoreFromParsingName(wpath, NULL, GPS_DEFAULT,
+                                                 &IID_IPropertyStore, (void **)&ps)) || !ps)
+        return;
+    DWORD n = 0;
+    IPropertyStore_GetCount(ps, &n);
+    for (DWORD i = 0; i < n && g_meta_n < META_MAX; i++) {
+        PROPERTYKEY key;
+        if (FAILED(IPropertyStore_GetAt(ps, i, &key))) continue;
+
+        // Libelle : seules les proprietes qui ont un NOM D'AFFICHAGE sont montrees (les
+        // proprietes systeme sans libelle n'apparaissent pas non plus dans l'Explorateur).
+        IPropertyDescription *pd = NULL;
+        PWSTR wlabel = NULL;
+        if (FAILED(PSGetPropertyDescription(&key, &IID_IPropertyDescription, (void **)&pd)) || !pd)
+            continue;
+        if (FAILED(IPropertyDescription_GetDisplayName(pd, &wlabel)) || !wlabel || !wlabel[0]) {
+            if (wlabel) CoTaskMemFree(wlabel);
+            IPropertyDescription_Release(pd);
+            continue;
+        }
+
+        PROPVARIANT v;
+        PropVariantInit(&v);
+        PWSTR wdisp = NULL;
+        if (SUCCEEDED(IPropertyStore_GetValue(ps, &key, &v)) &&
+            SUCCEEDED(PSFormatForDisplayAlloc(&key, &v, PDFF_DEFAULT, &wdisp)) &&
+            wdisp && wdisp[0]) {
+            WideCharToMultiByte(CP_UTF8, 0, wlabel, -1, g_meta_label[g_meta_n], 64, NULL, NULL);
+            WideCharToMultiByte(CP_UTF8, 0, wdisp,  -1, g_meta_value[g_meta_n], 160, NULL, NULL);
+            g_meta_n++;
+        }
+        if (wdisp) CoTaskMemFree(wdisp);
+        PropVariantClear(&v);
+        CoTaskMemFree(wlabel);
+        IPropertyDescription_Release(pd);
+    }
+    IPropertyStore_Release(ps);
+    g_props_loaded = 1;
+}
+
+// ============================== API ==============================
+
+int  inspector_is_open(void) { return g_open; }
+void inspector_close(void)   { g_open = 0; }
+void inspector_toggle(void)  { g_open = !g_open; }
+
+// Le watcher a vu `dir` changer : si le fichier AFFICHE est dedans, oublie le memo ->
+// inspector_set_file (appele chaque frame avec la selection courante) rechargera tout
+// (image, texte, PDF, proprietes). Un .txt edite ou une image ecrasee se met ainsi a
+// jour dans la preview.
+void inspector_file_changed(const char *dir) {
+    if (!g_path[0] || !dir || !dir[0]) return;
+    const char *bs = strrchr(g_path, '\\');
+    if (!bs) return;
+    size_t pl = (size_t)(bs - g_path);
+    size_t dl = strlen(dir);
+    while (dl > 1 && (dir[dl - 1] == '\\' || dir[dl - 1] == '/')) dl--;   // normalise
+    if (dl != pl || _strnicmp(g_path, dir, dl) != 0) return;   // pas notre dossier
+    drop_image();
+    g_path[0] = 0;   // memo vide -> le prochain set_file recharge le fichier selectionne
+}
+
+// Apres une PERTE du device GPU : notre handle de texture est mort (et son slot sera
+// REUTILISE par les nouveaux atlas -- le garder afficherait l'atlas de glyphes en guise
+// d'image). On oublie tout ; g_path vide -> le prochain inspector_set_file recharge.
+void inspector_gpu_reset(void) {
+    g_tex = 0;
+    renderer_set_preview(0);
+    g_path[0] = 0;
+}
+
+void inspector_set_file(const char *abs_path, const char *name,
+                        const char *type_label, int is_dir, unsigned long long size) {
+    if (strcmp(abs_path, g_path) == 0) return;   // meme fichier : rien a recharger
+    snprintf(g_path, sizeof(g_path), "%s", abs_path);
+    snprintf(g_name, sizeof(g_name), "%s", name);
+    snprintf(g_type, sizeof(g_type), "%s", type_label);
+    g_is_dir = is_dir;
+    g_size   = size;
+    g_props_loaded = 0;   // les proprietes shell se rechargeront a la demande
+    g_meta_n = 0;
+    g_ext_capture = 1;    // nouvelle image : la taille figee du mode "etendre" se recalcule
+
+    wchar_t wpath[1024];
+    {
+        // Entree d'archive .zip : la preview travaille sur la COPIE extraite dans %TEMP%
+        // (WIC/PDF/texte lisent un fichier reel). Extraction UNE fois par changement de
+        // selection (garde strcmp ci-dessus).
+        char mat[1024];
+        const char *real = abs_path;
+        if (!is_dir && zip_materialize(abs_path, mat, sizeof(mat))) real = mat;
+        MultiByteToWideChar(CP_UTF8, 0, real, -1, wpath, 1024);
+    }
+
+    // Dates reelles (creation + modification) pour la carte d'infos basique.
+    g_created[0] = g_modified[0] = 0;
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (GetFileAttributesExW(wpath, GetFileExInfoStandard, &fad)) {
+        ULARGE_INTEGER c, m;
+        c.LowPart = fad.ftCreationTime.dwLowDateTime;  c.HighPart = fad.ftCreationTime.dwHighDateTime;
+        m.LowPart = fad.ftLastWriteTime.dwLowDateTime; m.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+        files_format_time(c.QuadPart, g_created,  sizeof(g_created));
+        files_format_time(m.QuadPart, g_modified, sizeof(g_modified));
+    }
+
+    // Routage de la preview : PDF -> moteur Windows.Data.Pdf ; sinon image si WIC sait la
+    // decoder ; sinon TEXTE si l'extension est connue ; sinon grande icone (fallback).
+    drop_image();
+    drop_text();
+    g_pdf_pages = 0; g_pdf_page = 0;
+    if (!is_dir) {
+        const char *dot = strrchr(name, '.');
+        if (dot && _stricmp(dot, ".pdf") == 0) {
+            load_pdf_page(wpath, 0);
+        } else {
+            load_image(wpath);
+            if (!g_tex && is_text_ext(name)) load_text(wpath);
+        }
+    }
+    if (g_props_loaded == 0 && g_info == 2) load_props(wpath);   // carte complete deja ouverte
+}
+
+void inspector_split(float *cx, float *cy, float *cw, float *ch) {
+    g_ccx = *cx; g_ccy = *cy; g_ccw = *cw; g_cch = *ch;
+    float divw = 6.0f * g_dpi_scale;
+
+    g_side_right = (g_mode == 1) ? 1 : (g_mode == 2) ? 0 : (*cw >= *ch);   // auto : selon l'espace
+
+    if (g_side_right) {
+        float iw = *cw * g_ratio;
+        float min_w = 260.0f * g_dpi_scale, max_w = *cw - 320.0f * g_dpi_scale;
+        if (iw < min_w) iw = min_w;
+        if (iw > max_w) iw = max_w;
+        g_ix = *cx + *cw - iw; g_iy = *cy; g_iw = iw; g_ih = *ch;
+        g_dx = g_ix - divw;    g_dy = *cy; g_dw = divw; g_dh = *ch;
+        *cw -= iw + divw;
+    } else {
+        float ih = *ch * g_ratio;
+        float min_h = 220.0f * g_dpi_scale, max_h = *ch - 240.0f * g_dpi_scale;
+        if (ih < min_h) ih = min_h;
+        if (ih > max_h) ih = max_h;
+        g_ix = *cx; g_iy = *cy + *ch - ih; g_iw = *cw; g_ih = ih;
+        g_dx = *cx; g_dy = g_iy - divw;    g_dw = *cw; g_dh = divw;
+        *ch -= ih + divw;
+    }
+}
+
+int inspector_divider_at(int mx, int my) {
+    if (!g_open) return 0;
+    float grab = 2.0f;   // marge de prise (le separateur est fin)
+    if ((float)mx >= g_dx - grab && (float)mx < g_dx + g_dw + grab &&
+        (float)my >= g_dy - grab && (float)my < g_dy + g_dh + grab)
+        return g_side_right ? 1 : 2;
+    return 0;
+}
+
+void inspector_divider_move(int mx, int my) {
+    if (g_side_right) g_ratio = (g_ccx + g_ccw - (float)mx) / g_ccw;
+    else              g_ratio = (g_ccy + g_cch - (float)my) / g_cch;
+    if (g_ratio < 0.15f) g_ratio = 0.15f;
+    if (g_ratio > 0.80f) g_ratio = 0.80f;
+}
+
+// ============================== Dessin + interactions ==============================
+
+// Petit bouton TEXTE ("1:1", "#"...) : fond au survol, accent leger si actif. 1 si clique.
+// ⚠️ REGLE DES BANDES : seules les shapes poussees dans g_frame_arena comptent dans *cnt
+// (compteur de la bande PRINCIPALE). Le texte en g_menu_font part dans g_small_arena, dont
+// la bande est comptee A PART (pos/sizeof(Shape)) -- l'additionner ici ferait lire au
+// renderer des shapes au-dela de la fin du tableau (fantomes, voire crash).
+static int text_button(const Theme *th, float x, float y, float bw, float bh,
+                       const char *txt, int active,
+                       float clx, float cly, float clw, float clh, int *cnt) {
+    int hov = g_mouse_x >= x && g_mouse_x < x + bw && g_mouse_y >= y && g_mouse_y < y + bh;
+    if (active) {
+        Color a = th->accent; a.a = 0.18f;
+        *cnt += push_rect(&g_frame_arena, x, y, bw, bh, COL(a), 4.0f, clx, cly, clw, clh);
+    } else if (hov) {
+        *cnt += push_rect(&g_frame_arena, x, y, bw, bh, COL(th->hover), 4.0f, clx, cly, clw, clh);
+    }
+    float tw = font_text_width(&g_menu_font, txt);
+    font_emit_text(&g_small_arena, &g_menu_font, txt,
+                   x + (bw - tw) * 0.5f, y + (bh - g_menu_font.line_height) * 0.5f,
+                   COL(th->text), clx, cly, clw, clh);   // bande small : NE PAS compter
+    return hov && (g_click || g_dblclick);
+}
+
+// Bouton ICONE avec etat actif (les toolbar_button de la barre d'outils n'en ont pas).
+static int icon_button(const Theme *th, float x, float y, float sz, unsigned int cp, int active,
+                       float clx, float cly, float clw, float clh, int *cnt) {
+    if (active) {
+        Color a = th->accent; a.a = 0.18f;
+        *cnt += push_rect(&g_frame_arena, x, y, sz, sz, COL(a), 4.0f, clx, cly, clw, clh);
+    }
+    return toolbar_button(th, x, y, sz, sz, cp, 1, clx, cly, clw, clh, cnt);
+}
+
+// Bouton ICONE dessine ENTIEREMENT dans la bande "petite police" (g_small_arena). La carte
+// d'infos doit passer AU-DESSUS du texte d'apercu .txt -- qui vit lui aussi dans la bande
+// small, emise avant elle : tout ce qui compose la carte (fonds compris -- les rects pleins
+// ne dependent d'aucun atlas) part donc dans cette bande, et RIEN n'est compte dans la
+// bande principale (regle des bandes).
+static int sm_icon_button(const Theme *th, float x, float y, float sz, unsigned int cp, int active,
+                          float clx, float cly, float clw, float clh) {
+    int hov = g_mouse_x >= x && g_mouse_x < x + sz && g_mouse_y >= y && g_mouse_y < y + sz;
+    if (active) {
+        Color a = th->accent; a.a = 0.18f;
+        push_rect(&g_small_arena, x, y, sz, sz, COL(a), 4.0f, clx, cly, clw, clh);
+    } else if (hov) {
+        push_rect(&g_small_arena, x, y, sz, sz, COL(th->hover), 4.0f, clx, cly, clw, clh);
+    }
+    font_emit_icon_sized(&g_small_arena, &g_menu_font, cp, x, y, sz, sz, sz * 0.6f,
+                         COL(th->text), clx, cly, clw, clh);
+    return hov && (g_click || g_dblclick);
+}
+
+// Une ligne "libelle a gauche (gris), valeur a droite (noir)" de la carte d'infos.
+// Tout son texte part en bande small -> rien a compter dans la bande principale.
+static void info_row(const Theme *th, float x, float y, float w, float rh,
+                     const char *label, const char *value,
+                     float clx, float cly, float clw, float clh) {
+    float ty = y + (rh - g_menu_font.line_height) * 0.5f;
+    font_emit_text(&g_small_arena, &g_menu_font, label, x, ty,
+                   COL(th->text_dim), clx, cly, clw, clh);
+    char val[192];
+    name_ellide(val, sizeof(val), value, w * 0.62f);
+    float vw = font_text_width(&g_menu_font, val);
+    font_emit_text(&g_small_arena, &g_menu_font, val, x + w - vw, ty,
+                   COL(th->text), clx, cly, clw, clh);
+}
+
+int inspector_build_emit(const Theme *th, int w, int h) {
+    if (!g_open) return 0;
+    int cnt = 0;
+    float fw = (float)w, fh = (float)h;
+    float dpi = g_dpi_scale;
+    float clx = g_ix, cly = g_iy, clw = g_iw, clh = g_ih;   // tout clippe a l'inspector
+
+    // Fond + le separateur (fin trait au survol/drag, sinon discret).
+    cnt += push_rect(&g_frame_arena, g_ix, g_iy, g_iw, g_ih, COL(th->panel), 8.0f, 0, 0, fw, fh);
+    {
+        int dh_hov = inspector_divider_at(g_mouse_x, g_mouse_y) != 0;
+        Color dc = th->text_faint; dc.a = dh_hov ? 0.45f : 0.18f;
+        float pad = 8.0f * dpi;
+        if (g_side_right)
+            cnt += push_rect(&g_frame_arena, g_dx + g_dw * 0.5f - 1.0f, g_dy + pad, 2.0f, g_dh - 2 * pad,
+                             COL(dc), 1.0f, 0, 0, fw, fh);
+        else
+            cnt += push_rect(&g_frame_arena, g_dx + pad, g_dy + g_dh * 0.5f - 1.0f, g_dw - 2 * pad, 2.0f,
+                             COL(dc), 1.0f, 0, 0, fw, fh);
+    }
+
+    // --- Barre du haut : [X] [auto|droite|bas]   [ajuste|1:1|rempli] [#|fond]  ...  nom > ---
+    float bar_y = g_iy + 8.0f * dpi;
+    float bsz   = 24.0f * dpi;
+    float x     = g_ix + 8.0f * dpi;
+
+    if (toolbar_button(th, x, bar_y, bsz, bsz, ICON_CLOSE, 1, clx, cly, clw, clh, &cnt))
+        { inspector_close(); g_dirty = 1; }
+    x += bsz + 10.0f * dpi;
+
+    {   // groupe placement (cadre fin)
+        float gw = bsz * 3 + 8.0f;
+        Color gb = th->text_faint; gb.a = 0.30f;
+        cnt += push_rect(&g_frame_arena, x - 4.0f, bar_y - 2.0f, gw, bsz + 4.0f, COL(gb), 6.0f, clx, cly, clw, clh);
+        cnt += push_rect(&g_frame_arena, x - 3.0f, bar_y - 1.0f, gw - 2.0f, bsz + 2.0f, COL(th->panel), 5.0f, clx, cly, clw, clh);
+        if (icon_button(th, x, bar_y, bsz, ICON_I_AUTO, g_mode == 0, clx, cly, clw, clh, &cnt))
+            { g_mode = 0; g_dirty = 1; }
+        x += bsz;
+        if (icon_button(th, x, bar_y, bsz, ICON_I_RIGHT, g_mode == 1, clx, cly, clw, clh, &cnt))
+            { g_mode = 1; g_dirty = 1; }
+        x += bsz;
+        if (icon_button(th, x, bar_y, bsz, ICON_I_BOTTOM, g_mode == 2, clx, cly, clw, clh, &cnt))
+            { g_mode = 2; g_dirty = 1; }
+        x += bsz + 14.0f * dpi;
+    }
+
+    if (g_tex) {   // groupe zoom + habillage : seulement pour les images decodees
+        float gw = bsz * 3 + 8.0f;
+        Color gb = th->text_faint; gb.a = 0.30f;
+        cnt += push_rect(&g_frame_arena, x - 4.0f, bar_y - 2.0f, gw, bsz + 4.0f, COL(gb), 6.0f, clx, cly, clw, clh);
+        cnt += push_rect(&g_frame_arena, x - 3.0f, bar_y - 1.0f, gw - 2.0f, bsz + 2.0f, COL(th->panel), 5.0f, clx, cly, clw, clh);
+        if (icon_button(th, x, bar_y, bsz, ICON_I_FIT, g_zoom_mode == 0, clx, cly, clw, clh, &cnt))
+            { g_zoom_mode = 0; g_dirty = 1; }
+        x += bsz;
+        if (text_button(th, x, bar_y, bsz, bsz, "1:1", g_zoom_mode == 1, clx, cly, clw, clh, &cnt))
+            { g_zoom_mode = 1; g_dirty = 1; }
+        x += bsz;
+        if (icon_button(th, x, bar_y, bsz, ICON_I_FILL, g_zoom_mode == 2, clx, cly, clw, clh, &cnt))
+            { g_zoom_mode = 2; g_ext_capture = 1; g_dirty = 1; }   // fige la taille "ajuste" courante
+        x += bsz + 14.0f * dpi;
+
+        if (text_button(th, x, bar_y, bsz, bsz, "#", g_checker, clx, cly, clw, clh, &cnt))
+            { g_checker = !g_checker; g_dirty = 1; }
+        x += bsz + 4.0f;
+        if (text_button(th, x, bar_y, bsz, bsz, "\xE2\x97\x87", g_dark_bg, clx, cly, clw, clh, &cnt))  // ◇
+            { g_dark_bg = !g_dark_bg; g_dirty = 1; }
+    }
+
+    // --- Zone d'affichage (sous la barre) ---
+    float ax = g_ix + 8.0f * dpi;
+    float ay = bar_y + bsz + 8.0f * dpi;
+    float aw = g_iw - 16.0f * dpi;
+    float ah = g_iy + g_ih - 8.0f * dpi - ay;
+    float zoom_pct = 0.0f;
+    g_tx_w = 0.0f;   // zone texte invalide par defaut (re-posee si on affiche du texte)
+
+    if (g_tex && g_img_w > 0 && g_img_h > 0 && aw > 4 && ah > 4) {
+        // Habillage : damier de transparence (mode 5), ou fond uni clair/sombre.
+        if (g_checker) {
+            size_t save = g_frame_arena.pos;
+            Shape *s = arena_push_struct(&g_frame_arena, Shape);
+            memset(s, 0, sizeof(*s));
+            s->x = ax; s->y = ay; s->w = aw; s->h = ah;
+            s->r = th->panel.r; s->g = th->panel.g; s->b = th->panel.b; s->a = 1.0f;
+            s->clip_x = clx; s->clip_y = cly; s->clip_w = clw; s->clip_h = clh;
+            s->tex_u0 = s->tex_u1 = 8.0f * dpi;   // taille de case (constante : u0 == u1)
+            s->use_texture = 5.0f;
+            if (shape_clip_clamp(s)) cnt++; else arena_pop_to(&g_frame_arena, save);
+        } else {
+            Color bgc = g_dark_bg ? (Color){ 0.13f, 0.13f, 0.15f, 1.0f } : th->panel;
+            cnt += push_rect(&g_frame_arena, ax, ay, aw, ah, COL(bgc), 4.0f, clx, cly, clw, clh);
+        }
+
+        // Echelle selon le mode :
+        //   ajuste (0)  : contenir, jamais agrandir -- l'image rapetisse avec la zone ;
+        //   1:1 (1)     : taille native (centree) ;
+        //   etendre (2) : l'echelle est FIGEE a la valeur "ajuste" du moment du clic ->
+        //                 cliquer ne change RIEN visuellement. Mais retrecir la zone ne
+        //                 rapetisse plus l'image : le separateur la POUSSE devant lui, et
+        //                 elle passe "au dechiqueteur" au bord oppose de la fenetre (sa
+        //                 fin disparait progressivement ; re-elargir la fait ressortir).
+        //                 La minimap voile la partie avalee.
+        float fit = aw / (float)g_img_w;
+        if (ah / (float)g_img_h < fit) fit = ah / (float)g_img_h;
+        if (fit > 1.0f) fit = 1.0f;          // jamais d'agrandissement
+        if (g_zoom_mode == 2 && (g_ext_capture || g_ext_scale <= 0.0f)) {
+            g_ext_scale = fit;               // fige la taille "ajuste" courante
+            g_ext_capture = 0;
+        }
+        float scale = (g_zoom_mode == 1) ? 1.0f
+                    : (g_zoom_mode == 2) ? g_ext_scale
+                    : fit;
+        zoom_pct = scale * 100.0f;
+
+        float dw2 = (float)g_img_w * scale, dh2 = (float)g_img_h * scale;
+        float ix2, iy2;
+        if (g_zoom_mode == 2 && g_side_right && dw2 > aw)
+            ix2 = ax;                        // POUSSEE par le separateur : colle a lui,
+        else                                 // dechiquetee au bord DROIT de la fenetre
+            ix2 = ax + (aw - dw2) * 0.5f;
+        if (g_zoom_mode == 2 && !g_side_right && dh2 > ah)
+            iy2 = ay;                        // poussee vers le bas, dechiquetee en bas
+        else
+            iy2 = ay + (ah - dh2) * 0.5f;
+
+        renderer_set_preview(g_tex);
+        size_t save = g_frame_arena.pos;
+        Shape *s = arena_push_struct(&g_frame_arena, Shape);
+        memset(s, 0, sizeof(*s));
+        s->x = ix2; s->y = iy2; s->w = dw2; s->h = dh2;
+        s->r = 1.0f; s->g = 1.0f; s->b = 1.0f; s->a = 1.0f;
+        s->clip_x = ax; s->clip_y = ay; s->clip_w = aw; s->clip_h = ah;   // clippe a la zone
+        s->tex_u0 = 0.0f; s->tex_v0 = 0.0f; s->tex_u1 = 1.0f; s->tex_v1 = 1.0f;
+        s->use_texture = 4.0f;
+        // (shape_clip_clamp rogne le rect ET les UV : en mode "recouvrir", le debordement
+        //  devient un vrai crop de la texture, pas un etirement.)
+        if (shape_clip_clamp(s)) cnt++; else arena_pop_to(&g_frame_arena, save);
+
+        // --- Minimap (mode "recouvrir", seulement si une partie est reellement coupee) :
+        //     l'image entiere en petit, la partie HORS CHAMP voilee, la partie visible
+        //     encadree. Reapparait/disparait selon la place que laisse le separateur. ---
+        if (g_zoom_mode == 2 && (dw2 > aw + 0.5f || dh2 > ah + 0.5f)) {
+            float mw2 = 140.0f * dpi;
+            float mh2 = mw2 * (float)g_img_h / (float)g_img_w;
+            float mmax = 100.0f * dpi;
+            if (mh2 > mmax) { mh2 = mmax; mw2 = mh2 * (float)g_img_w / (float)g_img_h; }
+            float mx2 = ax + aw - mw2 - 10.0f * dpi;
+            float my2 = ay + ah - mh2 - 34.0f * dpi;   // au-dessus du badge de %
+
+            // L'image entiere (2e shape sur la meme texture de preview).
+            save = g_frame_arena.pos;
+            s = arena_push_struct(&g_frame_arena, Shape);
+            memset(s, 0, sizeof(*s));
+            s->x = mx2; s->y = my2; s->w = mw2; s->h = mh2;
+            s->r = 1.0f; s->g = 1.0f; s->b = 1.0f; s->a = 1.0f;
+            s->clip_x = ax; s->clip_y = ay; s->clip_w = aw; s->clip_h = ah;
+            s->tex_u0 = 0.0f; s->tex_v0 = 0.0f; s->tex_u1 = 1.0f; s->tex_v1 = 1.0f;
+            s->use_texture = 4.0f;
+            if (shape_clip_clamp(s)) cnt++; else arena_pop_to(&g_frame_arena, save);
+
+            // Fractions VISIBLES de l'image (0..1) : c'est la FIN de l'image qui est
+            // avalee (droite pour un inspector a droite, bas pour un inspector en bas) --
+            // le debut reste colle au separateur qui la pousse.
+            float fx0 = 0.0f;
+            float fx1 = (g_side_right && dw2 > aw)  ? aw / dw2 : 1.0f;
+            float fy0 = 0.0f;
+            float fy1 = (!g_side_right && dh2 > ah) ? ah / dh2 : 1.0f;
+
+            // Voile sur les parties COUPEES (bandes gauche/droite/haut/bas).
+            Color veil = th->panel; veil.a = 0.62f;
+            if (fx0 > 0.001f)
+                cnt += push_rect(&g_frame_arena, mx2, my2, mw2 * fx0, mh2, COL(veil), 0, ax, ay, aw, ah);
+            if (fx1 < 0.999f)
+                cnt += push_rect(&g_frame_arena, mx2 + mw2 * fx1, my2, mw2 * (1.0f - fx1), mh2, COL(veil), 0, ax, ay, aw, ah);
+            if (fy0 > 0.001f)
+                cnt += push_rect(&g_frame_arena, mx2 + mw2 * fx0, my2, mw2 * (fx1 - fx0), mh2 * fy0, COL(veil), 0, ax, ay, aw, ah);
+            if (fy1 < 0.999f)
+                cnt += push_rect(&g_frame_arena, mx2 + mw2 * fx0, my2 + mh2 * fy1, mw2 * (fx1 - fx0), mh2 * (1.0f - fy1), COL(veil), 0, ax, ay, aw, ah);
+
+            // Cadre fin autour de la partie VISIBLE + lisere autour de la minimap.
+            float vx = mx2 + mw2 * fx0, vy = my2 + mh2 * fy0;
+            float vw2 = mw2 * (fx1 - fx0), vh2 = mh2 * (fy1 - fy0);
+            Color acc = th->accent; acc.a = 0.95f;
+            cnt += push_rect(&g_frame_arena, vx, vy, vw2, 1.5f, COL(acc), 0, ax, ay, aw, ah);
+            cnt += push_rect(&g_frame_arena, vx, vy + vh2 - 1.5f, vw2, 1.5f, COL(acc), 0, ax, ay, aw, ah);
+            cnt += push_rect(&g_frame_arena, vx, vy, 1.5f, vh2, COL(acc), 0, ax, ay, aw, ah);
+            cnt += push_rect(&g_frame_arena, vx + vw2 - 1.5f, vy, 1.5f, vh2, COL(acc), 0, ax, ay, aw, ah);
+            Color edge = th->text_faint; edge.a = 0.50f;
+            cnt += push_rect(&g_frame_arena, mx2 - 1.0f, my2 - 1.0f, mw2 + 2.0f, 1.0f, COL(edge), 0, ax, ay, aw, ah);
+            cnt += push_rect(&g_frame_arena, mx2 - 1.0f, my2 + mh2, mw2 + 2.0f, 1.0f, COL(edge), 0, ax, ay, aw, ah);
+            cnt += push_rect(&g_frame_arena, mx2 - 1.0f, my2, 1.0f, mh2, COL(edge), 0, ax, ay, aw, ah);
+            cnt += push_rect(&g_frame_arena, mx2 + mw2, my2, 1.0f, mh2, COL(edge), 0, ax, ay, aw, ah);
+        }
+    } else if (g_txt_active && aw > 4 && ah > 4) {
+        // --- Apercu TEXTE : carte blanche, lignes en petite police, defilement a la
+        //     molette, SELECTION a la souris (Ctrl+C copie -- pas d'edition). ---
+        float pad = 10.0f * dpi;
+        float lh  = g_menu_font.line_height + 4.0f * dpi;
+        g_tx_x = ax + pad; g_tx_y = ay + pad;
+        g_tx_w = aw - 2.0f * pad; g_tx_h = ah - 2.0f * pad;
+
+        Color tb = th->text_faint; tb.a = 0.25f;
+        cnt += push_rect(&g_frame_arena, ax, ay, aw, ah, COL(tb), 6.0f, clx, cly, clw, clh);
+        cnt += push_rect(&g_frame_arena, ax + 1, ay + 1, aw - 2, ah - 2, COL(th->panel), 5.0f, clx, cly, clw, clh);
+
+        // Word-wrap a la largeur COURANTE du cadre : recalcule si le separateur a bouge.
+        if (g_wrap_w != g_tx_w || !g_wraps) wrap_rebuild(g_tx_w);
+
+        float maxs = (float)g_nwraps * lh - g_tx_h;
+        if (maxs < 0.0f) maxs = 0.0f;
+        if (g_txt_scroll < 0.0f)  g_txt_scroll = 0.0f;
+        if (g_txt_scroll > maxs)  g_txt_scroll = maxs;
+
+        int first = (int)(g_txt_scroll / lh);
+        int nvis  = (int)(g_tx_h / lh) + 2;
+        int lo = g_txt_sel_a < g_txt_sel_b ? g_txt_sel_a : g_txt_sel_b;
+        int hi = g_txt_sel_a < g_txt_sel_b ? g_txt_sel_b : g_txt_sel_a;
+
+        for (int li = first; li < first + nvis && li < g_nwraps; li++) {
+            int ls = g_wraps[li].a;
+            int le = g_wraps[li].b;
+            float y = g_tx_y + (float)li * lh - g_txt_scroll;
+
+            char line[1024];
+            int n = le - ls;
+            if (n > (int)sizeof(line) - 1) n = (int)sizeof(line) - 1;
+            memcpy(line, g_txt + ls, (size_t)n);
+            line[n] = 0;
+
+            // Surlignage de la portion selectionnee de CETTE ligne.
+            if (hi > lo && hi > ls && lo <= le) {
+                int s0 = lo > ls ? lo - ls : 0;
+                int s1 = (hi < le ? hi : le) - ls;
+                if (s0 > n) s0 = n;
+                if (s1 > n) s1 = n;
+                if (s1 >= s0) {
+                    char tmp[1024];
+                    memcpy(tmp, line, (size_t)s0); tmp[s0] = 0;
+                    float x0 = font_text_width(&g_menu_font, tmp);
+                    memcpy(tmp, line, (size_t)s1); tmp[s1] = 0;
+                    float x1 = font_text_width(&g_menu_font, tmp);
+                    if (hi > le && li + 1 < g_nwraps) x1 += 6.0f;   // continue plus loin : petit debord
+                    Color selc = th->accent; selc.a = 0.22f;
+                    cnt += push_rect(&g_frame_arena, g_tx_x + x0, y, x1 - x0, lh, COL(selc), 2.0f,
+                                     g_tx_x, g_tx_y, g_tx_w, g_tx_h);
+                }
+            }
+            font_emit_text(&g_small_arena, &g_menu_font, line, g_tx_x, y + 2.0f * dpi,
+                           COL(th->text), g_tx_x, g_tx_y, g_tx_w, g_tx_h);   // bande small : pas compte
+        }
+
+        // Curseur I-beam au survol de la zone de texte.
+        if (g_mouse_x >= g_tx_x && g_mouse_x < g_tx_x + g_tx_w &&
+            g_mouse_y >= g_tx_y && g_mouse_y < g_tx_y + g_tx_h)
+            g_hover_text = 1;
+    } else if (g_path[0]) {
+        // Pas une image : grande icone du fichier, centree.
+        float isz = 96.0f * dpi;
+        float u0, v0, u1, v1;
+        icons_get_file(g_path, g_name, g_is_dir, 1, &u0, &v0, &u1, &v1);
+        cnt += push_icon(&g_frame_arena, ax + (aw - isz) * 0.5f, ay + (ah - isz) * 0.42f, isz,
+                         u0, v0, u1, v1, clx, cly, clw, clh);
+        float nw = font_text_width(&g_font, g_name);
+        cnt += font_emit_text(&g_frame_arena, &g_font, g_name,
+                              ax + (aw - nw) * 0.5f, ay + (ah - isz) * 0.42f + isz + 10.0f * dpi,
+                              COL(th->text), clx, cly, clw, clh);
+    }
+
+    // --- Badge de zoom (bas-droite), images seulement + numero de page pour un PDF ---
+    if (zoom_pct > 0.0f) {
+        char z[16];
+        snprintf(z, sizeof(z), "%d%%", (int)(zoom_pct + 0.5f));
+        float zw = font_text_width(&g_menu_font, z) + 14.0f;
+        float zh = g_menu_font.line_height + 8.0f;
+        float zx = g_ix + g_iw - zw - 6.0f, zy = g_iy + g_ih - zh - 6.0f;
+        Color zb = th->accent; zb.a = 0.90f;
+        cnt += push_rect(&g_frame_arena, zx, zy, zw, zh, COL(zb), 4.0f, clx, cly, clw, clh);
+        font_emit_text(&g_small_arena, &g_menu_font, z, zx + 7.0f, zy + 4.0f,
+                       1.0f, 1.0f, 1.0f, 1.0f, clx, cly, clw, clh);   // bande small : pas compte
+
+        if (g_pdf_pages > 0) {   // "Page x/N" (la molette tourne les pages)
+            char pg[32];
+            snprintf(pg, sizeof(pg), "Page %d/%d", g_pdf_page + 1, g_pdf_pages);
+            float pw2 = font_text_width(&g_menu_font, pg) + 14.0f;
+            float px2 = zx - pw2 - 6.0f;
+            Color pb = th->text_faint; pb.a = 0.85f;
+            cnt += push_rect(&g_frame_arena, px2, zy, pw2, zh, COL(pb), 4.0f, clx, cly, clw, clh);
+            font_emit_text(&g_small_arena, &g_menu_font, pg, px2 + 7.0f, zy + 4.0f,
+                           1.0f, 1.0f, 1.0f, 1.0f, clx, cly, clw, clh);   // bande small : pas compte
+        }
+    }
+
+    // --- En-tete droit : nom + chevron (carte fermee), ou la carte d'infos ---
+    // ⚠️ TOUT (fonds compris) est dessine dans la bande SMALL : le texte d'apercu .txt vit
+    // dans cette bande, emis AVANT -- c'est le seul moyen de passer dessus avec un fond
+    // OPAQUE (un fond de la bande principale serait recouvert par le texte d'apercu).
+    if (g_info == 0) {
+        float chx = g_ix + g_iw - bsz - 6.0f;
+        float max_nw = g_iw * 0.45f;
+        char nm[768];
+        name_ellide(nm, sizeof(nm), g_name, max_nw);
+        float nw = font_text_width(&g_menu_font, nm);
+        // pastille de fond opaque (lisible meme au-dessus du texte d'apercu)
+        push_rect(&g_small_arena, chx - nw - 10.0f, bar_y, nw + 10.0f + bsz, bsz,
+                  COL(th->panel), 6.0f, clx, cly, clw, clh);
+        font_emit_text(&g_small_arena, &g_menu_font, nm, chx - nw - 4.0f,
+                       bar_y + (bsz - g_menu_font.line_height) * 0.5f,
+                       COL(th->text), clx, cly, clw, clh);
+        if (sm_icon_button(th, chx, bar_y, bsz, ICON_CHEVRON_RIGHT, 0, clx, cly, clw, clh))
+            { g_info = 1; g_dirty = 1; }
+    } else {
+        // Carte d'infos flottante (haut-droite, par-dessus l'apercu).
+        float cw2 = (g_info == 2 ? 360.0f : 320.0f) * dpi;
+        if (cw2 > g_iw - 16.0f * dpi) cw2 = g_iw - 16.0f * dpi;
+        float rh  = g_menu_font.line_height + 7.0f * dpi;       // hauteur d'une ligne
+        int   rows = (g_info == 1) ? 5 : g_meta_n;
+        float hd  = rh + 6.0f;                                   // en-tete de la carte
+        float ch2 = hd + (float)rows * rh + 10.0f;
+        float maxh = g_ih - (bar_y - g_iy) - 16.0f;
+        if (ch2 > maxh) ch2 = maxh;                              // clippe (pas de scroll v1)
+        float cx2 = g_ix + g_iw - cw2 - 6.0f, cy2 = bar_y - 2.0f;
+
+        push_shadow(&g_small_arena, cx2, cy2 + 3.0f, cw2, ch2, 8.0f, 12.0f, 0.20f, clx, cly, clw, clh);
+        Color brd = th->text_faint; brd.a = 0.40f;
+        push_rect(&g_small_arena, cx2, cy2, cw2, ch2, COL(brd), 8.0f, clx, cly, clw, clh);
+        push_rect(&g_small_arena, cx2 + 1, cy2 + 1, cw2 - 2, ch2 - 2, COL(th->panel), 7.0f, clx, cly, clw, clh);
+        float icx = cx2 + 4.0f, icy = cy2 + 4.0f, icw = cw2 - 8.0f, ich = ch2 - 8.0f;   // clip carte
+
+        // En-tete de la carte : nom + [plus/moins d'infos] + [chevron pour fermer].
+        char nm[768];
+        name_ellide(nm, sizeof(nm), g_name, icw - 2.0f * bsz - 16.0f);
+        font_emit_text(&g_small_arena, &g_menu_font, nm, icx + 6.0f,
+                       icy + (bsz - g_menu_font.line_height) * 0.5f,
+                       COL(th->text), icx, icy, icw, ich);
+        if (sm_icon_button(th, icx + icw - 2.0f * bsz - 4.0f, icy, bsz, ICON_I_INFO, g_info == 2,
+                           icx, icy, icw, ich)) {
+            g_info = (g_info == 2) ? 1 : 2;
+            if (g_info == 2 && !g_props_loaded && g_path[0]) {
+                wchar_t wpath[1024];
+                MultiByteToWideChar(CP_UTF8, 0, g_path, -1, wpath, 1024);
+                load_props(wpath);
+            }
+            g_dirty = 1;
+        }
+        if (sm_icon_button(th, icx + icw - bsz, icy, bsz, ICON_CHEVRON_DOWN, 0,
+                           icx, icy, icw, ich))
+            { g_info = 0; g_dirty = 1; }
+
+        // Lignes.
+        float ry = icy + hd;
+        float rx = icx + 6.0f, rw = icw - 12.0f;
+        if (g_info == 1) {
+            char szbuf[32];
+            files_format_size(g_size, szbuf, sizeof(szbuf));
+            info_row(th, rx, ry, rw, rh, "Path",     g_path,     icx, icy, icw, ich); ry += rh;
+            info_row(th, rx, ry, rw, rh, "Type",     g_type,     icx, icy, icw, ich); ry += rh;
+            info_row(th, rx, ry, rw, rh, "Size",     szbuf,      icx, icy, icw, ich); ry += rh;
+            info_row(th, rx, ry, rw, rh, "Created",  g_created,  icx, icy, icw, ich); ry += rh;
+            info_row(th, rx, ry, rw, rh, "Modified", g_modified, icx, icy, icw, ich);
+        } else {
+            for (int i = 0; i < g_meta_n && ry + rh <= icy + ich; i++) {
+                info_row(th, rx, ry, rw, rh, g_meta_label[i], g_meta_value[i], icx, icy, icw, ich);
+                ry += rh;
+            }
+        }
+    }
+
+    return cnt;
+}
+
+// ============================== Texte : selection / molette ==============================
+
+int inspector_text_at(int mx, int my) {
+    return g_open && g_txt_active && g_tx_w > 0.0f &&
+           (float)mx >= g_tx_x && (float)mx < g_tx_x + g_tx_w &&
+           (float)my >= g_tx_y && (float)my < g_tx_y + g_tx_h;
+}
+
+// Offset d'OCTET (global dans g_txt) le plus proche du point (mx,my). Marche caractere
+// par caractere en sommant les avances (notre rendu n'a pas de kerning : la somme des
+// avances par caractere == la largeur du prefixe).
+static int text_offset_at(int mx, int my) {
+    if (!g_txt_active || g_nwraps == 0) return 0;
+    float lh = g_menu_font.line_height + 4.0f * g_dpi_scale;
+    int li = (int)(((float)my - g_tx_y + g_txt_scroll) / lh);
+    if (li < 0) li = 0;
+    if (li >= g_nwraps) return g_txt_len;
+    int ls = g_wraps[li].a;
+    int le = g_wraps[li].b;
+
+    float x = (float)mx - g_tx_x;
+    if (x <= 0.0f) return ls;
+    int   off = ls;
+    float pen = 0.0f;
+    while (off < le) {
+        int nx = ((unsigned char)g_txt[off] < 0x80) ? off + 1 : utf8_next(g_txt, off);
+        if (nx <= off) break;
+        float adv = char_advance(g_txt, off, nx);
+        if (x < pen + adv * 0.5f) return off;   // clic dans la 1re moitie du caractere
+        pen += adv;
+        off = nx;
+    }
+    return le;
+}
+
+void inspector_text_down(int mx, int my) {
+    g_txt_sel_a = g_txt_sel_b = text_offset_at(mx, my);
+}
+
+void inspector_text_move(int mx, int my) {
+    g_txt_sel_b = text_offset_at(mx, my);
+}
+
+int inspector_has_selection(void) {
+    return g_open && g_txt_active && g_txt_sel_a != g_txt_sel_b;
+}
+
+void inspector_copy_selection(void *hwnd) {
+    if (!inspector_has_selection()) return;
+    int lo = g_txt_sel_a < g_txt_sel_b ? g_txt_sel_a : g_txt_sel_b;
+    int hi = g_txt_sel_a < g_txt_sel_b ? g_txt_sel_b : g_txt_sel_a;
+    if (hi > g_txt_len) hi = g_txt_len;
+    char *buf = (char *)malloc((size_t)(hi - lo) + 1);
+    if (!buf) return;
+    memcpy(buf, g_txt + lo, (size_t)(hi - lo));
+    buf[hi - lo] = 0;
+    fileops_copy_text(buf, (HWND)hwnd);
+    free(buf);
+}
+
+int inspector_wheel(int mx, int my, int delta) {
+    if (!g_open) return 0;
+    if ((float)mx < g_ix || (float)mx >= g_ix + g_iw ||
+        (float)my < g_iy || (float)my >= g_iy + g_ih) return 0;
+    if (g_txt_active) {   // texte : defilement (borne au rendu)
+        float lh = g_menu_font.line_height + 4.0f * g_dpi_scale;
+        g_txt_scroll -= (float)delta / 120.0f * lh * 3.0f;
+        return 1;
+    }
+    if (g_pdf_pages > 1) {   // PDF : la molette TOURNE LES PAGES
+        int np = g_pdf_page + (delta < 0 ? 1 : -1);
+        if (np >= 0 && np < g_pdf_pages && np != g_pdf_page) {
+            wchar_t wpath[1024];
+            MultiByteToWideChar(CP_UTF8, 0, g_path, -1, wpath, 1024);
+            load_pdf_page(wpath, np);
+        }
+        return 1;
+    }
+    return g_tex != 0;   // image : consommee (sinon la liste defilerait derriere)
+}

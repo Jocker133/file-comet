@@ -1,0 +1,46 @@
+@echo off
+setlocal
+
+REM UndefinedBehaviorSanitizer via clang-cl : detecte overflow d'entiers signes, decalages
+REM invalides, dereferencement nul, acces desalignes... -- une CLASSE de bugs differente
+REM d'ASan. MSVC n'a pas UBSan ; il faut clang-cl (composant Visual Studio).
+REM   Usage : ubsan.bat [graine] [iterations]
+
+if not exist build mkdir build
+
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -property installationPath`) do set "VSINSTALL=%%i"
+if not defined VSINSTALL ( echo ERREUR: Visual Studio introuvable via vswhere. & exit /b 1 )
+
+set "CLANGCL=%VSINSTALL%\VC\Tools\Llvm\x64\bin\clang-cl.exe"
+if not exist "%CLANGCL%" (
+    echo [!] clang-cl introuvable :
+    echo     %CLANGCL%
+    echo.
+    echo     UBSan necessite clang-cl : composant "C++ Clang Compiler for Windows"
+    echo     dans Visual Studio Installer, charge de travail "Desktop development with C++".
+    echo     Une fois installe, relance ubsan.bat.
+    exit /b 1
+)
+call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat" >nul
+
+REM -fno-sanitize-recover=all : une UB AVORTE le programme (sinon elle est juste loggee).
+set "SAN=-fsanitize=undefined -fno-sanitize-recover=all"
+set "COMMON=/nologo /W4 /std:c11 /utf-8 /Zi /I core /I render /I fs /I app /I tests /Fo:build\"
+set "MODS=core\arena.c render\ui.c fs\files.c fs\filter.c fs\search_match.c core\utf8.c fs\fileops.c app\i18n.c"
+
+echo === Compilation tests + fuzzer (UBSan / clang-cl) ===
+"%CLANGCL%" %COMMON% %SAN% /Fe:build\fc_tests_ubsan.exe tests\tests.c %MODS%
+if errorlevel 1 ( echo BUILD DES TESTS UBSAN FAILED & exit /b 1 )
+"%CLANGCL%" %COMMON% %SAN% /Fe:build\fc_fuzz_ubsan.exe tests\fuzz.c %MODS%
+if errorlevel 1 ( echo BUILD DU FUZZER UBSAN FAILED & exit /b 1 )
+
+echo.
+echo === Tests unitaires (UBSan) ===
+build\fc_tests_ubsan.exe
+if errorlevel 1 ( echo TESTS UNITAIRES ECHOUES & exit /b 1 )
+
+echo.
+echo === Fuzzer (UBSan) ===
+build\fc_fuzz_ubsan.exe %1 %2
+exit /b %errorlevel%

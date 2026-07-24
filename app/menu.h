@@ -1,0 +1,166 @@
+#ifndef MENU_H
+#define MENU_H
+
+// Menu contextuel : construction (arbre MNode -> liste aplatie), rendu, hit-test, et
+// integration des verbes du shell Windows. Extrait de main.c dans menu.c. L'ETAT vit
+// dans des globaux (hors arene de frame) DEFINIS dans main.c et partages ici ; le
+// DISPATCH des actions (menu_action) reste dans main.c (il touche aux operations fichiers).
+
+#include "app.h"        // Pane
+#include "theme.h"      // Theme
+#include "shellmenu.h"  // ShellMenuItem
+
+// --- Actions (id stable, independant de la position affichee). Dispatch : menu_action(). ---
+enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
+       ACT_NEWDIR, ACT_NEWFILE, ACT_REFRESH, ACT_COPYPATH, ACT_PROPERTIES,
+       ACT_OPENTARGET,   // .lnk : ouvrir le dossier de la CIBLE du raccourci (et l'y selectionner)
+       ACT_SHELL,        // verbe du shell Windows : invoque g_menu_items[it].shell_cmd
+       ACT_NAV_RECENT,   // item d'historique : naviguer vers g_menu_paths[it]
+       ACT_LANG_BASE = 100,     // selecteur de langue : action = ACT_LANG_BASE + index langue
+       // Menu du FOND (structure) : items RADIO traites dans menu_activate (menu.c),
+       // pas dans menu_action -- ils touchent l'etat de vue du panneau et GARDENT le menu ouvert.
+       ACT_VIEW_BASE  = 200,    // + 0..5 : Details, Liste, Colonnes, Icones M, L, XL
+       ACT_SORT_BASE  = 210,    // + SortCol (SORT_NAME/TYPE/DATE/SIZE)
+       ACT_GROUP_NONE = 230, ACT_GROUP_DATE,
+       ACT_NEWFROM_BASE = 300 };  // + index du modele "Nouveau" (Document texte, Word, ZIP...)
+
+// --- Geometrie / glyphes du menu ---
+#define MENU_W        (236.0f * g_dpi_scale)
+#define MENU_ITEM_H   (25.0f * g_dpi_scale)   // pas des items
+#define MENU_PAD_V     (5.0f * g_dpi_scale)   // respiration haut/bas de la liste
+#define MENU_SEP_H     (9.0f * g_dpi_scale)
+#define MENU_RADIUS    (8.0f * g_dpi_scale)   // rayon des coins de la carte (~8)
+#define MENU_SEL_INSET (6.0f * g_dpi_scale)   // retrait lateral de la barre de surlignage
+#define MENU_SEL_RAD   (5.0f * g_dpi_scale)   // rayon des coins de la barre de surlignage
+#define MENU_X_X      (20.0f * g_dpi_scale)   // centre de la croix, depuis le bord DROIT
+// Colonnes : icone a +12 sur 16 px, libelle a +35 du bord du menu.
+#define MENU_ICON_X   (12.0f * g_dpi_scale)
+#define MENU_ICON_SZ  (16.0f * g_dpi_scale)
+#define MENU_LABEL_X  (35.0f * g_dpi_scale)
+// Indentation d'un niveau de sous-menu (accordeon) : l'icone d'un enfant est
+// a ~+56 px du bord de la carte, contre +34 pour le TEXTE du parent -> l'enfant est nettement
+// decale a droite. Avec MENU_ICON_X=12, il faut donc ~44 px d'indentation (nos 16 px d'avant
+// laissaient l'icone enfant a GAUCHE du texte parent, d'ou l'impression de quasi-alignement).
+#define MENU_INDENT   (44.0f * g_dpi_scale)
+#define MENU_SEARCH_H (30.0f * g_dpi_scale)
+#define MENU_SBAR_W    (8.0f * g_dpi_scale)   // largeur de la barre de defilement du menu
+// Quand une barre apparait, la carte S'ELARGIT a droite d'une BANDE dediee (le
+// menu passe de 388 a 402 px, +14) : le contenu (croix, chevrons, raccourcis) ne bouge pas, la
+// barre vit dans la bande, separee du contenu par un espace. gap = espace contenu<->barre ;
+// pad = marge barre<->bord ; band = largeur totale ajoutee.
+#define MENU_SBAR_GAP  (7.0f * g_dpi_scale)
+#define MENU_SBAR_PAD  (4.0f * g_dpi_scale)
+#define MENU_SBAR_BAND (MENU_SBAR_GAP + MENU_SBAR_W + MENU_SBAR_PAD)
+// Raccourcis : marge a droite du dernier, ecart entre deux alternatives.
+#define MENU_SC_PAD   (13.0f * g_dpi_scale)
+#define MENU_SC_GAP   (14.0f * g_dpi_scale)
+// Respiration a droite du libelle, et ecart minimal entre un libelle et sa colonne de
+// raccourcis : c'est ce qui donne au menu son allure aeree plutot que compacte.
+#define MENU_RIGHT_PAD (40.0f * g_dpi_scale)
+#define MENU_SC_MINGAP (56.0f * g_dpi_scale)
+#define MENU_MAX      160
+#define ICON_M_SEARCH   0xE721
+#define ICON_M_OPEN     0xE8E5
+#define ICON_M_CUT      0xE8C6
+#define ICON_M_COPY     0xE8C8
+#define ICON_M_PASTE    0xE77F
+#define ICON_M_DELETE   0xE74D
+#define ICON_M_RENAME   0xE8AC
+#define ICON_M_NEWDIR   0xE8F4
+#define ICON_M_NEWFILE  0xE7C3
+#define ICON_M_COPYPATH 0xE71B
+#define ICON_M_PROPS    0xE946
+// ICON_CHEVRON_RIGHT / ICON_CHEVRON_DOWN -> deplaces dans glyphs.h (partages avec l'inspector).
+#include "glyphs.h"
+
+// Ligne d'AFFICHAGE du menu (aplatie depuis l'arbre MNode).
+typedef struct MenuItem {
+    const char  *label;
+    int          action;
+    unsigned int icon;
+    const char  *shortcut;
+    int          submenu;
+    int          sep_after;
+    int          shell_cmd;
+    int          depth;
+    int          expanded;
+    void        *node;
+    int          img;
+    float        u0, v0, u1, v1;
+    int          radio;      // 0 = aucun ; 1 = pastille vide ; 2 = pleine ; 3 = pleine+asc ; 4 = pleine+desc
+    int          dis;        // 1 = grise/inactif (ex. Coller sans presse-papiers)
+} MenuItem;
+
+// Noeud de l'arbre du menu (enfants peuples a la demande pour le shell).
+typedef struct MNode {
+    char          label[160];
+    int           action;
+    unsigned int  icon;
+    const char   *shortcut;
+    int           shell_cmd;
+    int           is_submenu;
+    int           expanded;
+    int           loaded;
+    void         *hsub;
+    int           pos;
+    int           sep_after;
+    int           img;
+    float         u0, v0, u1, v1;
+    struct MNode **kids;
+    int           nkids;
+    int           radio;     // cf. MenuItem.radio
+    int           dis;       // cf. MenuItem.dis
+} MNode;
+
+// --- Etat du menu (DEFINI dans main.c ; lu/ecrit par la boucle d'entree/rendu et menu.c). ---
+extern int   g_menu_open;
+extern float g_menu_x, g_menu_y;
+extern int   g_menu_target;        // entree (dans P->files) sur laquelle le menu agit (-1 = fond)
+extern int   g_menu_tree;
+extern char  g_menu_path[1024];
+extern int   g_menu_is_dir;
+extern int   g_menu_rename_idx;
+extern MenuItem g_menu_items[MENU_MAX];
+extern Arena g_menu_arena;
+extern MNode *g_menu_roots[64];
+extern int   g_menu_nroots;
+extern float g_menu_w;
+extern float g_menu_scroll;
+extern int   g_menu_searchable;
+extern char  g_menu_search[128];
+extern int   g_menu_cur;   // item "courant" surligne
+extern float g_menu_view_h;
+extern int   g_menu_shape_start, g_menu_shape_n;
+extern ShellMenuItem g_shellitems[48];
+extern int   g_shellitem_n;
+// Modeles du sous-menu "Nouveau" (handler shell) du menu actuellement ouvert : l'action
+// ACT_NEWFROM_BASE + i invoque la commande g_shellnew_cmd[i]. Definis dans menu.c.
+#define SHELLNEW_CAP 48
+extern int   g_shellnew_cmd[SHELLNEW_CAP];
+extern char  g_shellnew_ext[SHELLNEW_CAP][32];      // ".txt", ".docx"... (verbe du handler)
+extern char  g_shellnew_label[SHELLNEW_CAP][128];   // "Document texte", "Image bitmap"...
+extern int   g_shellnew_n;
+extern int   g_menu_count;
+extern char  g_menu_labels[MENU_MAX][260];
+extern char  g_menu_paths [MENU_MAX][1024];
+
+// --- API (appelee par main.c) ---
+void menu_open_for_item(int ei, int w, int h);
+void menu_open_for_bg(int w, int h);
+void menu_open_for_drive(const char *path, int with_open, int w, int h);
+void menu_open_for_recent(Pane *pane, float mx, float my, int w, int h);
+void menu_open_for_lang(float mx, float my, int w, int h);
+int  draw_context_menu(const Theme *th, int w, int h);
+int  menu_hit(int h);
+int  menu_activate(int it, int w);
+int  mouse_over_menu(void);
+void menu_search_changed(void);
+void menu_move_cur(int dir);   // navigation clavier : deplace l'item courant (dir = +1/-1)
+int  menu_x_hit(void);         // 1 si la souris est sur la croix de fermeture du champ
+void entry_abs_path(Pane *pane, int ei, char *out, int cap);  // chemin absolu d'une entree
+void menu_place(float mx, float my, int w, int h);            // (re)positionne le menu ouvert
+
+// Defini dans main.c : dispatch d'une action (copier/coller/supprimer/renommer/ouvrir/...).
+void menu_action(int action);
+
+#endif // MENU_H

@@ -1,0 +1,56 @@
+#ifndef ICONS_H
+#define ICONS_H
+
+// Atlas d'icones systeme (shell). On recupere les vraies icones Windows via
+// SHGetFileInfo (par extension pour les fichiers, generique pour les dossiers),
+// on les met en cache dans une texture RGBA, et on renvoie leurs coords UV.
+
+// A appeler une fois, apres que le contexte GL est courant.
+void icons_init(void);
+
+// Texture GL de l'atlas d'icones (a passer au renderer).
+unsigned int icons_atlas_tex(void);
+
+// Taille (cote, en pixels) d'une icone dans l'atlas.
+int icons_size(void);
+
+// Remplit les UV de l'icone correspondant a l'entree (nom UTF-8, dossier ou non).
+// `want_big` = 1 -> icone jumbo (grandes vignettes, nette en grand) ; 0 -> petite icone NATIVE
+// (nette et lisible en 16-24 px : "PDF" reste lisible, comme l'Explorateur).
+// Recupere + met en cache les deux versions au besoin (par extension / type).
+void icons_get(const char *name, int is_dir, int want_big, float *u0, float *v0, float *u1, float *v1);
+
+// Comme icons_get mais avec le CHEMIN complet du fichier : pour les exe/lnk/ico... (icone
+// embarquee propre a chaque fichier), interroge le vrai fichier et cache par fichier ; pour
+// les autres types, retombe sur l'icone par extension. `name` = nom (pour l'extension).
+void icons_get_file(const char *path, const char *name, int is_dir, int want_big,
+                    float *u0, float *v0, float *u1, float *v1);
+
+// Icone shell NATIVE du dossier virtuel "Ce PC" (celle de l'Explorateur), via son PIDL.
+void icons_get_thispc(float *u0, float *v0, float *u1, float *v1);
+
+// Remplit les UV de l'icone REELLE d'un chemin existant (lecteur, dossier connu...).
+// Ne met PAS en cache : a appeler une fois (ex: a la construction de la sidebar).
+void icons_get_path(const char *path, float *u0, float *v0, float *u1, float *v1);
+
+// Le watcher a vu `dir` (UTF-8) changer : oublie les icones par-fichier de ce dossier
+// (exe/lnk/ico ecrases ou renommes reprennent leur VRAIE icone a la frame suivante).
+void icons_invalidate_dir(const char *dir);
+
+// Apres une PERTE du device GPU : recree l'atlas et vide tous les caches d'icones.
+// L'appelant doit ensuite re-fournir l'atlas au renderer et re-extraire les UV figees.
+void icons_reset_gpu(void);
+
+// Ajoute un HBITMAP (ex: icone d'un verbe du menu shell) dans l'atlas et renvoie ses UV.
+// 1 si succes, 0 sinon. Chaque appel consomme une cellule (destine au menu contextuel).
+int icons_add_bitmap(void *hbitmap, float *u0, float *v0, float *u1, float *v1);
+
+// Idem, mais MEMORISE le resultat sous `key` (verbe du shell : "git_shell", ".txt"...). Le
+// menu se rouvrant souvent, sans cache chaque ouverture consommerait de nouvelles cellules
+// jusqu'a saturer l'atlas -- les icones se mettaient alors a disparaitre une a une.
+int icons_add_bitmap_keyed(const char *key, void *hbitmap, float *u0, float *v0, float *u1, float *v1);
+void icons_menu_cache_clear(void);   // appele par icons_reset_gpu
+// Meme chose depuis un HICON (icone d'un verbe shell extraite du registre).
+int icons_add_hicon_keyed(const char *key, void *hicon, float *u0, float *v0, float *u1, float *v1);
+
+#endif // ICONS_H

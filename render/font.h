@@ -1,0 +1,100 @@
+#ifndef FONT_H
+#define FONT_H
+
+#include "arena.h"
+#include "renderer.h"    // Shape + handles de texture (aucune dependance API graphique ici)
+
+// font.c est compile en C++ (DirectWrite n'a pas d'en-tete C propre) mais expose une
+// API C : les declarations sont en linkage C pour que main.c (et co, en C) les appellent.
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Un glyphe : ou il est dans l'atlas (UV) + comment le poser (metriques).
+typedef struct Glyph {
+    float u0, v0, u1, v1;     // coords dans l'atlas (0..1)
+    float w, h;               // taille du bitmap du glyphe, en pixels
+    float offset_x, offset_y; // decalage depuis le curseur (haut-gauche du glyphe)
+    float advance;            // de combien avancer le curseur apres ce glyphe
+} Glyph;
+
+#define FONT_MAX_GLYPHS 4096
+
+typedef struct Font {
+    unsigned int atlas_tex;   // texture GPU de l'atlas (handle opaque du renderer)
+    int    atlas_w, atlas_h;
+    float  ascent;            // hauteur au-dessus de la baseline
+    float  line_height;       // hauteur d'une ligne
+
+    // Etat DirectWrite garde vivant pour rasteriser a la demande (pointeurs COM opaques,
+    // castes dans font.c -- evite de faire fuiter dwrite.h dans tout le projet).
+    void  *dw_factory;        // IDWriteFactory*
+    void  *dw_rt;             // IDWriteBitmapRenderTarget* (DIB ou DWrite rasterise)
+    void  *dw_params;         // IDWriteRenderingParams* (gamma / contraste / grayscale)
+    void  *dw_face;           // IDWriteFontFace* (texte)
+    void  *dw_analyzer;       // IDWriteTextAnalyzer* (shaping des ecritures complexes), cree a la demande
+    float  em_size;           // taille de la police en pixels (= DIP, 1 DIP = 1 px)
+    int    measuring;         // DWRITE_MEASURING_MODE utilise pour DrawGlyphRun (selon crisp)
+
+    // Police d'ICONES vectorielles (Segoe Fluent Icons / MDL2 Assets) : 2e face, petit
+    // cache dedie (codepoints PUA peu nombreux). Sert pour les fleches de nav, chevrons...
+    void  *dw_icon_face;      // IDWriteFontFace* (icones), NULL si aucune police d'icones
+    float  icon_em;           // taille de rasterisation des icones (px)
+    Glyph  icon_glyphs[32];
+    unsigned int icon_cps[32];
+    int    icon_count;
+
+    int    pen_x, pen_y, row_h;            // packing courant dans l'atlas
+    int    lookup[0x10000];                // codepoint (BMP) -> index dans glyphs (-1 = absent)
+    // 2e table pour la voie SHAPING : la, on ne connait plus le codepoint, seulement
+    // l'INDEX DE GLYPHE choisi par le shaper (formes contextuelles arabes, ligatures...).
+    int    lookup_gi[0x10000];             // index de glyphe -> index dans glyphs (-1 = absent)
+    Glyph  glyphs[FONT_MAX_GLYPHS];
+    int    glyph_count;
+
+    // 1 si l'atlas a ete VIDE pendant cette frame (plein -> flush + repack a la demande).
+    // Les shapes emises avant le flush referencent des UV perimees : la boucle de rendu
+    // consulte ce drapeau apres la construction et redessine une frame propre.
+    int    flushed;
+} Font;
+
+// Construit la police (atlas vide ; les glyphes sont rasterises a la demande). `crisp` = 1
+// -> rendu accroche a la grille de pixels (GDI_CLASSIC), recommande pour le PETIT texte UI
+// (hampes nettes, pas "effacees") ; 0 -> rendu naturel/lisse (ideal a 14 px et plus).
+void font_init(Font *f, const char *face_name, int pixel_height, int crisp);
+
+// Libere tout ce que font_init a cree (objets DirectWrite + texture GL de l'atlas).
+// Permet de RE-CREER la police a une autre taille (changement de DPI) sans fuite.
+void font_shutdown(Font *f);
+
+// Emet une Shape texturee par glyphe de `str` (UTF-8) dans l'arene. y_top = haut de ligne.
+// Renvoie le nombre de Shapes ajoutees. Rasterise les glyphes manquants au passage.
+int font_emit_text(Arena *arena, Font *f, const char *str,
+                   float x, float y_top,
+                   float r, float g, float b, float a,
+                   float clip_x, float clip_y, float clip_w, float clip_h);
+
+// Largeur en pixels qu'occuperait `str` (UTF-8).
+float font_text_width(Font *f, const char *str);
+
+// Dessine une ICONE vectorielle (codepoint de la police d'icones) CENTREE dans la boite
+// (bx,by,bw,bh), teintee par (r,g,b,a). Renvoie le nb de Shapes ajoutees (0 si l'icone
+// n'existe pas / pas de police d'icones). Rasterise + atlas a la demande.
+int font_emit_icon(Arena *arena, Font *f, unsigned int cp,
+                   float bx, float by, float bw, float bh,
+                   float r, float g, float b, float a,
+                   float clip_x, float clip_y, float clip_w, float clip_h);
+
+// Comme font_emit_icon, mais REDUIT le glyphe pour que sa plus grande dimension fasse au
+// plus `target` pixels (jamais d'agrandissement), puis le centre dans la boite. Sert aux
+// petites icones (cases a cocher, croix de fermeture) que la taille fixe rendrait trop grosses.
+int font_emit_icon_sized(Arena *arena, Font *f, unsigned int cp,
+                   float bx, float by, float bw, float bh, float target,
+                   float r, float g, float b, float a,
+                   float clip_x, float clip_y, float clip_w, float clip_h);
+
+#ifdef __cplusplus
+}   // extern "C"
+#endif
+
+#endif // FONT_H

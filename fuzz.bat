@@ -1,0 +1,55 @@
+@echo off
+setlocal
+
+if not exist build mkdir build
+
+REM --- Charger l'environnement MSVC (comme build.bat / test.bat) ---
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -property installationPath`) do set "VSINSTALL=%%i"
+if not defined VSINSTALL (
+    echo ERREUR: Visual Studio introuvable via vswhere.
+    exit /b 1
+)
+call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat" >nul
+
+REM   /fsanitize=address = AddressSanitizer (debordements, OOB, use-after-free).
+REM   Necessite le composant "C++ AddressSanitizer" de Visual Studio ; sinon on bascule
+REM   automatiquement sans sanitizer (les invariants restent verifies).
+set "SAN=/fsanitize=address"
+set "COMMON=/nologo /W4 /std:c11 /utf-8 /Zi /I core /I render /I fs /I app /I tests /Fo:build\ /Fd:build\"
+set "MODS=core\arena.c render\ui.c fs\files.c fs\filter.c fs\search_match.c core\utf8.c fs\fileops.c app\i18n.c"
+
+echo === Compilation des tests unitaires (ASan) ===
+cl %COMMON% %SAN% /Fe:build\fc_tests_asan.exe tests\tests.c %MODS%
+if errorlevel 1 (
+    echo.
+    echo [!] ASan indisponible -- bascule SANS sanitizer.
+    echo     Pour l'activer : installer "C++ AddressSanitizer" dans Visual Studio Installer.
+    echo.
+    set "SAN="
+    cl %COMMON% /Fe:build\fc_tests_asan.exe tests\tests.c %MODS%
+    if errorlevel 1 ( echo BUILD DES TESTS FAILED & exit /b 1 )
+)
+
+echo === Compilation du fuzzer ===
+cl %COMMON% %SAN% /Fe:build\fc_fuzz.exe tests\fuzz.c %MODS%
+if errorlevel 1 ( echo BUILD DU FUZZER FAILED & exit /b 1 )
+
+echo.
+if "%SAN%"=="" (
+    echo [ASan INACTIF] invariants verifies, mais SANS detection memoire.
+    echo                Installe "C++ AddressSanitizer" dans Visual Studio Installer
+    echo                pour activer la detection de debordements / use-after-free.
+) else (
+    echo [ASan ACTIF] detection memoire activee.
+)
+
+echo.
+echo === Tests unitaires ===
+build\fc_tests_asan.exe
+if errorlevel 1 ( echo TESTS UNITAIRES ECHOUES & exit /b 1 )
+
+echo.
+echo === Fuzzer (graine=%1) ===
+build\fc_fuzz.exe %1 %2
+exit /b %errorlevel%

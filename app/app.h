@@ -1,0 +1,217 @@
+#ifndef APP_H
+#define APP_H
+
+// Types & etat PARTAGES de l'application : le "noyau" autour duquel main.c et les modules
+// extraits (search, settings, menu...) s'articulent. main.c DEFINIT les globaux ci-dessous ;
+// les modules les lisent via les declarations `extern`. (Etape du decoupage de main.c.)
+
+#include <stdint.h>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>   // HWND (g_hwnd, partage avec search/sizes)
+#include "arena.h"
+#include "files.h"     // FileEntry, FileList, SortCol
+
+#define HIST_MAX      64
+#define VIEWCACHE_CAP 32
+#define MAX_TABS      12
+
+typedef struct SearchShared SearchShared;   // defini dans search.c (utilise via pointeur)
+
+// Ligne d'AFFICHAGE aplatie (tree view, mode Details) : pointe une FileEntry vivante
+// (du dossier racine ou d'un dossier deplie en cache). `depth` = niveau d'indentation.
+typedef struct DispRow {
+    FileEntry  *e;
+    int         depth;
+    int         is_dir;
+    int         expanded;
+    int         is_header;   // 1 = EN-TETE de section (chronologie) : e==NULL, path=libelle,
+                             //     depth=id de bucket (pliage via Pane.tl_collapsed)
+    const char *path;
+} DispRow;
+
+// Etat de vue memorise d'un dossier (selection + defilement), restaure au retour
+// (Precedent/Suivant, fil d'Ariane...). Ring buffer par panneau.
+typedef struct ViewState {
+    char  path[1024];
+    char  sel[520];
+    float scroll;
+} ViewState;
+
+// Cache d'un dossier DEPLIE (tree view) : contenu scanne, garde vivant tant qu'il est deplie.
+// Liste chainee accrochee au panneau (tree_head). Cle = chemin absolu.
+typedef struct TreeDir {
+    char            path[1024];
+    Arena           arena, str_arena;
+    FileList        files;
+    int            *sorted;
+    int             count;
+    struct TreeDir *next;
+} TreeDir;
+
+// Etat d'UN onglet/panneau (tout ce qui differe d'un onglet a l'autre). P pointe l'actif.
+typedef struct Pane {
+    char     dir[1024];           // dossier courant (UTF-8)
+    Arena    data_arena;          // arene des entrees (files) + de la liste filtree
+    Arena    str_arena;           // arene des noms (longueur variable) du listing
+    FileList files;               // contenu du dossier scanne
+    float    scroll_y;            // defilement de la liste (px)
+    char     filter[128];         // filtre applique
+    char     filter_input[128];   // filtre en cours de frappe
+    int     *filtered;            // indices (dans files) qui matchent
+    int      filtered_count;
+    // Re-selection apres scan : nom d'entree a re-selectionner au prochain resultat (ex:
+    // remonter d'un dossier re-selectionne le sous-dossier quitte). "" = aucun.
+    char     select_after[520];
+    char     select_after_dir[1024];
+    int      is_thispc;           // 1 = vue virtuelle "Ce PC" (liste des lecteurs)
+    int      locked;              // cadenas de la barre d'outils (toggle visuel)
+    char     crumb[1024];         // fil d'Ariane PERSISTANT : chemin le plus profond affiche (
+                                  // remonter grise les segments au lieu de les retirer)
+    ViewState viewcache[VIEWCACHE_CAP];   // etat de vue par dossier ; ring buffer
+    int       viewcache_n;
+    // Affichage aplati (tree view, mode Details hors recherche). Reconstruit chaque frame.
+    DispRow *disp;
+    int      disp_count;
+    int      disp_active;         // 1 si l'affichage passe par `disp`
+    Arena    disp_arena;          // arene de `disp` + des chemins (survit entre frames)
+    TreeDir *tree_head;           // dossiers deplies (liste chainee), NULL = aucun
+    // Filtre par type (popup entonnoir) : libelles de type a AFFICHER pour CE dossier.
+    char     tfilter_shown[64][48];
+    int      tfilter_shown_n;
+    int      selected;            // index d'AFFICHAGE du focus (-1 = aucun)
+    int      anchor;              // ancre de selection (Maj)
+    SortCol  sort_col;            // colonne de tri
+    int      sort_desc;           // ordre descendant ?
+    int      dir_order;           // 0=dossiers d'abord, 1=en dernier, 2=melanges
+    int      view_mode;           // taille d'affichage de la liste (0 = Details)
+    int      view_zoom;           // zoom des elements 0..100
+    int      group_date;          // 1 = CHRONOLOGIE : liste groupee par date (mode Details)
+    unsigned tl_collapsed;        // sections repliees de la chronologie (bitmask par bucket)
+    int      treemap;             // 1 = vue TREEMAP des tailles (remplace la liste)
+    int      scan_gen;            // generation de scan (superseding)
+    int      scanning;            // un scan est-il en cours ?
+    int      preserve_next;       // au prochain resultat : preserver la vue (refresh) ?
+    int      size_gen;            // generation des jobs de taille
+    char     back[HIST_MAX][1024]; int back_n;   // historique "precedent"
+    char     fwd [HIST_MAX][1024]; int fwd_n;    // historique "suivant"
+
+    // --- Recherche recursive (workers locaux + merge final ; cf. search.c) ---
+    int       search_mode;           // bouton bascule "sous-dossiers" arme
+    int       searching;             // workers actifs OU resultats consultables apres merge
+    int       search_done;           // 1 quand parcours + merge termines
+    int       search_gen;            // generation (superseding sur cancel)
+    char      search_query[128];     // requete courante (sous-chaine cherchee)
+    char      search_root[1024];     // dossier d'ou la recherche est partie
+    SearchShared *search_shared;     // etat partage (workers + outstanding), NULL apres merge
+
+    // Arenes du pane, REMPLIES PAR final_merge UNIQUEMENT (vides pendant l'indexation).
+    Arena     search_arena_e;        // FileEntry[] global (concat des workers)
+    Arena     search_arena_r;        // char **reldir[]
+    Arena     search_arena_kp;       // unsigned char **keyp[]
+    Arena     search_arena_b;        // uint32_t bkey[]
+    Arena     search_arena_sorted;   // int sorted[]
+    Arena     search_arena_f;        // int filtered[]
+    Arena     search_arena_fp;       // char **foldn[] (noms pre-replies)
+    Arena     search_arena_t;        // uint64_t tail[] : 8 octets de cle packes (tri pass4)
+
+    FileList  search_files;          // entries = base de search_arena_e
+    char    **search_reldir;
+    char    **search_foldn;          // nom de chaque entree PRE-REPLIE (pour le filtre)
+    unsigned char **search_keyp;
+    uint32_t *search_bkeys;
+    uint64_t *search_tails;          // tail-keys (base de search_arena_t), indexe par entree
+    int      *search_sorted;         // tri global (immuable apres merge)
+    int       search_sorted_count;
+    int      *search_filtered;       // sous-ensemble de search_sorted apres filtre
+    int       search_filtered_count;
+
+    Arena     search_worker_arenas[128];   // arenes str/keys ADOPTEES des workers
+    int       search_worker_arenas_count;
+
+    int       search_truncated;      // plafond SEARCH_MAX atteint ?
+    unsigned long long search_t0_ms;       // chrono d'indexation (GetTickCount64)
+    unsigned long long search_index_ms;    // duree de l'indexation
+    int       search_total_folders;
+    int       search_total_files;
+    int       search_match_folders;        // visibles apres filtre courant
+    int       search_match_files;
+} Pane;
+
+// Echelle DPI per-monitor (definie dans main.c, declaree aussi dans ui_state.h) : les
+// constantes de layout en pixels sont des macros qui multiplient par elle.
+extern float g_dpi_scale;
+
+// --- Arbre binaire de panneaux (layout) ---
+// Une FEUILLE est un panneau avec ses propres onglets (indices dans g_tabs) ; un noeud
+// SPLIT coupe son rectangle en deux enfants (V = cote a cote, H = empile) selon un ratio.
+#define DIV_W      (6.0f * g_dpi_scale)   // largeur d'un separateur
+#define LEAF_TAB_H (32.0f * g_dpi_scale)  // hauteur de la barre d'onglets d'un panneau
+#define MAX_NODES (2 * MAX_TABS)    // un arbre a N feuilles a 2N-1 noeuds
+typedef enum { NODE_LEAF, NODE_SPLIT } NodeKind;
+typedef enum { SPLIT_V, SPLIT_H }     SplitDir;   // V = cote a cote, H = empile
+typedef struct PaneView PaneView;   // geometrie d'un panneau (definie dans main.c)
+typedef struct PaneNode PaneNode;
+struct PaneNode {
+    int       used;                 // slot occupe dans le pool de noeuds ?
+    NodeKind  kind;
+    PaneNode *parent;
+    int       tabs[MAX_TABS];       // FEUILLE : onglets (indices pool), tabs[0..ntabs-1]
+    int       ntabs;                // FEUILLE : nombre d'onglets
+    int       active;               // FEUILLE : position de l'onglet actif dans tabs[]
+    SplitDir  dir;                  // SPLIT : sens de coupe
+    float     ratio;                // SPLIT : fraction du 1er enfant (a)
+    PaneNode *a, *b;                // SPLIT : enfants (a = gauche/haut)
+    // Transitoire (recalcule chaque frame) :
+    float     x, y, w, h;           // rectangle attribue
+    float     tabw;                 // largeur d'un onglet dans sa barre (hit-test souris)
+    PaneView *view;                 // geometrie de la liste, dans l'arene de frame
+};
+
+// Pool d'onglets a indices STABLES + onglet actif. Definis dans main.c.
+extern Pane g_tabs[MAX_TABS];
+extern int  g_tab_used[MAX_TABS];
+extern int  g_active;            // index pool de l'onglet actif
+extern Pane *P;                  // = &g_tabs[g_active]
+extern HWND g_hwnd;              // fenetre principale (reveil UI depuis un worker via PostMessage)
+
+// Arbre de panneaux (definis dans main.c) + index du theme courant.
+extern PaneNode  g_nodes[MAX_NODES];   // pool de noeuds
+extern PaneNode *g_root;               // racine de l'arbre de layout
+extern PaneNode *g_focus_leaf;         // feuille focus
+extern PaneNode *g_prev_leaf;          // dernier AUTRE panneau focalise (cible de "vers l'autre panneau")
+extern int       g_theme_idx;          // index du theme courant dans g_themes
+extern int       g_anim_enabled;       // animations UI ON/OFF (defini dans main.c ; persiste dans le JSON)
+extern int       g_font_delta;         // delta de taille de police UI en px (-3..+6 ; persiste dans le JSON)
+extern int       g_vsync_on;           // vsync ON/OFF (defini dans main.c ; persiste dans le JSON)
+extern int       g_recents_track;      // suivi des dossiers recents ON/OFF (persiste dans le JSON)
+extern int       g_thumbs_on;           // miniatures du contenu ON/OFF (persiste dans le JSON)
+
+// Primitives du pool de l'arbre/onglets (definies dans main.c), partagees avec les modules.
+PaneNode *node_alloc(void);
+void      node_free(PaneNode *n);
+int       tab_alloc(const char *dir);      // alloue un slot d'onglet initialise sur `dir`, -1 si plein
+PaneNode *leftmost_leaf(PaneNode *n);
+
+// Demande DIFFEREE : naviguer vers `dir` puis y SELECTIONNER `name` (Emplacement clique
+// dans les resultats de recherche, cible d'un raccourci .lnk...). Definie dans main.c.
+void locnav_request(const char *dir, const char *name);
+
+// Utilitaires definis dans main.c (horloge + log fichier), partages avec les modules.
+double now_ms(void);                       // ms depuis le boot (QPC, double : precis des annees)
+void   LOG(const char *fmt, ...);          // log dans fc_debug.log
+
+// Dossiers RECENTS (store dans main.c) : lus/ecrits par la persistance (settings.c).
+int         recents_count(void);           // nombre de dossiers recents
+const char *recents_at(int i);             // chemin du recent i (plus recent = 0), "" hors bornes
+void        recents_load_append(const char *path);  // restauration : ajoute EN FIN (ordre du fichier)
+
+// Accesseurs d'affichage d'un panneau + selection (definis dans app/pane.c).
+FileList *pane_list(Pane *p);               // liste active (recherche ou listing normal)
+int      *pane_filt(Pane *p);               // indices filtres actifs
+int       pane_fcount(Pane *p);             // nombre d'indices filtres actifs
+int       pane_disp_count(Pane *p);         // nombre de lignes affichees (liste plate ou arbre aplati)
+FileEntry *pane_disp_entry(Pane *p, int di);// entree a la ligne d'affichage `di` (NULL si hors bornes)
+void      selection_clear(Pane *p);         // deselectionne toutes les entrees affichees
+void      apply_selection(Pane *p, int di, int ctrl, int shift); // selection (unique/plage/bascule)
+
+#endif // APP_H

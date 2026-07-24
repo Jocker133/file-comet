@@ -1,0 +1,380 @@
+#include "files.h"
+#include "i18n.h"
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>   // SHGetFileInfoW, SHGFI_TYPENAME (nom de type convivial Windows)
+#include <stdio.h>
+#include <stdlib.h>   // qsort
+#include <string.h>   // strlen, strrchr
+
+// Comparaison de noms UTF-8 selon la langue de l'utilisateur (accents bien classes,
+// insensible a la casse). On convertit en UTF-16 pour CompareStringW.
+static int name_cmp(const char *a, const char *b) {
+    wchar_t wa[768], wb[768];
+    MultiByteToWideChar(CP_UTF8, 0, a, -1, wa, 768);
+    MultiByteToWideChar(CP_UTF8, 0, b, -1, wb, 768);
+    int r = CompareStringW(LOCALE_USER_DEFAULT, NORM_IGNORECASE, wa, -1, wb, -1);
+    return r - 2;   // CSTR_LESS_THAN=1 -> -1, EQUAL=2 -> 0, GREATER=3 -> 1
+}
+
+const char *files_extension(const char *name) {
+    const char *dot = NULL;
+    for (const char *p = name; *p; p++) if (*p == '.') dot = p;
+    if (!dot || dot == name) return "";   // aucune extension (ou nom commencant par '.')
+    return dot + 1;
+}
+
+// --- Noms de type CONVIVIAUX Windows ("Document texte", "Microsoft Edge PDF Document"...) ---
+// on demande au shell (SHGetFileInfoW + SHGFI_TYPENAME) le libelle qu'il
+// affiche dans l'Explorateur. SHGFI_USEFILEATTRIBUTES = on passe un chemin FICTIF + des
+// attributs (aucun acces disque). On met en cache par extension (cle ".txt" / "\\dir" /
+// "\\file") : ~1 appel shell par type distinct. Thread UI uniquement (rendu + tri + popup),
+// donc pas de verrou. Le libelle suit la langue de l'OS (comme l'Explorateur).
+typedef struct { char key[24]; char name[80]; } TypeNameEntry;
+static TypeNameEntry g_tn_cache[256];
+static int           g_tn_cache_n = 0;
+
+static const char *typename_lookup(const char *key, const wchar_t *fake, DWORD attr) {
+    for (int i = 0; i < g_tn_cache_n; i++)
+        if (strcmp(g_tn_cache[i].key, key) == 0) return g_tn_cache[i].name;
+    char nm[80] = "";
+    SHFILEINFOW sfi = {0};
+    if (SHGetFileInfoW(fake, attr, &sfi, sizeof(sfi), SHGFI_USEFILEATTRIBUTES | SHGFI_TYPENAME))
+        WideCharToMultiByte(CP_UTF8, 0, sfi.szTypeName, -1, nm, (int)sizeof(nm), NULL, NULL);
+    if (g_tn_cache_n < 256) {
+        snprintf(g_tn_cache[g_tn_cache_n].key,  sizeof(g_tn_cache[0].key),  "%s", key);
+        snprintf(g_tn_cache[g_tn_cache_n].name, sizeof(g_tn_cache[0].name), "%s", nm);
+        return g_tn_cache[g_tn_cache_n++].name;
+    }
+    static char tmp[80]; snprintf(tmp, sizeof(tmp), "%s", nm); return tmp;   // cache plein
+}
+
+void files_type_label(const FileEntry *e, char *out, int out_size) {
+    const char *label;
+    if (e->is_dir) {
+        label = typename_lookup("\\dir", L"folder", FILE_ATTRIBUTE_DIRECTORY);
+    } else {
+        const char *ext = files_extension(e->name);
+        if (ext[0] == 0) {
+            label = typename_lookup("\\file", L"x", FILE_ATTRIBUTE_NORMAL);
+        } else {
+            char key[24];
+            snprintf(key, sizeof(key), ".%s", ext);
+            for (char *c = key; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 32;   // ".TXT" -> ".txt"
+            wchar_t fake[40];
+            fake[0] = L'x';
+            if (MultiByteToWideChar(CP_UTF8, 0, key, -1, fake + 1, 38) <= 0) fake[1] = 0;  // "x.txt"
+            label = typename_lookup(key, fake, FILE_ATTRIBUTE_NORMAL);
+        }
+    }
+    if (label[0]) { snprintf(out, (size_t)out_size, "%s", label); return; }
+    // Repli si le shell n'a rien renvoye : ancien comportement (extension / "Dossier" / "Fichier").
+    if (e->is_dir) { snprintf(out, (size_t)out_size, "%s", tr(STR_TYPE_FOLDER)); return; }
+    const char *ext = files_extension(e->name);
+    if (ext[0] == 0) snprintf(out, (size_t)out_size, "%s", tr(STR_TYPE_FILE));
+    else             snprintf(out, (size_t)out_size, "%s", ext);
+}
+
+// Contexte de tri (qsort ne passe pas d'argument : on utilise des statics ; le tri
+// se fait toujours sur le thread UI, donc pas de souci de concurrence).
+static const FileList *g_sort_list;
+static SortCol         g_sort_key;
+static int             g_sort_desc;
+static int             g_sort_dirorder;   // 0=dossiers d'abord (defaut), 1=en dernier, 2=melanges
+
+void files_set_dir_order(int order) { g_sort_dirorder = order; }
+
+// Regroupement dossiers/fichiers : renvoie l'ordre relatif (-1/+1), ou 0 si aucune
+// separation (meme nature, ou mode "melanges") -> on enchaine alors sur la colonne.
+static inline int dir_group(int adir, int bdir) {
+    if (g_sort_dirorder == 2 || adir == bdir) return 0;
+    if (g_sort_dirorder == 1) return adir ? 1 : -1;   // dossiers en dernier
+    return adir ? -1 : 1;                             // dossiers d'abord
+}
+
+static int cmp_u64(unsigned long long x, unsigned long long y) {
+    return (x < y) ? -1 : (x > y) ? 1 : 0;
+}
+
+static int index_cmp(const void *pa, const void *pb) {
+    const FileEntry *a = &g_sort_list->entries[*(const int *)pa];
+    const FileEntry *b = &g_sort_list->entries[*(const int *)pb];
+    { int dg = dir_group(a->is_dir, b->is_dir); if (dg) return dg; }   // regroupement dossiers/fichiers
+
+    int c = 0;
+    switch (g_sort_key) {
+        case SORT_NAME: c = name_cmp(a->name, b->name); break;
+        case SORT_TYPE: {
+            char ta[80], tb[80];
+            files_type_label(a, ta, sizeof(ta));   // tri par nom de type convivial (cache)
+            files_type_label(b, tb, sizeof(tb));
+            c = name_cmp(ta, tb);
+            if (c == 0) c = name_cmp(a->name, b->name);
+            break;
+        }
+        case SORT_DATE:         c = cmp_u64(a->mtime, b->mtime); break;
+        case SORT_DATECREATED:  c = cmp_u64(a->ctime, b->ctime); break;
+        case SORT_DATEACCESSED: c = cmp_u64(a->atime, b->atime); break;
+        case SORT_SIZE:         c = cmp_u64(a->size,  b->size ); break;
+    }
+    // Departage par NOM des ex aequo : sans ca, qsort n'etant pas stable, deux entrees de meme
+    // valeur sortaient dans un ordre arbitraire. C'est tres visible sur "Accede le", ou Windows
+    // donne la MEME date a presque tout : la liste paraissait melangee au hasard.
+    if (c == 0 && g_sort_key != SORT_NAME) c = name_cmp(a->name, b->name);
+    return g_sort_desc ? -c : c;
+}
+
+// --- Tri par nom rapide pour les GRANDES listes (recherche recursive) ---
+// On precalcule une CLE DE TRI binaire par entree (LCMapStringW/LCMAP_SORTKEY), puis on
+// compare par memcmp. Ca remplace des millions d'appels CompareStringW (O(n log n), tres
+// lents, qui gelaient l'UI a la fin d'une grosse recherche) par O(n) appels + un tri memcmp.
+static unsigned char *g_sk_blob;   // toutes les cles concatenees
+static size_t        *g_sk_off;    // offset (dans g_sk_blob) de la cle, par index d'entree
+static int           *g_sk_len;    // longueur (octets) de la cle, par index d'entree
+
+static int sortkey_cmp(const void *pa, const void *pb) {
+    int ia = *(const int *)pa, ib = *(const int *)pb;
+    const FileEntry *a = &g_sort_list->entries[ia];
+    const FileEntry *b = &g_sort_list->entries[ib];
+    { int dg = dir_group(a->is_dir, b->is_dir); if (dg) return dg; }   // regroupement dossiers/fichiers
+    int la = g_sk_len[ia], lb = g_sk_len[ib];
+    int m = la < lb ? la : lb;
+    int c = memcmp(g_sk_blob + g_sk_off[ia], g_sk_blob + g_sk_off[ib], (size_t)m);
+    if (c == 0) c = la - lb;
+    return g_sort_desc ? -c : c;
+}
+
+// Tri par nom via cles precalculees. Renvoie 1 si OK, 0 si echec d'allocation (-> fallback).
+static int sort_by_name_keys(const FileList *list, int *indices, int count, int desc) {
+    g_sk_off = (size_t *)malloc((size_t)list->count * sizeof(size_t));
+    g_sk_len = (int *)   malloc((size_t)list->count * sizeof(int));
+    size_t cap = (size_t)count * 48 + 64, pos = 0;
+    g_sk_blob = (unsigned char *)malloc(cap);
+    if (!g_sk_off || !g_sk_len || !g_sk_blob) {
+        free(g_sk_off); free(g_sk_len); free(g_sk_blob);
+        g_sk_off = NULL; g_sk_len = NULL; g_sk_blob = NULL;
+        return 0;
+    }
+    wchar_t wname[768];
+    for (int k = 0; k < count; k++) {
+        int i = indices[k];
+        if (MultiByteToWideChar(CP_UTF8, 0, list->entries[i].name, -1, wname, 768) <= 0)
+            wname[0] = 0;
+        // cchDest=0 -> nombre d'OCTETS requis pour la cle (SORTKEY ecrit des octets).
+        int klen = LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_SORTKEY | NORM_IGNORECASE, wname, -1, NULL, 0);
+        if (klen <= 0) klen = 1;
+        if (pos + (size_t)klen > cap) {
+            size_t ncap = cap * 2;
+            while (pos + (size_t)klen > ncap) ncap *= 2;
+            unsigned char *nb = (unsigned char *)realloc(g_sk_blob, ncap);
+            if (!nb) { free(g_sk_blob); free(g_sk_off); free(g_sk_len);
+                       g_sk_blob = NULL; g_sk_off = NULL; g_sk_len = NULL; return 0; }
+            g_sk_blob = nb; cap = ncap;
+        }
+        LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_SORTKEY | NORM_IGNORECASE, wname, -1,
+                     (wchar_t *)(g_sk_blob + pos), klen);
+        g_sk_off[i] = pos; g_sk_len[i] = klen; pos += (size_t)klen;
+    }
+    g_sort_list = list; g_sort_desc = desc;
+    qsort(indices, (size_t)count, sizeof(int), sortkey_cmp);
+    free(g_sk_blob); free(g_sk_off); free(g_sk_len);
+    g_sk_blob = NULL; g_sk_off = NULL; g_sk_len = NULL;
+    return 1;
+}
+
+void files_sort_indices(const FileList *list, int *indices, int count, SortCol col, int desc) {
+    // Grandes listes triees par nom : voie rapide par cles (sinon CompareStringW gele l'UI).
+    if (col == SORT_NAME && count > 5000 && sort_by_name_keys(list, indices, count, desc))
+        return;
+    g_sort_list = list;
+    g_sort_key  = col;
+    g_sort_desc = desc;
+    qsort(indices, (size_t)count, sizeof(int), index_cmp);
+}
+
+// Tri par cles DEJA calculees : aucune construction ici (juste des memcmp) -> instantane,
+// utilise pour la recherche dont les cles sont baties au fil de l'eau (pas de gel a la fin).
+static const unsigned char *const *g_pk;
+static int prekey_cmp(const void *pa, const void *pb) {
+    int ia = *(const int *)pa, ib = *(const int *)pb;
+    const FileEntry *a = &g_sort_list->entries[ia];
+    const FileEntry *b = &g_sort_list->entries[ib];
+    { int dg = dir_group(a->is_dir, b->is_dir); if (dg) return dg; }   // regroupement dossiers/fichiers
+    const unsigned char *ra = g_pk[ia], *rb = g_pk[ib];
+    int la, lb;
+    memcpy(&la, ra, sizeof(int));
+    memcpy(&lb, rb, sizeof(int));
+    int m = la < lb ? la : lb;
+    int c = memcmp(ra + sizeof(int), rb + sizeof(int), (size_t)m);
+    if (c == 0) c = la - lb;
+    return g_sort_desc ? -c : c;
+}
+
+void files_sort_prekeyed(const FileList *list, int *indices, int count, int desc,
+                         const unsigned char *const *keyp) {
+    g_sort_list = list;
+    g_sort_desc = desc;
+    g_pk        = keyp;
+    qsort(indices, (size_t)count, sizeof(int), prekey_cmp);
+}
+
+void files_format_time(unsigned long long filetime, char *out, int out_size) {
+    if (filetime == 0) { snprintf(out, (size_t)out_size, " "); return; }
+    FILETIME ft;
+    ft.dwLowDateTime  = (DWORD)(filetime & 0xFFFFFFFFu);
+    ft.dwHighDateTime = (DWORD)(filetime >> 32);
+    FILETIME local;
+    SYSTEMTIME st;
+    if (!FileTimeToLocalFileTime(&ft, &local) || !FileTimeToSystemTime(&local, &st)) {
+        snprintf(out, (size_t)out_size, " ");
+        return;
+    }
+    // Format des REGLAGES SYSTEME (date courte + heure sans secondes), comme l'Explorateur.
+    // (Piege connu : jj/mm/aaaa hh:mm code en dur, faux hors locale FR.)
+    wchar_t wd[64], wt[64];
+    if (GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &st, NULL, wd, 64, NULL) > 0 &&
+        GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS,  &st, NULL, wt, 64) > 0) {
+        char d8[96], t8[96];
+        if (WideCharToMultiByte(CP_UTF8, 0, wd, -1, d8, sizeof(d8), NULL, NULL) > 0 &&
+            WideCharToMultiByte(CP_UTF8, 0, wt, -1, t8, sizeof(t8), NULL, NULL) > 0) {
+            snprintf(out, (size_t)out_size, "%s %s", d8, t8);
+            return;
+        }
+    }
+    snprintf(out, (size_t)out_size, "%02d/%02d/%04d %02d:%02d",   // repli : ancien format fixe
+             st.wDay, st.wMonth, st.wYear, st.wHour, st.wMinute);
+}
+
+void files_format_size(unsigned long long bytes, char *out, int out_size) {
+    const char *units[] = { "B", "kB", "MB", "GB", "TB" };
+    if (bytes < 1024ULL) {
+        snprintf(out, (size_t)out_size, "%llu B", bytes);
+        return;
+    }
+    double v = (double)bytes;
+    int u = 0;
+    while (v >= 1024.0 && u < 4) { v /= 1024.0; u++; }
+    snprintf(out, (size_t)out_size, "%.1f %s", v, units[u]);
+}
+
+void files_format_count(unsigned n, char *out, int out_size) {
+    size_t cap = (size_t)out_size;
+    // Troncature (pas d'arrondi) ; une decimale tant que l'unite est < 10.
+    if (n < 1000u)             snprintf(out, cap, "%u", n);
+    else if (n < 1000000u) {
+        if (n < 10000u)        snprintf(out, cap, "%u.%uK", n / 1000u, (n / 100u) % 10u);
+        else                   snprintf(out, cap, "%uK", n / 1000u);
+    } else if (n < 1000000000u) {
+        if (n < 10000000u)     snprintf(out, cap, "%u.%uM", n / 1000000u, (n / 100000u) % 10u);
+        else                   snprintf(out, cap, "%uM", n / 1000000u);
+    } else {
+        snprintf(out, cap, "%u.%uG", n / 1000000000u, (n / 100000000u) % 10u);
+    }
+}
+
+void files_path_join(char *out, int out_size, const char *dir, const char *name) {
+    size_t len = strlen(dir);
+    if (len > 0 && dir[len - 1] == '\\')
+        snprintf(out, (size_t)out_size, "%s%s", dir, name);
+    else
+        snprintf(out, (size_t)out_size, "%s\\%s", dir, name);
+}
+
+void files_path_up(char *path) {
+    char *last = strrchr(path, '\\');
+    if (!last) return;
+    if (last == path + 2) last[1] = '\0';   // "C:\..." -> garde "C:\"
+    else                  *last   = '\0';
+}
+
+// Prefixe "\\?\" un chemin UTF-8 absolu et le convertit en wide (debride MAX_PATH). Pur.
+int files_long_wpath(const char *utf8_dir, wchar_t *out, int out_cap) {
+    if (out_cap <= 1) { if (out_cap > 0) out[0] = 0; return 0; }
+    out[0] = 0;
+    int i = 0;
+    const char *src = utf8_dir;
+    int has = (utf8_dir[0] == '\\' && utf8_dir[1] == '\\' && utf8_dir[2] == '?' && utf8_dir[3] == '\\');
+    if (!has && utf8_dir[0] && utf8_dir[1] == ':') {                 // "C:\..." -> "\\?\C:\..."
+        const wchar_t *p = L"\\\\?\\";
+        while (*p && i < out_cap - 1) out[i++] = *p++;
+    } else if (!has && utf8_dir[0] == '\\' && utf8_dir[1] == '\\') { // "\\srv\p" -> "\\?\UNC\srv\p"
+        const wchar_t *p = L"\\\\?\\UNC\\";
+        while (*p && i < out_cap - 1) out[i++] = *p++;
+        src = utf8_dir + 2;                                          // saute le "\\" initial
+    }
+    int wl = MultiByteToWideChar(CP_UTF8, 0, src, -1, out + i, out_cap - i);
+    if (wl <= 0) { out[0] = 0; return 0; }
+    return i + wl - 1;   // wl inclut le '\0'
+}
+
+// Ouvre l'enumeration d'un dossier (chemin UTF-8). Renvoie le handle FindFirst + la
+// premiere entree dans *fd, ou INVALID_HANDLE_VALUE. (Sert aux deux passes du scan.)
+// Chemin PREFIXE "\\?\" -> les dossiers a chemin > 260 caracteres s'ouvrent enfin.
+static HANDLE files_open_dir(const char *dir_path, WIN32_FIND_DATAW *fd) {
+    wchar_t pat[32768];
+    int n = files_long_wpath(dir_path, pat, (int)(sizeof(pat) / sizeof(pat[0])) - 2);
+    if (n <= 0) return INVALID_HANDLE_VALUE;
+    size_t i = (size_t)n;
+    if (i == 0 || pat[i - 1] != L'\\') pat[i++] = L'\\';  // pas de double backslash
+    pat[i++] = L'*';
+    pat[i]   = 0;
+    return FindFirstFileExW(pat, FindExInfoBasic, fd, FindExSearchNameMatch, NULL,
+                            FIND_FIRST_EX_LARGE_FETCH);   // gros paquets
+}
+
+static int files_is_dotdot(const wchar_t *n) {
+    return n[0] == L'.' && (n[1] == 0 || (n[1] == L'.' && n[2] == 0));
+}
+
+// Scanne un dossier en UNE passe. Chaque FileEntry est pousse dans
+// `ea` (donc contigu, puisque SEULES des entrees y vont) et son nom (longueur exacte) dans
+// `sa` ; l'entree pointe vers son nom. Les deux arenes distinctes evitent d'entrelacer
+// entrees et noms (ce qui casserait la contiguite du tableau d'entrees).
+FileList files_scan(Arena *ea, Arena *sa, const char *dir_path) {
+    FileList list = { 0 };
+    WIN32_FIND_DATAW fd;
+
+    HANDLE h = files_open_dir(dir_path, &fd);
+    if (h == INVALID_HANDLE_VALUE) return list;
+
+    FileEntry *first = NULL;
+    int count = 0;
+    do {
+        if (files_is_dotdot(fd.cFileName)) continue;
+
+        FileEntry *e = arena_push_struct(ea, FileEntry);   // contigu dans ea
+        if (count == 0) first = e;
+
+        // Nom UTF-16 -> UTF-8, empaquete a sa longueur exacte dans sa.
+        int nb = WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, NULL, 0, NULL, NULL);
+        if (nb <= 0) nb = 1;
+        char *nm = (char *)arena_push(sa, (size_t)nb, 1);
+        WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, nm, nb, NULL, NULL);
+
+        e->name   = nm;
+        e->is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+        ULARGE_INTEGER sz; sz.LowPart = fd.nFileSizeLow; sz.HighPart = fd.nFileSizeHigh;
+        e->size       = e->is_dir ? 0 : (unsigned long long)sz.QuadPart;
+        e->size_ready = e->is_dir ? 0 : 1;   // taille de dossier calculee plus tard
+        e->selected   = 0;
+        e->nfolders   = 0;
+        e->nfiles     = 0;
+        // Les 3 dates sont deja dans WIN32_FIND_DATAW : aucune I/O supplementaire.
+        ULARGE_INTEGER t; t.LowPart = fd.ftLastWriteTime.dwLowDateTime;
+                          t.HighPart = fd.ftLastWriteTime.dwHighDateTime;
+        e->mtime = (unsigned long long)t.QuadPart;
+        t.LowPart = fd.ftCreationTime.dwLowDateTime;
+        t.HighPart = fd.ftCreationTime.dwHighDateTime;
+        e->ctime = (unsigned long long)t.QuadPart;
+        t.LowPart = fd.ftLastAccessTime.dwLowDateTime;
+        t.HighPart = fd.ftLastAccessTime.dwHighDateTime;
+        e->atime = (unsigned long long)t.QuadPart;
+        count++;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+
+    list.entries = first;
+    list.count   = count;
+    return list;
+}

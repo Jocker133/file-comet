@@ -1,0 +1,70 @@
+#ifndef SHELLMENU_H
+#define SHELLMENU_H
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+// Integration du menu contextuel du SHELL Windows (IContextMenu) : permet de recuperer
+// les vrais verbes du systeme et des apps tierces (VLC, Git, 7-Zip, "Ouvrir avec",
+// "Envoyer vers", "Proprietes"...) pour un fichier/dossier, et de les DECLENCHER.
+//
+// Strategie : on construit le HMENU du shell via QueryContextMenu, on en EXTRAIT les
+// libelles/separateurs/sous-menus + l'offset de commande de chaque entree, puis File Comet
+// les dessine dans SON propre menu (look maison) et invoque la commande choisie.
+
+typedef struct ShellMenuItem {
+    char  label[128];  // texte UTF-8 (vide pour un separateur)
+    int   cmd;         // offset de commande pour l'invocation ; -1 = separateur ; -2 = sous-menu
+    int   submenu;     // 1 = l'entree ouvre un sous-menu
+    char  verb[48];    // verbe canonique ("open"/"cut"/"copy"/...) si dispo, sinon ""
+    void *hsub;        // HMENU du sous-menu (si submenu) -- a passer a shellmenu_expand
+    int   pos;         // position de l'entree dans son menu parent (pour WM_INITMENUPOPUP)
+    void *hbmp;        // HBITMAP de l'icone de l'entree (NULL si aucune) -- a convertir avant shellmenu_free
+} ShellMenuItem;
+
+// Construit le menu contextuel shell pour le fichier/dossier `path` (UTF-8). Remplit
+// items[] (jusqu'a `cap`) et renvoie le nombre d'entrees. Garde l'IContextMenu vivant en
+// interne pour une invocation ulterieure -> appeler shellmenu_free() a la fermeture du menu.
+// Renvoie 0 si indisponible (chemin invalide, echec COM...).
+int  shellmenu_build(const char *path, ShellMenuItem *items, int cap);
+
+// Idem mais pour le menu du FOND du dossier `folder` (clic droit dans le vide) : verbes
+// "Ouvrir dans le Terminal", "Git Bash here", "Coller", etc. (via IShellFolder::CreateViewObject).
+int  shellmenu_build_bg(const char *folder, ShellMenuItem *items, int cap);
+
+// Charge en arriere-plan (sans rien afficher) les extensions shell pour `path`, afin que le
+// 1er vrai clic droit ne paie pas le cout de chargement des DLL. Auto-suffisant (n'utilise PAS
+// l'etat global) -> peut tourner sur un thread worker (qui doit avoir fait CoInitializeEx STA).
+void shellmenu_prewarm(const char *path);
+
+// Peuple puis enumere le SOUS-MENU `hsub` (HMENU renvoye dans items[].hsub), situe a la
+// position `pos` dans son parent. Remplit out[] (jusqu'a `cap`), renvoie le nombre d'items.
+// Doit etre appele alors que le menu courant (shellmenu_build) est encore vivant.
+int  shellmenu_expand(void *hsub, int pos, ShellMenuItem *out, int cap);
+
+// Icone d'un verbe de menu de dossier ("git_shell", "AnyCode"...) lue dans le registre, comme
+// l'Explorateur. Repli quand items[].hbmp est absent (les extensions ne le renseignent pas de
+// facon fiable). Renvoie un HICON a DETRUIRE par l'appelant (DestroyIcon), ou NULL.
+void *shellmenu_verb_icon(const char *verb);
+
+// Invoque la commande d'offset `cmd` (valeur renvoyee dans items[].cmd) sur le menu courant.
+void shellmenu_invoke(int cmd, HWND owner);
+
+// Libere l'IContextMenu et le HMENU du menu courant (idempotent).
+void shellmenu_free(void);
+
+// --- Sous-menu "Nouveau" (handler shell CLSID_NewMenu, celui de l'Explorateur) ---
+// Remplit items[] avec Dossier / Raccourci / separateur / modeles de fichiers, icones comprises.
+// Contexte COM independant de shellmenu_build* -> les deux menus coexistent.
+int  shellnew_build(const char *folder, ShellMenuItem *items, int cap);
+void shellnew_prewarm(const char *folder);   // rechauffe le cache libelle->ext (thread worker)
+void shellnew_invoke(int cmd, HWND owner);   // cmd = items[].cmd
+void shellnew_free(void);
+// Remplit items[].verb avec l'extension (".txt") deduite du libelle, pour les entrees du
+// sous-menu "Nouveau" (le handler shell n'expose aucun verbe). Appelee par shellnew_build.
+void shellnew_resolve_exts(ShellMenuItem *items, int n);
+// Cree `dest_path` (UTF-8, ne doit pas exister) a partir du modele ShellNew de `ext` (".txt").
+// Renvoie 1 si le fichier a ete cree.
+int  shellnew_create(const char *ext, const char *dest_path);
+
+#endif // SHELLMENU_H

@@ -1,0 +1,34 @@
+#ifndef TABS_H
+#define TABS_H
+
+// Onglets + arbre de panneaux (layout). L'UI peut etre scindee en plusieurs panneaux (splits
+// horizontaux/verticaux) ; chaque panneau-feuille (NODE_LEAF) porte une barre d'onglets, chaque
+// noeud interne (NODE_SPLIT) un separateur deplacable. Les onglets vivent dans un pool a indices
+// stables (g_tabs/g_tab_used) ; l'arbre ne stocke que des indices. Ce module = les PRIMITIVES de
+// manipulation de l'arbre (creation/fermeture/split/detach/focus) + le hit-testing geometrique.
+// node_alloc/node_free/leftmost_leaf/tab_alloc sont declares dans app.h (partages avec settings.c).
+// Extrait de main.c dans app/tabs.c. Le rendu de l'arbre (layout_node/emit_node) reste dans main.c.
+
+#include "app.h"   // Pane, PaneNode, SplitDir
+
+void  tab_label(const char *dir, char *out, int cap);   // libelle d'onglet (dernier segment)
+void  tab_free(int idx);                                 // libere un onglet du pool (+ scan/recherche)
+
+PaneNode *leaf_with_tab(PaneNode *n, int tab);           // feuille contenant l'onglet `tab`
+PaneNode *leaf_at(PaneNode *n, int mx, int my);          // feuille sous (mx,my)
+PaneNode *leaf_strip_at(PaneNode *n, int mx, int my);    // feuille dont la barre d'onglets contient (mx,my)
+PaneNode *divider_at(PaneNode *n, int mx, int my);       // split dont le separateur contient (mx,my)
+
+void  focus_leaf_set(PaneNode *leaf);                    // donne le focus a une feuille (recale P/g_active)
+PaneNode *leaf_split_into(PaneNode *leaf, SplitDir dir, int new_first, int one_tab); // scinde
+void  leaf_close(PaneNode *leaf);                        // ferme un panneau (libere ses onglets)
+void  detach_leaf_keep(PaneNode *leaf);                  // sort une feuille de l'arbre sans rien liberer
+void  leaf_detach_tab(PaneNode *leaf, int tab);          // retire un onglet d'une feuille sans le liberer
+
+void  focus_split(SplitDir dir);                         // scinde le focus en clonant le dossier courant
+void  leaf_new_tab(PaneNode *leaf);                      // ouvre un nouvel onglet (clone) dans `leaf`
+void  leaf_activate_tab(PaneNode *leaf, int pos);        // active l'onglet `pos` de `leaf`
+void  leaf_close_tab(PaneNode *leaf, int pos);           // ferme l'onglet `pos` de `leaf`
+Pane *pane_at(int mx, int my);                           // panneau sous la souris (sinon le focus)
+
+#endif // TABS_H

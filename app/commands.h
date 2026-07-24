@@ -1,0 +1,57 @@
+#ifndef COMMANDS_H
+#define COMMANDS_H
+
+// Systeme de commandes / raccourcis clavier. Une commande = id stable + libelle + raccourci
+// EFFECTIF (initialise au defaut, pense pour etre surcharge depuis une config future) + une
+// action parametree. Un bouton d'UI peut referencer une commande (par index) pour afficher
+// son raccourci (tooltip) et declencher la meme action. Extrait de main.c dans commands.c.
+
+#include "i18n.h"   // StrId (Command.label)
+
+enum { MODK_CTRL = 1, MODK_SHIFT = 2, MODK_ALT = 4 };
+
+typedef struct Command {
+    const char *id;          // identifiant stable ("view.list") -> cle de config future
+    StrId       label;       // libelle (tooltip)
+    int         mods, vk;    // raccourci EFFECTIF (modificateurs + touche virtuelle)
+    void      (*run)(int);   // action
+    int         arg;         // parametre de l'action
+} Command;
+
+// Table des commandes (ORDRE = celui des lignes du popup "taille d'affichage" : XL..Details,
+// pour que la ligne r du popup corresponde a g_commands[r]). Definie dans commands.c.
+extern Command g_commands[];
+
+// Raccourcis ALTERNATIFS non remappables : les combinaisons historiques de Windows
+// (Ctrl+Inser = copier, Maj+Inser = coller, Maj+Suppr = couper, Ctrl+R = actualiser). On les
+// accepte et les affiche a cote du raccourci principal ; elles ne passent pas par le rebind,
+// donc elles restent hors de la table g_commands.
+typedef struct CommandAlias { int mods, vk, action; } CommandAlias;   // action = CMDA_*
+
+int  command_dispatch(int mods, int vk);                      // declenche (mods,vk) ; 1 si trouvee
+void command_shortcut(const Command *c, char *out, int cap);  // formate "Ctrl + Maj + 1" dans out
+int  command_count(void);                                     // nb d'entrees de g_commands
+
+// Actions d'APPLICATION des commandes remappables : codes passes a command_app_action
+// (implementee dans main.c, qui seule connait les etats internes -- popups, requetes
+// differees). La table de commands.c les reference via le wrapper cmd_app.
+enum {
+    CMDA_OP_COPY = 1, CMDA_OP_CUT, CMDA_OP_PASTE, CMDA_OP_DELETE, CMDA_OP_REFRESH,
+    CMDA_SELECT_ALL, CMDA_NEW_FOLDER, CMDA_RENAME, CMDA_THEME_NEXT,
+    CMDA_OPEN_OPTIONS, CMDA_OPEN_PALETTE, CMDA_OPEN_GOTO,
+    CMDA_SPLIT_V, CMDA_SPLIT_H,
+    CMDA_NAV_BACK, CMDA_NAV_FORWARD, CMDA_NAV_UP,
+    CMDA_COPY_OTHER, CMDA_MOVE_OTHER,   // copier/deplacer la selection vers l'AUTRE panneau
+};
+void command_app_action(int what);   // definie dans main.c
+
+// Raccourcis D'USINE : snapshot des (mods,vk) initiaux, a prendre AVANT la surcharge JSON
+// (settings_load). Sert au bouton "retablir" du rebind.
+void command_snapshot_defaults(void);
+void command_default(int i, int *mods, int *vk);
+
+// Une AUTRE commande a-t-elle le meme raccourci que `i` ? Son index, ou -1. (Un conflit
+// n'est plus resolu d'office : il est AFFICHE en rouge, l'utilisateur tranche.)
+int  command_conflicts(int i);
+
+#endif // COMMANDS_H

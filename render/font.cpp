@@ -1,0 +1,658 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>          // GDI (DIB du render target) ; le GPU passe par renderer.h
+#include "font.h"
+#include "utf8.h"
+
+#include <dwrite.h>
+#include <math.h>             // floorf (pixel-snapping)
+#include <string.h>
+#include <stdlib.h>           // calloc (flush de l'atlas)
+#include <assert.h>
+
+#pragma comment(lib, "dwrite.lib")
+
+// Rasterisation : DirectWrite dessine chaque glyphe dans un HBITMAP GDI
+// (via IDWriteBitmapRenderTarget), on lit les niveaux de gris, on les empaquete dans
+// l'atlas R8 du GPU. DirectWrite apporte un meilleur hinting + un anti-aliasing gamma-
+// correct (parametre par IDWriteRenderingParams) -> texte plus net/leger que GDI brut.
+// Ce fichier est compile en C++ (dwrite.h n'a pas d'en-tete C propre) ; il expose une
+// API C via les declarations extern "C" de font.h.
+
+// Render target scratch : assez grand pour UN glyphe a la taille UI (glyphes < ~64 px).
+#define RT_W 256
+#define RT_H 256
+#define GLYPH_MARGIN 8       // marge autour du glyphe (ascendantes / bearings negatifs)
+
+// Parametres de rendu DirectWrite. REGLABLES a l'oeil :
+//   gamma            : correction du blending (1.8 ~ sRGB). Plus haut = texte plus leger.
+//   enhancedContrast : accentue les traits fins (0 = aucun).
+//   clearTypeLevel   : 0 = niveaux de gris (pas de franges colorees), 1 = ClearType plein.
+#define DW_GAMMA             1.8f
+#define DW_ENHANCED_CONTRAST 0.5f
+#define DW_CLEARTYPE_LEVEL   0.0f
+
+static unsigned char g_tight[RT_W * RT_H];   // couverture R8 d'un glyphe (a uploader)
+
+void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
+    memset(f, 0, sizeof(*f));
+    for (int i = 0; i < 0x10000; i++) { f->lookup[i] = -1; f->lookup_gi[i] = -1; }
+    f->em_size = (float)pixel_height;
+    // Petit texte (crisp) : rendu GDI_CLASSIC accroche a la grille -> hampes nettes, pas pales.
+    DWRITE_RENDERING_MODE rmode = crisp ? DWRITE_RENDERING_MODE_GDI_CLASSIC
+                                        : DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC;
+    f->measuring = crisp ? DWRITE_MEASURING_MODE_GDI_CLASSIC : DWRITE_MEASURING_MODE_NATURAL;
+
+    IDWriteFactory *factory = NULL;
+    HRESULT hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
+                                     __uuidof(IDWriteFactory), (IUnknown **)&factory);
+    assert(SUCCEEDED(hr) && factory && "DWriteCreateFactory a echoue");
+
+    // Render target bitmap (DIB 32 bits) ou DirectWrite rasterise les glyphes.
+    IDWriteGdiInterop *gdi = NULL;
+    factory->GetGdiInterop(&gdi);
+    IDWriteBitmapRenderTarget *rt = NULL;
+    gdi->CreateBitmapRenderTarget(NULL, RT_W, RT_H, &rt);
+    rt->SetPixelsPerDip(1.0f);                              // 1 DIP = 1 pixel
+    gdi->Release();
+
+    // Parametres de rendu : grayscale (clearTypeLevel 0) + gamma.
+    IDWriteRenderingParams *params = NULL;
+    factory->CreateCustomRenderingParams(DW_GAMMA, DW_ENHANCED_CONTRAST, DW_CLEARTYPE_LEVEL,
+        DWRITE_PIXEL_GEOMETRY_FLAT, rmode, &params);
+
+    // Resolution de la famille -> IDWriteFontFace.
+    IDWriteFontCollection *coll = NULL;
+    factory->GetSystemFontCollection(&coll, FALSE);
+    wchar_t wface[128];
+    MultiByteToWideChar(CP_UTF8, 0, face_name, -1, wface, 128);
+    UINT32 famIndex = 0; BOOL exists = FALSE;
+    coll->FindFamilyName(wface, &famIndex, &exists);
+    if (!exists) famIndex = 0;                              // defaut : 1re famille dispo
+    IDWriteFontFamily *family = NULL;
+    coll->GetFontFamily(famIndex, &family);
+    IDWriteFont *font = NULL;
+    family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                 DWRITE_FONT_STYLE_NORMAL, &font);
+    IDWriteFontFace *face = NULL;
+    font->CreateFontFace(&face);
+    font->Release();
+    family->Release();
+    coll->Release();
+
+    // Metriques -> ascent / line_height en pixels (arrondis pour l'alignement pixel).
+    DWRITE_FONT_METRICS fm;
+    face->GetMetrics(&fm);
+    float scale = f->em_size / (float)fm.designUnitsPerEm;
+    f->ascent      = (float)(int)(fm.ascent * scale + 0.5f);
+    f->line_height = (float)(int)((fm.ascent + fm.descent + fm.lineGap) * scale + 0.5f);
+
+    f->dw_factory = factory;
+    f->dw_rt      = rt;
+    f->dw_params  = params;
+    f->dw_face    = face;
+
+    // Police d'ICONES : Segoe Fluent Icons (Win11), repli Segoe MDL2 Assets (Win10).
+    // Reste NULL si aucune des deux n'existe (tres rare) -> font_emit_icon ne dessine rien.
+    f->dw_icon_face = NULL;
+    f->icon_em      = f->em_size + 2.0f;   // icones un poil plus grandes que le texte
+    {
+        const wchar_t *icon_names[2] = { L"Segoe Fluent Icons", L"Segoe MDL2 Assets" };
+        IDWriteFontCollection *ic = NULL;
+        factory->GetSystemFontCollection(&ic, FALSE);
+        for (int n = 0; n < 2 && !f->dw_icon_face; n++) {
+            UINT32 fi = 0; BOOL fe = FALSE;
+            ic->FindFamilyName(icon_names[n], &fi, &fe);
+            if (fe) {
+                IDWriteFontFamily *fam = NULL; ic->GetFontFamily(fi, &fam);
+                IDWriteFont *fo = NULL;
+                fam->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                          DWRITE_FONT_STYLE_NORMAL, &fo);
+                IDWriteFontFace *iface = NULL;
+                fo->CreateFontFace(&iface);
+                f->dw_icon_face = iface;
+                fo->Release(); fam->Release();
+            }
+        }
+        ic->Release();
+    }
+
+    // Atlas GPU (texture R8 remplie a la demande par glTexSubImage2D). Taille selon la
+    // police : a fort DPI les glyphes sont plus gros, on double l'atlas pour garder la
+    // meme capacite en nombre de glyphes (4 Mo en R8 2048², negligeable).
+    f->atlas_w = (pixel_height > 20) ? 2048 : 1024;
+    f->atlas_h = f->atlas_w;
+    f->atlas_tex = renderer_texture_create(f->atlas_w, f->atlas_h, RTEX_R8);
+}
+
+// VIDE l'atlas : oublie tous les glyphes (texte + icones) et repart d'un packing vierge.
+// Appele quand l'atlas est plein (ex. dossier plein de noms CJK varies) : les glyphes se
+// re-rasterisent a la demande, seuls ceux reellement visibles reprennent une cellule.
+static void font_atlas_flush(Font *f) {
+    for (int i = 0; i < 0x10000; i++) { f->lookup[i] = -1; f->lookup_gi[i] = -1; }
+    f->glyph_count = 0;
+    f->icon_count  = 0;
+    f->pen_x = f->pen_y = f->row_h = 0;
+    f->flushed = 1;   // la boucle de rendu redessinera une frame propre
+
+    // Efface la texture : sans ca, les restes des anciens glyphes deborderaient dans les
+    // marges d'echantillonnage bilineaire des nouveaux (franges). Evenement rare -> le
+    // cout (alloc + upload plein atlas) est sans importance.
+    unsigned char *zero = (unsigned char *)calloc((size_t)f->atlas_w * f->atlas_h, 1);
+    if (zero) {
+        renderer_texture_update(f->atlas_tex, 0, 0, f->atlas_w, f->atlas_h, zero);
+        free(zero);
+    }
+}
+
+// Reserve une cellule bw x bh dans l'atlas (packing en lignes). Si l'atlas est plein,
+// le VIDE et reessaie une fois. Renvoie 1 + la position, 0 si bw/bh depasse l'atlas entier.
+static int atlas_pack(Font *f, int bw, int bh, int *out_x, int *out_y) {
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (f->pen_x + bw + 1 > f->atlas_w) { f->pen_x = 0; f->pen_y += f->row_h + 1; f->row_h = 0; }
+        if (f->pen_y + bh <= f->atlas_h && f->pen_x + bw + 1 <= f->atlas_w) {
+            *out_x = f->pen_x; *out_y = f->pen_y;
+            f->pen_x += bw + 1;
+            if (bh > f->row_h) f->row_h = bh;
+            return 1;
+        }
+        font_atlas_flush(f);
+    }
+    return 0;
+}
+
+void font_shutdown(Font *f) {
+    // Objets COM (Release dans l'ordre inverse de la creation) ; les void* opaques de la
+    // struct sont re-castes vers leurs vrais types DirectWrite.
+    if (f->dw_analyzer)  ((IDWriteTextAnalyzer *)f->dw_analyzer)->Release();
+    if (f->dw_icon_face) ((IDWriteFontFace *)f->dw_icon_face)->Release();
+    if (f->dw_face)      ((IDWriteFontFace *)f->dw_face)->Release();
+    if (f->dw_params)    ((IDWriteRenderingParams *)f->dw_params)->Release();
+    if (f->dw_rt)        ((IDWriteBitmapRenderTarget *)f->dw_rt)->Release();
+    if (f->dw_factory)   ((IDWriteFactory *)f->dw_factory)->Release();
+    if (f->atlas_tex)    renderer_texture_destroy(f->atlas_tex);
+    memset(f, 0, sizeof(*f));
+}
+
+// Rasterise le glyphe d'INDEX `gi` dans l'atlas et remplit `g` (UV, taille, offsets).
+// L'index vient soit du codepoint (voie simple), soit du SHAPER (voie ecritures
+// complexes : formes contextuelles arabes, ligatures -- la, aucun codepoint ne correspond).
+// L'ADVANCE n'est pas remplie ici : metriques design (voie simple) ou shaper (voie shaping).
+static void raster_glyph_index(Font *f, UINT16 gi, Glyph *g) {
+    IDWriteFontFace           *face   = (IDWriteFontFace *)f->dw_face;
+    IDWriteBitmapRenderTarget *rt     = (IDWriteBitmapRenderTarget *)f->dw_rt;
+    IDWriteRenderingParams    *params = (IDWriteRenderingParams *)f->dw_params;
+
+    // Rasterisation dans le render target : fond noir, glyphe blanc -> la couverture
+    // anti-aliasing se lit directement comme la valeur du pixel (0..255).
+    HDC dc = rt->GetMemoryDC();
+    PatBlt(dc, 0, 0, RT_W, RT_H, BLACKNESS);
+
+    float baseX = (float)GLYPH_MARGIN;
+    float baseY = f->ascent + (float)GLYPH_MARGIN;   // baseline = marge + ascent
+    DWRITE_GLYPH_RUN run = {0};
+    run.fontFace     = face;
+    run.fontEmSize   = f->em_size;
+    run.glyphCount   = 1;
+    run.glyphIndices = &gi;
+    RECT bb = {0, 0, 0, 0};
+    rt->DrawGlyphRun(baseX, baseY, (DWRITE_MEASURING_MODE)f->measuring,
+                     &run, params, RGB(255, 255, 255), &bb);
+    GdiFlush();   // s'assurer que le rendu GDI est ecrit dans le DIB avant de lire
+
+    int bw = bb.right - bb.left, bh = bb.bottom - bb.top;
+    if (bw > 0 && bh > 0 && bw <= RT_W && bh <= RT_H) {
+        // Acces direct aux octets du DIB section (pas de copie GetDIBits). Le render
+        // target de DirectWrite stocke en TOP-DOWN : la ligne logique Y (= bb.top+yy,
+        // espace de blackBoxRect) est a l'offset physique Y*pitch, SANS flip. (Le
+        // biHeight rapporte par GetObject est positif mais les bits sont bien top-down.)
+        HBITMAP hbm = (HBITMAP)GetCurrentObject(dc, OBJ_BITMAP);
+        DIBSECTION ds;
+        if (GetObject(hbm, sizeof(ds), &ds) == sizeof(ds) && ds.dsBm.bmBits) {
+            const unsigned char *bits = (const unsigned char *)ds.dsBm.bmBits;
+            int pitch = ds.dsBm.bmWidthBytes;
+
+            for (int yy = 0; yy < bh; yy++) {
+                const unsigned char *row = bits + (size_t)(bb.top + yy) * pitch;
+                for (int xx = 0; xx < bw; xx++)
+                    g_tight[yy * bw + xx] = row[(bb.left + xx) * 4];   // canal bleu = couverture
+            }
+
+            int px, py;
+            if (atlas_pack(f, bw, bh, &px, &py)) {   // plein -> flush + retry geres dedans
+                renderer_texture_update(f->atlas_tex, px, py, bw, bh, g_tight);
+                g->u0 = (float)px / f->atlas_w;        g->v0 = (float)py / f->atlas_h;
+                g->u1 = (float)(px + bw) / f->atlas_w; g->v1 = (float)(py + bh) / f->atlas_h;
+                g->w  = (float)bw; g->h = (float)bh;
+                // Position relative au curseur : le glyphe a ete dessine a (baseX, baseY) =
+                // (MARGIN, ascent+MARGIN). La ligne demarre a y = baseY - ascent = MARGIN.
+                g->offset_x = (float)(bb.left - GLYPH_MARGIN);
+                g->offset_y = (float)(bb.top  - GLYPH_MARGIN);
+            }
+        }
+    }
+}
+
+// Renvoie le glyphe d'un codepoint, en le rasterisant + ajoutant a l'atlas si besoin.
+static Glyph *font_get_glyph(Font *f, unsigned int cp) {
+    if (cp >= 0x10000) cp = 0xFFFD;             // hors BMP : caractere de remplacement
+    int idx = f->lookup[cp];
+    if (idx >= 0) return &f->glyphs[idx];
+    if (f->glyph_count >= FONT_MAX_GLYPHS) font_atlas_flush(f);   // cache plein -> repart a zero
+
+    Glyph g = {0};
+    IDWriteFontFace *face = (IDWriteFontFace *)f->dw_face;
+
+    UINT32 codepoint = cp;
+    UINT16 gi = 0;
+    face->GetGlyphIndices(&codepoint, 1, &gi);
+
+    // Avance : design units -> pixels, arrondie a l'entier. Le gain de qualite vient de
+    // la rasterisation, pas du sous-pixel (placement entier dans l'atlas).
+    DWRITE_FONT_METRICS fm;
+    face->GetMetrics(&fm);
+    float scale = f->em_size / (float)fm.designUnitsPerEm;
+    DWRITE_GLYPH_METRICS gm;
+    if (FAILED(face->GetDesignGlyphMetrics(&gi, 1, &gm, FALSE)))
+        gm.advanceWidth = 0;
+    g.advance = (float)(int)((float)gm.advanceWidth * scale + 0.5f);
+
+    raster_glyph_index(f, gi, &g);
+
+    // Memoriser (meme un glyphe vide, ex. espace), pour ne pas re-tenter chaque frame.
+    idx = (f->glyph_count < FONT_MAX_GLYPHS) ? f->glyph_count++ : 0;
+    f->glyphs[idx] = g;
+    f->lookup[cp]  = idx;
+    return &f->glyphs[idx];
+}
+
+// Renvoie le glyphe d'un INDEX (voie shaping). Advance = 0 (le shaper fournit la sienne).
+static Glyph *glyph_by_index(Font *f, UINT16 gi) {
+    int idx = f->lookup_gi[gi];
+    if (idx >= 0) return &f->glyphs[idx];
+    if (f->glyph_count >= FONT_MAX_GLYPHS) font_atlas_flush(f);
+
+    Glyph g = {0};
+    raster_glyph_index(f, gi, &g);
+    idx = (f->glyph_count < FONT_MAX_GLYPHS) ? f->glyph_count++ : 0;
+    f->glyphs[idx]   = g;
+    f->lookup_gi[gi] = idx;
+    return &f->glyphs[idx];
+}
+
+// Rasterise (si besoin) le glyphe d'icone `cp` depuis la 2e face, dans l'atlas. On centre
+// le bitmap a l'emission (pas d'alignement baseline -> on ne garde que w/h/UV). Cache lineaire.
+static Glyph *icon_glyph(Font *f, unsigned int cp) {
+    for (int i = 0; i < f->icon_count; i++) if (f->icon_cps[i] == cp) return &f->icon_glyphs[i];
+
+    Glyph g = {0};
+    IDWriteFontFace *face = (IDWriteFontFace *)f->dw_icon_face;
+    if (face) {
+        UINT32 c = cp; UINT16 gi = 0;
+        face->GetGlyphIndices(&c, 1, &gi);
+        if (gi != 0) {   // gi == 0 = .notdef -> l'icone n'existe pas dans cette police
+            IDWriteBitmapRenderTarget *rt     = (IDWriteBitmapRenderTarget *)f->dw_rt;
+            IDWriteRenderingParams    *params = (IDWriteRenderingParams *)f->dw_params;
+            HDC dc = rt->GetMemoryDC();
+            PatBlt(dc, 0, 0, RT_W, RT_H, BLACKNESS);
+
+            DWRITE_GLYPH_RUN run = {0};
+            run.fontFace = face; run.fontEmSize = f->icon_em; run.glyphCount = 1; run.glyphIndices = &gi;
+            RECT bb = {0, 0, 0, 0};
+            rt->DrawGlyphRun((float)GLYPH_MARGIN, f->icon_em + (float)GLYPH_MARGIN,
+                             DWRITE_MEASURING_MODE_NATURAL, &run, params, RGB(255, 255, 255), &bb);
+            GdiFlush();
+
+            int bw = bb.right - bb.left, bh = bb.bottom - bb.top;
+            if (bw > 0 && bh > 0 && bw <= RT_W && bh <= RT_H) {
+                HBITMAP hbm = (HBITMAP)GetCurrentObject(dc, OBJ_BITMAP);
+                DIBSECTION ds;
+                if (GetObject(hbm, sizeof(ds), &ds) == sizeof(ds) && ds.dsBm.bmBits) {
+                    const unsigned char *bits = (const unsigned char *)ds.dsBm.bmBits;
+                    int pitch = ds.dsBm.bmWidthBytes;
+                    for (int yy = 0; yy < bh; yy++) {
+                        const unsigned char *row = bits + (size_t)(bb.top + yy) * pitch;
+                        for (int xx = 0; xx < bw; xx++)
+                            g_tight[yy * bw + xx] = row[(bb.left + xx) * 4];
+                    }
+                    int px, py;
+                    if (atlas_pack(f, bw, bh, &px, &py)) {   // plein -> flush + retry geres dedans
+                        renderer_texture_update(f->atlas_tex, px, py, bw, bh, g_tight);
+                        g.u0 = (float)px / f->atlas_w;        g.v0 = (float)py / f->atlas_h;
+                        g.u1 = (float)(px + bw) / f->atlas_w; g.v1 = (float)(py + bh) / f->atlas_h;
+                        g.w = (float)bw; g.h = (float)bh;
+                    }
+                }
+            }
+        }
+    }
+
+    int idx = (f->icon_count < 32) ? f->icon_count++ : 0;
+    f->icon_cps[idx]    = cp;
+    f->icon_glyphs[idx] = g;
+    return &f->icon_glyphs[idx];
+}
+
+// Culling/clamping CPU contre le rect de clip (defini dans ui.c, declare ici car ui.h
+// n'a pas de linkage C++) : jette les shapes hors clip, reduit les autres a leur partie
+// visible avec UV au prorata. Gros gain sur le texte des listes virtualisees.
+extern "C" int shape_clip_clamp(Shape *s);
+
+int font_emit_icon(Arena *arena, Font *f, unsigned int cp,
+                   float bx, float by, float bw, float bh,
+                   float r, float g, float b, float a,
+                   float clip_x, float clip_y, float clip_w, float clip_h) {
+    Glyph *gl = icon_glyph(f, cp);
+    if (gl->w <= 0.0f || gl->h <= 0.0f) return 0;   // pas d'icone -> rien
+    size_t save = arena->pos;
+    Shape *s = arena_push_struct(arena, Shape);
+    s->x = floorf(bx + (bw - gl->w) * 0.5f + 0.5f);   // centre, snappe au pixel
+    s->y = floorf(by + (bh - gl->h) * 0.5f + 0.5f);
+    s->w = gl->w; s->h = gl->h;
+    s->r = r; s->g = g; s->b = b; s->a = a;
+    s->radius_tl = s->radius_tr = s->radius_br = s->radius_bl = 0.0f;
+    s->clip_x = clip_x; s->clip_y = clip_y; s->clip_w = clip_w; s->clip_h = clip_h;
+    s->tex_u0 = gl->u0; s->tex_v0 = gl->v0; s->tex_u1 = gl->u1; s->tex_v1 = gl->v1;
+    s->use_texture = 1.0f;   // glyphe monochrome R8 -> teinte par la couleur
+    if (!shape_clip_clamp(s)) { arena_pop_to(arena, save); return 0; }
+    return 1;
+}
+
+int font_emit_icon_sized(Arena *arena, Font *f, unsigned int cp,
+                   float bx, float by, float bw, float bh, float target,
+                   float r, float g, float b, float a,
+                   float clip_x, float clip_y, float clip_w, float clip_h) {
+    Glyph *gl = icon_glyph(f, cp);
+    if (gl->w <= 0.0f || gl->h <= 0.0f) return 0;
+    size_t save = arena->pos;
+    float m  = gl->w > gl->h ? gl->w : gl->h;
+    float sc = (m > 0.0f) ? (target / m) : 1.0f;
+    if (sc > 1.0f) sc = 1.0f;                 // jamais agrandir (downscale bilineaire seulement)
+    float gw = gl->w * sc, gh = gl->h * sc;
+    Shape *s = arena_push_struct(arena, Shape);
+    s->x = floorf(bx + (bw - gw) * 0.5f + 0.5f);
+    s->y = floorf(by + (bh - gh) * 0.5f + 0.5f);
+    s->w = gw; s->h = gh;
+    s->r = r; s->g = g; s->b = b; s->a = a;
+    s->radius_tl = s->radius_tr = s->radius_br = s->radius_bl = 0.0f;
+    s->clip_x = clip_x; s->clip_y = clip_y; s->clip_w = clip_w; s->clip_h = clip_h;
+    s->tex_u0 = gl->u0; s->tex_v0 = gl->v0; s->tex_u1 = gl->u1; s->tex_v1 = gl->v1;
+    s->use_texture = 1.0f;
+    if (!shape_clip_clamp(s)) { arena_pop_to(arena, save); return 0; }
+    return 1;
+}
+
+// ======================= Shaping des ecritures complexes =======================
+// L'arabe (et l'hebreu, les ecritures indiennes...) ne peut PAS se dessiner caractere par
+// caractere : chaque lettre change de FORME selon ses voisines (initiale/mediane/finale/
+// isolee), des ligatures fusionnent des lettres, et le texte se lit de droite a gauche.
+// C'est le travail du SHAPER (IDWriteTextAnalyzer) : on lui donne le texte, il rend la
+// liste des INDEX DE GLYPHES a dessiner + leurs avances. On garde la voie simple (rapide,
+// par codepoint) pour le latin & co, et on ne paye le shaping que si le texte le requiert.
+
+// Le texte contient-il des codepoints d'ecriture complexe (ou des controles bidi) ?
+static int needs_shaping(const char *str) {
+    for (const char *p = str; *p; ) {
+        unsigned int cp = utf8_decode(&p);
+        if (cp < 0x0590) continue;                       // latin/grec/cyrillique... : jamais
+        if (cp <= 0x08FF) return 1;                      // hebreu, arabe, syriaque...
+        if (cp >= 0x0900 && cp <= 0x0DFF) return 1;      // ecritures indiennes
+        if (cp >= 0x0E00 && cp <= 0x0EFF) return 1;      // thai, lao (marques empilees)
+        if (cp >= 0x0F00 && cp <= 0x109F) return 1;      // tibetain, birman
+        if (cp >= 0x1780 && cp <= 0x17FF) return 1;      // khmer
+        if (cp >= 0x200C && cp <= 0x200F) return 1;      // ZWNJ/ZWJ/LRM/RLM
+        if (cp >= 0x202A && cp <= 0x202E) return 1;      // bidi embeddings
+        if (cp >= 0x2066 && cp <= 0x2069) return 1;      // bidi isolates
+        if (cp >= 0xFB1D && cp <= 0xFDFF) return 1;      // formes de presentation hebreu/arabe
+        if (cp >= 0xFE70 && cp <= 0xFEFF) return 1;      // formes de presentation arabe B
+    }
+    return 0;
+}
+
+#define SHAPE_MAX_CHARS  256   // un nom de fichier tient toujours (MAX_PATH < 260)
+#define SHAPE_MAX_GLYPHS 512   // recommandation MS : 3*len/2+16
+
+// IDWriteTextAnalysisSource : la "vue" que l'analyseur a de notre texte (acces + locale).
+// Objets crees SUR LA PILE pour la duree d'un appel (l'analyse est synchrone, l'analyseur
+// ne garde pas de reference) -> Release ne libere rien.
+struct TextSource : IDWriteTextAnalysisSource {
+    const wchar_t *text; UINT32 len;
+    TextSource(const wchar_t *t, UINT32 l) : text(t), len(l) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **obj) override { *obj = this; return S_OK; }
+    ULONG   STDMETHODCALLTYPE AddRef() override  { return 2; }
+    ULONG   STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE GetTextAtPosition(UINT32 pos, const WCHAR **t, UINT32 *l) override {
+        if (pos >= len) { *t = NULL; *l = 0; } else { *t = text + pos; *l = len - pos; }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetTextBeforePosition(UINT32 pos, const WCHAR **t, UINT32 *l) override {
+        if (pos == 0 || pos > len) { *t = NULL; *l = 0; } else { *t = text; *l = pos; }
+        return S_OK;
+    }
+    DWRITE_READING_DIRECTION STDMETHODCALLTYPE GetParagraphReadingDirection() override {
+        return DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;   // l'UI est LTR ; le bidi gere le reste
+    }
+    HRESULT STDMETHODCALLTYPE GetLocaleName(UINT32 pos, UINT32 *l, const WCHAR **loc) override {
+        *l = len - pos; *loc = L""; return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetNumberSubstitution(UINT32 pos, UINT32 *l, IDWriteNumberSubstitution **s) override {
+        *l = len - pos; *s = NULL; return S_OK;
+    }
+};
+
+// IDWriteTextAnalysisSink : recoit les resultats de l'analyse. On note, PAR CARACTERE,
+// son script et son niveau bidi (pair = LTR, impair = RTL) -> decoupe en runs ensuite.
+struct TextSink : IDWriteTextAnalysisSink {
+    DWRITE_SCRIPT_ANALYSIS sa[SHAPE_MAX_CHARS];   // script de chaque caractere
+    UINT8                  level[SHAPE_MAX_CHARS];// niveau bidi de chaque caractere
+    TextSink() { memset(sa, 0, sizeof(sa)); memset(level, 0, sizeof(level)); }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **obj) override { *obj = this; return S_OK; }
+    ULONG   STDMETHODCALLTYPE AddRef() override  { return 2; }
+    ULONG   STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE SetScriptAnalysis(UINT32 pos, UINT32 n, const DWRITE_SCRIPT_ANALYSIS *a) override {
+        for (UINT32 i = pos; i < pos + n && i < SHAPE_MAX_CHARS; i++) sa[i] = *a;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetBidiLevel(UINT32 pos, UINT32 n, UINT8, UINT8 resolved) override {
+        for (UINT32 i = pos; i < pos + n && i < SHAPE_MAX_CHARS; i++) level[i] = resolved;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetLineBreakpoints(UINT32, UINT32, const DWRITE_LINE_BREAKPOINT *) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE SetNumberSubstitution(UINT32, UINT32, IDWriteNumberSubstitution *) override { return S_OK; }
+};
+
+// Un glyphe shape, pret a poser : position RELATIVE a (0, haut de ligne) + index.
+typedef struct PlacedGlyph { UINT16 gi; float x, y; } PlacedGlyph;
+
+// Shape `str` (UTF-8) : remplit `out` (positions relatives) et renvoie le nombre de
+// glyphes ; *out_width = largeur totale. Voie complete : analyse de script + bidi ->
+// decoupe en runs -> reordonnancement visuel -> GetGlyphs/GetGlyphPlacements par run.
+static int font_shape(Font *f, const char *str, PlacedGlyph *out, float *out_width) {
+    *out_width = 0.0f;
+
+    // Analyseur cree a la demande, garde dans la Font (objet sans etat, reutilisable).
+    if (!f->dw_analyzer) {
+        IDWriteTextAnalyzer *an = NULL;
+        ((IDWriteFactory *)f->dw_factory)->CreateTextAnalyzer(&an);
+        if (!an) return 0;
+        f->dw_analyzer = an;
+    }
+    IDWriteTextAnalyzer *analyzer = (IDWriteTextAnalyzer *)f->dw_analyzer;
+    IDWriteFontFace     *face     = (IDWriteFontFace *)f->dw_face;
+
+    // UTF-8 -> UTF-16 (DirectWrite parle UTF-16).
+    wchar_t wtext[SHAPE_MAX_CHARS];
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, str, -1, wtext, SHAPE_MAX_CHARS) - 1;
+    if (wlen <= 0) return 0;
+
+    // Analyse : scripts + niveaux bidi, notes par caractere dans le sink.
+    TextSource src(wtext, (UINT32)wlen);
+    TextSink   sink;
+    if (FAILED(analyzer->AnalyzeScript(&src, 0, (UINT32)wlen, &sink))) return 0;
+    analyzer->AnalyzeBidi(&src, 0, (UINT32)wlen, &sink);   // echec tolere : tout reste LTR
+
+    // Decoupe en RUNS uniformes (meme script + meme niveau bidi).
+    struct Run { UINT32 pos, len; UINT8 lvl; };
+    Run runs[32]; int nruns = 0;
+    for (int i = 0; i < wlen && nruns < 32; ) {
+        int j = i + 1;
+        while (j < wlen && sink.level[j] == sink.level[i] &&
+               sink.sa[j].script == sink.sa[i].script) j++;
+        runs[nruns].pos = (UINT32)i; runs[nruns].len = (UINT32)(j - i);
+        runs[nruns].lvl = sink.level[i];
+        nruns++; i = j;
+    }
+
+    // Reordonnancement VISUEL des runs (UAX#9 regle L2) : du niveau max vers 1, inverser
+    // chaque sequence maximale de runs de niveau >= n. Ex. "abc ARABE def" : les runs
+    // restent en place ; "ARABE1 ARABE2" : les deux runs RTL s'echangent.
+    UINT8 maxlvl = 0;
+    for (int i = 0; i < nruns; i++) if (runs[i].lvl > maxlvl) maxlvl = runs[i].lvl;
+    for (UINT8 lv = maxlvl; lv >= 1; lv--) {
+        for (int i = 0; i < nruns; ) {
+            if (runs[i].lvl < lv) { i++; continue; }
+            int j = i;
+            while (j < nruns && runs[j].lvl >= lv) j++;
+            for (int a2 = i, b2 = j - 1; a2 < b2; a2++, b2--) { Run t = runs[a2]; runs[a2] = runs[b2]; runs[b2] = t; }
+            i = j;
+        }
+    }
+
+    // Shaping de chaque run (dans l'ordre visuel), glyphes poses au fil du stylo.
+    int   nout  = 0;
+    float pen   = 0.0f;
+    for (int rI = 0; rI < nruns; rI++) {
+        Run *run = &runs[rI];
+        int isRtl = run->lvl & 1;
+        DWRITE_SCRIPT_ANALYSIS rsa = sink.sa[run->pos];
+
+        UINT16 clusterMap[SHAPE_MAX_CHARS];
+        DWRITE_SHAPING_TEXT_PROPERTIES  tprops[SHAPE_MAX_CHARS];
+        UINT16 gids[SHAPE_MAX_GLYPHS];
+        DWRITE_SHAPING_GLYPH_PROPERTIES gprops[SHAPE_MAX_GLYPHS];
+        UINT32 nglyphs = 0;
+
+        HRESULT hr = analyzer->GetGlyphs(wtext + run->pos, run->len, face, FALSE, (BOOL)isRtl,
+                                         &rsa, L"", NULL, NULL, NULL, 0,
+                                         SHAPE_MAX_GLYPHS, clusterMap, tprops, gids, gprops, &nglyphs);
+        if (FAILED(hr) || nglyphs == 0) continue;
+
+        float advances[SHAPE_MAX_GLYPHS];
+        DWRITE_GLYPH_OFFSET offsets[SHAPE_MAX_GLYPHS];
+        hr = analyzer->GetGlyphPlacements(wtext + run->pos, clusterMap, tprops, run->len,
+                                          gids, gprops, nglyphs, face, f->em_size,
+                                          FALSE, (BOOL)isRtl, &rsa, L"", NULL, NULL, 0,
+                                          advances, offsets);
+        if (FAILED(hr)) continue;
+
+        float run_w = 0.0f;
+        for (UINT32 i = 0; i < nglyphs; i++) run_w += advances[i];
+
+        // Pose des glyphes. GetGlyphs livre les glyphes en ordre LOGIQUE ; pour un run
+        // RTL on les empile donc de DROITE (debut logique) vers la gauche. advanceOffset
+        // pousse dans le sens d'avance du run (gauche pour RTL) ; ascenderOffset vers le haut.
+        float cum = 0.0f;
+        for (UINT32 i = 0; i < nglyphs && nout < SHAPE_MAX_GLYPHS; i++) {
+            float gx = isRtl ? (pen + run_w - cum - advances[i] - offsets[i].advanceOffset)
+                             : (pen + cum + offsets[i].advanceOffset);
+            out[nout].gi = gids[i];
+            out[nout].x  = gx;
+            out[nout].y  = -offsets[i].ascenderOffset;
+            nout++;
+            cum += advances[i];
+        }
+        pen += run_w;
+    }
+    *out_width = pen;
+    return nout;
+}
+
+// Emission de texte shape : pose chaque glyphe (rasterise par INDEX, cache lookup_gi).
+static int font_emit_text_shaped(Arena *arena, Font *f, const char *str,
+                                 float x, float y_top,
+                                 float r, float g, float b, float a,
+                                 float clip_x, float clip_y, float clip_w, float clip_h) {
+    PlacedGlyph pg[SHAPE_MAX_GLYPHS];
+    float width = 0.0f;
+    int n = font_shape(f, str, pg, &width);
+
+    x     = floorf(x + 0.5f);
+    y_top = floorf(y_top + 0.5f);
+
+    int count = 0;
+    for (int i = 0; i < n; i++) {
+        Glyph *gl = glyph_by_index(f, pg[i].gi);
+        if (gl->w <= 0.0f || gl->h <= 0.0f) continue;
+        size_t save = arena->pos;
+        Shape *s = arena_push_struct(arena, Shape);
+        s->x = floorf(x + pg[i].x + gl->offset_x + 0.5f);
+        s->y = floorf(y_top + pg[i].y + gl->offset_y + 0.5f);
+        s->w = gl->w; s->h = gl->h;
+        s->r = r; s->g = g; s->b = b; s->a = a;
+        s->radius_tl = s->radius_tr = s->radius_br = s->radius_bl = 0.0f;
+        s->clip_x = clip_x; s->clip_y = clip_y; s->clip_w = clip_w; s->clip_h = clip_h;
+        s->tex_u0 = gl->u0; s->tex_v0 = gl->v0; s->tex_u1 = gl->u1; s->tex_v1 = gl->v1;
+        s->use_texture = 1.0f;
+        if (shape_clip_clamp(s)) count++;
+        else arena_pop_to(arena, save);
+    }
+    return count;
+}
+
+int font_emit_text(Arena *arena, Font *f, const char *str,
+                   float x, float y_top,
+                   float r, float g, float b, float a,
+                   float clip_x, float clip_y, float clip_w, float clip_h) {
+    if (needs_shaping(str))
+        return font_emit_text_shaped(arena, f, str, x, y_top, r, g, b, a,
+                                     clip_x, clip_y, clip_w, clip_h);
+    int count = 0;
+
+    // Pixel-snapping : on aligne l'origine du texte sur la grille de pixels. Comme
+    // offset_x/offset_y et advance sont entiers, tous les glyphes tombent alors sur des
+    // positions entieres -> le filtrage bilineaire de l'atlas ne floute plus le texte.
+    x     = floorf(x + 0.5f);
+    y_top = floorf(y_top + 0.5f);
+    float pen_x = x;
+
+    for (const char *p = str; *p; ) {
+        unsigned int cp = utf8_decode(&p);
+        if (cp < 32) continue;                  // caracteres de controle
+        Glyph *gl = font_get_glyph(f, cp);
+
+        if (gl->w > 0.0f && gl->h > 0.0f) {
+            size_t save = arena->pos;
+            Shape *s = arena_push_struct(arena, Shape);
+            s->x = pen_x + gl->offset_x;  s->y = y_top + gl->offset_y;
+            s->w = gl->w;                 s->h = gl->h;
+            s->r = r; s->g = g; s->b = b; s->a = a;
+            s->radius_tl = s->radius_tr = s->radius_br = s->radius_bl = 0.0f;
+            s->clip_x = clip_x; s->clip_y = clip_y; s->clip_w = clip_w; s->clip_h = clip_h;
+            s->tex_u0 = gl->u0; s->tex_v0 = gl->v0;
+            s->tex_u1 = gl->u1; s->tex_v1 = gl->v1;
+            s->use_texture = 1.0f;
+            if (shape_clip_clamp(s)) count++;          // glyphe (partiellement) visible
+            else arena_pop_to(arena, save);            // hors clip -> shape retiree
+        }
+        pen_x += gl->advance;
+    }
+    return count;
+}
+
+float font_text_width(Font *f, const char *str) {
+    if (needs_shaping(str)) {
+        // La largeur d'un texte complexe ne peut venir QUE du shaper (les formes
+        // contextuelles/ligatures changent les avances). Plus couteux que la voie
+        // simple -> reserve aux chaines qui le requierent vraiment.
+        PlacedGlyph pg[SHAPE_MAX_GLYPHS];
+        float width = 0.0f;
+        font_shape(f, str, pg, &width);
+        return width;
+    }
+    float w = 0.0f;
+    for (const char *p = str; *p; ) {
+        unsigned int cp = utf8_decode(&p);
+        if (cp < 32) continue;
+        w += font_get_glyph(f, cp)->advance;
+    }
+    return w;
+}
