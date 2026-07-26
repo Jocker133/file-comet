@@ -14,6 +14,11 @@ typedef struct FileEntry {
                                     // Windows desactive par defaut la mise a jour de ce champ
                                     // sur NTFS (NtfsDisableLastAccessUpdate), ce n'est pas un bug
     int                is_dir;
+    // Attributs Windows, releves pendant le parcours (ils sont deja dans WIN32_FIND_DATAW :
+    // aucune I/O supplementaire). Servent aux reglages "Fichiers caches" / "Fichiers systeme".
+    // Producteurs autres que le parcours disque (recherche, archives) : laisses a 0.
+    int                is_hidden;
+    int                is_system;
     int                size_ready;  // 1 si `size`/compteurs connus (fichiers : toujours 1)
     int                selected;    // 1 si l'entree est selectionnee
     unsigned           nfolders;    // dossiers (recursif) ; rempli avec la taille

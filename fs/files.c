@@ -354,6 +354,10 @@ FileList files_scan(Arena *ea, Arena *sa, const char *dir_path) {
 
         e->name   = nm;
         e->is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+        // Un nom commencant par '.' (.gitignore, .config) n'a pas l'attribut CACHE sous Windows
+        // mais releve de la meme intention : on le traite comme cache.
+        e->is_hidden = (fd.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) ? 1 : (nm[0] == '.' ? 1 : 0);
+        e->is_system = (fd.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM) ? 1 : 0;
         ULARGE_INTEGER sz; sz.LowPart = fd.nFileSizeLow; sz.HighPart = fd.nFileSizeHigh;
         e->size       = e->is_dir ? 0 : (unsigned long long)sz.QuadPart;
         e->size_ready = e->is_dir ? 0 : 1;   // taille de dossier calculee plus tard

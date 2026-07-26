@@ -33,7 +33,11 @@ extern EditField g_tfpop_ef;        // curseur + selection + glissement du champ
 
 // --- Set d'inclusion par panneau (logique du filtre par type) ---
 int  type_label_shown(Pane *p, const char *label);          // `label` est-il coche/affiche ?
-int  type_is_hidden(Pane *p, const FileEntry *e);           // l'entree doit-elle etre cachee ?
+int  type_is_hidden(Pane *p, const FileEntry *e);           // cachee par le filtre par TYPE ?
+// Visibilite COMPLETE d'une entree : filtre par type OU attributs cache/systeme. A utiliser
+// par tout code qui construit la liste filtree (main.c, fs/scan.c) -- ne pas appeler
+// type_is_hidden seul, il ne connait que la moitie de la regle.
+int  entry_hidden(Pane *p, const FileEntry *e);
 void type_label_set_shown(Pane *p, const char *label, int show); // coche/decoche un type
 void tfilter_reset(Pane *p);                                // vide le filtre (set vide)
 

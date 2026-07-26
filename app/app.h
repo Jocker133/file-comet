@@ -193,6 +193,11 @@ extern int       g_overscroll;          // defilement au-dela du dernier element
 extern int       g_dblclick_parent;     // double-clic dans le vide = remonter au parent
 extern int       g_show_checkboxes;     // cases a cocher de selection
 extern int       g_show_tooltips;       // infobulles au survol
+extern int       g_show_hidden;         // afficher les fichiers caches
+extern int       g_show_system;         // afficher les fichiers systeme
+extern int       g_show_ext;            // afficher l'extension des fichiers
+extern int       g_row_spacing;         // marge verticale d'une ligne (px de design)
+extern int       g_inactive_opacity;    // opacite du contenu des panneaux inactifs (%)
 
 // Primitives du pool de l'arbre/onglets (definies dans main.c), partagees avec les modules.
 PaneNode *node_alloc(void);

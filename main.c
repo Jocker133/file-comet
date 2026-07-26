@@ -227,6 +227,11 @@ int          g_overscroll     = 0;        // autorise a defiler au-dela du derni
 int          g_dblclick_parent = 0;       // double-clic dans le vide = remonter au parent
 int          g_show_checkboxes = 1;       // cases a cocher de selection (survol / multi-selection)
 int          g_show_tooltips   = 1;       // infobulles au survol des boutons
+int          g_show_hidden     = 0;       // afficher les fichiers caches (attribut + noms en '.')
+int          g_show_system     = 0;       // afficher les fichiers systeme
+int          g_show_ext        = 1;       // afficher l'extension des fichiers
+int          g_row_spacing     = 6;       // marge verticale d'une ligne (px de design) -> ROW_H
+int          g_inactive_opacity = 100;    // opacite du contenu des panneaux INACTIFS (%)
 static float g_anim_dt = 0.0f;
 static int anim_approach(float *v, float target, float speed) {
     if (!g_anim_enabled) { *v = target; return 0; }
@@ -2558,6 +2563,25 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
 // Sur le thread UI : adopte un resultat de scan dans un panneau donne. Si c'est un
 // refresh (preserve_next), on garde scroll/selection/filtre ; sinon on reinitialise.
+// (entry_hidden -> app/tfpop.c : partage avec fs/scan.c, qui batit lui aussi la liste filtree)
+
+// Nom tel qu'AFFICHE : identique au nom reel, sauf si "Afficher l'extension" est desactive --
+// auquel cas on coupe au dernier point. Purement cosmetique : le tri, la recherche, le
+// renommage et toutes les operations fichiers continuent d'utiliser e->name.
+// Jamais applique aux DOSSIERS (un point dans un nom de dossier n'est pas une extension), ni
+// aux noms commencant par un point (".gitignore" n'est pas une extension mais le nom entier).
+static const char *display_name(const FileEntry *e, char *buf, int cap) {
+    if (g_show_ext || e->is_dir) return e->name;
+    const char *dot = NULL;
+    for (const char *q = e->name; *q; q++) if (*q == '.') dot = q;
+    if (!dot || dot == e->name) return e->name;
+    int n = (int)(dot - e->name);
+    if (n >= cap) n = cap - 1;
+    memcpy(buf, e->name, (size_t)n);
+    buf[n] = 0;
+    return buf;
+}
+
 static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
     int idx = (int)(pane - g_tabs);   // l'index du panneau = position dans le tableau
 
@@ -2635,7 +2659,7 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
     int w = 0;
     for (int i = 0; i < nl.count; i++)
         if ((pane->filter[0] == 0 || filter_match(nl.entries[i].name, pane->filter)) &&
-            !type_is_hidden(pane, &nl.entries[i]))
+            !entry_hidden(pane, &nl.entries[i]))
             pane->filtered[w++] = i;
     pane->filtered_count = w;
     files_set_dir_order(pane->dir_order);
@@ -2720,13 +2744,13 @@ static void filter_update(const char *newf) {
         for (int k = 0; k < P->filtered_count; k++) {
             int idx = P->filtered[k];
             if (filter_match(P->files.entries[idx].name, newf) &&
-                !type_is_hidden(P, &P->files.entries[idx])) P->filtered[w++] = idx;
+                !entry_hidden(P, &P->files.entries[idx])) P->filtered[w++] = idx;
         }
     } else {
         // Reduction ou disjoint : on refiltre toute la liste.
         for (int i = 0; i < P->files.count; i++) {
             if (filter_match(P->files.entries[i].name, newf) &&
-                !type_is_hidden(P, &P->files.entries[i])) P->filtered[w++] = i;
+                !entry_hidden(P, &P->files.entries[i])) P->filtered[w++] = i;
         }
     }
     P->filtered_count = w;
@@ -2876,7 +2900,7 @@ static void tfilter_rebuild(Pane *p) {
     for (int i = 0; i < p->files.count; i++) {
         FileEntry *e = &p->files.entries[i];
         if (p->filter[0] && !filter_match(e->name, p->filter)) continue;
-        if (type_is_hidden(p, e)) continue;
+        if (entry_hidden(p, e)) continue;
         p->filtered[w++] = i;
     }
     p->filtered_count = w;
@@ -2892,7 +2916,15 @@ static void tfilter_rebuild(Pane *p) {
 // constante), pour que la densite suive la taille de police sans jamais comprimer le
 // texte. La valeur ici n'est qu'un defaut avant l'init.
 static float ROW_H = 22.0f;
-#define ROW_PADDING (6.0f * g_dpi_scale)   // marge verticale -> ROW_H ~25px = hauteur de ligne
+// Marge verticale -> ROW_H ~25px a la valeur par defaut (g_row_spacing = 6). Reglable via
+// Options ("Espacement") : c'est la DENSITE de la liste, independante de la taille de police.
+#define ROW_PADDING ((float)g_row_spacing * g_dpi_scale)
+
+// Recalcule ROW_H sans toucher aux polices (changement d'espacement seul : inutile de
+// rasteriser a nouveau les atlas, contrairement a un changement de taille de police).
+static void row_h_recompute(void) {
+    ROW_H = (float)(int)(g_font.line_height + 0.5f) + ROW_PADDING;
+}
 
 // Tailles "de design" des deux polices (en px a 96 DPI) ; rasterisees a (design * g_dpi_scale).
 #define FONT_MAIN_PX 14
@@ -2905,8 +2937,8 @@ static void dpi_rebuild_fonts(void) {
     if (g_menu_font.dw_factory) font_shutdown(&g_menu_font);
     font_init(&g_font,      "Segoe UI", (int)((float)(FONT_MAIN_PX + g_font_delta) * g_dpi_scale + 0.5f), 0);
     font_init(&g_menu_font, "Segoe UI", (int)((float)(FONT_MENU_PX + g_font_delta) * g_dpi_scale + 0.5f), 1);
-    // ROW_H = hauteur du texte + marge constante (entiere pour l'alignement pixel).
-    ROW_H = (float)(int)(g_font.line_height + 0.5f) + ROW_PADDING;
+    // ROW_H = hauteur du texte + marge (entiere pour l'alignement pixel).
+    row_h_recompute();
     renderer_set_atlas(g_font.atlas_tex);
 }
 
@@ -4278,7 +4310,8 @@ static int tm_cell(const Theme *th, Pane *pane, int di, float rx, float ry, floa
     if (rw > 52.0f && rh > 30.0f) {   // libelles seulement si lisibles
         Color tc = e->selected ? (Color){ 1, 1, 1, 1 } : th->text;
         char nm[256];
-        name_ellide(nm, sizeof(nm), e->name, rw - 12.0f);
+        char dnb0[512];
+        name_ellide(nm, sizeof(nm), display_name(e, dnb0, (int)sizeof(dnb0)), rw - 12.0f);
         font_emit_text(&g_small_arena, &g_menu_font, nm, rx + 6.0f, ry + 4.0f, COL(tc),
                        rx + 1.0f, ry + 1.0f, rw - 2.0f, rh - 2.0f);
         if (rh > 46.0f && (!e->is_dir || e->size_ready)) {
@@ -4930,7 +4963,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 float iy  = (float)(int)(cyc + (chh - isz) * 0.5f + 0.5f);
                 count += push_icon(&g_frame_arena, ix, iy, isz, u0, v0, u1, v1, clx, cly, clw, clh);
                 float tx = ix + isz + 8.0f, maxw = (cx + cw - 12.0f) - tx;
-                name_ellide(disp, sizeof(disp), e->name, maxw);
+                { char dnb1[512];
+                  name_ellide(disp, sizeof(disp), display_name(e, dnb1, (int)sizeof(dnb1)), maxw); }
                 float ty = cyc + (chh - g_font.line_height) * 0.5f;
                 count += font_emit_text(&g_frame_arena, &g_font, disp, tx, ty,
                                         COL(is_sel ? white : th->text), clx, cly, clw, clh);
@@ -4948,7 +4982,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     float ix = cx + (cw - gicon) * 0.5f;
                     count += push_icon(&g_frame_arena, ix, iy, gicon, u0, v0, u1, v1, clx, cly, clw, clh);
                 }
-                name_ellide(disp, sizeof(disp), e->name, cw - 12.0f);
+                { char dnb2[512];
+                  name_ellide(disp, sizeof(disp), display_name(e, dnb2, (int)sizeof(dnb2)), cw - 12.0f); }
                 float nw = font_text_width(&g_font, disp);
                 float ny = iy + gicon + 6.0f;
                 count += font_emit_text(&g_frame_arena, &g_font, disp, cx + (cw - nw) * 0.5f, ny,
@@ -5444,7 +5479,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             // Nom TRONQUE avec "..." s'il deborde de sa colonne (ecrasee par un redimensionnement,
             // ou nom tres long) --, au lieu d'une coupe seche par le clip.
             char nmbuf[512];
-            ellide_menu(nmbuf, sizeof(nmbuf), e->name, x_nameend - x_text_r - 6.0f);
+            char dnbuf[512];
+            ellide_menu(nmbuf, sizeof(nmbuf), display_name(e, dnbuf, (int)sizeof(dnbuf)),
+                        x_nameend - x_text_r - 6.0f);
             font_emit_text(&g_small_arena, &g_menu_font, nmbuf, x_text_r, ty_s, COL(rsel ? white_t : nc),
                            x_text_r, cy, x_nameend - x_text_r - 6, ch);
             // Reglage "Souligner au survol" : filet sous le nom de la ligne survolee, de la
@@ -5617,6 +5654,18 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         count += font_emit_text(&g_frame_arena, &g_font, info,
                                 cxo - iw * 0.5f, iy, COL(th->text_dim),
                                 lx, ly, lw, lh);
+    }
+
+    // Reglage "Opacite du panneau inactif" : voile de la couleur du panneau sur le contenu des
+    // panneaux qui n'ont PAS le focus, pour que l'actif ressorte. Pousse dans g_small_arena, la
+    // passe dessinee PAR-DESSUS -- il faut couvrir aussi les textes de liste, qui y vivent
+    // (un voile dans g_frame_arena passerait sous eux et n'attenuerait que les fonds).
+    if (g_inactive_opacity < 100 && (int)(pane - g_tabs) != g_active) {
+        Box *cb = v->content;
+        Color veil = th->panel;
+        veil.a = 1.0f - (float)g_inactive_opacity / 100.0f;
+        push_rect(&g_small_arena, cb->x, cb->y, cb->w, cb->h, COL(veil), 0.0f,
+                  cb->clip_x, cb->clip_y, cb->clip_w, cb->clip_h);
     }
     return count;
 }
@@ -7550,16 +7599,16 @@ static const OptRow g_optrows[] = {
     // 3e taille, donc un 3e atlas de glyphes, donc une PASSE DE RENDU de plus. Si on veut un
     // jour agrandir le contenu sans grossir l'interface, ce sera un zoom Ctrl+molette dans
     // l'inspecteur, pas une ligne d'options.
-    { OPT_SPACING, 0, "Spacing", "Espacement", "Vertical breathing room between rows.", "Espace entre les éléments d'une liste.", 2, 0, 0, 0, "4" },
+    { OPT_SPACING, 0, "Spacing", "Espacement", "Vertical breathing room between rows.", "Espace entre les éléments d'une liste.", 2, 1, 0, 0, "4" },
     { OPT_ROUNDCORNERS, 0, "Rounded Corners", "Coins arrondis", "Applies rounding to the corners of UI elements such as popups, buttons and selections.", "Arrondit les coins des popups, boutons et sélections.", 0, 0, 0, 1, 0 },
     { OPT_SYSSCHEME, 0, "Follow System Theme", "Thème clair/sombre système", "Switch between the two palettes below whenever Windows does.", "Bascule clair/sombre selon les réglages du système.", 0, 0, 0, 0, 0 },
     { OPT_SCHEME_LIGHT, 0, "Palette When Light", "Palette claire", "Theme used while the system runs in light mode.", "Thème appliqué quand le système est en mode clair.", 1, 0, "Clair", 0, 0 },
     { OPT_SCHEME_DARK, 0, "Palette When Dark", "Palette sombre", "Theme used while the system runs in dark mode.", "Thème appliqué quand le système est en mode sombre.", 1, 0, "Umbra", 0, 0 },
     { OPT_ALTROWS, 0, "Striped Rows", "Lignes alternées", "Tint every other row so long lines stay easy to follow.", "Alterne la couleur des lignes pour améliorer la lisibilité.", 0, 1, 0, 0, 0 },
-    { OPT_INACTIVE_OPACITY, 0, "Dim Unfocused Panel", "Opacité du panneau inactif", "Dims inactive panel contents to make the active panel stand out.", "Atténue le panneau inactif pour faire ressortir l'actif.", 2, 0, 0, 0, "60%" },
+    { OPT_INACTIVE_OPACITY, 0, "Dim Unfocused Panel", "Opacité du panneau inactif", "Dims inactive panel contents to make the active panel stand out.", "Atténue le panneau inactif pour faire ressortir l'actif.", 2, 1, 0, 0, "60%" },
 
     // --- Affichage des fichiers & chemins ---
-    { OPT_SHOW_EXT, 0, "Show Extensions", "Afficher l'extension", "Append the extension to each file name.", "Affiche ou masque l'extension des fichiers.", 0, 0, 0, 1, 0 },
+    { OPT_SHOW_EXT, 0, "Show Extensions", "Afficher l'extension", "Append the extension to each file name.", "Affiche ou masque l'extension des fichiers.", 0, 1, 0, 1, 0 },
     // A FAIRE : cette ligne doit devenir GRISEE (inactive) avec, au survol, une infobulle
     // expliquant qu'il faut lancer l'application en administrateur pour l'activer -- l'etat
     // "chemins longs" tient a un interrupteur SYSTEME du registre (droits admin) ET a une
@@ -7567,8 +7616,8 @@ static const OptRow g_optrows[] = {
     { OPT_LONGPATHS, 0, "Paths Over 260 Characters", "Chemins longs", "Enable support for paths longer than 260 characters (admin access required).", "Prend en charge les chemins de plus de 260 caractères (droits admin requis).", 0, 0, 0, 0, 0 },
     { OPT_COMPACT_PATHS, 0, "Shorten Long Paths", "Chemins compacts", "Shorten long paths shown in the address bar.", "Raccourcit les chemins longs dans la barre d'adresse.", 0, 0, 0, 0, 0 },
     { OPT_BREADCRUMBS, 0, "Subfolder Trail", "Fil d'Ariane du chemin", "Keep already visited subfolders in the address bar.", "Affiche les sous-dossiers visités dans la barre d'adresse.", 0, 0, 0, 1, 0 },
-    { OPT_HIDDEN_FILES, 0, "Show Hidden Files", "Fichiers cachés", "Toggle the visibility of hidden and dot files (e.g. .gitignore, .config).", "Affiche les fichiers cachés et les fichiers point (.gitignore, .config).", 0, 0, 0, 0, 0 },
-    { OPT_SYSTEM_FILES, 0, "Show System Files", "Fichiers système", "List files Windows marks as system.", "Affiche les fichiers système.", 0, 0, 0, 0, 0 },
+    { OPT_HIDDEN_FILES, 0, "Show Hidden Files", "Fichiers cachés", "Toggle the visibility of hidden and dot files (e.g. .gitignore, .config).", "Affiche les fichiers cachés et les fichiers point (.gitignore, .config).", 0, 1, 0, 0, 0 },
+    { OPT_SYSTEM_FILES, 0, "Show System Files", "Fichiers système", "List files Windows marks as system.", "Affiche les fichiers système.", 0, 1, 0, 0, 0 },
 
     // --- Récents ---
     { OPT_SORT_RECENTS, 0, "Recent Files First", "Récents en tête", "Lift the most recently opened entries to the top of the list.", "Place les fichiers récemment ouverts en haut.", 0, 0, 0, 0, 0 },
@@ -7622,8 +7671,22 @@ static int opt_toggle_state(int id) {
         case OPT_DBLCLICK_PARENT:  return g_dblclick_parent;
         case OPT_CHECKBOXES:       return g_show_checkboxes;
         case OPT_TOOLTIPS:         return g_show_tooltips;
+        case OPT_SHOW_EXT:         return g_show_ext;
+        case OPT_HIDDEN_FILES:     return g_show_hidden;
+        case OPT_SYSTEM_FILES:     return g_show_system;
     }
     return 0;
+}
+
+// Valeur AFFICHEE d'un pas-a-pas, par id (lignes branchees seulement). Chaque reglage a son
+// unite : px de police, px d'espacement, pourcentage... d'ou le formatage par id.
+static void opt_stepper_value(int id, char *out, int cap) {
+    switch (id) {
+        case OPT_FONTSIZE:         snprintf(out, (size_t)cap, "%d", FONT_MAIN_PX + g_font_delta); return;
+        case OPT_SPACING:          snprintf(out, (size_t)cap, "%d", g_row_spacing);               return;
+        case OPT_INACTIVE_OPACITY: snprintf(out, (size_t)cap, "%d%%", g_inactive_opacity);        return;
+    }
+    if (cap > 0) out[0] = 0;
 }
 
 // Valeur AFFICHEE d'une pilule, par id (lignes branchees seulement).
@@ -7685,6 +7748,33 @@ static void opt_activate_id(int id, int dir) {
         case OPT_DBLCLICK_PARENT: g_dblclick_parent  = !g_dblclick_parent;  settings_mark_dirty(); break;
         case OPT_CHECKBOXES:      g_show_checkboxes  = !g_show_checkboxes;  settings_mark_dirty(); break;
         case OPT_TOOLTIPS:        g_show_tooltips    = !g_show_tooltips;    settings_mark_dirty(); break;
+        case OPT_SHOW_EXT:        g_show_ext         = !g_show_ext;         settings_mark_dirty(); break;
+        // Caches / systeme : la visibilite est decidee au FILTRAGE, il faut donc reconstruire
+        // `filtered` de TOUS les onglets ouverts -- pas seulement l'actif, sinon les autres
+        // gardent leur ancienne liste jusqu'a leur prochain rafraichissement.
+        case OPT_HIDDEN_FILES:
+        case OPT_SYSTEM_FILES: {
+            if (id == OPT_HIDDEN_FILES) g_show_hidden = !g_show_hidden;
+            else                        g_show_system = !g_show_system;
+            for (int t = 0; t < MAX_TABS; t++)
+                if (g_tab_used[t] && !g_tabs[t].search_mode) tfilter_rebuild(&g_tabs[t]);
+            settings_mark_dirty();
+            break;
+        }
+        case OPT_SPACING: {   // marge verticale d'une ligne : ROW_H suit, sans toucher aux polices
+            int ns = g_row_spacing + (dir >= 0 ? 1 : -1);
+            if (ns < 0)  ns = 0;
+            if (ns > 20) ns = 20;
+            if (ns != g_row_spacing) { g_row_spacing = ns; row_h_recompute(); settings_mark_dirty(); }
+            break;
+        }
+        case OPT_INACTIVE_OPACITY: {   // opacite du contenu des panneaux non focalises
+            int no = g_inactive_opacity + (dir >= 0 ? 5 : -5);
+            if (no < 20)  no = 20;     // en dessous, un panneau inactif devient illisible
+            if (no > 100) no = 100;
+            if (no != g_inactive_opacity) { g_inactive_opacity = no; settings_mark_dirty(); }
+            break;
+        }
     }
     g_dirty = 1;
 }
@@ -7816,7 +7906,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
             }
         } else {                             // PAS-A-PAS : [-] valeur [+]
             char vals[24];
-            if (r->wired) snprintf(vals, sizeof(vals), "%d", FONT_MAIN_PX + g_font_delta);
+            if (r->wired) opt_stepper_value(r->id, vals, (int)sizeof(vals));
             else          snprintf(vals, sizeof(vals), "%s", r->nv ? r->nv : "");
             float bsz = 22.0f * dpi, vw2 = 48.0f * dpi;
             float plusx = cxr - bsz, valx = plusx - vw2, minusx = valx - bsz;

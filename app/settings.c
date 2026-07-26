@@ -289,6 +289,15 @@ void settings_load(void) {
         g_dblclick_parent  = json_get_int(g_sroot, "dblclick_parent", 0);
         g_show_checkboxes  = json_get_int(g_sroot, "show_checkboxes", 1);
         g_show_tooltips    = json_get_int(g_sroot, "show_tooltips", 1);
+        g_show_hidden      = json_get_int(g_sroot, "show_hidden", 0);
+        g_show_system      = json_get_int(g_sroot, "show_system", 0);
+        g_show_ext         = json_get_int(g_sroot, "show_ext", 1);
+        g_row_spacing      = json_get_int(g_sroot, "row_spacing", 6);
+        if (g_row_spacing < 0)  g_row_spacing = 0;      // bornes = celles du pas-a-pas : un JSON
+        if (g_row_spacing > 20) g_row_spacing = 20;     // edite a la main ne peut pas casser la vue
+        g_inactive_opacity = json_get_int(g_sroot, "inactive_opacity", 100);
+        if (g_inactive_opacity < 20)  g_inactive_opacity = 20;
+        if (g_inactive_opacity > 100) g_inactive_opacity = 100;
         {   // Colonnes (ordre + visibilite) ; absent -> on garde cols_default().
             JsonValue *cols = json_obj_get(g_sroot, "columns");
             int cn = json_arr_count(cols);
@@ -434,6 +443,11 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "dblclick_parent", g_dblclick_parent);
     json_w_kv_int(&w, "show_checkboxes", g_show_checkboxes);
     json_w_kv_int(&w, "show_tooltips", g_show_tooltips);
+    json_w_kv_int(&w, "show_hidden", g_show_hidden);
+    json_w_kv_int(&w, "show_system", g_show_system);
+    json_w_kv_int(&w, "show_ext", g_show_ext);
+    json_w_kv_int(&w, "row_spacing", g_row_spacing);
+    json_w_kv_int(&w, "inactive_opacity", g_inactive_opacity);
     json_w_key(&w, "columns");
     json_w_arr_begin(&w);
     for (int i = 0; i < COL_COUNT; i++) {

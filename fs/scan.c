@@ -41,8 +41,13 @@ void sort_current_view(Pane *pane) {
 // Remet la vue d'un panneau a zero : liste filtree = tout, filtre vide.
 void reset_view_to_all(Pane *pane) {
     pane->filtered = arena_push_array(&pane->data_arena, int, pane->files.count > 0 ? pane->files.count : 1);
-    pane->filtered_count = pane->files.count;
-    for (int i = 0; i < pane->files.count; i++) pane->filtered[i] = i;
+    // "Tout" au sens du FILTRE TEXTE : les entrees masquees par leurs attributs (caches /
+    // systeme) restent exclues -- sans ce test, chaque navigation les faisait reapparaitre,
+    // le reglage ne tenant alors que jusqu'au changement de dossier.
+    int w = 0;
+    for (int i = 0; i < pane->files.count; i++)
+        if (!entry_hidden(pane, &pane->files.entries[i])) pane->filtered[w++] = i;
+    pane->filtered_count = w;
     sort_current_view(pane);
     pane->filter[0]       = 0;
     pane->filter_input[0] = 0;
