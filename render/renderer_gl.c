@@ -1,7 +1,22 @@
 // Backend OPENGL du renderer (voir renderer.h pour le contrat). Possede le contexte WGL,
 // la presentation (SwapBuffers + vsync), les textures et le pipeline instancie.
 // NB : un backend Direct3D 11 (renderer_d3d11.cpp) implemente la meme API ; un seul des
-// deux est compile dans build.bat.
+// deux est compile dans build.bat (D3D11 par defaut). Ce backend-ci sert de base au futur
+// portage Linux -- D3D est propre a Windows, GL est portable. build-gl.bat le construit
+// (build\FileComet-gl.exe) pour verifier qu'il suit l'interface : sans compilation
+// reguliere, un backend hors build derive en silence.
+//
+// ECART CONNU AVEC LE BACKEND D3D11 : le blending GAMMA-CORRECT.
+// La version D3D11 (RENDERER_SRGB) presente sa cible en sRGB : le materiel convertit
+// sRGB <-> lineaire, les melanges alpha se calculent en LINEAIRE (physiquement juste), et
+// le shader linearise les couleurs de theme (pow 2.2) avant ecriture. Ici, les melanges se
+// font directement en sRGB. Consequence MESUREE (diff pixel des deux binaires sur la meme
+// vue) : les aplats sont identiques, l'ecart se concentre sur les bords ANTI-ALIASES
+// (glyphes, icones, filets) -- exactement la ou l'alpha intervient. ~4,6 % des pixels.
+// Pour combler : demander un format de pixel sRGB (chemin d'extension WGL_ARB_pixel_format,
+// donc fenetre factice + wglChoosePixelFormatARB -- le ChoosePixelFormat historique utilise
+// plus bas ne sait pas l'exprimer), puis glEnable(GL_FRAMEBUFFER_SRGB) et ajouter la
+// linearisation dans le fragment shader. Sous Linux l'equivalent passe par GLX/EGL.
 
 #include "renderer.h"
 #include "gl_loader.h"
@@ -25,15 +40,20 @@ static GLint  g_u_screen      = -1;  // uniform u_screen
 static GLint  g_u_atlas       = -1;  // uniform sampler u_atlas (glyphes)
 static GLint  g_u_icons       = -1;  // uniform sampler u_icons (icones RGBA)
 static GLint  g_u_preview     = -1;  // uniform sampler u_preview (image inspector)
+static GLint  g_u_thumbs      = -1;  // uniform sampler u_thumbs (atlas des miniatures)
 static GLuint g_atlas         = 0;   // texture de l'atlas de glyphes
 static GLuint g_icon_atlas    = 0;   // texture de l'atlas d'icones
 static GLuint g_preview       = 0;   // texture de l'image de preview
+static GLuint g_thumbs        = 0;   // texture de l'atlas des MINIATURES (vue grille)
 
 #ifndef GL_TEXTURE1
 #define GL_TEXTURE1 0x84C1
 #endif
 #ifndef GL_TEXTURE2
 #define GL_TEXTURE2 0x84C2
+#endif
+#ifndef GL_TEXTURE3
+#define GL_TEXTURE3 0x84C3
 #endif
 #ifndef GL_RGBA8
 #define GL_RGBA8 0x8058
@@ -120,7 +140,10 @@ static void renderer_init_pipeline(void) {
         "    v_color    = a_color;\n"
         "    v_halfsize = a_rect.zw * 0.5;\n"
         "    v_local    = (a_corner - 0.5) * a_rect.zw;\n"
-        "    v_radius   = min(a_radius, vec4(min(v_halfsize.x, v_halfsize.y)));\n"
+        // Mode 6 (SEGMENT) : a_radius transporte les points bruts P0/P1, pas un rayon -> ne
+        // pas l'ecreter a la demi-taille, sinon les extremites du trait sont deplacees.
+        "    float m    = min(v_halfsize.x, v_halfsize.y);\n"
+        "    v_radius   = (a_use_tex > 5.5) ? a_radius : min(a_radius, vec4(m));\n"
         "    v_pixel    = px;\n"
         "    v_clip     = a_clip;\n"
         "    v_uv       = mix(a_uv.xy, a_uv.zw, a_corner);\n"   // interpole les UV
@@ -140,6 +163,7 @@ static void renderer_init_pipeline(void) {
         "uniform sampler2D u_atlas;\n"
         "uniform sampler2D u_icons;\n"
         "uniform sampler2D u_preview;\n"
+        "uniform sampler2D u_thumbs;\n"
         "out vec4 frag_color;\n"
         "float sd_round_box(vec2 p, vec2 b, vec4 r) {\n"
         "    // Choix du rayon selon le coin ou se trouve p (r = tl, tr, br, bl).\n"
@@ -151,6 +175,30 @@ static void renderer_init_pipeline(void) {
         "    if (v_pixel.x < v_clip.x || v_pixel.x > v_clip.x + v_clip.z ||\n"
         "        v_pixel.y < v_clip.y || v_pixel.y > v_clip.y + v_clip.w)\n"
         "        discard;\n"
+        "    if (v_use_tex > 7.5) {\n"   // MINIATURE (vue grille) : atlas dedie, l'alpha de la shape module
+        "        vec4 t = texture(u_thumbs, v_uv);\n"
+        "        float a = v_color.a * t.a;\n"
+        "        if (a <= 0.0) discard;\n"
+        "        frag_color = vec4(t.rgb, a);\n"
+        "        return;\n"
+        "    }\n"
+        "    if (v_use_tex > 6.5) {\n"   // CONTOUR de rect arrondi : trait AA (demi-epaisseur uv.x)
+        "        float d = sd_round_box(v_local, v_halfsize, v_radius);\n"   // geometrie ELARGIE (cf. push_ring4)
+        "        float a = v_color.a * (1.0 - smoothstep(0.0, 1.0, abs(d + v_uv.y) + 0.5 - v_uv.x));\n"
+        "        if (a <= 0.0) discard;\n"
+        "        frag_color = vec4(v_color.rgb, a);\n"
+        "        return;\n"
+        "    }\n"
+        "    if (v_use_tex > 5.5) {\n"   // SEGMENT : trait AA de P0 (radius.xy) a P1 (radius.zw)
+        "        vec2 ba = v_radius.zw - v_radius.xy;\n"
+        "        vec2 pa = v_pixel - v_radius.xy;\n"
+        "        float hseg = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);\n"
+        "        float d = length(pa - ba * hseg) - v_uv.x;\n"   // demi-epaisseur dans uv.x
+        "        float a = v_color.a * (1.0 - smoothstep(0.0, 1.0, d));\n"
+        "        if (a <= 0.0) discard;\n"
+        "        frag_color = vec4(v_color.rgb, a);\n"
+        "        return;\n"
+        "    }\n"
         "    if (v_use_tex > 4.5) {\n"   // DAMIER de transparence (procedural ; case dans tex_u0)
         "        float cell = max(v_uv.x, 4.0);\n"
         "        float k = mod(floor(v_pixel.x / cell) + floor(v_pixel.y / cell), 2.0);\n"
@@ -202,6 +250,7 @@ static void renderer_init_pipeline(void) {
     g_u_atlas   = glGetUniformLocation(g_program, "u_atlas");
     g_u_icons   = glGetUniformLocation(g_program, "u_icons");
     g_u_preview = glGetUniformLocation(g_program, "u_preview");
+    g_u_thumbs  = glGetUniformLocation(g_program, "u_thumbs");
 
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -359,6 +408,17 @@ void renderer_set_preview(unsigned int preview_tex) {
     g_preview = (GLuint)preview_tex;
 }
 
+void renderer_set_thumbs(unsigned int thumbs_tex) {
+    g_thumbs = (GLuint)thumbs_tex;
+}
+
+// Perte de device : notion propre a Direct3D (TDR, changement de carte, mise en veille).
+// En OpenGL le contexte survit a ces evenements sauf extension de robustesse ; on ne
+// signale donc jamais de perte, et la boucle de rendu ne re-cree rien.
+int renderer_device_lost(void) {
+    return 0;
+}
+
 void renderer_draw(const Shape *shapes, int count, int screen_w, int screen_h) {
     if (count <= 0) return;
 
@@ -375,6 +435,9 @@ void renderer_draw(const Shape *shapes, int count, int screen_w, int screen_h) {
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, g_preview);
     glUniform1i(g_u_preview, 2);
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, g_thumbs);
+    glUniform1i(g_u_thumbs, 3);
 
     glBindBuffer(GL_ARRAY_BUFFER, g_instance_vbo);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(count * (int)sizeof(Shape)), shapes, GL_DYNAMIC_DRAW);

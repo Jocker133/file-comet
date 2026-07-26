@@ -1,0 +1,49 @@
+@echo off
+setlocal
+
+REM ============================================================================
+REM  Build de VERIFICATION du backend OpenGL.
+REM
+REM  L'app se construit normalement avec le backend Direct3D 11 (build.bat). Le
+REM  backend OpenGL vit en parallele et sert de base au futur portage Linux :
+REM  D3D est propre a Windows, GL est portable.
+REM
+REM  Du code qui n'est jamais compile POURRIT (l'interface renderer.h bouge, le
+REM  backend ne suit pas et personne ne le voit). Ce script existe pour eviter
+REM  ca : il construit l'app COMPLETE en substituant renderer_gl.c a
+REM  renderer_d3d11.cpp, sous un nom d'exe distinct pour ne pas ecraser le
+REM  binaire normal. A relancer de temps en temps, et apres toute modification
+REM  de renderer.h.
+REM
+REM  Sortie : build\FileComet-gl.exe
+REM ============================================================================
+
+if not exist build mkdir build
+REM Objets dans un sous-dossier dedie : ne pas melanger avec ceux du build D3D
+REM (memes noms de .obj, backends differents -> lien incoherent).
+if not exist build\gl mkdir build\gl
+
+set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+for /f "usebackq tokens=*" %%i in (`"%VSWHERE%" -latest -property installationPath`) do set "VSINSTALL=%%i"
+if not defined VSINSTALL (
+    echo ERREUR: Visual Studio introuvable via vswhere.
+    exit /b 1
+)
+call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat" >nul
+
+REM La ressource (icone + manifeste) est produite par build.bat ; on la reutilise
+REM si elle existe, sinon on s'en passe (ce build ne sert qu'a la verification).
+set "RES="
+if exist build\app.res set "RES=build\app.res"
+
+REM Memes options que build.bat, backend GPU remplace :
+REM   renderer_d3d11.cpp  ->  gl_loader.c + renderer_gl.c
+cl /nologo /W4 /std:c11 /utf-8 /Zi /I core /I render /I fs /I app /Fo:build\gl\ /Fd:build\gl\ /Fe:build\FileComet-gl.exe main.c core\arena.c core\json.c render\gl_loader.c render\renderer_gl.c render\ui.c render\widgets.c render\font.cpp fs\files.c fs\filter.c fs\search_match.c fs\search.c fs\sizes.c core\pool.c core\utf8.c fs\fileops.c fs\watcher.c render\theme.c render\icons.c render\thumbs.c fs\places.c app\i18n.c app\columns.c app\shellmenu.c app\bookmarks.c app\settings.c app\menu.c app\tree.c app\commands.c app\pane.c app\tfpop.c app\textedit.c app\editfield.c app\tabsw.c fs\scan.c fs\nameindex.c fs\zipfmt.c app\tabs.c app\fileactions.c app\dragdrop.c app\inspector.c app\pdfview.cpp %RES% /link /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup
+if errorlevel 1 (
+    echo.
+    echo BUILD GL FAILED
+    exit /b 1
+)
+
+echo.
+echo BUILD GL OK -^> build\FileComet-gl.exe
