@@ -219,6 +219,14 @@ int          g_font_delta   = 0;          // delta de taille de police UI (px), 
 int          g_vsync_on     = 1;          // vsync, persiste (settings.c) ; applique via renderer_set_vsync
 int          g_recents_track = 1;         // suivi des dossiers recents (Options ; persiste)
 int          g_thumbs_on     = 1;         // miniatures du contenu (Options ; persiste)
+// --- Reglages d'interaction et d'affichage (popup Options ; tous persistes dans le JSON) ---
+int          g_reverse_scroll = 0;        // inverse le sens de la molette
+int          g_alt_rows       = 0;        // fond alterne une ligne sur deux (lisibilite)
+int          g_hover_underline = 0;       // souligne le nom de la ligne survolee
+int          g_overscroll     = 0;        // autorise a defiler au-dela du dernier element
+int          g_dblclick_parent = 0;       // double-clic dans le vide = remonter au parent
+int          g_show_checkboxes = 1;       // cases a cocher de selection (survol / multi-selection)
+int          g_show_tooltips   = 1;       // infobulles au survol des boutons
 static float g_anim_dt = 0.0f;
 static int anim_approach(float *v, float target, float speed) {
     if (!g_anim_enabled) { *v = target; return 0; }
@@ -1146,7 +1154,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 return 0;
             }
             Pane *sp = pane_at(g_mouse_x, g_mouse_y);            // le panneau sous la souris
-            sp->scroll_y -= (float)delta / 120.0f * 60.0f;        // 60 px par cran
+            float wdelta = (float)delta * (g_reverse_scroll ? -1.0f : 1.0f);
+            sp->scroll_y -= wdelta / 120.0f * 60.0f;              // 60 px par cran
             g_dirty = 1;
             if (g_ready) render_frame(hwnd);
             return 0;
@@ -3464,6 +3473,12 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         // Scroll + barre (meme logique que le mode liste).
         float content_h = (float)grows * cell_h;
         float overscroll = (content_h > list_h - 0.5f) ? LIST_BOTTOM_PAD : 0.0f;
+        // Reglage "Defiler au-dela du dernier" : la marge passe a presque un viewport entier,
+        // de sorte que la derniere rangee peut remonter jusqu'en haut de la liste.
+        if (g_overscroll && content_h > list_h - 0.5f) {
+            float deep = list_h - cell_h;
+            if (deep > overscroll) overscroll = deep;
+        }
         float eff_content_h = content_h + overscroll;
         int   has_bar = eff_content_h > list_h + 0.5f;
         float bar_x   = list_x + inner_w + PAD - SBAR_W;   // COLLEE au bord droit du panneau (bord ecran en plein ecran)
@@ -3773,6 +3788,12 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     // naturel sous la derniere ligne -> ne pas en creer un 2e. list_h est recalcule chaque
     // frame, donc ca suit le redimensionnement de la fenetre automatiquement.
     float overscroll = (content_h > list_h - 0.5f) ? LIST_BOTTOM_PAD : 0.0f;
+    // Reglage "Defiler au-dela du dernier" : cf. le mode grille -- marge portee a presque un
+    // viewport, la derniere ligne peut donc remonter jusqu'en haut.
+    if (g_overscroll && content_h > list_h - 0.5f) {
+        float deep = list_h - row_h;
+        if (deep > overscroll) overscroll = deep;
+    }
     float eff_content_h = content_h + overscroll;
     int   has_bar    = eff_content_h > list_h + 0.5f;
     float bar_x      = list_x + inner_w + PAD - SBAR_W;   // COLLEE au bord droit du panneau (bord ecran en plein ecran)
@@ -3986,6 +4007,10 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         selection_clear(pane);
         if (pane->selected >= 0) pane->anchor = pane->selected;
     }
+    // Reglage "Double-clic vers le parent" : un double-clic dans le VIDE de la liste remonte
+    // d'un niveau. Le simple clic ci-dessus a deja deselectionne -- c'est le comportement voulu,
+    // le double-clic ne fait que s'y ajouter.
+    if (g_dblclick_parent && g_dblclick && !click_on_row && mouse_in_list && active) g_nav_up = 1;
     // Clic droit dans le vide -> menu de fond (Coller ; + Nouveau hors recherche).
     if (g_rclick && !rclick_on_row && mouse_in_list) menu_open_for_bg(w, h);
 
@@ -5228,6 +5253,26 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         //   focus seul      = contour arrondi (anneau, technique 2 rects)
         //   survol          = voile leger
         // Le renommage a deja son fond plein (pane_build) -> on le saute ici.
+        // Reglage "Lignes alternees" : fond tres leger une ligne sur deux, SOUS les cartes de
+        // selection/survol (pousse en premier). L'indice de parite est celui de la ligne dans la
+        // liste, pas dans la fenetre visible -- sinon le zebrage glisserait pendant le defilement.
+        if (g_alt_rows && ((first + k) & 1)) {
+            // th->stripe est une TEINTE dont l'alpha se surcharge bas : noire en theme clair
+            // (elle assombrit), blanche en theme sombre (elle eclaircit) -- le zebrage part donc
+            // dans le bon sens sans test de theme. 0.045 : lisible en diagonale, invisible de face.
+            Color zb = th->stripe; zb.a = 0.045f;
+            count += push_rect(&g_frame_arena, v->list_x, row->y,
+                               v->inner_w - (v->has_bar ? SBAR_W : 0.0f), row_h - 1.0f,
+                               COL(zb), 0.0f, row->clip_x, row->clip_y, row->clip_w, row->clip_h);
+        }
+        // Survol de la ligne : calcule AU NIVEAU DE LA LIGNE (et non dans le seul bloc de
+        // surlignage) car le soulignement au survol en a besoin lui aussi, plus bas.
+        int hov = !dim_row &&
+                  g_mouse_x >= v->list_x &&
+                  g_mouse_x < v->list_x + v->inner_w - (v->has_bar ? SBAR_W : 0.0f) &&
+                  g_mouse_y >= row->y && g_mouse_y < row->y + row_h &&
+                  !(g_texp_path[0] && g_texp_pane == (int)(pane - g_tabs) && (first + k) > v->anim_P) &&   // pas de survol sur les lignes EN MOUVEMENT (le dossier parent survole GARDE son hover)
+                  !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
         int is_rename_row = row_rename;
         if (!is_rename_row) {
             float cm = 3.0f;                                   // marge horizontale de la carte
@@ -5239,12 +5284,6 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             // d'un survol voisin ne peut plus "etendre" visuellement la carte selectionnee.
             float cardy = row->y, cardh = row_h - 1.0f, cardr = 7.0f;
             int is_focus = (first + k) == pane->selected;
-            int hov = !dim_row &&
-                      g_mouse_x >= v->list_x &&
-                      g_mouse_x < v->list_x + v->inner_w - (v->has_bar ? SBAR_W : 0.0f) &&
-                      g_mouse_y >= row->y && g_mouse_y < row->y + row_h &&
-                      !(g_texp_path[0] && g_texp_pane == (int)(pane - g_tabs) && (first + k) > v->anim_P) &&   // pas de survol sur les lignes EN MOUVEMENT (le dossier parent survole GARDE son hover)
-                      !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
             if (e->selected) {
                 // Selection : ligne ENTIERE en accent (la barre gauche etalee
                 // sur toute la ligne) + contour visible (accent plus fonce) + texte blanc (gere
@@ -5333,7 +5372,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                           g_mouse_y >= row->y && g_mouse_y < row->y + row_h &&
                           !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() &&
                           !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
-            if (cb_over || (rsel && sel_multi)) {
+            // Reglage "Cases de selection" : desactive -> la case ne remplace jamais l'icone
+            // (l'icone du fichier reste visible en toute circonstance).
+            if (g_show_checkboxes && (cb_over || (rsel && sel_multi))) {
                 float cbsz = 16.0f;
                 float cbx2 = (float)(int)(x_name_r + 0.5f);
                 float cby2 = (float)(int)(row->y + (row_h - cbsz) * 0.5f + 0.5f);
@@ -5406,6 +5447,15 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             ellide_menu(nmbuf, sizeof(nmbuf), e->name, x_nameend - x_text_r - 6.0f);
             font_emit_text(&g_small_arena, &g_menu_font, nmbuf, x_text_r, ty_s, COL(rsel ? white_t : nc),
                            x_text_r, cy, x_nameend - x_text_r - 6, ch);
+            // Reglage "Souligner au survol" : filet sous le nom de la ligne survolee, de la
+            // largeur du texte REEL (nom tronque compris), a une paire de pixels sous la
+            // ligne de base. Meme arene que le texte -> meme passe de rendu, donc jamais masque.
+            if (g_hover_underline && hov) {
+                float uw = font_text_width(&g_menu_font, nmbuf);
+                float uy = (float)(int)(ty_s + g_menu_font.line_height - 1.0f);
+                push_rect(&g_small_arena, x_text_r, uy, uw, 1.0f, COL(rsel ? white_t : nc),
+                          0.0f, x_text_r, cy, x_nameend - x_text_r - 6, ch);
+            }
         }
 
         if (pane->search_mode) {
@@ -7505,7 +7555,7 @@ static const OptRow g_optrows[] = {
     { OPT_SYSSCHEME, 0, "Follow System Theme", "Thème clair/sombre système", "Switch between the two palettes below whenever Windows does.", "Bascule clair/sombre selon les réglages du système.", 0, 0, 0, 0, 0 },
     { OPT_SCHEME_LIGHT, 0, "Palette When Light", "Palette claire", "Theme used while the system runs in light mode.", "Thème appliqué quand le système est en mode clair.", 1, 0, "Clair", 0, 0 },
     { OPT_SCHEME_DARK, 0, "Palette When Dark", "Palette sombre", "Theme used while the system runs in dark mode.", "Thème appliqué quand le système est en mode sombre.", 1, 0, "Umbra", 0, 0 },
-    { OPT_ALTROWS, 0, "Striped Rows", "Lignes alternées", "Tint every other row so long lines stay easy to follow.", "Alterne la couleur des lignes pour améliorer la lisibilité.", 0, 0, 0, 0, 0 },
+    { OPT_ALTROWS, 0, "Striped Rows", "Lignes alternées", "Tint every other row so long lines stay easy to follow.", "Alterne la couleur des lignes pour améliorer la lisibilité.", 0, 1, 0, 0, 0 },
     { OPT_INACTIVE_OPACITY, 0, "Dim Unfocused Panel", "Opacité du panneau inactif", "Dims inactive panel contents to make the active panel stand out.", "Atténue le panneau inactif pour faire ressortir l'actif.", 2, 0, 0, 0, "60%" },
 
     // --- Affichage des fichiers & chemins ---
@@ -7530,15 +7580,15 @@ static const OptRow g_optrows[] = {
     { OPT_CALC_NET, 0, "Network Locations", "Emplacements réseau", "Calculate folder sizes on network locations.", "Calculer la taille sur les emplacements réseau.", 0, 0, 0, 0, 0 },
 
     // --- Interaction ---
-    { OPT_TOOLTIPS, 0, "Show Tooltips", "Afficher les infobulles", "Pop up a short caption when the pointer rests on something.", "Affiche les infobulles au survol des fichiers et de l'interface.", 0, 0, 0, 1, 0 },
-    { OPT_CHECKBOXES, 0, "Selection Checkboxes", "Cases de sélection", "Put a checkbox on each row for multi-select without modifiers.", "Affiche des cases à cocher lors de la sélection multiple.", 0, 0, 0, 1, 0 },
+    { OPT_TOOLTIPS, 0, "Show Tooltips", "Afficher les infobulles", "Pop up a short caption when the pointer rests on something.", "Affiche les infobulles au survol des fichiers et de l'interface.", 0, 1, 0, 1, 0 },
+    { OPT_CHECKBOXES, 0, "Selection Checkboxes", "Cases de sélection", "Put a checkbox on each row for multi-select without modifiers.", "Affiche des cases à cocher lors de la sélection multiple.", 0, 1, 0, 1, 0 },
     { OPT_SINGLECLICK, 0, "Open On One Click", "Ouvrir au simple clic", "One click opens instead of selecting.", "Ouvre les éléments d'un simple clic.", 0, 0, 0, 0, 0 },
     { OPT_SINGLECLICK_DIRS, 0, "Restrict To Folders", "Dossiers uniquement", "Leave files on double-click; only folders open on one click.", "Le simple clic ne s'applique qu'aux dossiers.", 0, 0, 0, 0, 0 },
     { OPT_HOVER_SELECT, 0, "Hover Selects", "Pointer pour sélectionner", "Select items by pointing at them without clicking.", "Sélectionne les éléments en les pointant, sans cliquer.", 0, 0, 0, 0, 0 },
-    { OPT_HOVER_UNDERLINE, 0, "Underline Under Pointer", "Souligner au survol", "Draw a line under whatever the pointer is over.", "Souligne les éléments uniquement au survol.", 0, 0, 0, 0, 0 },
-    { OPT_DBLCLICK_PARENT, 0, "Background Opens Parent", "Double-clic vers le parent", "Go to parent folder by double clicking the background.", "Remonte au dossier parent en double-cliquant le fond.", 0, 0, 0, 0, 0 },
-    { OPT_OVERSCROLL, 0, "Allow Overscroll", "Défiler au-delà du dernier", "Allow scrolling past the last item.", "Autorise le défilement au-delà du dernier élément.", 0, 0, 0, 0, 0 },
-    { OPT_REVERSE_SCROLL, 0, "Invert Wheel", "Inverser le défilement", "Flip which way the wheel moves a list.", "Inverse le sens de défilement.", 0, 0, 0, 0, 0 },
+    { OPT_HOVER_UNDERLINE, 0, "Underline Under Pointer", "Souligner au survol", "Draw a line under whatever the pointer is over.", "Souligne les éléments uniquement au survol.", 0, 1, 0, 0, 0 },
+    { OPT_DBLCLICK_PARENT, 0, "Background Opens Parent", "Double-clic vers le parent", "Go to parent folder by double clicking the background.", "Remonte au dossier parent en double-cliquant le fond.", 0, 1, 0, 0, 0 },
+    { OPT_OVERSCROLL, 0, "Allow Overscroll", "Défiler au-delà du dernier", "Allow scrolling past the last item.", "Autorise le défilement au-delà du dernier élément.", 0, 1, 0, 0, 0 },
+    { OPT_REVERSE_SCROLL, 0, "Invert Wheel", "Inverser le défilement", "Flip which way the wheel moves a list.", "Inverse le sens de défilement.", 0, 1, 0, 0, 0 },
     { OPT_CHARKEY, 0, "Plain Letter Keys", "Action des touches", "Determines the action when you press character keys without modifiers.", "Action déclenchée en tapant une lettre sans modificateur.", 1, 0, "Send To Filter", 0, 0 },
 
     // --- Démarrage, disposition, moteur graphique ---
@@ -7565,6 +7615,13 @@ static int opt_toggle_state(int id) {
         case OPT_VSYNC:   return g_vsync_on;
         case OPT_RECENTS: return g_recents_track;
         case OPT_THUMBS:  return g_thumbs_on;
+        case OPT_REVERSE_SCROLL:   return g_reverse_scroll;
+        case OPT_ALTROWS:          return g_alt_rows;
+        case OPT_HOVER_UNDERLINE:  return g_hover_underline;
+        case OPT_OVERSCROLL:       return g_overscroll;
+        case OPT_DBLCLICK_PARENT:  return g_dblclick_parent;
+        case OPT_CHECKBOXES:       return g_show_checkboxes;
+        case OPT_TOOLTIPS:         return g_show_tooltips;
     }
     return 0;
 }
@@ -7620,6 +7677,14 @@ static void opt_activate_id(int id, int dir) {
             g_thumbs_on = !g_thumbs_on;
             settings_mark_dirty();
             break;
+        // --- Interrupteurs d'interaction / d'affichage (effet immediat, aucun etat a reconstruire) ---
+        case OPT_REVERSE_SCROLL:  g_reverse_scroll   = !g_reverse_scroll;   settings_mark_dirty(); break;
+        case OPT_ALTROWS:         g_alt_rows         = !g_alt_rows;         settings_mark_dirty(); break;
+        case OPT_HOVER_UNDERLINE: g_hover_underline  = !g_hover_underline;  settings_mark_dirty(); break;
+        case OPT_OVERSCROLL:      g_overscroll       = !g_overscroll;       settings_mark_dirty(); break;
+        case OPT_DBLCLICK_PARENT: g_dblclick_parent  = !g_dblclick_parent;  settings_mark_dirty(); break;
+        case OPT_CHECKBOXES:      g_show_checkboxes  = !g_show_checkboxes;  settings_mark_dirty(); break;
+        case OPT_TOOLTIPS:        g_show_tooltips    = !g_show_tooltips;    settings_mark_dirty(); break;
     }
     g_dirty = 1;
 }
@@ -7708,8 +7773,9 @@ static void draw_options_popup(const Theme *th, int w, int h) {
                       COL(goa(sl, ao)), 0, cx, cyv, cw, chv);
         }
 
-        // Libelle : lignes branchees -> traduction (tr) ; lignes affichage-seul -> libelle EN/FR.
-        const char *label = r->wired ? tr(r->title) : (lang_fr ? r->lf : r->le);
+        // Libelle : source INDEPENDANTE du fait d'etre branche -- un libelle EN/FR pose dans la
+        // table prime, sinon on passe par le catalogue de traductions (StrId).
+        const char *label = r->le ? (lang_fr ? r->lf : r->le) : tr(r->title);
         float tx = px + 16.0f * dpi;
         font_emit_text(&g_small_arena, f, label, tx, y + 8.0f * dpi, COL(goa(th->text, ao)), cx, cyv, cw, chv);
         font_emit_text(&g_small_arena, f, lang_fr ? r->df : r->de, tx, y + 8.0f * dpi + lh + 1.0f,
@@ -9571,6 +9637,9 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     if (d <= TIP_TOL && d < best) { best = d; hov = r; }
                 }
             }
+            // Reglage "Afficher les infobulles" : desactive -> on force l'etat "aucun bouton
+            // vise", ce qui eteint l'infobulle ET evite d'armer le minuteur d'apparition.
+            if (!g_show_tooltips) hov = -1;
             if (pop_clicked || hov < 0) { g_tip_show = 0; g_tip_btn = -1; g_tip_t0 = 0; }
             else {
                 if (hov != g_tip_btn) { g_tip_btn = hov; if (!g_tip_show) g_tip_t0 = now; }

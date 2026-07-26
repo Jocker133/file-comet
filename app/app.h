@@ -185,6 +185,14 @@ extern int       g_font_delta;         // delta de taille de police UI en px (-3
 extern int       g_vsync_on;           // vsync ON/OFF (defini dans main.c ; persiste dans le JSON)
 extern int       g_recents_track;      // suivi des dossiers recents ON/OFF (persiste dans le JSON)
 extern int       g_thumbs_on;           // miniatures du contenu ON/OFF (persiste dans le JSON)
+// Reglages d'interaction / d'affichage du popup Options (tous persistes dans le JSON).
+extern int       g_reverse_scroll;      // sens de la molette inverse
+extern int       g_alt_rows;            // fond alterne une ligne sur deux
+extern int       g_hover_underline;     // souligne le nom de la ligne survolee
+extern int       g_overscroll;          // defilement au-dela du dernier element
+extern int       g_dblclick_parent;     // double-clic dans le vide = remonter au parent
+extern int       g_show_checkboxes;     // cases a cocher de selection
+extern int       g_show_tooltips;       // infobulles au survol
 
 // Primitives du pool de l'arbre/onglets (definies dans main.c), partagees avec les modules.
 PaneNode *node_alloc(void);

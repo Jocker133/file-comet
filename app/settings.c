@@ -280,6 +280,15 @@ void settings_load(void) {
         g_vsync_on     = json_get_int(g_sroot, "vsync", 1);         // vsync (defaut: ON)
         g_recents_track = json_get_int(g_sroot, "recents_track", 1); // suivi des recents (defaut: ON)
         g_thumbs_on     = json_get_int(g_sroot, "thumbs", 1);        // miniatures (defaut: ON)
+        // Reglages d'interaction / d'affichage. Les defauts reproduisent le comportement
+        // d'avant leur existence : rien ne change pour un utilisateur qui n'y touche pas.
+        g_reverse_scroll   = json_get_int(g_sroot, "reverse_scroll", 0);
+        g_alt_rows         = json_get_int(g_sroot, "alt_rows", 0);
+        g_hover_underline  = json_get_int(g_sroot, "hover_underline", 0);
+        g_overscroll       = json_get_int(g_sroot, "overscroll", 0);
+        g_dblclick_parent  = json_get_int(g_sroot, "dblclick_parent", 0);
+        g_show_checkboxes  = json_get_int(g_sroot, "show_checkboxes", 1);
+        g_show_tooltips    = json_get_int(g_sroot, "show_tooltips", 1);
         {   // Colonnes (ordre + visibilite) ; absent -> on garde cols_default().
             JsonValue *cols = json_obj_get(g_sroot, "columns");
             int cn = json_arr_count(cols);
@@ -418,6 +427,13 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "vsync", g_vsync_on);
     json_w_kv_int(&w, "recents_track", g_recents_track);
     json_w_kv_int(&w, "thumbs", g_thumbs_on);
+    json_w_kv_int(&w, "reverse_scroll", g_reverse_scroll);
+    json_w_kv_int(&w, "alt_rows", g_alt_rows);
+    json_w_kv_int(&w, "hover_underline", g_hover_underline);
+    json_w_kv_int(&w, "overscroll", g_overscroll);
+    json_w_kv_int(&w, "dblclick_parent", g_dblclick_parent);
+    json_w_kv_int(&w, "show_checkboxes", g_show_checkboxes);
+    json_w_kv_int(&w, "show_tooltips", g_show_tooltips);
     json_w_key(&w, "columns");
     json_w_arr_begin(&w);
     for (int i = 0; i < COL_COUNT; i++) {
