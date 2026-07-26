@@ -520,7 +520,7 @@ static int   g_opt_scroll_to_sel = 0;      // 1 = recaler le defilement sur la l
 static float g_opt_rows_y0, g_opt_rows_vh; // fenetre visible des lignes (calculee au rendu, lue par la molette)
 static int   g_font_rebuild_pending = 0;   // rebuild de police DIFFERE en debut de frame (jamais
                                            // pendant l'emission : les shapes referencent l'atlas)
-static void  opt_activate(int row, int dir);   // defini pres de draw_options_popup
+static void  opt_activate(int row, int dir);   // ligne -> id (adaptateur), pres de draw_options_popup
 
 // REBIND (A4) : >= 0 = index (dans g_commands) de la commande dont on CAPTURE le prochain
 // raccourci (clic sur la keycap dans la palette). La keycap affiche "..." pendant la capture.
@@ -7454,7 +7454,25 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
 //   wired = 0 : AFFICHAGE seul (le controle montre une valeur par defaut figee, non branchee) ;
 //               le libelle vient de le/lf. pv = valeur montree (pilule), nv = valeur (pas-a-pas),
 //               def_on = position de l'interrupteur. Le branchement viendra plus tard.
+// IDENTITE d'un reglage : un id STABLE, jamais sa position dans le tableau. Reordonner
+// l'affichage, inserer ou retirer une ligne ne doit rien recabler -- l'activation et la
+// lecture d'etat passent toutes par cet id. (Meme lecon que `cmd_bind_id` pour les
+// raccourcis : les indices de table sont une identite fragile.) A l'ajout d'un reglage :
+// une entree ici + une entree dans g_optrows + un case dans opt_activate/opt_toggle_state.
+enum {
+    OPT_THEME = 0, OPT_LANG, OPT_ANIM, OPT_FONTSIZE, OPT_VSYNC, OPT_RECENTS, OPT_THUMBS,
+    // --- pas encore branches (affichage seul) ---
+    OPT_FONT, OPT_SPACING, OPT_ROUNDCORNERS, OPT_SYSSCHEME, OPT_SCHEME_LIGHT, OPT_SCHEME_DARK,
+    OPT_ALTROWS, OPT_INACTIVE_OPACITY, OPT_SHOW_EXT, OPT_LONGPATHS, OPT_COMPACT_PATHS,
+    OPT_BREADCRUMBS, OPT_HIDDEN_FILES, OPT_SYSTEM_FILES, OPT_SORT_RECENTS, OPT_CALC_SIZES,
+    OPT_CALC_SSD, OPT_CALC_HDD, OPT_CALC_NET, OPT_TOOLTIPS, OPT_CHECKBOXES, OPT_SINGLECLICK,
+    OPT_SINGLECLICK_DIRS, OPT_HOVER_SELECT, OPT_HOVER_UNDERLINE, OPT_DBLCLICK_PARENT,
+    OPT_OVERSCROLL, OPT_REVERSE_SCROLL, OPT_CHARKEY, OPT_INSPECTOR_LAYOUT, OPT_STARTUP,
+    OPT_NEWTAB
+};
+
 typedef struct {
+    int         id;            // identifiant STABLE (enum OPT_*) -- l'identite du reglage
     StrId       title;         // libelle traduit (lignes branchees) ; ignore si wired == 0
     const char *le, *lf;       // libelle EN/FR (lignes affichage-seul) ; NULL sur les branchees
     const char *de, *df;       // description EN/FR
@@ -7466,67 +7484,67 @@ typedef struct {
 } OptRow;
 static const OptRow g_optrows[] = {
     // --- Nos reglages, reellement branches (a garder) ---
-    { STR_OPT_THEME,    0,0, "Color palette applied to the whole UI.",         "Palette de couleurs de toute l'interface.",          1, 1, 0,0,0 },
-    { STR_OPT_LANG,     0,0, "Language of the interface.",                     "Langue de l'interface.",                             1, 1, 0,0,0 },
-    { STR_OPT_ANIM,     0,0, "Animate popups, scrolling and cursors.",         "Anime les popups, le défilement et les curseurs.",   0, 1, 0,0,0 },
-    { STR_OPT_FONTSIZE, 0,0, "Adjusts the size of all UI text.",               "Ajuste la taille de tout le texte de l'interface.",  2, 1, 0,0,0 },
-    { STR_OPT_VSYNC,    0,0, "Sync rendering with the screen refresh rate.",   "Synchronise le rendu avec l'écran (anti-tearing).",  0, 1, 0,0,0 },
-    { STR_OPT_RECENTS,  0,0, "Remember recently visited folders (sidebar).",   "Mémorise les dossiers visités (section Récents).",   0, 1, 0,0,0 },
-    { STR_OPT_THUMBS,   0,0, "Preview images, videos and PDFs in icon views.", "Aperçus image/vidéo/PDF dans les vues Icônes.",      0, 1, 0,0,0 },
+    { OPT_THEME, STR_OPT_THEME,    0,0, "Color palette applied to the whole UI.",         "Palette de couleurs de toute l'interface.",          1, 1, 0,0,0 },
+    { OPT_LANG, STR_OPT_LANG,     0,0, "Language of the interface.",                     "Langue de l'interface.",                             1, 1, 0,0,0 },
+    { OPT_ANIM, STR_OPT_ANIM,     0,0, "Animate popups, scrolling and cursors.",         "Anime les popups, le défilement et les curseurs.",   0, 1, 0,0,0 },
+    { OPT_FONTSIZE, STR_OPT_FONTSIZE, 0,0, "Adjusts the size of all UI text.",               "Ajuste la taille de tout le texte de l'interface.",  2, 1, 0,0,0 },
+    { OPT_VSYNC, STR_OPT_VSYNC,    0,0, "Sync rendering with the screen refresh rate.",   "Synchronise le rendu avec l'écran (anti-tearing).",  0, 1, 0,0,0 },
+    { OPT_RECENTS, STR_OPT_RECENTS,  0,0, "Remember recently visited folders (sidebar).",   "Mémorise les dossiers visités (section Récents).",   0, 1, 0,0,0 },
+    { OPT_THUMBS, STR_OPT_THUMBS,   0,0, "Preview images, videos and PDFs in icon views.", "Aperçus image/vidéo/PDF dans les vues Icônes.",      0, 1, 0,0,0 },
 
     // --- Apparence & polices (affichage seul pour l'instant) ---
-    { 0, "Font", "Police", "Font used to display text throughout the interface.", "Police utilisée pour tout le texte de l'interface.", 1, 0, "Segoe UI", 0, 0 },
+    { OPT_FONT, 0, "Font", "Police", "Font used to display text throughout the interface.", "Police utilisée pour tout le texte de l'interface.", 1, 0, "Segoe UI", 0, 0 },
     // Pas de police/taille propres a l'inspecteur : "Taille de police" ci-dessus agrandit DEJA
     // son texte (g_font_delta s'applique aux deux polices, et l'inspecteur dessine en
     // g_menu_font) -- l'accessibilite est donc couverte. Une police dediee voudrait dire une
     // 3e taille, donc un 3e atlas de glyphes, donc une PASSE DE RENDU de plus. Si on veut un
     // jour agrandir le contenu sans grossir l'interface, ce sera un zoom Ctrl+molette dans
     // l'inspecteur, pas une ligne d'options.
-    { 0, "Spacing", "Espacement", "Vertical breathing room between rows.", "Espace entre les éléments d'une liste.", 2, 0, 0, 0, "4" },
-    { 0, "Rounded Corners", "Coins arrondis", "Applies rounding to the corners of UI elements such as popups, buttons and selections.", "Arrondit les coins des popups, boutons et sélections.", 0, 0, 0, 1, 0 },
-    { 0, "Follow System Theme", "Thème clair/sombre système", "Switch between the two palettes below whenever Windows does.", "Bascule clair/sombre selon les réglages du système.", 0, 0, 0, 0, 0 },
-    { 0, "Palette When Light", "Palette claire", "Theme used while the system runs in light mode.", "Thème appliqué quand le système est en mode clair.", 1, 0, "Clair", 0, 0 },
-    { 0, "Palette When Dark", "Palette sombre", "Theme used while the system runs in dark mode.", "Thème appliqué quand le système est en mode sombre.", 1, 0, "Umbra", 0, 0 },
-    { 0, "Striped Rows", "Lignes alternées", "Tint every other row so long lines stay easy to follow.", "Alterne la couleur des lignes pour améliorer la lisibilité.", 0, 0, 0, 0, 0 },
-    { 0, "Dim Unfocused Panel", "Opacité du panneau inactif", "Dims inactive panel contents to make the active panel stand out.", "Atténue le panneau inactif pour faire ressortir l'actif.", 2, 0, 0, 0, "60%" },
+    { OPT_SPACING, 0, "Spacing", "Espacement", "Vertical breathing room between rows.", "Espace entre les éléments d'une liste.", 2, 0, 0, 0, "4" },
+    { OPT_ROUNDCORNERS, 0, "Rounded Corners", "Coins arrondis", "Applies rounding to the corners of UI elements such as popups, buttons and selections.", "Arrondit les coins des popups, boutons et sélections.", 0, 0, 0, 1, 0 },
+    { OPT_SYSSCHEME, 0, "Follow System Theme", "Thème clair/sombre système", "Switch between the two palettes below whenever Windows does.", "Bascule clair/sombre selon les réglages du système.", 0, 0, 0, 0, 0 },
+    { OPT_SCHEME_LIGHT, 0, "Palette When Light", "Palette claire", "Theme used while the system runs in light mode.", "Thème appliqué quand le système est en mode clair.", 1, 0, "Clair", 0, 0 },
+    { OPT_SCHEME_DARK, 0, "Palette When Dark", "Palette sombre", "Theme used while the system runs in dark mode.", "Thème appliqué quand le système est en mode sombre.", 1, 0, "Umbra", 0, 0 },
+    { OPT_ALTROWS, 0, "Striped Rows", "Lignes alternées", "Tint every other row so long lines stay easy to follow.", "Alterne la couleur des lignes pour améliorer la lisibilité.", 0, 0, 0, 0, 0 },
+    { OPT_INACTIVE_OPACITY, 0, "Dim Unfocused Panel", "Opacité du panneau inactif", "Dims inactive panel contents to make the active panel stand out.", "Atténue le panneau inactif pour faire ressortir l'actif.", 2, 0, 0, 0, "60%" },
 
     // --- Affichage des fichiers & chemins ---
-    { 0, "Show Extensions", "Afficher l'extension", "Append the extension to each file name.", "Affiche ou masque l'extension des fichiers.", 0, 0, 0, 1, 0 },
+    { OPT_SHOW_EXT, 0, "Show Extensions", "Afficher l'extension", "Append the extension to each file name.", "Affiche ou masque l'extension des fichiers.", 0, 0, 0, 1, 0 },
     // A FAIRE : cette ligne doit devenir GRISEE (inactive) avec, au survol, une infobulle
     // expliquant qu'il faut lancer l'application en administrateur pour l'activer -- l'etat
     // "chemins longs" tient a un interrupteur SYSTEME du registre (droits admin) ET a une
     // declaration du manifeste, figee a la compilation. Laissee telle quelle en attendant.
-    { 0, "Paths Over 260 Characters", "Chemins longs", "Enable support for paths longer than 260 characters (admin access required).", "Prend en charge les chemins de plus de 260 caractères (droits admin requis).", 0, 0, 0, 0, 0 },
-    { 0, "Shorten Long Paths", "Chemins compacts", "Shorten long paths shown in the address bar.", "Raccourcit les chemins longs dans la barre d'adresse.", 0, 0, 0, 0, 0 },
-    { 0, "Subfolder Trail", "Fil d'Ariane du chemin", "Keep already visited subfolders in the address bar.", "Affiche les sous-dossiers visités dans la barre d'adresse.", 0, 0, 0, 1, 0 },
-    { 0, "Show Hidden Files", "Fichiers cachés", "Toggle the visibility of hidden and dot files (e.g. .gitignore, .config).", "Affiche les fichiers cachés et les fichiers point (.gitignore, .config).", 0, 0, 0, 0, 0 },
-    { 0, "Show System Files", "Fichiers système", "List files Windows marks as system.", "Affiche les fichiers système.", 0, 0, 0, 0, 0 },
+    { OPT_LONGPATHS, 0, "Paths Over 260 Characters", "Chemins longs", "Enable support for paths longer than 260 characters (admin access required).", "Prend en charge les chemins de plus de 260 caractères (droits admin requis).", 0, 0, 0, 0, 0 },
+    { OPT_COMPACT_PATHS, 0, "Shorten Long Paths", "Chemins compacts", "Shorten long paths shown in the address bar.", "Raccourcit les chemins longs dans la barre d'adresse.", 0, 0, 0, 0, 0 },
+    { OPT_BREADCRUMBS, 0, "Subfolder Trail", "Fil d'Ariane du chemin", "Keep already visited subfolders in the address bar.", "Affiche les sous-dossiers visités dans la barre d'adresse.", 0, 0, 0, 1, 0 },
+    { OPT_HIDDEN_FILES, 0, "Show Hidden Files", "Fichiers cachés", "Toggle the visibility of hidden and dot files (e.g. .gitignore, .config).", "Affiche les fichiers cachés et les fichiers point (.gitignore, .config).", 0, 0, 0, 0, 0 },
+    { OPT_SYSTEM_FILES, 0, "Show System Files", "Fichiers système", "List files Windows marks as system.", "Affiche les fichiers système.", 0, 0, 0, 0, 0 },
 
     // --- Récents ---
-    { 0, "Recent Files First", "Récents en tête", "Lift the most recently opened entries to the top of the list.", "Place les fichiers récemment ouverts en haut.", 0, 0, 0, 0, 0 },
+    { OPT_SORT_RECENTS, 0, "Recent Files First", "Récents en tête", "Lift the most recently opened entries to the top of the list.", "Place les fichiers récemment ouverts en haut.", 0, 0, 0, 0, 0 },
 
     // --- Taille des dossiers ---
-    { 0, "Calculate Folder Sizes", "Calculer la taille des dossiers", "Calculate and display the total size of folders.", "Calcule et affiche la taille totale des dossiers.", 0, 0, 0, 1, 0 },
-    { 0, "SSDs", "SSD", "Calculate folder sizes on SSD drives.", "Calculer la taille sur les SSD.", 0, 0, 0, 1, 0 },
-    { 0, "HDDs", "Disques durs", "Calculate folder sizes on hard drives.", "Calculer la taille sur les disques durs.", 0, 0, 0, 0, 0 },
-    { 0, "Network Locations", "Emplacements réseau", "Calculate folder sizes on network locations.", "Calculer la taille sur les emplacements réseau.", 0, 0, 0, 0, 0 },
+    { OPT_CALC_SIZES, 0, "Calculate Folder Sizes", "Calculer la taille des dossiers", "Calculate and display the total size of folders.", "Calcule et affiche la taille totale des dossiers.", 0, 0, 0, 1, 0 },
+    { OPT_CALC_SSD, 0, "SSDs", "SSD", "Calculate folder sizes on SSD drives.", "Calculer la taille sur les SSD.", 0, 0, 0, 1, 0 },
+    { OPT_CALC_HDD, 0, "HDDs", "Disques durs", "Calculate folder sizes on hard drives.", "Calculer la taille sur les disques durs.", 0, 0, 0, 0, 0 },
+    { OPT_CALC_NET, 0, "Network Locations", "Emplacements réseau", "Calculate folder sizes on network locations.", "Calculer la taille sur les emplacements réseau.", 0, 0, 0, 0, 0 },
 
     // --- Interaction ---
-    { 0, "Show Tooltips", "Afficher les infobulles", "Pop up a short caption when the pointer rests on something.", "Affiche les infobulles au survol des fichiers et de l'interface.", 0, 0, 0, 1, 0 },
-    { 0, "Selection Checkboxes", "Cases de sélection", "Put a checkbox on each row for multi-select without modifiers.", "Affiche des cases à cocher lors de la sélection multiple.", 0, 0, 0, 1, 0 },
-    { 0, "Open On One Click", "Ouvrir au simple clic", "One click opens instead of selecting.", "Ouvre les éléments d'un simple clic.", 0, 0, 0, 0, 0 },
-    { 0, "Restrict To Folders", "Dossiers uniquement", "Leave files on double-click; only folders open on one click.", "Le simple clic ne s'applique qu'aux dossiers.", 0, 0, 0, 0, 0 },
-    { 0, "Hover Selects", "Pointer pour sélectionner", "Select items by pointing at them without clicking.", "Sélectionne les éléments en les pointant, sans cliquer.", 0, 0, 0, 0, 0 },
-    { 0, "Underline Under Pointer", "Souligner au survol", "Draw a line under whatever the pointer is over.", "Souligne les éléments uniquement au survol.", 0, 0, 0, 0, 0 },
-    { 0, "Background Opens Parent", "Double-clic vers le parent", "Go to parent folder by double clicking the background.", "Remonte au dossier parent en double-cliquant le fond.", 0, 0, 0, 0, 0 },
-    { 0, "Allow Overscroll", "Défiler au-delà du dernier", "Allow scrolling past the last item.", "Autorise le défilement au-delà du dernier élément.", 0, 0, 0, 0, 0 },
-    { 0, "Invert Wheel", "Inverser le défilement", "Flip which way the wheel moves a list.", "Inverse le sens de défilement.", 0, 0, 0, 0, 0 },
-    { 0, "Plain Letter Keys", "Action des touches", "Determines the action when you press character keys without modifiers.", "Action déclenchée en tapant une lettre sans modificateur.", 1, 0, "Send To Filter", 0, 0 },
+    { OPT_TOOLTIPS, 0, "Show Tooltips", "Afficher les infobulles", "Pop up a short caption when the pointer rests on something.", "Affiche les infobulles au survol des fichiers et de l'interface.", 0, 0, 0, 1, 0 },
+    { OPT_CHECKBOXES, 0, "Selection Checkboxes", "Cases de sélection", "Put a checkbox on each row for multi-select without modifiers.", "Affiche des cases à cocher lors de la sélection multiple.", 0, 0, 0, 1, 0 },
+    { OPT_SINGLECLICK, 0, "Open On One Click", "Ouvrir au simple clic", "One click opens instead of selecting.", "Ouvre les éléments d'un simple clic.", 0, 0, 0, 0, 0 },
+    { OPT_SINGLECLICK_DIRS, 0, "Restrict To Folders", "Dossiers uniquement", "Leave files on double-click; only folders open on one click.", "Le simple clic ne s'applique qu'aux dossiers.", 0, 0, 0, 0, 0 },
+    { OPT_HOVER_SELECT, 0, "Hover Selects", "Pointer pour sélectionner", "Select items by pointing at them without clicking.", "Sélectionne les éléments en les pointant, sans cliquer.", 0, 0, 0, 0, 0 },
+    { OPT_HOVER_UNDERLINE, 0, "Underline Under Pointer", "Souligner au survol", "Draw a line under whatever the pointer is over.", "Souligne les éléments uniquement au survol.", 0, 0, 0, 0, 0 },
+    { OPT_DBLCLICK_PARENT, 0, "Background Opens Parent", "Double-clic vers le parent", "Go to parent folder by double clicking the background.", "Remonte au dossier parent en double-cliquant le fond.", 0, 0, 0, 0, 0 },
+    { OPT_OVERSCROLL, 0, "Allow Overscroll", "Défiler au-delà du dernier", "Allow scrolling past the last item.", "Autorise le défilement au-delà du dernier élément.", 0, 0, 0, 0, 0 },
+    { OPT_REVERSE_SCROLL, 0, "Invert Wheel", "Inverser le défilement", "Flip which way the wheel moves a list.", "Inverse le sens de défilement.", 0, 0, 0, 0, 0 },
+    { OPT_CHARKEY, 0, "Plain Letter Keys", "Action des touches", "Determines the action when you press character keys without modifiers.", "Action déclenchée en tapant une lettre sans modificateur.", 1, 0, "Send To Filter", 0, 0 },
 
     // --- Démarrage, disposition, moteur graphique ---
-    { 0, "Inspector Placement", "Disposition de l'inspecteur", "Where the inspector opens by default.", "Disposition par défaut de l'inspecteur.", 1, 0, "Auto", 0, 0 },
-    { 0, "Open At Launch", "Au démarrage", "Previous session, location or custom layout to load on startup.", "Session, emplacement ou disposition chargés au démarrage.", 1, 0, "Last Session", 0, 0 },
-    { 0, "New Tab Opens", "Nouvel onglet affiche", "Folder shown when opening a new tab.", "Dossier affiché à l'ouverture d'un nouvel onglet.", 1, 0, "Home", 0, 0 },
+    { OPT_INSPECTOR_LAYOUT, 0, "Inspector Placement", "Disposition de l'inspecteur", "Where the inspector opens by default.", "Disposition par défaut de l'inspecteur.", 1, 0, "Auto", 0, 0 },
+    { OPT_STARTUP, 0, "Open At Launch", "Au démarrage", "Previous session, location or custom layout to load on startup.", "Session, emplacement ou disposition chargés au démarrage.", 1, 0, "Last Session", 0, 0 },
+    { OPT_NEWTAB, 0, "New Tab Opens", "Nouvel onglet affiche", "Folder shown when opening a new tab.", "Dossier affiché à l'ouverture d'un nouvel onglet.", 1, 0, "Home", 0, 0 },
     // Pas de reglage "moteur graphique" : le backend GPU est un choix de PLATEFORME fixe a la
     // compilation (Direct3D 11 sous Windows, OpenGL pour le portage Linux), pas une option
     // utilisateur -- un seul backend est lie dans le binaire, il n'y aurait rien a basculer.
@@ -7539,24 +7557,46 @@ static int mouse_over_opt(void) {
 }
 
 // Applique l'option `row` (dir : +1 = suivant/incrementer, -1 = precedent/decrementer).
-static void opt_activate(int row, int dir) {
-    switch (row) {
-        case 0:   // theme (cycle, comme Ctrl+T)
+// Etat AFFICHE d'un interrupteur, par id (lignes branchees seulement). Les lignes en
+// affichage seul n'arrivent jamais ici : le rendu retombe sur leur position par defaut.
+static int opt_toggle_state(int id) {
+    switch (id) {
+        case OPT_ANIM:    return g_anim_enabled;
+        case OPT_VSYNC:   return g_vsync_on;
+        case OPT_RECENTS: return g_recents_track;
+        case OPT_THUMBS:  return g_thumbs_on;
+    }
+    return 0;
+}
+
+// Valeur AFFICHEE d'une pilule, par id (lignes branchees seulement).
+static const char *opt_pill_value(int id, const Theme *th) {
+    switch (id) {
+        case OPT_THEME: return th->name;
+        case OPT_LANG:  return i18n_lang_name(i18n_get_lang());
+    }
+    return "";
+}
+
+// Applique le reglage `id` (dir : +1 = suivant/incrementer, -1 = precedent/decrementer).
+static void opt_activate_id(int id, int dir) {
+    switch (id) {
+        case OPT_THEME:   // theme (cycle, comme Ctrl+T)
             g_theme_idx = (g_theme_idx + (dir >= 0 ? 1 : g_theme_count - 1)) % g_theme_count;
             settings_mark_dirty();
             break;
-        case 1: { // langue (cycle) : retraduit tout a la frame suivante (immediate-mode)
+        case OPT_LANG: { // langue (cycle) : retraduit tout a la frame suivante (immediate-mode)
             int l = ((int)i18n_get_lang() + (dir >= 0 ? 1 : LANG_COUNT - 1)) % LANG_COUNT;
             i18n_set_lang((Lang)l);
             places_init();   // la sidebar fige ses libelles via tr() -> reconstruire
             settings_mark_dirty();
             break;
         }
-        case 2:   // animations
+        case OPT_ANIM:   // animations
             g_anim_enabled = !g_anim_enabled;
             settings_mark_dirty();
             break;
-        case 3: { // taille de police UI : delta borne, rebuild DIFFERE en debut de frame
+        case OPT_FONTSIZE: { // taille de police UI : delta borne, rebuild DIFFERE en debut de frame
             int nd = g_font_delta + (dir >= 0 ? 1 : -1);
             if (nd < -3) nd = -3;
             if (nd >  6) nd =  6;
@@ -7567,21 +7607,31 @@ static void opt_activate(int row, int dir) {
             }
             break;
         }
-        case 4:   // vsync
+        case OPT_VSYNC:   // vsync
             g_vsync_on = !g_vsync_on;
             renderer_set_vsync(g_vsync_on);
             settings_mark_dirty();
             break;
-        case 5:   // suivi des recents
+        case OPT_RECENTS:   // suivi des recents
             g_recents_track = !g_recents_track;
             settings_mark_dirty();
             break;
-        case 6:   // miniatures du contenu (les vues se re-peuplent/vident a la frame suivante)
+        case OPT_THUMBS:   // miniatures du contenu (les vues se re-peuplent/vident a la frame suivante)
             g_thumbs_on = !g_thumbs_on;
             settings_mark_dirty();
             break;
     }
     g_dirty = 1;
+}
+
+// Adaptateur : l'UI raisonne en LIGNES (selection clavier, survol), le cablage en IDS.
+// Garde-fou explicite : une ligne en affichage seul n'active rien -- sans ce test, apres un
+// reordonnancement, une fleche gauche/droite sur une ligne non branchee irait modifier le
+// reglage qui occupe cette position dans le cablage.
+static void opt_activate(int row, int dir) {
+    if (row < 0 || row >= OPT_N) return;
+    if (!g_optrows[row].wired) return;
+    opt_activate_id(g_optrows[row].id, dir);
 }
 
 static void draw_options_popup(const Theme *th, int w, int h) {
@@ -7670,8 +7720,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         float ccy = y + rowh * 0.5f;
         if (r->kind == 0) {                  // INTERRUPTEUR : piste arrondie + bouton rond
             // Etat : lignes branchees -> vrai etat ; affichage-seul -> position par defaut figee.
-            int on = r->wired ? ((i == 2) ? g_anim_enabled : (i == 4) ? g_vsync_on : (i == 5) ? g_recents_track : g_thumbs_on)
-                              : r->def_on;
+            int on = r->wired ? opt_toggle_state(r->id) : r->def_on;
             float tw2 = 38.0f * dpi, th2 = 20.0f * dpi;
             float tx2 = cxr - tw2, ty2 = ccy - th2 * 0.5f;
             Color trk = on ? th->accent : th->text_faint;
@@ -7681,7 +7730,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
             float kx = on ? (tx2 + tw2 - kd - 3.0f * dpi) : (tx2 + 3.0f * dpi);
             push_rect(&g_small_arena, kx, ty2 + 3.0f * dpi, kd, kd, COL(goa((Color){ 1, 1, 1, 1 }, ao)), kd * 0.5f, cx, cyv, cw, chv);
         } else if (r->kind == 1) {           // VALEUR : pilule + chevron
-            const char *val = r->wired ? ((i == 0) ? th->name : i18n_lang_name(i18n_get_lang())) : r->pv;
+            const char *val = r->wired ? opt_pill_value(r->id, th) : r->pv;
             if (!val) val = "";
             float vw = font_text_width(f, val);
             float bw2 = vw + 44.0f * dpi, bh2 = 26.0f * dpi;
@@ -7761,12 +7810,15 @@ static void draw_options_popup(const Theme *th, int w, int h) {
 
     // DROPDOWN (theme / langue) : carte ancree sous la pilule, par-dessus le popup. La valeur
     // COURANTE est en bande accent ; clic = choisir ; clic ailleurs = fermer le dropdown.
-    if (g_opt_drop == 0 || g_opt_drop == 1) {
-        int nit = (g_opt_drop == 0) ? g_theme_count : (int)LANG_COUNT;
+    // `g_opt_drop` est une LIGNE (il sert a ancrer la carte sous la pilule) ; la semantique,
+    // elle, passe par l'id -- reordonner l'affichage n'ouvre donc pas le mauvais dropdown.
+    int drop_id = (g_opt_drop >= 0 && g_opt_drop < OPT_N) ? g_optrows[g_opt_drop].id : -1;
+    if (drop_id == OPT_THEME || drop_id == OPT_LANG) {
+        int nit = (drop_id == OPT_THEME) ? g_theme_count : (int)LANG_COUNT;
         float irh = 26.0f * dpi;
         float dw2 = g_opt_dropw;
         for (int it2 = 0; it2 < nit; it2++) {
-            const char *nm = (g_opt_drop == 0) ? g_themes[it2].name : i18n_lang_name((Lang)it2);
+            const char *nm = (drop_id == OPT_THEME) ? g_themes[it2].name : i18n_lang_name((Lang)it2);
             float need = font_text_width(f, nm) + 44.0f * dpi;
             if (need > dw2) dw2 = need;
         }
@@ -7778,11 +7830,11 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         Color db = th->text_faint; db.a = 0.5f;
         push_rect(&g_small_arena, dx2, dy2, dw2, dh2, COL(goa(db, ao)), 6.0f, 0, 0, (float)w, (float)h);
         push_rect(&g_small_arena, dx2 + 1.0f, dy2 + 1.0f, dw2 - 2.0f, dh2 - 2.0f, COL(goa(th->menu_bg, ao)), 5.0f, 0, 0, (float)w, (float)h);
-        int cur = (g_opt_drop == 0) ? g_theme_idx : (int)i18n_get_lang();
+        int cur = (drop_id == OPT_THEME) ? g_theme_idx : (int)i18n_get_lang();
         float iy2 = dy2 + 4.0f * dpi;
         int picked = -1;
         for (int it2 = 0; it2 < nit; it2++) {
-            const char *nm = (g_opt_drop == 0) ? g_themes[it2].name : i18n_lang_name((Lang)it2);
+            const char *nm = (drop_id == OPT_THEME) ? g_themes[it2].name : i18n_lang_name((Lang)it2);
             int ihov = g_mouse_x >= (int)dx2 && g_mouse_x < (int)(dx2 + dw2) &&
                        g_mouse_y >= (int)iy2 && g_mouse_y < (int)(iy2 + irh);
             if (it2 == cur)
@@ -7798,7 +7850,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         }
         if (g_click) {   // clic pendant que le dropdown est ouvert : choisir OU fermer
             if (picked >= 0) {
-                if (g_opt_drop == 0) { g_theme_idx = picked; settings_mark_dirty(); }
+                if (drop_id == OPT_THEME) { g_theme_idx = picked; settings_mark_dirty(); }
                 else { i18n_set_lang((Lang)picked); places_init(); settings_mark_dirty(); }
             }
             g_opt_drop = -1;
