@@ -19,6 +19,10 @@ typedef struct Glyph {
 } Glyph;
 
 #define FONT_MAX_GLYPHS 4096
+// Cases de la table des codepoints hors BMP (emoji...). Puissance de 2 (masque de hachage).
+// 512 pour quelques dizaines d'emoji distincts a l'ecran : taux de remplissage tres bas,
+// donc sondage court. Au-dela l'atlas se vide de toute facon (FONT_MAX_GLYPHS).
+#define FONT_ASTRAL_SLOTS 512
 
 typedef struct Font {
     unsigned int atlas_tex;   // texture GPU de l'atlas (handle opaque du renderer)
@@ -44,8 +48,17 @@ typedef struct Font {
     unsigned int icon_cps[32];
     int    icon_count;
 
+    // Police EMOJI (repli) : les emoji ne sont pas dans la police de texte. Quand celle-ci
+    // renvoie .notdef pour un codepoint, on re-tente sur cette face. NULL si absente.
+    void  *dw_emoji_face;     // IDWriteFontFace* (emoji), NULL si aucune police d'emoji
+
     int    pen_x, pen_y, row_h;            // packing courant dans l'atlas
     int    lookup[0x10000];                // codepoint (BMP) -> index dans glyphs (-1 = absent)
+    // Codepoints HORS BMP (emoji, ecritures rares) : une table plate de 1,1 M d'entrees serait
+    // absurde pour une poignee de caracteres. Petite table de hachage a adressage ouvert
+    // (sondage lineaire), cle = codepoint (0 = case libre), valeur = index dans glyphs.
+    unsigned int astral_key[FONT_ASTRAL_SLOTS];
+    int          astral_val[FONT_ASTRAL_SLOTS];
     // 2e table pour la voie SHAPING : la, on ne connait plus le codepoint, seulement
     // l'INDEX DE GLYPHE choisi par le shaper (formes contextuelles arabes, ligatures...).
     int    lookup_gi[0x10000];             // index de glyphe -> index dans glyphs (-1 = absent)

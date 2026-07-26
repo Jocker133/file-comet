@@ -116,6 +116,32 @@ void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
         ic->Release();
     }
 
+    // Police EMOJI : la police de texte ne contient pas les emoji (elle renvoie .notdef).
+    // Segoe UI Emoji est une police COULEUR, mais son contour de base est une silhouette
+    // monochrome : rasterisee comme un glyphe normal, elle donne un emoji en noir et blanc,
+    // teinte par la couleur du texte. Repli Segoe UI Symbol (anciens systemes).
+    f->dw_emoji_face = NULL;
+    {
+        const wchar_t *emoji_names[2] = { L"Segoe UI Emoji", L"Segoe UI Symbol" };
+        IDWriteFontCollection *ec = NULL;
+        factory->GetSystemFontCollection(&ec, FALSE);
+        for (int n = 0; n < 2 && !f->dw_emoji_face; n++) {
+            UINT32 fi = 0; BOOL fe = FALSE;
+            ec->FindFamilyName(emoji_names[n], &fi, &fe);
+            if (fe) {
+                IDWriteFontFamily *fam = NULL; ec->GetFontFamily(fi, &fam);
+                IDWriteFont *fo = NULL;
+                fam->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                          DWRITE_FONT_STYLE_NORMAL, &fo);
+                IDWriteFontFace *eface = NULL;
+                fo->CreateFontFace(&eface);
+                f->dw_emoji_face = eface;
+                fo->Release(); fam->Release();
+            }
+        }
+        ec->Release();
+    }
+
     // Atlas GPU (texture R8 remplie a la demande par glTexSubImage2D). Taille selon la
     // police : a fort DPI les glyphes sont plus gros, on double l'atlas pour garder la
     // meme capacite en nombre de glyphes (4 Mo en R8 2048², negligeable).
@@ -129,6 +155,7 @@ void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
 // re-rasterisent a la demande, seuls ceux reellement visibles reprennent une cellule.
 static void font_atlas_flush(Font *f) {
     for (int i = 0; i < 0x10000; i++) { f->lookup[i] = -1; f->lookup_gi[i] = -1; }
+    memset(f->astral_key, 0, sizeof(f->astral_key));   // 0 = case libre (cf. astral_slot)
     f->glyph_count = 0;
     f->icon_count  = 0;
     f->pen_x = f->pen_y = f->row_h = 0;
@@ -165,6 +192,7 @@ void font_shutdown(Font *f) {
     // struct sont re-castes vers leurs vrais types DirectWrite.
     if (f->dw_analyzer)  ((IDWriteTextAnalyzer *)f->dw_analyzer)->Release();
     if (f->dw_icon_face) ((IDWriteFontFace *)f->dw_icon_face)->Release();
+    if (f->dw_emoji_face)((IDWriteFontFace *)f->dw_emoji_face)->Release();
     if (f->dw_face)      ((IDWriteFontFace *)f->dw_face)->Release();
     if (f->dw_params)    ((IDWriteRenderingParams *)f->dw_params)->Release();
     if (f->dw_rt)        ((IDWriteBitmapRenderTarget *)f->dw_rt)->Release();
@@ -177,8 +205,24 @@ void font_shutdown(Font *f) {
 // L'index vient soit du codepoint (voie simple), soit du SHAPER (voie ecritures
 // complexes : formes contextuelles arabes, ligatures -- la, aucun codepoint ne correspond).
 // L'ADVANCE n'est pas remplie ici : metriques design (voie simple) ou shaper (voie shaping).
-static void raster_glyph_index(Font *f, UINT16 gi, Glyph *g) {
-    IDWriteFontFace           *face   = (IDWriteFontFace *)f->dw_face;
+// Cherche la case de `cp` dans la table des codepoints hors BMP (adressage ouvert, sondage
+// lineaire). Renvoie l'index de case et pose *found = 1 si la cle y est deja, 0 si la case
+// est LIBRE (prete a accueillir cp). Renvoie -1 si la table est pleine (appelant : flush).
+static int astral_slot(Font *f, unsigned int cp, int *found) {
+    unsigned int i = (cp * 2654435761u) & (FONT_ASTRAL_SLOTS - 1);   // Knuth
+    for (int probe = 0; probe < FONT_ASTRAL_SLOTS; probe++) {
+        if (f->astral_key[i] == cp) { *found = 1; return (int)i; }
+        if (f->astral_key[i] == 0)  { *found = 0; return (int)i; }   // 0 = libre (cp >= 0x10000 ici)
+        i = (i + 1) & (FONT_ASTRAL_SLOTS - 1);
+    }
+    *found = 0;
+    return -1;
+}
+
+// `face_v` : la face a rasteriser (texte, ou EMOJI en repli). Les metriques de ligne
+// (ascent) restent celles de la police de texte : les emoji s'alignent sur la meme baseline.
+static void raster_glyph_index(Font *f, void *face_v, UINT16 gi, Glyph *g) {
+    IDWriteFontFace           *face   = (IDWriteFontFace *)face_v;
     IDWriteBitmapRenderTarget *rt     = (IDWriteBitmapRenderTarget *)f->dw_rt;
     IDWriteRenderingParams    *params = (IDWriteRenderingParams *)f->dw_params;
 
@@ -234,9 +278,16 @@ static void raster_glyph_index(Font *f, UINT16 gi, Glyph *g) {
 
 // Renvoie le glyphe d'un codepoint, en le rasterisant + ajoutant a l'atlas si besoin.
 static Glyph *font_get_glyph(Font *f, unsigned int cp) {
-    if (cp >= 0x10000) cp = 0xFFFD;             // hors BMP : caractere de remplacement
-    int idx = f->lookup[cp];
-    if (idx >= 0) return &f->glyphs[idx];
+    // Cache : table plate pour le BMP (voie chaude), table de hachage au-dela (emoji).
+    int astral = (cp >= 0x10000);
+    if (astral) {
+        int found = 0, slot = astral_slot(f, cp, &found);
+        if (found) return &f->glyphs[f->astral_val[slot]];
+        if (slot < 0) font_atlas_flush(f);   // table pleine -> on repart a zero
+    } else {
+        int idx0 = f->lookup[cp];
+        if (idx0 >= 0) return &f->glyphs[idx0];
+    }
     if (f->glyph_count >= FONT_MAX_GLYPHS) font_atlas_flush(f);   // cache plein -> repart a zero
 
     Glyph g = {0};
@@ -245,6 +296,16 @@ static Glyph *font_get_glyph(Font *f, unsigned int cp) {
     UINT32 codepoint = cp;
     UINT16 gi = 0;
     face->GetGlyphIndices(&codepoint, 1, &gi);
+
+    // .notdef (gi == 0) : le caractere n'est pas dans la police de texte -> re-tenter sur la
+    // face EMOJI. C'est ce qui fait apparaitre les emoji des noms de fichiers au lieu du
+    // rectangle de remplacement. Les metriques d'avance suivent la face RETENUE.
+    if (gi == 0 && f->dw_emoji_face) {
+        IDWriteFontFace *ef = (IDWriteFontFace *)f->dw_emoji_face;
+        UINT16 egi = 0;
+        ef->GetGlyphIndices(&codepoint, 1, &egi);
+        if (egi != 0) { face = ef; gi = egi; }
+    }
 
     // Avance : design units -> pixels, arrondie a l'entier. Le gain de qualite vient de
     // la rasterisation, pas du sous-pixel (placement entier dans l'atlas).
@@ -256,12 +317,18 @@ static Glyph *font_get_glyph(Font *f, unsigned int cp) {
         gm.advanceWidth = 0;
     g.advance = (float)(int)((float)gm.advanceWidth * scale + 0.5f);
 
-    raster_glyph_index(f, gi, &g);
+    raster_glyph_index(f, face, gi, &g);
 
-    // Memoriser (meme un glyphe vide, ex. espace), pour ne pas re-tenter chaque frame.
-    idx = (f->glyph_count < FONT_MAX_GLYPHS) ? f->glyph_count++ : 0;
+    // Memoriser (meme un glyphe vide, ex. espace), pour ne pas re-tenter chaque frame. Les
+    // index sont relus APRES la rasterisation : celle-ci a pu vider l'atlas (donc les tables).
+    int idx = (f->glyph_count < FONT_MAX_GLYPHS) ? f->glyph_count++ : 0;
     f->glyphs[idx] = g;
-    f->lookup[cp]  = idx;
+    if (astral) {
+        int found2 = 0, slot2 = astral_slot(f, cp, &found2);
+        if (slot2 >= 0) { f->astral_key[slot2] = cp; f->astral_val[slot2] = idx; }
+    } else {
+        f->lookup[cp] = idx;
+    }
     return &f->glyphs[idx];
 }
 
@@ -272,7 +339,7 @@ static Glyph *glyph_by_index(Font *f, UINT16 gi) {
     if (f->glyph_count >= FONT_MAX_GLYPHS) font_atlas_flush(f);
 
     Glyph g = {0};
-    raster_glyph_index(f, gi, &g);
+    raster_glyph_index(f, f->dw_face, gi, &g);   // voie shaping : toujours la face de texte
     idx = (f->glyph_count < FONT_MAX_GLYPHS) ? f->glyph_count++ : 0;
     f->glyphs[idx]   = g;
     f->lookup_gi[gi] = idx;
