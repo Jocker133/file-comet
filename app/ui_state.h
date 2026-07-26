@@ -36,6 +36,7 @@ extern char  g_tree_toggle_path[1024];  // demande differee : plier/deplier ce d
 extern char  g_sb_sel_path[1024];       // entree de sidebar SELECTIONNEE (bleu) ; "" = aucune
 // --- Renommage en place (etat d'edition partage : input WndProc <-> operations fichiers <-> rendu) ---
 extern int   g_rename_active;           // un champ de renommage en place est-il ouvert ?
+extern int   g_rename_creating;         // 1 = ce renommage suit une CREATION (grise les autres lignes)
 extern int   g_rename_index;            // entree (dans P->files) en cours de renommage
 extern char  g_rename_buf[768];         // nom en cours d'edition (UTF-8)
 extern int   g_rename_caret;            // position du curseur (offset d'octet dans g_rename_buf)

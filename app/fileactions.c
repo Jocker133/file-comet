@@ -75,6 +75,8 @@ int collect_selected_paths(const char ***out) {
 void start_rename(int ei) {
     if (ei < 0 || ei >= P->files.count) return;
     g_rename_active = 1;
+    g_rename_creating = 0;   // par defaut un renommage n'est PAS une creation (F2/menu) ; le flux
+                             // de creation (consume_scan_result) repositionne le flag a 1 apres.
     g_rename_index  = ei;
     snprintf(g_rename_buf, sizeof(g_rename_buf), "%s", P->files.entries[ei].name);
 
@@ -97,6 +99,7 @@ void commit_rename(void) {
     if (!g_rename_active) return;
     int ei = g_rename_index;
     g_rename_active = 0;
+    g_rename_creating = 0;   // fin du mode creation (plus de grisage)
     if (ei < 0 || ei >= P->files.count) return;
     if (g_rename_buf[0] == 0) return;                                  // nom vide -> on annule
     if (strcmp(g_rename_buf, P->files.entries[ei].name) == 0) return;   // inchange -> rien

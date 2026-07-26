@@ -515,6 +515,9 @@ static float g_opt_open_t = 0.0f;
 static float g_opt_rx, g_opt_ry, g_opt_rw, g_opt_rh;
 static int   g_opt_drop = -1;              // ligne dont le DROPDOWN est ouvert (-1 = aucun)
 static float g_opt_dropx, g_opt_dropy, g_opt_dropw;   // ancre du dropdown (sous la pilule)
+static float g_opt_scroll = 0.0f;          // defilement vertical de la liste d'options (longue)
+static int   g_opt_scroll_to_sel = 0;      // 1 = recaler le defilement sur la ligne selectionnee (nav clavier)
+static float g_opt_rows_y0, g_opt_rows_vh; // fenetre visible des lignes (calculee au rendu, lue par la molette)
 static int   g_font_rebuild_pending = 0;   // rebuild de police DIFFERE en debut de frame (jamais
                                            // pendant l'emission : les shapes referencent l'atlas)
 static void  opt_activate(int row, int dir);   // defini pres de draw_options_popup
@@ -756,6 +759,8 @@ static float  g_vslider_y0 = 0.0f, g_vslider_y1 = 0.0f;
 
 // --- Renommage en place ---
 int  g_rename_active = 0;       // un champ d'edition est-il ouvert ?
+int  g_rename_creating = 0;     // 1 = ce renommage suit une CREATION -> les autres lignes sont grisees
+float g_colhead_y_active = 0;   // Y de l'en-tete de colonnes du panneau ACTIF (exemption du clic-en-tete pendant la creation)
 int  g_rename_index  = -1;      // entree (dans P->files) en cours de renommage
 char g_rename_buf[768]   = "";  // nom en cours d'edition (UTF-8)
 int  g_rename_caret  = 0;       // position du curseur (offset d'octet dans g_rename_buf)
@@ -1097,7 +1102,13 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 }
                 return 0;
             }
-            if (g_opt_open) return 0;   // popup Options modal : molette avalee (liste courte)
+            if (g_opt_open) {           // popup Options modal : la molette defile SA liste (longue)
+                if (mouse_over_opt()) {
+                    g_opt_scroll -= (float)delta / 120.0f * (52.0f * g_dpi_scale) * 1.5f;
+                    g_dirty = 1; if (g_ready) render_frame(hwnd);
+                }
+                return 0;
+            }
             // Palette de commandes MODALE : la molette defile SA liste (jamais rien derriere).
             if (g_cmd_open) {
                 if (mouse_over_cmd()) {
@@ -2033,8 +2044,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (g_opt_open) {
                 switch (wparam) {
                     case VK_ESCAPE: if (g_opt_drop >= 0) g_opt_drop = -1; else g_opt_open = 0; break;
-                    case VK_UP:     if (g_opt_sel > 0) g_opt_sel--; break;
-                    case VK_DOWN:   g_opt_sel++; break;   // borne par le draw (OPT_N pas visible ici)
+                    case VK_UP:     if (g_opt_sel > 0) g_opt_sel--; g_opt_scroll_to_sel = 1; break;
+                    case VK_DOWN:   g_opt_sel++; g_opt_scroll_to_sel = 1; break;   // borne par le draw (OPT_N pas visible ici)
                     case VK_LEFT:   opt_activate(g_opt_sel, -1); break;
                     case VK_RIGHT:  opt_activate(g_opt_sel, +1); break;
                     case VK_RETURN: case VK_SPACE: opt_activate(g_opt_sel, +1); break;
@@ -2676,6 +2687,7 @@ static void consume_scan_result(void) {
                         P->selected = di; P->anchor = di;
                         g_scroll_to_sel = 1;
                         start_rename(ei);
+                        g_rename_creating = 1;   // creation -> grise les autres lignes (le neuf ressort)
                         break;
                     }
                 }
@@ -3540,6 +3552,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
 
     // Barre d'en-tete des colonnes (cliquable pour trier CE panneau).
     float colhead_y = content->y + 44.0f;
+    if (active) g_colhead_y_active = colhead_y;   // pour l'exemption du clic-en-tete pendant la creation
     int colhead_hit = (g_mouse_x >= list_x && g_mouse_x < list_x + row_w &&
                        g_mouse_y >= colhead_y && g_mouse_y < colhead_y + ROW_H);
 
@@ -3954,10 +3967,11 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         int is_renaming_row = active && !pane->search_mode && g_rename_active &&
             (pane->disp_active ? (depth == 0 && (int)(e - pane->files.entries) == g_rename_index)
                                : (flt[di] == g_rename_index));
-        // Le renommage garde un fond plein (le champ d'edition s'overlay dessus). Tous les
-        // autres surlignages (selection / focus / survol) sont dessines en CARTES ARRONDIES
-        // inset dans pane_emit (style Windows 11). Plus de zebrage : fond uniforme.
-        if (is_renaming_row)                       box_color(row, th->accent);
+        // Renommage : PAS de fond plein sur la ligne (l'ancien accent bleu debordait sous les
+        // colonnes, que le champ d'edition -- limite au nom -- ne recouvre pas). La ligne garde
+        // le fond panneau ; seul le champ d'edition (cadre + fond clair) marque l'edition en cours.
+        // Les autres surlignages (selection/focus/survol) restent des cartes arrondies (pane_emit).
+        if (is_renaming_row)                       box_color(row, th->panel);
         (void)is_sel;
         rows[k] = row;
         ui_pop(ui);
@@ -5201,6 +5215,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         int row_rename = active && !pane->search_mode && g_rename_active &&
             (pane->disp_active ? (depth == 0 && (int)(e - pane->files.entries) == g_rename_index)
                                : (ridx == g_rename_index));
+        // Pendant une CREATION : toutes les AUTRES lignes sont grisees (voile en fin de bloc),
+        // pour que le fichier neuf (en renommage) ressorte instantanement. Pas de survol dessus.
+        int dim_row = g_rename_creating && !row_rename && active && !pane->search_mode;
         float indent = (float)depth * TREE_INDENT;   // decalage horizontal (icone + nom)
         float ty = row->y + ty_off;
         float ty_s = row->y + ty_soff;                // ligne de base du texte en petite police
@@ -5222,7 +5239,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             // d'un survol voisin ne peut plus "etendre" visuellement la carte selectionnee.
             float cardy = row->y, cardh = row_h - 1.0f, cardr = 7.0f;
             int is_focus = (first + k) == pane->selected;
-            int hov = g_mouse_x >= v->list_x &&
+            int hov = !dim_row &&
+                      g_mouse_x >= v->list_x &&
                       g_mouse_x < v->list_x + v->inner_w - (v->has_bar ? SBAR_W : 0.0f) &&
                       g_mouse_y >= row->y && g_mouse_y < row->y + row_h &&
                       !(g_texp_path[0] && g_texp_pane == (int)(pane - g_tabs) && (first + k) > v->anim_P) &&   // pas de survol sur les lignes EN MOUVEMENT (le dossier parent survole GARDE son hover)
@@ -5276,7 +5294,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         }
 
         // Texte BLANC sur une ligne SELECTIONNEE (fond accent plein), sinon couleurs normales.
-        int rsel = e->selected;
+        // La ligne en RENOMMAGE n'a plus de fond accent -> ses colonnes doivent rester en texte
+        // sombre normal (sinon du blanc sur fond panneau = illisible).
+        int rsel = e->selected && !row_rename;
         Color white_t = { 1.0f, 1.0f, 1.0f, 1.0f };          // nom
         Color white_d = { 1.0f, 1.0f, 1.0f, 0.82f };         // colonnes secondaires (un poil attenuees)
 
@@ -5353,8 +5373,13 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         if (row_rename) {
             float fx = x_text_r - 4.0f;
             float fw = (x_nameend - 6.0f) - fx;
-            count += push_rect(&g_frame_arena, fx, row->y + 1.0f, fw, row_h - 2.0f,
-                               COL(th->base), 3.0f, fx, cy, fw, ch);
+            float fy = row->y + 1.0f, fh = row_h - 2.0f;
+            // Champ d'edition = vrai input : cadre accent fin + fond clair (limite au nom). Plus de
+            // fond bleu pleine ligne -> le neuf ressort par son champ, pas par un bandeau colore.
+            count += push_rect(&g_frame_arena, fx, fy, fw, fh,
+                               COL(th->accent), 3.0f, fx, cy, fw, ch);
+            count += push_rect(&g_frame_arena, fx + 1.0f, fy + 1.0f, fw - 2.0f, fh - 2.0f,
+                               COL(th->panel), 2.5f, fx, cy, fw, ch);
             if (g_rename_sel != g_rename_caret) {
                 float sx0 = x_text_r + prefix_width(g_rename_buf, rename_sel_lo());
                 float sx1 = x_text_r + prefix_width(g_rename_buf, rename_sel_hi());
@@ -5489,6 +5514,15 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 }
                 // Colonnes Vide* (espaceurs) : cellules vides, c'est leur raison d'etre.
             }
+        }
+        // Voile de CREATION : grise cette ligne (toutes sauf celle en cours de creation). Pousse
+        // dans g_small_arena APRES le texte de la ligne -> il recouvre nom+colonnes (passe 2, au
+        // dessus de g_frame_arena). Le fichier neuf reste net, les autres s'effacent en gris.
+        if (dim_row) {
+            Color veil = th->panel; veil.a = 0.55f;
+            float vw = v->inner_w - (v->has_bar ? SBAR_W : 0.0f);
+            push_rect(&g_small_arena, v->list_x, row->y, vw, row_h - 1.0f,
+                      COL(veil), 0.0f, row->clip_x, row->clip_y, row->clip_w, row->clip_h);
         }
     }
     }   // fin else (mode liste/colonnes)
@@ -7414,17 +7448,88 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
 }
 
 // ============================= § Popup Options =============================
-// Reglages persistants de l'app, gabarit : titre + description a gauche, controle a
-// droite. kind : 0 = toggle, 1 = valeur cyclique (pilule + chevron), 2 = stepper (- n +).
-typedef struct { StrId title; const char *de, *df; int kind; } OptRow;
+// Reglages persistants de l'app, gabarit : titre + description a gauche, controle a droite.
+// kind : 0 = interrupteur, 1 = valeur (pilule + chevron), 2 = pas-a-pas (- n +).
+//   wired = 1 : reglage REELLEMENT branche (etat lu/ecrit) ; le libelle vient de tr(title).
+//   wired = 0 : AFFICHAGE seul (le controle montre une valeur par defaut figee, non branchee) ;
+//               le libelle vient de le/lf. pv = valeur montree (pilule), nv = valeur (pas-a-pas),
+//               def_on = position de l'interrupteur. Le branchement viendra plus tard.
+typedef struct {
+    StrId       title;         // libelle traduit (lignes branchees) ; ignore si wired == 0
+    const char *le, *lf;       // libelle EN/FR (lignes affichage-seul) ; NULL sur les branchees
+    const char *de, *df;       // description EN/FR
+    int         kind;          // 0 interrupteur, 1 valeur, 2 pas-a-pas
+    int         wired;         // 1 = branche, 0 = affichage seul
+    const char *pv;            // kind 1 (affichage seul) : valeur montree
+    int         def_on;        // kind 0 (affichage seul) : position de l'interrupteur
+    const char *nv;            // kind 2 (affichage seul) : valeur montree
+} OptRow;
 static const OptRow g_optrows[] = {
-    { STR_OPT_THEME,    "Color palette applied to the whole UI.",       "Palette de couleurs de toute l'interface.",         1 },
-    { STR_OPT_LANG,     "Language of the interface.",                   "Langue de l'interface.",                            1 },
-    { STR_OPT_ANIM,     "Animate popups, scrolling and cursors.",       "Anime les popups, le défilement et les curseurs.",  0 },
-    { STR_OPT_FONTSIZE, "Adjusts the size of all UI text.",             "Ajuste la taille de tout le texte de l'interface.", 2 },
-    { STR_OPT_VSYNC,    "Sync rendering with the screen refresh rate.", "Synchronise le rendu avec l'écran (anti-tearing).", 0 },
-    { STR_OPT_RECENTS,  "Remember recently visited folders (sidebar).", "Mémorise les dossiers visités (section Récents).",  0 },
-    { STR_OPT_THUMBS,   "Preview images, videos and PDFs in icon views.", "Aperçus image/vidéo/PDF dans les vues Icônes.",   0 },
+    // --- Nos reglages, reellement branches (a garder) ---
+    { STR_OPT_THEME,    0,0, "Color palette applied to the whole UI.",         "Palette de couleurs de toute l'interface.",          1, 1, 0,0,0 },
+    { STR_OPT_LANG,     0,0, "Language of the interface.",                     "Langue de l'interface.",                             1, 1, 0,0,0 },
+    { STR_OPT_ANIM,     0,0, "Animate popups, scrolling and cursors.",         "Anime les popups, le défilement et les curseurs.",   0, 1, 0,0,0 },
+    { STR_OPT_FONTSIZE, 0,0, "Adjusts the size of all UI text.",               "Ajuste la taille de tout le texte de l'interface.",  2, 1, 0,0,0 },
+    { STR_OPT_VSYNC,    0,0, "Sync rendering with the screen refresh rate.",   "Synchronise le rendu avec l'écran (anti-tearing).",  0, 1, 0,0,0 },
+    { STR_OPT_RECENTS,  0,0, "Remember recently visited folders (sidebar).",   "Mémorise les dossiers visités (section Récents).",   0, 1, 0,0,0 },
+    { STR_OPT_THUMBS,   0,0, "Preview images, videos and PDFs in icon views.", "Aperçus image/vidéo/PDF dans les vues Icônes.",      0, 1, 0,0,0 },
+
+    // --- Apparence & polices (affichage seul pour l'instant) ---
+    { 0, "Font", "Police", "Font used to display text throughout the interface.", "Police utilisée pour tout le texte de l'interface.", 1, 0, "Segoe UI", 0, 0 },
+    // Pas de police/taille propres a l'inspecteur : "Taille de police" ci-dessus agrandit DEJA
+    // son texte (g_font_delta s'applique aux deux polices, et l'inspecteur dessine en
+    // g_menu_font) -- l'accessibilite est donc couverte. Une police dediee voudrait dire une
+    // 3e taille, donc un 3e atlas de glyphes, donc une PASSE DE RENDU de plus. Si on veut un
+    // jour agrandir le contenu sans grossir l'interface, ce sera un zoom Ctrl+molette dans
+    // l'inspecteur, pas une ligne d'options.
+    { 0, "Spacing", "Espacement", "Vertical breathing room between rows.", "Espace entre les éléments d'une liste.", 2, 0, 0, 0, "4" },
+    { 0, "Rounded Corners", "Coins arrondis", "Applies rounding to the corners of UI elements such as popups, buttons and selections.", "Arrondit les coins des popups, boutons et sélections.", 0, 0, 0, 1, 0 },
+    { 0, "Follow System Theme", "Thème clair/sombre système", "Switch between the two palettes below whenever Windows does.", "Bascule clair/sombre selon les réglages du système.", 0, 0, 0, 0, 0 },
+    { 0, "Palette When Light", "Palette claire", "Theme used while the system runs in light mode.", "Thème appliqué quand le système est en mode clair.", 1, 0, "Clair", 0, 0 },
+    { 0, "Palette When Dark", "Palette sombre", "Theme used while the system runs in dark mode.", "Thème appliqué quand le système est en mode sombre.", 1, 0, "Umbra", 0, 0 },
+    { 0, "Striped Rows", "Lignes alternées", "Tint every other row so long lines stay easy to follow.", "Alterne la couleur des lignes pour améliorer la lisibilité.", 0, 0, 0, 0, 0 },
+    { 0, "Dim Unfocused Panel", "Opacité du panneau inactif", "Dims inactive panel contents to make the active panel stand out.", "Atténue le panneau inactif pour faire ressortir l'actif.", 2, 0, 0, 0, "60%" },
+
+    // --- Affichage des fichiers & chemins ---
+    { 0, "Show Extensions", "Afficher l'extension", "Append the extension to each file name.", "Affiche ou masque l'extension des fichiers.", 0, 0, 0, 1, 0 },
+    // A FAIRE : cette ligne doit devenir GRISEE (inactive) avec, au survol, une infobulle
+    // expliquant qu'il faut lancer l'application en administrateur pour l'activer -- l'etat
+    // "chemins longs" tient a un interrupteur SYSTEME du registre (droits admin) ET a une
+    // declaration du manifeste, figee a la compilation. Laissee telle quelle en attendant.
+    { 0, "Paths Over 260 Characters", "Chemins longs", "Enable support for paths longer than 260 characters (admin access required).", "Prend en charge les chemins de plus de 260 caractères (droits admin requis).", 0, 0, 0, 0, 0 },
+    { 0, "Shorten Long Paths", "Chemins compacts", "Shorten long paths shown in the address bar.", "Raccourcit les chemins longs dans la barre d'adresse.", 0, 0, 0, 0, 0 },
+    { 0, "Subfolder Trail", "Fil d'Ariane du chemin", "Keep already visited subfolders in the address bar.", "Affiche les sous-dossiers visités dans la barre d'adresse.", 0, 0, 0, 1, 0 },
+    { 0, "Show Hidden Files", "Fichiers cachés", "Toggle the visibility of hidden and dot files (e.g. .gitignore, .config).", "Affiche les fichiers cachés et les fichiers point (.gitignore, .config).", 0, 0, 0, 0, 0 },
+    { 0, "Show System Files", "Fichiers système", "List files Windows marks as system.", "Affiche les fichiers système.", 0, 0, 0, 0, 0 },
+
+    // --- Récents ---
+    { 0, "Recent Files First", "Récents en tête", "Lift the most recently opened entries to the top of the list.", "Place les fichiers récemment ouverts en haut.", 0, 0, 0, 0, 0 },
+
+    // --- Taille des dossiers ---
+    { 0, "Calculate Folder Sizes", "Calculer la taille des dossiers", "Calculate and display the total size of folders.", "Calcule et affiche la taille totale des dossiers.", 0, 0, 0, 1, 0 },
+    { 0, "SSDs", "SSD", "Calculate folder sizes on SSD drives.", "Calculer la taille sur les SSD.", 0, 0, 0, 1, 0 },
+    { 0, "HDDs", "Disques durs", "Calculate folder sizes on hard drives.", "Calculer la taille sur les disques durs.", 0, 0, 0, 0, 0 },
+    { 0, "Network Locations", "Emplacements réseau", "Calculate folder sizes on network locations.", "Calculer la taille sur les emplacements réseau.", 0, 0, 0, 0, 0 },
+
+    // --- Interaction ---
+    { 0, "Show Tooltips", "Afficher les infobulles", "Pop up a short caption when the pointer rests on something.", "Affiche les infobulles au survol des fichiers et de l'interface.", 0, 0, 0, 1, 0 },
+    { 0, "Selection Checkboxes", "Cases de sélection", "Put a checkbox on each row for multi-select without modifiers.", "Affiche des cases à cocher lors de la sélection multiple.", 0, 0, 0, 1, 0 },
+    { 0, "Open On One Click", "Ouvrir au simple clic", "One click opens instead of selecting.", "Ouvre les éléments d'un simple clic.", 0, 0, 0, 0, 0 },
+    { 0, "Restrict To Folders", "Dossiers uniquement", "Leave files on double-click; only folders open on one click.", "Le simple clic ne s'applique qu'aux dossiers.", 0, 0, 0, 0, 0 },
+    { 0, "Hover Selects", "Pointer pour sélectionner", "Select items by pointing at them without clicking.", "Sélectionne les éléments en les pointant, sans cliquer.", 0, 0, 0, 0, 0 },
+    { 0, "Underline Under Pointer", "Souligner au survol", "Draw a line under whatever the pointer is over.", "Souligne les éléments uniquement au survol.", 0, 0, 0, 0, 0 },
+    { 0, "Background Opens Parent", "Double-clic vers le parent", "Go to parent folder by double clicking the background.", "Remonte au dossier parent en double-cliquant le fond.", 0, 0, 0, 0, 0 },
+    { 0, "Allow Overscroll", "Défiler au-delà du dernier", "Allow scrolling past the last item.", "Autorise le défilement au-delà du dernier élément.", 0, 0, 0, 0, 0 },
+    { 0, "Invert Wheel", "Inverser le défilement", "Flip which way the wheel moves a list.", "Inverse le sens de défilement.", 0, 0, 0, 0, 0 },
+    { 0, "Plain Letter Keys", "Action des touches", "Determines the action when you press character keys without modifiers.", "Action déclenchée en tapant une lettre sans modificateur.", 1, 0, "Send To Filter", 0, 0 },
+
+    // --- Démarrage, disposition, moteur graphique ---
+    { 0, "Inspector Placement", "Disposition de l'inspecteur", "Where the inspector opens by default.", "Disposition par défaut de l'inspecteur.", 1, 0, "Auto", 0, 0 },
+    { 0, "Open At Launch", "Au démarrage", "Previous session, location or custom layout to load on startup.", "Session, emplacement ou disposition chargés au démarrage.", 1, 0, "Last Session", 0, 0 },
+    { 0, "New Tab Opens", "Nouvel onglet affiche", "Folder shown when opening a new tab.", "Dossier affiché à l'ouverture d'un nouvel onglet.", 1, 0, "Home", 0, 0 },
+    // Pas de reglage "moteur graphique" : le backend GPU est un choix de PLATEFORME fixe a la
+    // compilation (Direct3D 11 sous Windows, OpenGL pour le portage Linux), pas une option
+    // utilisateur -- un seul backend est lie dans le binaire, il n'y aurait rien a basculer.
 };
 #define OPT_N ((int)(sizeof(g_optrows) / sizeof(g_optrows[0])))
 
@@ -7488,9 +7593,14 @@ static void draw_options_popup(const Theme *th, int w, int h) {
 
     float rowh = 52.0f * dpi, pad = 10.0f * dpi, footh = lh + 14.0f * dpi;
     float pw = 640.0f * dpi; if (pw > (float)w - 80.0f) pw = (float)w - 80.0f;
-    float ph = pad + (float)OPT_N * rowh + 6.0f * dpi + footh + pad;
+    float content_h = (float)OPT_N * rowh;                 // hauteur totale des lignes
+    float chrome    = pad + 6.0f * dpi + footh + pad;      // marges + separateur + pied
+    float max_ph    = (float)h - 96.0f * dpi;              // la carte ne depasse pas l'ecran
+    float ph = chrome + content_h;
+    int   scrollable = 0;
+    if (ph > max_ph) { ph = max_ph; scrollable = 1; }      // trop de lignes -> liste defilante
     float px = ((float)w - pw) * 0.5f;
-    float py = 64.0f * dpi;
+    float py = ((float)h - ph) * 0.5f; if (py < 32.0f * dpi) py = 32.0f * dpi;
 
     if (g_opt_open_t < 1.0f) { g_opt_open_t += (1.0f - g_opt_open_t) * 0.22f; if (g_opt_open_t > 0.999f) g_opt_open_t = 1.0f; else g_dirty = 1; }
     float ao = g_opt_open_t;
@@ -7502,101 +7612,139 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     push_rect(&g_small_arena, px, py, pw, ph, COL(goa(brd, ao)), 6.0f, 0, 0, (float)w, (float)h);
     push_rect(&g_small_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f, COL(goa(th->menu_bg, ao)), 5.0f, 0, 0, (float)w, (float)h);
 
+    // Fenetre VISIBLE des lignes (entre le haut et le pied) : les lignes defilent dedans, clippees.
+    float rows_y0 = py + pad;
+    float rows_y1 = py + ph - footh - pad * 0.5f - 6.0f * dpi;
+    float vh = rows_y1 - rows_y0;
+    g_opt_rows_y0 = rows_y0; g_opt_rows_vh = vh;
+    float smax = content_h - vh; if (smax < 0.0f) smax = 0.0f;
+    if (g_opt_scroll_to_sel) {   // nav clavier : garder la ligne selectionnee visible
+        float st = (float)g_opt_sel * rowh, sb = st + rowh;
+        if (st < g_opt_scroll)      g_opt_scroll = st;
+        if (sb > g_opt_scroll + vh) g_opt_scroll = sb - vh;
+        g_opt_scroll_to_sel = 0;
+    }
+    if (g_opt_scroll > smax) g_opt_scroll = smax;
+    if (g_opt_scroll < 0.0f) g_opt_scroll = 0.0f;
+    float sbw = scrollable ? 8.0f * dpi : 0.0f;   // largeur reservee a la barre de defilement
+
     int lang_fr = (i18n_get_lang() == LANG_FR);
-    float y = py + pad;
     for (int i = 0; i < OPT_N; i++) {
         const OptRow *r = &g_optrows[i];
-        int hov = g_mouse_x >= (int)px && g_mouse_x < (int)(px + pw) &&
-                  g_mouse_y >= (int)y && g_mouse_y < (int)(y + rowh);
+        float y = rows_y0 - g_opt_scroll + (float)i * rowh;
+        if (y + rowh <= rows_y0 || y >= rows_y1) continue;   // ligne hors de la fenetre visible
+        float cx = px, cyv = rows_y0, cw = pw, chv = vh;     // clip = fenetre des lignes
+        int hov = g_opt_drop < 0 &&
+                  g_mouse_x >= (int)px && g_mouse_x < (int)(px + pw - sbw) &&
+                  g_mouse_y >= (int)y && g_mouse_y < (int)(y + rowh) &&
+                  g_mouse_y >= (int)rows_y0 && g_mouse_y < (int)rows_y1;
         int focused = (i == g_opt_sel);
 
         // Survol : voile clair ; focus clavier : anneau accent (les controles restent lisibles).
         if (hov && !focused) {
-            push_rect(&g_small_arena, px + 5.0f * dpi, y + 2.0f, pw - 10.0f * dpi, rowh - 4.0f,
-                      COL(goa(theme_hover_fill(th), ao * 0.55f)), 7.0f, px, py, pw, ph);
+            push_rect(&g_small_arena, px + 5.0f * dpi, y + 2.0f, pw - 10.0f * dpi - sbw, rowh - 4.0f,
+                      COL(goa(theme_hover_fill(th), ao * 0.55f)), 7.0f, cx, cyv, cw, chv);
         }
         if (focused) {
             Color oc = th->accent; oc.a = 0.9f;
-            push_ring4(&g_small_arena, px + 5.0f * dpi, y + 2.0f, pw - 10.0f * dpi, rowh - 4.0f,
+            push_ring4(&g_small_arena, px + 5.0f * dpi, y + 2.0f, pw - 10.0f * dpi - sbw, rowh - 4.0f,
                        oc.r, oc.g, oc.b, oc.a * ao, 7.0f, 7.0f, 7.0f, 7.0f, 1.6f,
-                       px - 4.0f, py - 4.0f, pw + 8.0f, ph + 8.0f);
+                       cx, cyv, cw, chv);
         }
         // Fin separateur sous chaque ligne (sauf la derniere).
         if (i < OPT_N - 1) {
             Color sl = th->text_faint; sl.a = 0.18f;
-            push_rect(&g_small_arena, px + 12.0f * dpi, y + rowh - 1.0f, pw - 24.0f * dpi, 1.0f,
-                      COL(goa(sl, ao)), 0, px, py, pw, ph);
+            push_rect(&g_small_arena, px + 12.0f * dpi, y + rowh - 1.0f, pw - 24.0f * dpi - sbw, 1.0f,
+                      COL(goa(sl, ao)), 0, cx, cyv, cw, chv);
         }
 
+        // Libelle : lignes branchees -> traduction (tr) ; lignes affichage-seul -> libelle EN/FR.
+        const char *label = r->wired ? tr(r->title) : (lang_fr ? r->lf : r->le);
         float tx = px + 16.0f * dpi;
-        font_emit_text(&g_small_arena, f, tr(r->title), tx, y + 8.0f * dpi, COL(goa(th->text, ao)), px, y, pw, rowh);
+        font_emit_text(&g_small_arena, f, label, tx, y + 8.0f * dpi, COL(goa(th->text, ao)), cx, cyv, cw, chv);
         font_emit_text(&g_small_arena, f, lang_fr ? r->df : r->de, tx, y + 8.0f * dpi + lh + 1.0f,
-                       COL(goa(th->text_faint, ao)), px, y, pw - 190.0f * dpi, rowh);
+                       COL(goa(th->text_faint, ao)), cx, cyv, cw - 200.0f * dpi, chv);
 
         // --- Controle a droite ---
-        float cxr = px + pw - 16.0f * dpi;   // bord droit des controles
+        float cxr = px + pw - 16.0f * dpi - sbw;   // bord droit des controles
         float ccy = y + rowh * 0.5f;
-        if (r->kind == 0) {                  // TOGGLE : piste arrondie + bouton rond
-            int on = (i == 2) ? g_anim_enabled : (i == 4) ? g_vsync_on : (i == 5) ? g_recents_track : g_thumbs_on;
+        if (r->kind == 0) {                  // INTERRUPTEUR : piste arrondie + bouton rond
+            // Etat : lignes branchees -> vrai etat ; affichage-seul -> position par defaut figee.
+            int on = r->wired ? ((i == 2) ? g_anim_enabled : (i == 4) ? g_vsync_on : (i == 5) ? g_recents_track : g_thumbs_on)
+                              : r->def_on;
             float tw2 = 38.0f * dpi, th2 = 20.0f * dpi;
             float tx2 = cxr - tw2, ty2 = ccy - th2 * 0.5f;
             Color trk = on ? th->accent : th->text_faint;
             trk.a = on ? 1.0f : 0.55f;
-            push_rect(&g_small_arena, tx2, ty2, tw2, th2, COL(goa(trk, ao)), th2 * 0.5f, px, y, pw, rowh);
+            push_rect(&g_small_arena, tx2, ty2, tw2, th2, COL(goa(trk, ao)), th2 * 0.5f, cx, cyv, cw, chv);
             float kd = th2 - 6.0f * dpi;
             float kx = on ? (tx2 + tw2 - kd - 3.0f * dpi) : (tx2 + 3.0f * dpi);
-            push_rect(&g_small_arena, kx, ty2 + 3.0f * dpi, kd, kd, COL(goa((Color){ 1, 1, 1, 1 }, ao)), kd * 0.5f, px, y, pw, rowh);
-        } else if (r->kind == 1) {           // VALEUR cyclique : pilule + chevron
-            const char *val = (i == 0) ? th->name : i18n_lang_name(i18n_get_lang());
+            push_rect(&g_small_arena, kx, ty2 + 3.0f * dpi, kd, kd, COL(goa((Color){ 1, 1, 1, 1 }, ao)), kd * 0.5f, cx, cyv, cw, chv);
+        } else if (r->kind == 1) {           // VALEUR : pilule + chevron
+            const char *val = r->wired ? ((i == 0) ? th->name : i18n_lang_name(i18n_get_lang())) : r->pv;
+            if (!val) val = "";
             float vw = font_text_width(f, val);
             float bw2 = vw + 44.0f * dpi, bh2 = 26.0f * dpi;
             float bx2 = cxr - bw2, by2 = ccy - bh2 * 0.5f;
             const float bf = 0.20f, ff = 0.05f;   // pilule grise, comme les keycaps au repos
             Color border = { th->panel.r*(1-bf)+th->text.r*bf, th->panel.g*(1-bf)+th->text.g*bf, th->panel.b*(1-bf)+th->text.b*bf, 1.0f };
             Color fill   = { th->panel.r*(1-ff)+th->text.r*ff, th->panel.g*(1-ff)+th->text.g*ff, th->panel.b*(1-ff)+th->text.b*ff, 1.0f };
-            push_rect(&g_small_arena, bx2, by2, bw2, bh2, COL(goa(border, ao)), bh2 * 0.5f, px, y, pw, rowh);
-            push_rect(&g_small_arena, bx2 + 1.0f, by2 + 1.0f, bw2 - 2.0f, bh2 - 2.0f, COL(goa(fill, ao)), bh2 * 0.5f - 1.0f, px, y, pw, rowh);
-            font_emit_text(&g_small_arena, f, val, bx2 + 14.0f * dpi, ccy - lh * 0.5f, COL(goa(th->text, ao)), px, y, pw, rowh);
+            push_rect(&g_small_arena, bx2, by2, bw2, bh2, COL(goa(border, ao)), bh2 * 0.5f, cx, cyv, cw, chv);
+            push_rect(&g_small_arena, bx2 + 1.0f, by2 + 1.0f, bw2 - 2.0f, bh2 - 2.0f, COL(goa(fill, ao)), bh2 * 0.5f - 1.0f, cx, cyv, cw, chv);
+            font_emit_text(&g_small_arena, f, val, bx2 + 14.0f * dpi, ccy - lh * 0.5f, COL(goa(th->text, ao)), cx, cyv, cw, chv);
             font_emit_icon_sized(&g_small_arena, f, ICON_CHEVRON_DOWN, bx2 + bw2 - 24.0f * dpi, by2,
-                                 20.0f * dpi, bh2, 10.0f * dpi, COL(goa(th->text_dim, ao)), px, y, pw, rowh);
+                                 20.0f * dpi, bh2, 10.0f * dpi, COL(goa(th->text_dim, ao)), cx, cyv, cw, chv);
             if (i == g_opt_drop) {   // ancre du dropdown : sous la pilule, aligne a droite
                 g_opt_dropx = bx2;
                 g_opt_dropy = by2 + bh2 + 4.0f * dpi;
                 g_opt_dropw = bw2;
             }
-        } else {                             // STEPPER : [-] valeur [+]
-            char vals[16];
-            snprintf(vals, sizeof(vals), "%d", FONT_MAIN_PX + g_font_delta);
-            float bsz = 22.0f * dpi, vw2 = 44.0f * dpi;
+        } else {                             // PAS-A-PAS : [-] valeur [+]
+            char vals[24];
+            if (r->wired) snprintf(vals, sizeof(vals), "%d", FONT_MAIN_PX + g_font_delta);
+            else          snprintf(vals, sizeof(vals), "%s", r->nv ? r->nv : "");
+            float bsz = 22.0f * dpi, vw2 = 48.0f * dpi;
             float plusx = cxr - bsz, valx = plusx - vw2, minusx = valx - bsz;
             const float bf = 0.20f;
             Color border = { th->panel.r*(1-bf)+th->text.r*bf, th->panel.g*(1-bf)+th->text.g*bf, th->panel.b*(1-bf)+th->text.b*bf, 1.0f };
-            push_rect(&g_small_arena, minusx, ccy - bsz * 0.5f, bsz, bsz, COL(goa(border, ao)), 5.0f, px, y, pw, rowh);
-            push_rect(&g_small_arena, plusx,  ccy - bsz * 0.5f, bsz, bsz, COL(goa(border, ao)), 5.0f, px, y, pw, rowh);
-            push_rect(&g_small_arena, minusx + 1.0f, ccy - bsz * 0.5f + 1.0f, bsz - 2.0f, bsz - 2.0f, COL(goa(th->panel, ao)), 4.0f, px, y, pw, rowh);
-            push_rect(&g_small_arena, plusx  + 1.0f, ccy - bsz * 0.5f + 1.0f, bsz - 2.0f, bsz - 2.0f, COL(goa(th->panel, ao)), 4.0f, px, y, pw, rowh);
+            push_rect(&g_small_arena, minusx, ccy - bsz * 0.5f, bsz, bsz, COL(goa(border, ao)), 5.0f, cx, cyv, cw, chv);
+            push_rect(&g_small_arena, plusx,  ccy - bsz * 0.5f, bsz, bsz, COL(goa(border, ao)), 5.0f, cx, cyv, cw, chv);
+            push_rect(&g_small_arena, minusx + 1.0f, ccy - bsz * 0.5f + 1.0f, bsz - 2.0f, bsz - 2.0f, COL(goa(th->panel, ao)), 4.0f, cx, cyv, cw, chv);
+            push_rect(&g_small_arena, plusx  + 1.0f, ccy - bsz * 0.5f + 1.0f, bsz - 2.0f, bsz - 2.0f, COL(goa(th->panel, ao)), 4.0f, cx, cyv, cw, chv);
             // signes - et + (traits nets)
             Color sg = goa(th->text_dim, ao);
-            push_rect(&g_small_arena, minusx + 6.0f * dpi, ccy - 1.0f, bsz - 12.0f * dpi, 2.0f, COL(sg), 0, px, y, pw, rowh);
-            push_rect(&g_small_arena, plusx + 6.0f * dpi, ccy - 1.0f, bsz - 12.0f * dpi, 2.0f, COL(sg), 0, px, y, pw, rowh);
-            push_rect(&g_small_arena, plusx + bsz * 0.5f - 1.0f, ccy - (bsz - 12.0f * dpi) * 0.5f, 2.0f, bsz - 12.0f * dpi, COL(sg), 0, px, y, pw, rowh);
+            push_rect(&g_small_arena, minusx + 6.0f * dpi, ccy - 1.0f, bsz - 12.0f * dpi, 2.0f, COL(sg), 0, cx, cyv, cw, chv);
+            push_rect(&g_small_arena, plusx + 6.0f * dpi, ccy - 1.0f, bsz - 12.0f * dpi, 2.0f, COL(sg), 0, cx, cyv, cw, chv);
+            push_rect(&g_small_arena, plusx + bsz * 0.5f - 1.0f, ccy - (bsz - 12.0f * dpi) * 0.5f, 2.0f, bsz - 12.0f * dpi, COL(sg), 0, cx, cyv, cw, chv);
             float vw = font_text_width(f, vals);
-            font_emit_text(&g_small_arena, f, vals, valx + (vw2 - vw) * 0.5f, ccy - lh * 0.5f, COL(goa(th->text, ao)), px, y, pw, rowh);
-            // Clic sur - / + (le reste de la ligne ne fait que focaliser).
-            if (g_opt_drop < 0 && hov && g_click) {
+            font_emit_text(&g_small_arena, f, vals, valx + (vw2 - vw) * 0.5f, ccy - lh * 0.5f, COL(goa(th->text, ao)), cx, cyv, cw, chv);
+            // Clic sur - / + (lignes branchees seulement ; le reste de la ligne ne fait que focaliser).
+            if (r->wired && g_opt_drop < 0 && hov && g_click) {
                 if      (g_mouse_x >= (int)minusx && g_mouse_x < (int)(minusx + bsz)) { opt_activate(i, -1); g_opt_sel = i; g_click = 0; }
                 else if (g_mouse_x >= (int)plusx  && g_mouse_x < (int)(plusx + bsz))  { opt_activate(i, +1); g_opt_sel = i; g_click = 0; }
                 else { g_opt_sel = i; g_click = 0; }
             }
         }
-        // Clic sur la ligne : toggle -> bascule ; valeur (theme/langue) -> ouvre le DROPDOWN.
-        if (g_opt_drop < 0 && r->kind != 2 && hov && g_click) {
-            if (r->kind == 0) opt_activate(i, +1);
-            else              g_opt_drop = i;
+        // Clic sur la ligne. Lignes branchees : interrupteur -> bascule ; valeur -> ouvre le
+        // dropdown. Lignes affichage-seul : le clic focalise seulement (controle non branche).
+        if (hov && g_click) {
+            if (r->wired && g_opt_drop < 0 && r->kind != 2) {
+                if (r->kind == 0) opt_activate(i, +1);
+                else              g_opt_drop = i;
+            }
             g_opt_sel = i;
             g_click = 0;
         }
-        y += rowh;
+    }
+
+    // Barre de defilement (bande dediee a droite de la fenetre des lignes).
+    if (scrollable && smax > 0.0f) {
+        float bx = px + pw - sbw - 2.0f * dpi;
+        push_rect(&g_small_arena, bx, rows_y0, sbw, vh, COL(goa((Color){ th->text_faint.r, th->text_faint.g, th->text_faint.b, 0.14f }, ao)), sbw * 0.5f, px, rows_y0, pw, vh);
+        float thh = vh * (vh / content_h); if (thh < 24.0f * dpi) thh = 24.0f * dpi;
+        float thy = rows_y0 + (g_opt_scroll / smax) * (vh - thh);
+        Color tc = th->text_faint; tc.a = 0.5f;
+        push_rect(&g_small_arena, bx + 1.0f * dpi, thy + 1.0f * dpi, sbw - 2.0f * dpi, thh - 2.0f * dpi, COL(goa(tc, ao)), (sbw - 2.0f * dpi) * 0.5f, px, rows_y0, pw, vh);
     }
 
     // Pied : aides clavier.
@@ -8403,11 +8551,18 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // --- Renommage : ouverture (F2/menu), puis clic ailleurs = valider ---
     if (g_rename_start >= 0) { start_rename(g_rename_start); g_rename_start = -1; }
     if (g_rename_active && (g_click || g_rclick || g_dblclick)) {
-        g_rename_commit = 1;                       // un clic hors du champ valide
-        g_click = g_rclick = g_dblclick = 0;       // et ne fait rien d'autre
+        // Pendant une CREATION, un clic sur l'EN-TETE de colonnes ne quitte PAS le mode (on peut
+        // trier/redimensionner sans annuler le fichier en cours) ; tout autre clic valide. Hors
+        // creation (F2), n'importe quel clic hors champ valide, comme avant.
+        int on_header = g_rename_creating &&
+                        g_mouse_y >= g_colhead_y_active && g_mouse_y < g_colhead_y_active + ROW_H;
+        if (!on_header) {
+            g_rename_commit = 1;                   // un clic hors du champ (et hors en-tete) valide
+            g_click = g_rclick = g_dblclick = 0;   // et ne fait rien d'autre
+        }
     }
     if (g_rename_commit) { g_rename_commit = 0; commit_rename(); }
-    if (g_rename_cancel) { g_rename_cancel = 0; g_rename_active = 0; }
+    if (g_rename_cancel) { g_rename_cancel = 0; g_rename_active = 0; g_rename_creating = 0; }
 
     // Popup "retirer ce marque-page ?" : MODAL. Tout clic le ferme ; "Oui" supprime,
     // "Annuler"/ailleurs annule. On consomme le clic (la liste/sidebar ne reagit pas derriere).
