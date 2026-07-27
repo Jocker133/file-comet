@@ -244,36 +244,91 @@ int renderer_create(void *hwnd) {
     // entre notre Present et la composition DWM etire le texte de 1-2px et le fait "trembler".
     // (Le backbuffer est redimensionne en continu par WM_SIZE ; la fine bande pas-encore-rendue
     // d'un drag rapide est comblee avec la couleur de fond posee ci-dessous, pas du noir.)
+    // La creation de la swap chain est une CASCADE, du plus moderne au plus ancien. Chaque
+    // palier a un plancher de version Windows, et sans repli l'application ne s'ouvre pas du
+    // tout sur un systeme plus ancien -- pas de fenetre, pas de message, rien a diagnostiquer :
+    //   1. flip discard    -> Windows 10 uniquement
+    //   2. flip sequential -> Windows 8
+    //   3. bitblt discard  -> Windows Vista (via l'IDXGIFactory d'origine)
+    // Seule la CREATION differe : GetBuffer / ResizeBuffers / Present passent par l'interface
+    // de base et se comportent pareil dans les trois cas.
     {
         IDXGIDevice   *dxdev = NULL;
         IDXGIAdapter  *adap  = NULL;
-        IDXGIFactory2 *fact2 = NULL;
         if (FAILED(g_dev->QueryInterface(__uuidof(IDXGIDevice), (void **)&dxdev)) || !dxdev) return 0;
         if (FAILED(dxdev->GetAdapter(&adap)) || !adap) { dxdev->Release(); return 0; }
-        if (FAILED(adap->GetParent(__uuidof(IDXGIFactory2), (void **)&fact2)) || !fact2) {
-            adap->Release(); dxdev->Release(); return 0;
+
+        const char *model = NULL;
+
+        // --- Paliers 1 et 2 : modele FLIP, via l'API moderne (IDXGIFactory2, Windows 8+ ;
+        // Windows 7 seulement avec la Platform Update). On y tient pour DXGI_SCALING_NONE :
+        // le buffer est compose au PIXEL PRES (ancre haut-gauche), jamais etire -- sinon,
+        // pendant un drag de resize, le decalage d'UNE frame entre notre Present et la
+        // composition DWM etire le texte de 1-2px et le fait "trembler". (Le backbuffer est
+        // redimensionne en continu par WM_SIZE ; la fine bande pas-encore-rendue d'un drag
+        // rapide est comblee avec la couleur de fond posee ici, pas du noir.)
+        IDXGIFactory2 *fact2 = NULL;
+        if (SUCCEEDED(adap->GetParent(__uuidof(IDXGIFactory2), (void **)&fact2)) && fact2) {
+            DXGI_SWAP_CHAIN_DESC1 sd1 = {};
+            sd1.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;   // vue _SRGB posee par create_rtv
+            sd1.SampleDesc.Count = 1;
+            sd1.BufferUsage      = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+            sd1.BufferCount      = 2;
+            sd1.SwapEffect       = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+            sd1.Scaling          = DXGI_SCALING_NONE;
+            sd1.AlphaMode        = DXGI_ALPHA_MODE_IGNORE;
+
+            IDXGISwapChain1 *sc1 = NULL;
+            hr = fact2->CreateSwapChainForHwnd(g_dev, (HWND)hwnd, &sd1, NULL, NULL, &sc1);
+            if (SUCCEEDED(hr) && sc1) { model = "flip discard"; }
+            else {   // Windows 8 / 8.1 : le flip existe, mais seulement en sequentiel
+                sd1.SwapEffect = DXGI_SWAP_EFFECT_SEQUENTIAL;
+                hr = fact2->CreateSwapChainForHwnd(g_dev, (HWND)hwnd, &sd1, NULL, NULL, &sc1);
+                if (SUCCEEDED(hr) && sc1) model = "flip sequential";
+            }
+            if (model) {
+                g_swap = sc1;   // IDXGISwapChain1 IS-A IDXGISwapChain
+                DXGI_RGBA bg = { 0.973f, 0.973f, 0.973f, 1.0f };   // bande transitoire du resize : fond CLAIR
+                sc1->SetBackgroundColor(&bg);
+            }
+            // Pas de bascule plein-ecran exclusif sur Alt+Entree (comportement d'app bureau).
+            fact2->MakeWindowAssociation((HWND)hwnd, DXGI_MWA_NO_ALT_ENTER);
+            fact2->Release();
         }
 
-        DXGI_SWAP_CHAIN_DESC1 sd1 = {};
-        sd1.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
-        sd1.SampleDesc.Count = 1;
-        sd1.BufferUsage      = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        sd1.BufferCount      = 2;
-        sd1.SwapEffect       = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-        sd1.Scaling          = DXGI_SCALING_NONE;      // 1:1, jamais d'etirement (cf. ci-dessus)
-        sd1.AlphaMode        = DXGI_ALPHA_MODE_IGNORE;
+        // --- Palier 3 : ancien modele BITBLT (Vista+). On perd DXGI_SCALING_NONE, donc le
+        // texte peut trembler d'un pixel pendant un drag de resize -- c'est le prix a payer,
+        // et il ne se paie que sur les systemes qui n'ont pas le modele flip.
+        // Ici on demande directement un format _SRGB : la vue sRGB de create_rtv correspond
+        // alors EXACTEMENT au format de la ressource (le tour "vue _SRGB sur ressource _UNORM"
+        // est propre au modele flip).
+        if (!g_swap) {
+            IDXGIFactory *fact = NULL;
+            if (SUCCEEDED(adap->GetParent(__uuidof(IDXGIFactory), (void **)&fact)) && fact) {
+                DXGI_SWAP_CHAIN_DESC sd = {};
+                sd.BufferDesc.Width  = 0;   // 0 = taille de la zone client de la fenetre
+                sd.BufferDesc.Height = 0;
+#if RENDERER_SRGB
+                sd.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+#else
+                sd.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+#endif
+                sd.SampleDesc.Count  = 1;
+                sd.BufferUsage       = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+                sd.BufferCount       = 1;
+                sd.OutputWindow      = (HWND)hwnd;
+                sd.Windowed          = TRUE;
+                sd.SwapEffect        = DXGI_SWAP_EFFECT_DISCARD;
 
-        IDXGISwapChain1 *sc1 = NULL;
-        hr = fact2->CreateSwapChainForHwnd(g_dev, (HWND)hwnd, &sd1, NULL, NULL, &sc1);
-        if (SUCCEEDED(hr) && sc1) {
-            g_swap = sc1;   // IDXGISwapChain1 IS-A IDXGISwapChain
-            DXGI_RGBA bg = { 0.973f, 0.973f, 0.973f, 1.0f };   // bande transitoire du resize : fond CLAIR
-            sc1->SetBackgroundColor(&bg);
+                IDXGISwapChain *sc = NULL;
+                if (SUCCEEDED(fact->CreateSwapChain(g_dev, &sd, &sc)) && sc) {
+                    g_swap = sc;
+                    model  = "bitblt discard (systeme ancien)";
+                }
+                fact->MakeWindowAssociation((HWND)hwnd, DXGI_MWA_NO_ALT_ENTER);
+                fact->Release();
+            }
         }
-
-        // Pas de bascule plein-ecran exclusif sur Alt+Entree (comportement d'app bureau).
-        fact2->MakeWindowAssociation((HWND)hwnd, DXGI_MWA_NO_ALT_ENTER);
-        fact2->Release();
 
         // Au plus 1 frame dans la file de presentation : input plus reactif, et pendant
         // un resize la frame affichee ne traine jamais loin derriere la souris.
@@ -284,7 +339,8 @@ int renderer_create(void *hwnd) {
         }
         adap->Release();
         dxdev->Release();
-        if (FAILED(hr) || !g_swap) return 0;
+        if (!g_swap) return 0;
+        printf("Presentation : %s\n", model);
     }
 
     if (!create_rtv()) return 0;
