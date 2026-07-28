@@ -10,6 +10,7 @@
 #include <windows.h>   // HWND (g_hwnd, partage avec search/sizes)
 #include "arena.h"
 #include "files.h"     // FileEntry, FileList, SortCol
+#include "font.h"      // FONT_FAMILY_MAX (famille de police persistee)
 
 #define HIST_MAX      64
 #define VIEWCACHE_CAP 32
@@ -209,6 +210,7 @@ extern int       g_hover_select;        // pointer pour selectionner
 extern int       g_inspector_layout;    // disposition par defaut de l'inspecteur
 extern int       g_newtab_show;         // dossier d'ouverture d'un nouvel onglet
 extern int       g_breadcrumbs;         // fil d'Ariane du chemin (sous-dossiers visites)
+extern char      g_font_name[];         // famille de police de l'interface ("" = defaut)
 extern int       g_charkey;             // action d'une touche de caractere sans modificateur
 extern int       g_compact_paths;       // segments longs du fil d'Ariane tronques
 extern int       g_sys_scheme;          // suivre le mode clair/sombre de Windows

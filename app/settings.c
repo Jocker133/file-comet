@@ -13,6 +13,7 @@
 #include "commands.h"   // g_commands (persistance des raccourcis remappes)
 #include "app.h"
 #include "theme.h"
+#include "font.h"      // FONT_FAMILY_MAX (famille de police persistee)
 #include "i18n.h"
 #include "sizes.h"
 #include "bookmarks.h"
@@ -311,6 +312,11 @@ void settings_load(void) {
         g_newtab_show       = json_get_int(g_sroot, "newtab_show", 0);
         if (g_newtab_show < 0 || g_newtab_show > 2) g_newtab_show = 0;
         g_breadcrumbs       = json_get_int(g_sroot, "breadcrumbs", 1);
+        {   // Famille de police : un nom absent du systeme n'est pas grave, font_init
+            // retombe sur la 1re famille disponible.
+            const char *fn = json_get_str(g_sroot, "font_name", "Segoe UI");
+            snprintf(g_font_name, FONT_FAMILY_MAX, "%s", fn && fn[0] ? fn : "Segoe UI");
+        }
         g_charkey           = json_get_int(g_sroot, "charkey", 0);
         if (g_charkey < 0 || g_charkey > 2) g_charkey = 0;
         g_compact_paths     = json_get_int(g_sroot, "compact_paths", 0);
@@ -482,6 +488,7 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "inspector_layout", g_inspector_layout);
     json_w_kv_int(&w, "newtab_show", g_newtab_show);
     json_w_kv_int(&w, "breadcrumbs", g_breadcrumbs);
+    json_w_kv_str(&w, "font_name", g_font_name);
     json_w_kv_int(&w, "charkey", g_charkey);
     json_w_kv_int(&w, "compact_paths", g_compact_paths);
     json_w_kv_int(&w, "sys_scheme", g_sys_scheme);

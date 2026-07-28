@@ -33,6 +33,60 @@
 
 static unsigned char g_tight[RT_W * RT_H];   // couverture R8 d'un glyphe (a uploader)
 
+// Liste les familles installees (cf. font.h). Fabrique DirectWrite CREEE ET DETRUITE ici :
+// la fonction ne depend d'aucune police deja construite, et peut donc etre appelee avant
+// l'init ou entre deux reconstructions.
+int font_list_families(char out[][FONT_FAMILY_MAX], int cap) {
+    if (cap <= 0) return 0;
+    IDWriteFactory *factory = NULL;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                   (IUnknown **)&factory)) || !factory) return 0;
+    IDWriteFontCollection *coll = NULL;
+    if (FAILED(factory->GetSystemFontCollection(&coll, FALSE)) || !coll) {
+        factory->Release();
+        return 0;
+    }
+    // Langue de l'utilisateur d'abord : une famille peut porter plusieurs noms localises.
+    wchar_t loc[LOCALE_NAME_MAX_LENGTH];
+    if (GetUserDefaultLocaleName(loc, LOCALE_NAME_MAX_LENGTH) <= 0) wcscpy_s(loc, L"en-us");
+
+    int n = 0;
+    UINT32 nfam = coll->GetFontFamilyCount();
+    for (UINT32 i = 0; i < nfam && n < cap; i++) {
+        IDWriteFontFamily *fam = NULL;
+        if (FAILED(coll->GetFontFamily(i, &fam)) || !fam) continue;
+        IDWriteLocalizedStrings *names = NULL;
+        if (SUCCEEDED(fam->GetFamilyNames(&names)) && names) {
+            UINT32 idx = 0; BOOL found = FALSE;
+            if (FAILED(names->FindLocaleName(loc, &idx, &found)) || !found) {
+                if (FAILED(names->FindLocaleName(L"en-us", &idx, &found)) || !found) idx = 0;
+            }
+            wchar_t wnm[128];
+            if (SUCCEEDED(names->GetString(idx, wnm, 128))) {
+                char nm[FONT_FAMILY_MAX];
+                if (WideCharToMultiByte(CP_UTF8, 0, wnm, -1, nm, FONT_FAMILY_MAX, NULL, NULL) > 0) {
+                    memcpy(out[n], nm, strlen(nm) + 1);
+                    n++;
+                }
+            }
+            names->Release();
+        }
+        fam->Release();
+    }
+    coll->Release();
+    factory->Release();
+
+    // Tri alphabetique (insertion : la liste est courte et deja presque ordonnee).
+    for (int i = 1; i < n; i++) {
+        char key[FONT_FAMILY_MAX];
+        memcpy(key, out[i], FONT_FAMILY_MAX);
+        int j = i - 1;
+        while (j >= 0 && _stricmp(out[j], key) > 0) { memcpy(out[j + 1], out[j], FONT_FAMILY_MAX); j--; }
+        memcpy(out[j + 1], key, FONT_FAMILY_MAX);
+    }
+    return n;
+}
+
 void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
     memset(f, 0, sizeof(*f));
     for (int i = 0; i < 0x10000; i++) { f->lookup[i] = -1; f->lookup_gi[i] = -1; }

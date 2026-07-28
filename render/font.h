@@ -71,6 +71,14 @@ typedef struct Font {
     int    flushed;
 } Font;
 
+// Longueur max d'un nom de famille de police (UTF-8), terminateur compris.
+#define FONT_FAMILY_MAX 64
+
+// Liste les familles de polices INSTALLEES, triees par nom, dans `out` (au plus `cap`).
+// Renvoie le nombre ecrit. Les familles dont le nom ne tient pas sont ignorees.
+// Sert au selecteur de police des reglages ; independante de toute police deja construite.
+int font_list_families(char out[][FONT_FAMILY_MAX], int cap);
+
 // Construit la police (atlas vide ; les glyphes sont rasterises a la demande). `crisp` = 1
 // -> rendu accroche a la grille de pixels (GDI_CLASSIC), recommande pour le PETIT texte UI
 // (hampes nettes, pas "effacees") ; 0 -> rendu naturel/lisse (ideal a 14 px et plus).

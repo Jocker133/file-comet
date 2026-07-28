@@ -251,6 +251,9 @@ enum { CHARKEY_FILTER = 0,     // ouvre le champ de filtre et y tape (defaut)
        CHARKEY_HOTKEY };       // ne consomme rien : les raccourcis a touche nue s'appliquent
 int          g_charkey         = CHARKEY_FILTER;
 int          g_compact_paths   = 0;       // tronquer les segments longs du fil d'Ariane
+// Famille de police de l'interface. Vide = defaut. Une famille introuvable n'est PAS un
+// probleme : font_init retombe sur la 1re famille du systeme.
+char         g_font_name[FONT_FAMILY_MAX] = "Segoe UI";
 // Largeur max d'un segment du fil d'Ariane en mode compact (px de design).
 #define BC_SEG_MAXW (110.0f * g_dpi_scale)
 int          g_sys_scheme      = 0;       // suivre le mode clair/sombre du systeme
@@ -555,6 +558,13 @@ static float g_opt_dropx, g_opt_dropy, g_opt_dropw;   // ancre du dropdown (sous
 static float g_opt_scroll = 0.0f;          // defilement vertical de la liste d'options (longue)
 static int   g_opt_scroll_to_sel = 0;      // 1 = recaler le defilement sur la ligne selectionnee (nav clavier)
 static float g_opt_rows_y0, g_opt_rows_vh; // fenetre visible des lignes (calculee au rendu, lue par la molette)
+// Familles de polices installees : listees UNE FOIS a la premiere ouverture du selecteur
+// (l'enumeration DirectWrite coute une fabrique + un parcours, inutile a chaque frame).
+#define OPT_FONTS_MAX 512
+static char  g_opt_fonts[OPT_FONTS_MAX][FONT_FAMILY_MAX];
+static int   g_opt_fonts_n = -1;          // -1 = pas encore enumere
+static float g_opt_drop_scroll = 0.0f;    // defilement du dropdown (listes longues)
+static float g_opt_drop_rx, g_opt_drop_ry, g_opt_drop_rw, g_opt_drop_rh;   // rect dessine (molette)
 static int   g_font_rebuild_pending = 0;   // rebuild de police DIFFERE en debut de frame (jamais
                                            // pendant l'emission : les shapes referencent l'atlas)
 static void  apply_system_scheme(void);        // suivi clair/sombre (WM_SETTINGCHANGE)
@@ -1153,6 +1163,16 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 return 0;
             }
             if (g_opt_open) {           // popup Options modal : la molette defile SA liste (longue)
+                // Un dropdown ouvert (liste de polices...) prime : il est AU-DESSUS du popup,
+                // defiler la liste derriere lui pendant qu'on le parcourt serait incoherent.
+                if (g_opt_drop >= 0 &&
+                    g_mouse_x >= g_opt_drop_rx && g_mouse_x < g_opt_drop_rx + g_opt_drop_rw &&
+                    g_mouse_y >= g_opt_drop_ry && g_mouse_y < g_opt_drop_ry + g_opt_drop_rh) {
+                    if (g_opt_drop_scroll < 0.0f) g_opt_drop_scroll = 0.0f;
+                    g_opt_drop_scroll -= (float)delta / 120.0f * (26.0f * g_dpi_scale) * 3.0f;
+                    g_dirty = 1; if (g_ready) render_frame(hwnd);
+                    return 0;
+                }
                 if (mouse_over_opt()) {
                     g_opt_scroll -= (float)delta / 120.0f * (52.0f * g_dpi_scale) * 1.5f;
                     g_dirty = 1; if (g_ready) render_frame(hwnd);
@@ -3075,8 +3095,9 @@ static void row_h_recompute(void) {
 static void dpi_rebuild_fonts(void) {
     if (g_font.dw_factory)      font_shutdown(&g_font);
     if (g_menu_font.dw_factory) font_shutdown(&g_menu_font);
-    font_init(&g_font,      "Segoe UI", (int)((float)(FONT_MAIN_PX + g_font_delta) * g_dpi_scale + 0.5f), 0);
-    font_init(&g_menu_font, "Segoe UI", (int)((float)(FONT_MENU_PX + g_font_delta) * g_dpi_scale + 0.5f), 1);
+    const char *fam = g_font_name[0] ? g_font_name : "Segoe UI";
+    font_init(&g_font,      fam, (int)((float)(FONT_MAIN_PX + g_font_delta) * g_dpi_scale + 0.5f), 0);
+    font_init(&g_menu_font, fam, (int)((float)(FONT_MENU_PX + g_font_delta) * g_dpi_scale + 0.5f), 1);
     // ROW_H = hauteur du texte + marge (entiere pour l'alignement pixel).
     row_h_recompute();
     renderer_set_atlas(g_font.atlas_tex);
@@ -7740,6 +7761,8 @@ typedef struct {
     const char *pv;            // kind 1 (affichage seul) : valeur montree
     int         def_on;        // kind 0 (affichage seul) : position de l'interrupteur
     const char *nv;            // kind 2 (affichage seul) : valeur montree
+    int         dis;           // 1 = ligne INACTIVE : grisee, insensible au clic, avec une
+                               //     infobulle au survol qui dit POURQUOI (cf. opt_disabled_why)
 } OptRow;
 static const OptRow g_optrows[] = {
     // --- Nos reglages, reellement branches (a garder) ---
@@ -7752,7 +7775,7 @@ static const OptRow g_optrows[] = {
     { OPT_THUMBS, STR_OPT_THUMBS,   0,0, "Preview images, videos and PDFs in icon views.", "Aperçus image/vidéo/PDF dans les vues Icônes.",      0, 1, 0,0,0 },
 
     // --- Apparence & polices (affichage seul pour l'instant) ---
-    { OPT_FONT, 0, "Font", "Police", "Font used to display text throughout the interface.", "Police utilisée pour tout le texte de l'interface.", 1, 0, "Segoe UI", 0, 0 },
+    { OPT_FONT, 0, "Font", "Police", "Font used to display text throughout the interface.", "Police utilisée pour tout le texte de l'interface.", 1, 1, "Segoe UI", 0, 0 },
     // Pas de police/taille propres a l'inspecteur : "Taille de police" ci-dessus agrandit DEJA
     // son texte (g_font_delta s'applique aux deux polices, et l'inspecteur dessine en
     // g_menu_font) -- l'accessibilite est donc couverte. Une police dediee voudrait dire une
@@ -7773,7 +7796,7 @@ static const OptRow g_optrows[] = {
     // expliquant qu'il faut lancer l'application en administrateur pour l'activer -- l'etat
     // "chemins longs" tient a un interrupteur SYSTEME du registre (droits admin) ET a une
     // declaration du manifeste, figee a la compilation. Laissee telle quelle en attendant.
-    { OPT_LONGPATHS, 0, "Paths Over 260 Characters", "Chemins longs", "Enable support for paths longer than 260 characters (admin access required).", "Prend en charge les chemins de plus de 260 caractères (droits admin requis).", 0, 0, 0, 0, 0 },
+    { OPT_LONGPATHS, 0, "Paths Over 260 Characters", "Chemins longs", "Enable support for paths longer than 260 characters (admin access required).", "Prend en charge les chemins de plus de 260 caractères (droits admin requis).", 0, 0, 0, 0, 0 , 1 },
     { OPT_COMPACT_PATHS, 0, "Shorten Long Paths", "Chemins compacts", "Shorten long paths shown in the address bar.", "Raccourcit les chemins longs dans la barre d'adresse.", 0, 1, 0, 0, 0 },
     { OPT_BREADCRUMBS, 0, "Subfolder Trail", "Fil d'Ariane du chemin", "Keep already visited subfolders in the address bar.", "Affiche les sous-dossiers visités dans la barre d'adresse.", 0, 1, 0, 1, 0 },
     { OPT_HIDDEN_FILES, 0, "Show Hidden Files", "Fichiers cachés", "Toggle the visibility of hidden and dot files (e.g. .gitignore, .config).", "Affiche les fichiers cachés et les fichiers point (.gitignore, .config).", 0, 1, 0, 0, 0 },
@@ -7865,6 +7888,7 @@ static const char *opt_pill_value(int id, const Theme *th) {
     switch (id) {
         case OPT_THEME: return th->name;
         case OPT_LANG:  return i18n_lang_name(i18n_get_lang());
+        case OPT_FONT:  return g_font_name[0] ? g_font_name : "Segoe UI";
         case OPT_CHARKEY: {
             int fr = (i18n_get_lang() == LANG_FR);
             return (g_charkey == CHARKEY_TYPEAHEAD) ? (fr ? "Sélectionner l'élément" : "Jump To Match")
@@ -8078,6 +8102,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     float sbw = scrollable ? 8.0f * dpi : 0.0f;   // largeur reservee a la barre de defilement
 
     int lang_fr = (i18n_get_lang() == LANG_FR);
+    int   dis_tip = -1; float dis_tip_y = 0.0f;   // ligne inactive survolee (infobulle en fin de rendu)
     for (int i = 0; i < OPT_N; i++) {
         const OptRow *r = &g_optrows[i];
         float y = rows_y0 - g_opt_scroll + (float)i * rowh;
@@ -8090,7 +8115,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         int focused = (i == g_opt_sel);
 
         // Survol : voile clair ; focus clavier : anneau accent (les controles restent lisibles).
-        if (hov && !focused) {
+        if (hov && !focused && !r->dis) {
             push_rect(&g_small_arena, px + 5.0f * dpi, y + 2.0f, pw - 10.0f * dpi - sbw, rowh - 4.0f,
                       COL(goa(theme_hover_fill(th), ao * 0.55f)), 7.0f, cx, cyv, cw, chv);
         }
@@ -8110,10 +8135,13 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         // Libelle : source INDEPENDANTE du fait d'etre branche -- un libelle EN/FR pose dans la
         // table prime, sinon on passe par le catalogue de traductions (StrId).
         const char *label = r->le ? (lang_fr ? r->lf : r->le) : tr(r->title);
+        // Ligne INACTIVE : tout le contenu (libelle, description, controle) est attenue par un
+        // meme facteur d'alpha -- l'oeil lit "indisponible" sans qu'aucune couleur ne change.
+        float ra = ao * (r->dis ? 0.40f : 1.0f);
         float tx = px + 16.0f * dpi;
-        font_emit_text(&g_small_arena, f, label, tx, y + 8.0f * dpi, COL(goa(th->text, ao)), cx, cyv, cw, chv);
+        font_emit_text(&g_small_arena, f, label, tx, y + 8.0f * dpi, COL(goa(th->text, ra)), cx, cyv, cw, chv);
         font_emit_text(&g_small_arena, f, lang_fr ? r->df : r->de, tx, y + 8.0f * dpi + lh + 1.0f,
-                       COL(goa(th->text_faint, ao)), cx, cyv, cw - 200.0f * dpi, chv);
+                       COL(goa(th->text_faint, ra)), cx, cyv, cw - 200.0f * dpi, chv);
 
         // --- Controle a droite ---
         float cxr = px + pw - 16.0f * dpi - sbw;   // bord droit des controles
@@ -8125,10 +8153,10 @@ static void draw_options_popup(const Theme *th, int w, int h) {
             float tx2 = cxr - tw2, ty2 = ccy - th2 * 0.5f;
             Color trk = on ? th->accent : th->text_faint;
             trk.a = on ? 1.0f : 0.55f;
-            push_rect(&g_small_arena, tx2, ty2, tw2, th2, COL(goa(trk, ao)), th2 * 0.5f, cx, cyv, cw, chv);
+            push_rect(&g_small_arena, tx2, ty2, tw2, th2, COL(goa(trk, ra)), th2 * 0.5f, cx, cyv, cw, chv);
             float kd = th2 - 6.0f * dpi;
             float kx = on ? (tx2 + tw2 - kd - 3.0f * dpi) : (tx2 + 3.0f * dpi);
-            push_rect(&g_small_arena, kx, ty2 + 3.0f * dpi, kd, kd, COL(goa((Color){ 1, 1, 1, 1 }, ao)), kd * 0.5f, cx, cyv, cw, chv);
+            push_rect(&g_small_arena, kx, ty2 + 3.0f * dpi, kd, kd, COL(goa((Color){ 1, 1, 1, 1 }, ra)), kd * 0.5f, cx, cyv, cw, chv);
         } else if (r->kind == 1) {           // VALEUR : pilule + chevron
             const char *val = r->wired ? opt_pill_value(r->id, th) : r->pv;
             if (!val) val = "";
@@ -8138,11 +8166,11 @@ static void draw_options_popup(const Theme *th, int w, int h) {
             const float bf = 0.20f, ff = 0.05f;   // pilule grise, comme les keycaps au repos
             Color border = { th->panel.r*(1-bf)+th->text.r*bf, th->panel.g*(1-bf)+th->text.g*bf, th->panel.b*(1-bf)+th->text.b*bf, 1.0f };
             Color fill   = { th->panel.r*(1-ff)+th->text.r*ff, th->panel.g*(1-ff)+th->text.g*ff, th->panel.b*(1-ff)+th->text.b*ff, 1.0f };
-            push_rect(&g_small_arena, bx2, by2, bw2, bh2, COL(goa(border, ao)), bh2 * 0.5f, cx, cyv, cw, chv);
-            push_rect(&g_small_arena, bx2 + 1.0f, by2 + 1.0f, bw2 - 2.0f, bh2 - 2.0f, COL(goa(fill, ao)), bh2 * 0.5f - 1.0f, cx, cyv, cw, chv);
-            font_emit_text(&g_small_arena, f, val, bx2 + 14.0f * dpi, ccy - lh * 0.5f, COL(goa(th->text, ao)), cx, cyv, cw, chv);
+            push_rect(&g_small_arena, bx2, by2, bw2, bh2, COL(goa(border, ra)), bh2 * 0.5f, cx, cyv, cw, chv);
+            push_rect(&g_small_arena, bx2 + 1.0f, by2 + 1.0f, bw2 - 2.0f, bh2 - 2.0f, COL(goa(fill, ra)), bh2 * 0.5f - 1.0f, cx, cyv, cw, chv);
+            font_emit_text(&g_small_arena, f, val, bx2 + 14.0f * dpi, ccy - lh * 0.5f, COL(goa(th->text, ra)), cx, cyv, cw, chv);
             font_emit_icon_sized(&g_small_arena, f, ICON_CHEVRON_DOWN, bx2 + bw2 - 24.0f * dpi, by2,
-                                 20.0f * dpi, bh2, 10.0f * dpi, COL(goa(th->text_dim, ao)), cx, cyv, cw, chv);
+                                 20.0f * dpi, bh2, 10.0f * dpi, COL(goa(th->text_dim, ra)), cx, cyv, cw, chv);
             if (i == g_opt_drop) {   // ancre du dropdown : sous la pilule, aligne a droite
                 g_opt_dropx = bx2;
                 g_opt_dropy = by2 + bh2 + 4.0f * dpi;
@@ -8156,17 +8184,17 @@ static void draw_options_popup(const Theme *th, int w, int h) {
             float plusx = cxr - bsz, valx = plusx - vw2, minusx = valx - bsz;
             const float bf = 0.20f;
             Color border = { th->panel.r*(1-bf)+th->text.r*bf, th->panel.g*(1-bf)+th->text.g*bf, th->panel.b*(1-bf)+th->text.b*bf, 1.0f };
-            push_rect(&g_small_arena, minusx, ccy - bsz * 0.5f, bsz, bsz, COL(goa(border, ao)), 5.0f, cx, cyv, cw, chv);
-            push_rect(&g_small_arena, plusx,  ccy - bsz * 0.5f, bsz, bsz, COL(goa(border, ao)), 5.0f, cx, cyv, cw, chv);
-            push_rect(&g_small_arena, minusx + 1.0f, ccy - bsz * 0.5f + 1.0f, bsz - 2.0f, bsz - 2.0f, COL(goa(th->panel, ao)), 4.0f, cx, cyv, cw, chv);
-            push_rect(&g_small_arena, plusx  + 1.0f, ccy - bsz * 0.5f + 1.0f, bsz - 2.0f, bsz - 2.0f, COL(goa(th->panel, ao)), 4.0f, cx, cyv, cw, chv);
+            push_rect(&g_small_arena, minusx, ccy - bsz * 0.5f, bsz, bsz, COL(goa(border, ra)), 5.0f, cx, cyv, cw, chv);
+            push_rect(&g_small_arena, plusx,  ccy - bsz * 0.5f, bsz, bsz, COL(goa(border, ra)), 5.0f, cx, cyv, cw, chv);
+            push_rect(&g_small_arena, minusx + 1.0f, ccy - bsz * 0.5f + 1.0f, bsz - 2.0f, bsz - 2.0f, COL(goa(th->panel, ra)), 4.0f, cx, cyv, cw, chv);
+            push_rect(&g_small_arena, plusx  + 1.0f, ccy - bsz * 0.5f + 1.0f, bsz - 2.0f, bsz - 2.0f, COL(goa(th->panel, ra)), 4.0f, cx, cyv, cw, chv);
             // signes - et + (traits nets)
-            Color sg = goa(th->text_dim, ao);
+            Color sg = goa(th->text_dim, ra);
             push_rect(&g_small_arena, minusx + 6.0f * dpi, ccy - 1.0f, bsz - 12.0f * dpi, 2.0f, COL(sg), 0, cx, cyv, cw, chv);
             push_rect(&g_small_arena, plusx + 6.0f * dpi, ccy - 1.0f, bsz - 12.0f * dpi, 2.0f, COL(sg), 0, cx, cyv, cw, chv);
             push_rect(&g_small_arena, plusx + bsz * 0.5f - 1.0f, ccy - (bsz - 12.0f * dpi) * 0.5f, 2.0f, bsz - 12.0f * dpi, COL(sg), 0, cx, cyv, cw, chv);
             float vw = font_text_width(f, vals);
-            font_emit_text(&g_small_arena, f, vals, valx + (vw2 - vw) * 0.5f, ccy - lh * 0.5f, COL(goa(th->text, ao)), cx, cyv, cw, chv);
+            font_emit_text(&g_small_arena, f, vals, valx + (vw2 - vw) * 0.5f, ccy - lh * 0.5f, COL(goa(th->text, ra)), cx, cyv, cw, chv);
             // Clic sur - / + (lignes branchees seulement ; le reste de la ligne ne fait que focaliser).
             if (r->wired && g_opt_drop < 0 && hov && g_click) {
                 if      (g_mouse_x >= (int)minusx && g_mouse_x < (int)(minusx + bsz)) { opt_activate(i, -1); g_opt_sel = i; g_click = 0; }
@@ -8176,10 +8204,12 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         }
         // Clic sur la ligne. Lignes branchees : interrupteur -> bascule ; valeur -> ouvre le
         // dropdown. Lignes affichage-seul : le clic focalise seulement (controle non branche).
+        if (hov && r->dis) { dis_tip = i; dis_tip_y = y; }   // infobulle dessinee apres la boucle
         if (hov && g_click) {
-            if (r->wired && g_opt_drop < 0 && r->kind != 2) {
+            if (r->dis) { g_opt_sel = i; g_click = 0; }        // inactive : focus seulement
+            else if (r->wired && g_opt_drop < 0 && r->kind != 2) {
                 if (r->kind == 0) opt_activate(i, +1);
-                else              g_opt_drop = i;
+                else            { g_opt_drop = i; g_opt_drop_scroll = -1.0f; }   // -1 : a caler sur la valeur courante
             }
             g_opt_sel = i;
             g_click = 0;
@@ -8194,6 +8224,28 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         float thy = rows_y0 + (g_opt_scroll / smax) * (vh - thh);
         Color tc = th->text_faint; tc.a = 0.5f;
         push_rect(&g_small_arena, bx + 1.0f * dpi, thy + 1.0f * dpi, sbw - 2.0f * dpi, thh - 2.0f * dpi, COL(goa(tc, ao)), (sbw - 2.0f * dpi) * 0.5f, px, rows_y0, pw, vh);
+    }
+
+    // Infobulle d'une ligne INACTIVE : dit POURQUOI elle l'est. Sans elle, une ligne grisee
+    // est une impasse -- l'utilisateur voit un reglage qu'il ne peut pas toucher, sans motif.
+    if (dis_tip >= 0) {
+        const char *why = lang_fr
+            ? "Lancez l'application en tant qu'administrateur pour activer ce réglage."
+            : "Run the application as administrator to enable this setting.";
+        float tw4 = font_text_width(f, why);
+        float tpad = 10.0f * dpi;
+        float tw5 = tw4 + 2.0f * tpad, th5 = lh + 2.0f * tpad * 0.6f;
+        float txp = px + pw - 16.0f * dpi - tw5;      // aligne a droite, sous le controle
+        float typ = dis_tip_y + rowh - 6.0f * dpi;
+        if (typ + th5 > py + ph) typ = dis_tip_y - th5 + 6.0f * dpi;   // pas la place : au-dessus
+        if (txp < px + 8.0f) txp = px + 8.0f;
+        push_shadow(&g_small_arena, txp, typ + 2.0f, tw5, th5, 5.0f, 12.0f, 0.22f * ao, 0, 0, (float)w, (float)h);
+        Color tb2 = th->text_faint; tb2.a = 0.5f;
+        push_rect(&g_small_arena, txp, typ, tw5, th5, COL(goa(tb2, ao)), 5.0f, 0, 0, (float)w, (float)h);
+        push_rect(&g_small_arena, txp + 1.0f, typ + 1.0f, tw5 - 2.0f, th5 - 2.0f,
+                  COL(goa(th->menu_bg, ao)), 4.0f, 0, 0, (float)w, (float)h);
+        font_emit_text(&g_small_arena, f, why, txp + tpad, typ + (th5 - lh) * 0.5f,
+                       COL(goa(th->text, ao)), txp, typ, tw5, th5);
     }
 
     // Pied : aides clavier.
@@ -8216,19 +8268,31 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     // Trois lignes listent des THEMES (le theme courant + les deux palettes du mode systeme)
     // et une liste les langues : le dropdown est le meme, seule la source change.
     int drop_themes = (drop_id == OPT_THEME || drop_id == OPT_SCHEME_LIGHT || drop_id == OPT_SCHEME_DARK);
-    if (drop_themes || drop_id == OPT_LANG) {
-        int nit = drop_themes ? g_theme_count : (int)LANG_COUNT;
+    int drop_fonts  = (drop_id == OPT_FONT);
+    if (drop_fonts && g_opt_fonts_n < 0)      // enumere a la PREMIERE ouverture seulement
+        g_opt_fonts_n = font_list_families(g_opt_fonts, OPT_FONTS_MAX);
+    if (drop_themes || drop_fonts || drop_id == OPT_LANG) {
+        int nit = drop_themes ? g_theme_count : drop_fonts ? g_opt_fonts_n : (int)LANG_COUNT;
         float irh = 26.0f * dpi;
         float dw2 = g_opt_dropw;
         for (int it2 = 0; it2 < nit; it2++) {
-            const char *nm = drop_themes ? g_themes[it2].name : i18n_lang_name((Lang)it2);
+            const char *nm = drop_themes ? g_themes[it2].name
+                           : drop_fonts ? g_opt_fonts[it2] : i18n_lang_name((Lang)it2);
             float need = font_text_width(f, nm) + 44.0f * dpi;
             if (need > dw2) dw2 = need;
         }
         float dx2 = g_opt_dropx + g_opt_dropw - dw2;   // aligne a droite sur la pilule
         float dy2 = g_opt_dropy;
         float dh2 = (float)nit * irh + 8.0f * dpi;
+        // Liste LONGUE (les polices installees se comptent en centaines) : la carte est bornee
+        // a l'ecran et defile. Les listes courtes (themes, langues) gardent exactement leur
+        // comportement d'avant -- elles n'atteignent jamais la borne.
+        float dh_max = (float)h * 0.55f;
+        int   dscroll = 0;
+        if (dh2 > dh_max) { dh2 = dh_max; dscroll = 1; }
         if (dy2 + dh2 > (float)h - 8.0f) dy2 = g_opt_dropy - dh2 - 34.0f * dpi;   // pas la place : au-dessus
+        if (dy2 < 8.0f) dy2 = 8.0f;
+        g_opt_drop_rx = dx2; g_opt_drop_ry = dy2; g_opt_drop_rw = dw2; g_opt_drop_rh = dh2;
         push_shadow(&g_small_arena, dx2, dy2 + 3.0f, dw2, dh2, 6.0f, 14.0f, 0.25f * ao, 0, 0, (float)w, (float)h);
         Color db = th->text_faint; db.a = 0.5f;
         push_rect(&g_small_arena, dx2, dy2, dw2, dh2, COL(goa(db, ao)), 6.0f, 0, 0, (float)w, (float)h);
@@ -8237,12 +8301,33 @@ static void draw_options_popup(const Theme *th, int w, int h) {
                 : (drop_id == OPT_SCHEME_LIGHT) ? g_scheme_light
                 : (drop_id == OPT_SCHEME_DARK)  ? g_scheme_dark
                                                 : (int)i18n_get_lang();
-        float iy2 = dy2 + 4.0f * dpi;
+        if (drop_fonts) {   // index de la famille courante dans la liste (-1 si absente)
+            cur = -1;
+            for (int it2 = 0; it2 < nit; it2++)
+                if (_stricmp(g_opt_fonts[it2], g_font_name) == 0) { cur = it2; break; }
+        }
+        float inner_h = dh2 - 8.0f * dpi;
+        float smax_d  = (float)nit * irh - inner_h; if (smax_d < 0.0f) smax_d = 0.0f;
+        if (!dscroll) g_opt_drop_scroll = 0.0f;
+        else {
+            // A l'ouverture, amener la valeur COURANTE sous les yeux : dans une liste de
+            // centaines de polices, repartir du haut obligerait a chercher son propre reglage.
+            if (g_opt_drop_scroll < 0.0f) {
+                float want = (float)cur * irh - inner_h * 0.5f;
+                g_opt_drop_scroll = (want < 0.0f) ? 0.0f : want;
+            }
+            if (g_opt_drop_scroll > smax_d) g_opt_drop_scroll = smax_d;
+            if (g_opt_drop_scroll < 0.0f)   g_opt_drop_scroll = 0.0f;
+        }
+        float iy2 = dy2 + 4.0f * dpi - g_opt_drop_scroll;
         int picked = -1;
-        for (int it2 = 0; it2 < nit; it2++) {
-            const char *nm = drop_themes ? g_themes[it2].name : i18n_lang_name((Lang)it2);
+        for (int it2 = 0; it2 < nit; it2++, iy2 += irh) {
+            if (iy2 + irh <= dy2 || iy2 >= dy2 + dh2) continue;   // hors de la carte : rien a emettre
+            const char *nm = drop_themes ? g_themes[it2].name
+                           : drop_fonts ? g_opt_fonts[it2] : i18n_lang_name((Lang)it2);
             int ihov = g_mouse_x >= (int)dx2 && g_mouse_x < (int)(dx2 + dw2) &&
-                       g_mouse_y >= (int)iy2 && g_mouse_y < (int)(iy2 + irh);
+                       g_mouse_y >= (int)iy2 && g_mouse_y < (int)(iy2 + irh) &&
+                       g_mouse_y >= (int)dy2 && g_mouse_y < (int)(dy2 + dh2);
             if (it2 == cur)
                 push_rect(&g_small_arena, dx2 + 4.0f * dpi, iy2 + 1.0f, dw2 - 8.0f * dpi, irh - 2.0f,
                           COL(goa(th->accent, ao)), 5.0f, dx2, dy2, dw2, dh2);
@@ -8252,13 +8337,17 @@ static void draw_options_popup(const Theme *th, int w, int h) {
             font_emit_text(&g_small_arena, f, nm, dx2 + 14.0f * dpi, iy2 + (irh - lh) * 0.5f,
                            COL(goa(it2 == cur ? (Color){ 1, 1, 1, 1 } : th->text, ao)), dx2, dy2, dw2, dh2);
             if (ihov && g_click) picked = it2;
-            iy2 += irh;
         }
         if (g_click) {   // clic pendant que le dropdown est ouvert : choisir OU fermer
             if (picked >= 0) {
                 if      (drop_id == OPT_THEME)        { g_theme_idx   = picked; settings_mark_dirty(); }
                 else if (drop_id == OPT_SCHEME_LIGHT) { g_scheme_light = picked; apply_system_scheme(); settings_mark_dirty(); }
                 else if (drop_id == OPT_SCHEME_DARK)  { g_scheme_dark  = picked; apply_system_scheme(); settings_mark_dirty(); }
+                else if (drop_fonts) {
+                    snprintf(g_font_name, sizeof(g_font_name), "%s", g_opt_fonts[picked]);
+                    g_font_rebuild_pending = 1;   // rebuild DIFFERE : les shapes referencent l'atlas
+                    settings_mark_dirty();
+                }
                 else { i18n_set_lang((Lang)picked); places_init(); settings_mark_dirty(); }
             }
             g_opt_drop = -1;
