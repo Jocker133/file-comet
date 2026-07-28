@@ -243,6 +243,11 @@ int          g_hover_select    = 0;       // pointer pour selectionner (sans cli
 int          g_inspector_layout = 0;      // 0 = auto, 1 = a droite, 2 = en bas
 int          g_newtab_show     = 0;       // nouvel onglet : 0 = dossier courant, 1 = personnel, 2 = Ce PC
 int          g_breadcrumbs     = 1;       // fil d'Ariane du chemin dans la barre d'adresse
+// Suivi du mode clair/sombre de Windows : quand il est actif, le theme courant n'est plus
+// choisi a la main mais DERIVE du systeme, via une paire de palettes (une claire, une sombre).
+int          g_sys_scheme      = 0;       // suivre le mode clair/sombre du systeme
+int          g_scheme_light    = 0;       // palette a appliquer quand le systeme est CLAIR
+int          g_scheme_dark     = 1;       // palette a appliquer quand le systeme est SOMBRE
 static float g_anim_dt = 0.0f;
 static int anim_approach(float *v, float target, float speed) {
     if (!g_anim_enabled) { *v = target; return 0; }
@@ -544,6 +549,7 @@ static int   g_opt_scroll_to_sel = 0;      // 1 = recaler le defilement sur la l
 static float g_opt_rows_y0, g_opt_rows_vh; // fenetre visible des lignes (calculee au rendu, lue par la molette)
 static int   g_font_rebuild_pending = 0;   // rebuild de police DIFFERE en debut de frame (jamais
                                            // pendant l'emission : les shapes referencent l'atlas)
+static void  apply_system_scheme(void);        // suivi clair/sombre (WM_SETTINGCHANGE)
 static void  opt_activate(int row, int dir);   // ligne -> id (adaptateur), pres de draw_options_popup
 
 // REBIND (A4) : >= 0 = index (dans g_commands) de la commande dont on CAPTURE le prochain
@@ -922,6 +928,17 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
     switch (msg) {
         case WM_CLOSE:   settings_save(hwnd); DestroyWindow(hwnd); return 0;
         case WM_DESTROY: PostQuitMessage(0);  return 0;
+
+        // Windows signale un changement de reglage systeme. Celui qui nous interesse est la
+        // bascule clair/sombre : elle arrive avec la chaine "ImmersiveColorSet" en lparam.
+        // On re-lit le registre plutot que de deviner -- la notification dit QUE quelque chose
+        // a change, pas vers quoi.
+        case WM_SETTINGCHANGE:
+            if (lparam && strcmp((const char *)lparam, "ImmersiveColorSet") == 0) {
+                apply_system_scheme();
+                if (g_ready) render_frame(hwnd);
+            }
+            return 0;
 
         // La fenetre a change de DPI (deplacee sur un autre moniteur, ou reglage d'echelle
         // change). wparam = nouveau DPI ; lparam = rectangle suggere par Windows (la taille
@@ -2575,6 +2592,33 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 // Sur le thread UI : adopte un resultat de scan dans un panneau donne. Si c'est un
 // refresh (preserve_next), on garde scroll/selection/filtre ; sinon on reinitialise.
 // (entry_hidden -> app/tfpop.c : partage avec fs/scan.c, qui batit lui aussi la liste filtree)
+
+// Windows est-il en mode SOMBRE pour les applications ? La valeur vit dans le registre
+// utilisateur : AppsUseLightTheme (1 = clair, 0 = sombre). Absente sur les systemes anterieurs
+// a Windows 10 -> on repond "clair", ce qui est le comportement historique.
+// (Cle distincte de SystemUsesLightTheme, qui ne concerne que la barre des taches.)
+static int system_prefers_dark(void) {
+    HKEY k;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER,
+                      "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                      0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return 0;
+    DWORD v = 1, sz = sizeof(v), type = 0;
+    LONG r = RegQueryValueExA(k, "AppsUseLightTheme", NULL, &type, (LPBYTE)&v, &sz);
+    RegCloseKey(k);
+    if (r != ERROR_SUCCESS || type != REG_DWORD) return 0;
+    return v == 0;
+}
+
+// Aligne le theme courant sur le mode systeme, si le suivi est actif. Appelee au demarrage,
+// a chaque changement de reglage, et sur notification de changement de theme Windows.
+// N'ecrit PAS g_theme_idx dans les reglages : c'est une valeur derivee tant que le suivi dure,
+// et l'ecraser ferait perdre le choix manuel de l'utilisateur s'il coupe le suivi ensuite.
+static void apply_system_scheme(void) {
+    if (!g_sys_scheme) return;
+    int want = system_prefers_dark() ? g_scheme_dark : g_scheme_light;
+    if (want < 0 || want >= g_theme_count) want = 0;
+    if (want != g_theme_idx) { g_theme_idx = want; g_dirty = 1; }
+}
 
 // Le geste de cette frame OUVRE-t-il l'entree survolee ? Le double-clic ouvre toujours ; le
 // simple clic n'ouvre que si le reglage est actif -- et, en option, seulement les dossiers.
@@ -7633,9 +7677,9 @@ static const OptRow g_optrows[] = {
     // l'inspecteur, pas une ligne d'options.
     { OPT_SPACING, 0, "Spacing", "Espacement", "Vertical breathing room between rows.", "Espace entre les éléments d'une liste.", 2, 1, 0, 0, "4" },
     { OPT_ROUNDCORNERS, 0, "Rounded Corners", "Coins arrondis", "Applies rounding to the corners of UI elements such as popups, buttons and selections.", "Arrondit les coins des popups, boutons et sélections.", 0, 1, 0, 1, 0 },
-    { OPT_SYSSCHEME, 0, "Follow System Theme", "Thème clair/sombre système", "Switch between the two palettes below whenever Windows does.", "Bascule clair/sombre selon les réglages du système.", 0, 0, 0, 0, 0 },
-    { OPT_SCHEME_LIGHT, 0, "Palette When Light", "Palette claire", "Theme used while the system runs in light mode.", "Thème appliqué quand le système est en mode clair.", 1, 0, "Clair", 0, 0 },
-    { OPT_SCHEME_DARK, 0, "Palette When Dark", "Palette sombre", "Theme used while the system runs in dark mode.", "Thème appliqué quand le système est en mode sombre.", 1, 0, "Umbra", 0, 0 },
+    { OPT_SYSSCHEME, 0, "Follow System Theme", "Thème clair/sombre système", "Switch between the two palettes below whenever Windows does.", "Bascule clair/sombre selon les réglages du système.", 0, 1, 0, 0, 0 },
+    { OPT_SCHEME_LIGHT, 0, "Palette When Light", "Palette claire", "Theme used while the system runs in light mode.", "Thème appliqué quand le système est en mode clair.", 1, 1, "Clair", 0, 0 },
+    { OPT_SCHEME_DARK, 0, "Palette When Dark", "Palette sombre", "Theme used while the system runs in dark mode.", "Thème appliqué quand le système est en mode sombre.", 1, 1, "Umbra", 0, 0 },
     { OPT_ALTROWS, 0, "Striped Rows", "Lignes alternées", "Tint every other row so long lines stay easy to follow.", "Alterne la couleur des lignes pour améliorer la lisibilité.", 0, 1, 0, 0, 0 },
     { OPT_INACTIVE_OPACITY, 0, "Dim Unfocused Panel", "Opacité du panneau inactif", "Dims inactive panel contents to make the active panel stand out.", "Atténue le panneau inactif pour faire ressortir l'actif.", 2, 1, 0, 0, "60%" },
 
@@ -7715,6 +7759,7 @@ static int opt_toggle_state(int id) {
         case OPT_SINGLECLICK_DIRS: return g_single_click_dirs;
         case OPT_HOVER_SELECT:     return g_hover_select;
         case OPT_BREADCRUMBS:      return g_breadcrumbs;
+        case OPT_SYSSCHEME:        return g_sys_scheme;
     }
     return 0;
 }
@@ -7735,6 +7780,10 @@ static const char *opt_pill_value(int id, const Theme *th) {
     switch (id) {
         case OPT_THEME: return th->name;
         case OPT_LANG:  return i18n_lang_name(i18n_get_lang());
+        case OPT_SCHEME_LIGHT:
+            return g_themes[(g_scheme_light >= 0 && g_scheme_light < g_theme_count) ? g_scheme_light : 0].name;
+        case OPT_SCHEME_DARK:
+            return g_themes[(g_scheme_dark >= 0 && g_scheme_dark < g_theme_count) ? g_scheme_dark : 0].name;
         case OPT_NEWTAB: {
             int fr = (i18n_get_lang() == LANG_FR);
             return (g_newtab_show == 1) ? (fr ? "Dossier personnel" : "Home")
@@ -7830,6 +7879,21 @@ static void opt_activate_id(int id, int dir) {
         case OPT_SINGLECLICK_DIRS: g_single_click_dirs = !g_single_click_dirs; settings_mark_dirty(); break;
         case OPT_HOVER_SELECT:     g_hover_select      = !g_hover_select;      settings_mark_dirty(); break;
         case OPT_BREADCRUMBS:      g_breadcrumbs       = !g_breadcrumbs;       settings_mark_dirty(); break;
+        case OPT_SYSSCHEME:        // activer -> aligner tout de suite sur le mode courant
+            g_sys_scheme = !g_sys_scheme;
+            apply_system_scheme();
+            settings_mark_dirty();
+            break;
+        case OPT_SCHEME_LIGHT:     // cycle (les fleches) ; le dropdown permet le choix direct
+            g_scheme_light = (g_scheme_light + (dir >= 0 ? 1 : g_theme_count - 1)) % g_theme_count;
+            apply_system_scheme();
+            settings_mark_dirty();
+            break;
+        case OPT_SCHEME_DARK:
+            g_scheme_dark = (g_scheme_dark + (dir >= 0 ? 1 : g_theme_count - 1)) % g_theme_count;
+            apply_system_scheme();
+            settings_mark_dirty();
+            break;
         case OPT_NEWTAB:           // dossier courant -> personnel -> Ce PC (cycle)
             g_newtab_show = (g_newtab_show + (dir >= 0 ? 1 : 2)) % 3;
             settings_mark_dirty();
@@ -8052,12 +8116,15 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     // `g_opt_drop` est une LIGNE (il sert a ancrer la carte sous la pilule) ; la semantique,
     // elle, passe par l'id -- reordonner l'affichage n'ouvre donc pas le mauvais dropdown.
     int drop_id = (g_opt_drop >= 0 && g_opt_drop < OPT_N) ? g_optrows[g_opt_drop].id : -1;
-    if (drop_id == OPT_THEME || drop_id == OPT_LANG) {
-        int nit = (drop_id == OPT_THEME) ? g_theme_count : (int)LANG_COUNT;
+    // Trois lignes listent des THEMES (le theme courant + les deux palettes du mode systeme)
+    // et une liste les langues : le dropdown est le meme, seule la source change.
+    int drop_themes = (drop_id == OPT_THEME || drop_id == OPT_SCHEME_LIGHT || drop_id == OPT_SCHEME_DARK);
+    if (drop_themes || drop_id == OPT_LANG) {
+        int nit = drop_themes ? g_theme_count : (int)LANG_COUNT;
         float irh = 26.0f * dpi;
         float dw2 = g_opt_dropw;
         for (int it2 = 0; it2 < nit; it2++) {
-            const char *nm = (drop_id == OPT_THEME) ? g_themes[it2].name : i18n_lang_name((Lang)it2);
+            const char *nm = drop_themes ? g_themes[it2].name : i18n_lang_name((Lang)it2);
             float need = font_text_width(f, nm) + 44.0f * dpi;
             if (need > dw2) dw2 = need;
         }
@@ -8069,11 +8136,14 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         Color db = th->text_faint; db.a = 0.5f;
         push_rect(&g_small_arena, dx2, dy2, dw2, dh2, COL(goa(db, ao)), 6.0f, 0, 0, (float)w, (float)h);
         push_rect(&g_small_arena, dx2 + 1.0f, dy2 + 1.0f, dw2 - 2.0f, dh2 - 2.0f, COL(goa(th->menu_bg, ao)), 5.0f, 0, 0, (float)w, (float)h);
-        int cur = (drop_id == OPT_THEME) ? g_theme_idx : (int)i18n_get_lang();
+        int cur = (drop_id == OPT_THEME)        ? g_theme_idx
+                : (drop_id == OPT_SCHEME_LIGHT) ? g_scheme_light
+                : (drop_id == OPT_SCHEME_DARK)  ? g_scheme_dark
+                                                : (int)i18n_get_lang();
         float iy2 = dy2 + 4.0f * dpi;
         int picked = -1;
         for (int it2 = 0; it2 < nit; it2++) {
-            const char *nm = (drop_id == OPT_THEME) ? g_themes[it2].name : i18n_lang_name((Lang)it2);
+            const char *nm = drop_themes ? g_themes[it2].name : i18n_lang_name((Lang)it2);
             int ihov = g_mouse_x >= (int)dx2 && g_mouse_x < (int)(dx2 + dw2) &&
                        g_mouse_y >= (int)iy2 && g_mouse_y < (int)(iy2 + irh);
             if (it2 == cur)
@@ -8089,7 +8159,9 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         }
         if (g_click) {   // clic pendant que le dropdown est ouvert : choisir OU fermer
             if (picked >= 0) {
-                if (drop_id == OPT_THEME) { g_theme_idx = picked; settings_mark_dirty(); }
+                if      (drop_id == OPT_THEME)        { g_theme_idx   = picked; settings_mark_dirty(); }
+                else if (drop_id == OPT_SCHEME_LIGHT) { g_scheme_light = picked; apply_system_scheme(); settings_mark_dirty(); }
+                else if (drop_id == OPT_SCHEME_DARK)  { g_scheme_dark  = picked; apply_system_scheme(); settings_mark_dirty(); }
                 else { i18n_set_lang((Lang)picked); places_init(); settings_mark_dirty(); }
             }
             g_opt_drop = -1;
@@ -10699,6 +10771,7 @@ int main(void) {
     renderer_set_vsync(g_vsync_on);
     ui_set_corner_radius_scale(g_round_corners ? 1.0f : 0.0f);
     inspector_set_layout(g_inspector_layout);
+    apply_system_scheme();   // suivi actif : le mode systeme prime sur le theme charge
     size_cache_load();   // recharge les tailles de dossiers persistees -> affichage instantane
 
     // (Pre-indexation au demarrage RETIREE 2026-05-27 : gagner ~3 s sur la 1re recherche
