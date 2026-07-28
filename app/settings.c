@@ -311,6 +311,9 @@ void settings_load(void) {
         g_newtab_show       = json_get_int(g_sroot, "newtab_show", 0);
         if (g_newtab_show < 0 || g_newtab_show > 2) g_newtab_show = 0;
         g_breadcrumbs       = json_get_int(g_sroot, "breadcrumbs", 1);
+        g_charkey           = json_get_int(g_sroot, "charkey", 0);
+        if (g_charkey < 0 || g_charkey > 2) g_charkey = 0;
+        g_compact_paths     = json_get_int(g_sroot, "compact_paths", 0);
         g_sys_scheme        = json_get_int(g_sroot, "sys_scheme", 0);
         // Defauts : la palette claire d'origine et la premiere palette sombre. Bornes
         // re-appliquees ici, un index hors table rendrait le theme indefini.
@@ -479,6 +482,8 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "inspector_layout", g_inspector_layout);
     json_w_kv_int(&w, "newtab_show", g_newtab_show);
     json_w_kv_int(&w, "breadcrumbs", g_breadcrumbs);
+    json_w_kv_int(&w, "charkey", g_charkey);
+    json_w_kv_int(&w, "compact_paths", g_compact_paths);
     json_w_kv_int(&w, "sys_scheme", g_sys_scheme);
     json_w_kv_int(&w, "scheme_light", g_scheme_light);
     json_w_kv_int(&w, "scheme_dark", g_scheme_dark);

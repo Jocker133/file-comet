@@ -209,6 +209,8 @@ extern int       g_hover_select;        // pointer pour selectionner
 extern int       g_inspector_layout;    // disposition par defaut de l'inspecteur
 extern int       g_newtab_show;         // dossier d'ouverture d'un nouvel onglet
 extern int       g_breadcrumbs;         // fil d'Ariane du chemin (sous-dossiers visites)
+extern int       g_charkey;             // action d'une touche de caractere sans modificateur
+extern int       g_compact_paths;       // segments longs du fil d'Ariane tronques
 extern int       g_sys_scheme;          // suivre le mode clair/sombre de Windows
 extern int       g_scheme_light;        // palette quand le systeme est clair
 extern int       g_scheme_dark;         // palette quand le systeme est sombre

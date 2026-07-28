@@ -245,6 +245,14 @@ int          g_newtab_show     = 0;       // nouvel onglet : 0 = dossier courant
 int          g_breadcrumbs     = 1;       // fil d'Ariane du chemin dans la barre d'adresse
 // Suivi du mode clair/sombre de Windows : quand il est actif, le theme courant n'est plus
 // choisi a la main mais DERIVE du systeme, via une paire de palettes (une claire, une sombre).
+// Action d'une touche de caractere tapee sans modificateur, hors champ de saisie.
+enum { CHARKEY_FILTER = 0,     // ouvre le champ de filtre et y tape (defaut)
+       CHARKEY_TYPEAHEAD,      // saute a la premiere entree qui commence par la frappe
+       CHARKEY_HOTKEY };       // ne consomme rien : les raccourcis a touche nue s'appliquent
+int          g_charkey         = CHARKEY_FILTER;
+int          g_compact_paths   = 0;       // tronquer les segments longs du fil d'Ariane
+// Largeur max d'un segment du fil d'Ariane en mode compact (px de design).
+#define BC_SEG_MAXW (110.0f * g_dpi_scale)
 int          g_sys_scheme      = 0;       // suivre le mode clair/sombre du systeme
 int          g_scheme_light    = 0;       // palette a appliquer quand le systeme est CLAIR
 int          g_scheme_dark     = 1;       // palette a appliquer quand le systeme est SOMBRE
@@ -550,6 +558,7 @@ static float g_opt_rows_y0, g_opt_rows_vh; // fenetre visible des lignes (calcul
 static int   g_font_rebuild_pending = 0;   // rebuild de police DIFFERE en debut de frame (jamais
                                            // pendant l'emission : les shapes referencent l'atlas)
 static void  apply_system_scheme(void);        // suivi clair/sombre (WM_SETTINGCHANGE)
+static void  typeahead_char(unsigned int cp);  // recherche par frappe (WM_CHAR)
 static void  opt_activate(int row, int dir);   // ligne -> id (adaptateur), pres de draw_options_popup
 
 // REBIND (A4) : >= 0 = index (dans g_commands) de la commande dont on CAPTURE le prochain
@@ -2554,6 +2563,21 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 inspector_toggle();
             } else if (c == '\b') {
                 g_nav_up = 1;                                     // remonter au parent
+            } else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF)) {
+                // Reglage "Action des touches" : que fait une lettre tapee sans modificateur ?
+                if (g_charkey == CHARKEY_FILTER) {
+                    // Ouvre le champ de filtre et y place le caractere : la frappe continue
+                    // naturellement dedans (les WM_CHAR suivants passent par la branche champ).
+                    g_filter_editing = 1;
+                    P->filter_input[0] = 0;          // la frappe DEMARRE un filtre, elle ne
+                    ef_reset(&g_filter_ef);          // s'ajoute pas a un ancien reste
+                    ef_insert_cp(&g_filter_ef, P->filter_input, (int)sizeof(P->filter_input), c);
+                } else if (g_charkey == CHARKEY_TYPEAHEAD) {
+                    typeahead_char(c);
+                }
+                // CHARKEY_HOTKEY : on ne consomme rien ici. Les raccourcis a touche NUE sont
+                // deja dispatches en amont dans WM_KEYDOWN ; laisser WM_CHAR inerte est
+                // exactement ce qu'il faut pour qu'ils s'appliquent.
             }
             g_dirty = 1;
             return 0;
@@ -2592,6 +2616,56 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 // Sur le thread UI : adopte un resultat de scan dans un panneau donne. Si c'est un
 // refresh (preserve_next), on garde scroll/selection/filtre ; sinon on reinitialise.
 // (entry_hidden -> app/tfpop.c : partage avec fs/scan.c, qui batit lui aussi la liste filtree)
+
+// --- Recherche par FRAPPE (reglage "Action des touches" = selectionner l'element tape) -----
+// On accumule les caracteres tapes rapidement et on saute a la premiere entree dont le nom
+// commence par cette chaine. Le tampon se vide apres un silence : c'est ce qui distingue
+// "ta" (deux lettres d'un meme mot) de "t" puis "a" (deux sauts independants).
+#define TYPEAHEAD_RESET_MS 900.0
+static char   g_ta_buf[64] = "";
+static double g_ta_last    = 0.0;
+
+static void typeahead_char(unsigned int cp) {
+    double now = now_ms();
+    if (g_ta_buf[0] && (now - g_ta_last) > TYPEAHEAD_RESET_MS) g_ta_buf[0] = 0;
+    g_ta_last = now;
+
+    int len = (int)strlen(g_ta_buf);
+    // Re-taper la MEME lettre alors qu'elle est seule dans le tampon = parcourir les entrees
+    // qui commencent par elle, comportement attendu d'une recherche par frappe.
+    int cycle = (len == 1 && cp < 128 && (int)g_ta_buf[0] == (int)cp);
+    if (!cycle) {
+        if (len >= (int)sizeof(g_ta_buf) - 5) return;
+        utf8_insert_cp(g_ta_buf, (int)sizeof(g_ta_buf), len, cp);
+    }
+
+    int n = pane_fcount(P);
+    if (n <= 0) return;
+    int *flt = pane_filt(P);
+    FileList *fl = pane_list(P);
+    int start = (P->selected >= 0 ? P->selected : -1) + 1;   // repart APRES la selection
+    // Comparaison via le REPLI casse+accents deja utilise par la recherche : taper "e"
+    // trouve "Été", et la casse n'a aucune importance.
+    char qf[128];
+    if (!smatch_fold(g_ta_buf, qf, (int)sizeof(qf))) return;
+    int qn = (int)strlen(qf);
+    if (qn <= 0) return;
+
+    for (int k = 0; k < n; k++) {
+        int di = (start + k) % n;
+        const char *nm = fl->entries[flt[di]].name;
+        char nf[520];
+        if (!smatch_fold(nm, nf, (int)sizeof(nf))) continue;
+        if (strncmp(nf, qf, (size_t)qn) == 0) {
+            P->selected = di;
+            P->anchor   = di;
+            selection_clear(P);
+            fl->entries[flt[di]].selected = 1;
+            g_scroll_to_sel = 1;
+            return;
+        }
+    }
+}
 
 // Windows est-il en mode SOMBRE pour les applications ? La valeur vit dans le registre
 // utilisateur : AppsUseLightTheme (1 = clair, 0 = sombre). Absente sur les systemes anterieurs
@@ -4697,6 +4771,16 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 // Racine de lecteur -> nom convivial "Disque local (C:)".
                 char dlbl[80];
                 const char *segtxt = places_drive_label(target, dlbl, sizeof(dlbl)) ? dlbl : seg;
+                // Reglage "Chemins compacts" : les segments longs sont tronques avec une
+                // ellipse. On le fait ICI, avant la mesure : la largeur du libelle pilote
+                // toute la geometrie de la pastille (survol, chevron, clic), qui reste donc
+                // coherente avec ce qui est reellement affiche. Le chemin CIBLE d'un clic
+                // (`target`) n'est pas touche -- seul l'affichage raccourcit.
+                char segshort[260];
+                if (g_compact_paths) {
+                    ellide_menu(segshort, sizeof(segshort), segtxt, BC_SEG_MAXW);
+                    segtxt = segshort;
+                }
                 float sw = font_text_width(&g_menu_font, segtxt);
 
                 // Segment ACTIF = celui dont le chemin (normalise) est le dossier courant.
@@ -7690,7 +7774,7 @@ static const OptRow g_optrows[] = {
     // "chemins longs" tient a un interrupteur SYSTEME du registre (droits admin) ET a une
     // declaration du manifeste, figee a la compilation. Laissee telle quelle en attendant.
     { OPT_LONGPATHS, 0, "Paths Over 260 Characters", "Chemins longs", "Enable support for paths longer than 260 characters (admin access required).", "Prend en charge les chemins de plus de 260 caractères (droits admin requis).", 0, 0, 0, 0, 0 },
-    { OPT_COMPACT_PATHS, 0, "Shorten Long Paths", "Chemins compacts", "Shorten long paths shown in the address bar.", "Raccourcit les chemins longs dans la barre d'adresse.", 0, 0, 0, 0, 0 },
+    { OPT_COMPACT_PATHS, 0, "Shorten Long Paths", "Chemins compacts", "Shorten long paths shown in the address bar.", "Raccourcit les chemins longs dans la barre d'adresse.", 0, 1, 0, 0, 0 },
     { OPT_BREADCRUMBS, 0, "Subfolder Trail", "Fil d'Ariane du chemin", "Keep already visited subfolders in the address bar.", "Affiche les sous-dossiers visités dans la barre d'adresse.", 0, 1, 0, 1, 0 },
     { OPT_HIDDEN_FILES, 0, "Show Hidden Files", "Fichiers cachés", "Toggle the visibility of hidden and dot files (e.g. .gitignore, .config).", "Affiche les fichiers cachés et les fichiers point (.gitignore, .config).", 0, 1, 0, 0, 0 },
     { OPT_SYSTEM_FILES, 0, "Show System Files", "Fichiers système", "List files Windows marks as system.", "Affiche les fichiers système.", 0, 1, 0, 0, 0 },
@@ -7714,7 +7798,7 @@ static const OptRow g_optrows[] = {
     { OPT_DBLCLICK_PARENT, 0, "Background Opens Parent", "Double-clic vers le parent", "Go to parent folder by double clicking the background.", "Remonte au dossier parent en double-cliquant le fond.", 0, 1, 0, 0, 0 },
     { OPT_OVERSCROLL, 0, "Allow Overscroll", "Défiler au-delà du dernier", "Allow scrolling past the last item.", "Autorise le défilement au-delà du dernier élément.", 0, 1, 0, 0, 0 },
     { OPT_REVERSE_SCROLL, 0, "Invert Wheel", "Inverser le défilement", "Flip which way the wheel moves a list.", "Inverse le sens de défilement.", 0, 1, 0, 0, 0 },
-    { OPT_CHARKEY, 0, "Plain Letter Keys", "Action des touches", "Determines the action when you press character keys without modifiers.", "Action déclenchée en tapant une lettre sans modificateur.", 1, 0, "Send To Filter", 0, 0 },
+    { OPT_CHARKEY, 0, "Plain Letter Keys", "Action des touches", "Determines the action when you press character keys without modifiers.", "Action déclenchée en tapant une lettre sans modificateur.", 1, 1, "Send To Filter", 0, 0 },
 
     // --- Démarrage, disposition, moteur graphique ---
     { OPT_INSPECTOR_LAYOUT, 0, "Inspector Placement", "Disposition de l'inspecteur", "Where the inspector opens by default.", "Disposition par défaut de l'inspecteur.", 1, 1, "Auto", 0, 0 },
@@ -7760,6 +7844,7 @@ static int opt_toggle_state(int id) {
         case OPT_HOVER_SELECT:     return g_hover_select;
         case OPT_BREADCRUMBS:      return g_breadcrumbs;
         case OPT_SYSSCHEME:        return g_sys_scheme;
+        case OPT_COMPACT_PATHS:    return g_compact_paths;
     }
     return 0;
 }
@@ -7780,6 +7865,12 @@ static const char *opt_pill_value(int id, const Theme *th) {
     switch (id) {
         case OPT_THEME: return th->name;
         case OPT_LANG:  return i18n_lang_name(i18n_get_lang());
+        case OPT_CHARKEY: {
+            int fr = (i18n_get_lang() == LANG_FR);
+            return (g_charkey == CHARKEY_TYPEAHEAD) ? (fr ? "Sélectionner l'élément" : "Jump To Match")
+                 : (g_charkey == CHARKEY_HOTKEY)    ? (fr ? "Déclencher un raccourci" : "Run Shortcut")
+                                                    : (fr ? "Taper dans le filtre"   : "Send To Filter");
+        }
         case OPT_SCHEME_LIGHT:
             return g_themes[(g_scheme_light >= 0 && g_scheme_light < g_theme_count) ? g_scheme_light : 0].name;
         case OPT_SCHEME_DARK:
@@ -7879,6 +7970,12 @@ static void opt_activate_id(int id, int dir) {
         case OPT_SINGLECLICK_DIRS: g_single_click_dirs = !g_single_click_dirs; settings_mark_dirty(); break;
         case OPT_HOVER_SELECT:     g_hover_select      = !g_hover_select;      settings_mark_dirty(); break;
         case OPT_BREADCRUMBS:      g_breadcrumbs       = !g_breadcrumbs;       settings_mark_dirty(); break;
+        case OPT_COMPACT_PATHS:    g_compact_paths = !g_compact_paths;  settings_mark_dirty(); break;
+        case OPT_CHARKEY:          // filtre -> selection par frappe -> raccourci (cycle)
+            g_charkey = (g_charkey + (dir >= 0 ? 1 : 2)) % 3;
+            g_ta_buf[0] = 0;       // changer de mode annule une frappe en cours
+            settings_mark_dirty();
+            break;
         case OPT_SYSSCHEME:        // activer -> aligner tout de suite sur le mode courant
             g_sys_scheme = !g_sys_scheme;
             apply_system_scheme();
