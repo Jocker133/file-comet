@@ -1,5 +1,10 @@
 #include "ui.h"
 
+// Facteur global des rayons de coin (cf. ui_set_corner_radius_scale dans ui.h).
+static float g_radius_scale = 1.0f;
+void ui_set_corner_radius_scale(float s) { g_radius_scale = (s < 0.0f) ? 0.0f : s; }
+
+
 // Alloue un Box dans l'arene et le remet a zero (l'arene ne nettoie pas au reset).
 static Box *box_alloc(Arena *a) {
     Box *b = arena_push_struct(a, Box);
@@ -114,7 +119,7 @@ static void emit_box(Box *box, Arena *arena, Shape **first, int *count) {
         Shape *s = arena_push_struct(arena, Shape);
         s->x = box->x; s->y = box->y; s->w = box->w; s->h = box->h;
         s->r = box->r; s->g = box->g; s->b = box->b; s->a = box->a;
-        s->radius_tl = s->radius_tr = s->radius_br = s->radius_bl = box->radius;
+        s->radius_tl = s->radius_tr = s->radius_br = s->radius_bl = box->radius * g_radius_scale;
         s->clip_x = box->clip_x; s->clip_y = box->clip_y;
         s->clip_w = box->clip_w; s->clip_h = box->clip_h;
         s->tex_u0 = 0; s->tex_v0 = 0; s->tex_u1 = 0; s->tex_v1 = 0;
@@ -256,7 +261,7 @@ int push_rect(Arena *a, float x, float y, float w, float h,
     Shape *s = arena_push_struct(a, Shape);
     s->x = x; s->y = y; s->w = w; s->h = h;
     s->r = r; s->g = g; s->b = b; s->a = al;
-    s->radius_tl = s->radius_tr = s->radius_br = s->radius_bl = radius;
+    s->radius_tl = s->radius_tr = s->radius_br = s->radius_bl = radius * g_radius_scale;
     s->clip_x = cx; s->clip_y = cy; s->clip_w = cw; s->clip_h = ch;
     s->tex_u0 = s->tex_v0 = s->tex_u1 = s->tex_v1 = 0; s->use_texture = 0;
     if (!shape_clip_clamp(s)) { arena_pop_to(a, save); return 0; }
@@ -291,7 +296,8 @@ int push_rect4(Arena *a, float x, float y, float w, float h,
     Shape *s = arena_push_struct(a, Shape);
     s->x = x; s->y = y; s->w = w; s->h = h;
     s->r = r; s->g = g; s->b = b; s->a = al;
-    s->radius_tl = rtl; s->radius_tr = rtr; s->radius_br = rbr; s->radius_bl = rbl;
+    s->radius_tl = rtl * g_radius_scale; s->radius_tr = rtr * g_radius_scale;
+    s->radius_br = rbr * g_radius_scale; s->radius_bl = rbl * g_radius_scale;
     s->clip_x = cx; s->clip_y = cy; s->clip_w = cw; s->clip_h = ch;
     s->tex_u0 = s->tex_v0 = s->tex_u1 = s->tex_v1 = 0; s->use_texture = 0;
     if (!shape_clip_clamp(s)) { arena_pop_to(a, save); return 0; }
@@ -311,7 +317,8 @@ int push_ring4(Arena *a, float x, float y, float w, float h,
     Shape *s = arena_push_struct(a, Shape);
     s->x = x - m; s->y = y - m; s->w = w + 2.0f * m; s->h = h + 2.0f * m;
     s->r = r; s->g = g; s->b = b; s->a = al;
-    s->radius_tl = rtl + m; s->radius_tr = rtr + m; s->radius_br = rbr + m; s->radius_bl = rbl + m;
+    s->radius_tl = rtl * g_radius_scale + m; s->radius_tr = rtr * g_radius_scale + m;
+    s->radius_br = rbr * g_radius_scale + m; s->radius_bl = rbl * g_radius_scale + m;
     s->clip_x = cx; s->clip_y = cy; s->clip_w = cw; s->clip_h = ch;
     s->tex_u0 = s->tex_u1 = t * 0.5f;   // demi-epaisseur (u0==u1 : constant sous interpolation)
     s->tex_v0 = s->tex_v1 = m;          // inset du bord REEL dans la geometrie elargie
@@ -329,7 +336,7 @@ int push_shadow(Arena *a, float x, float y, float w, float h,
     Shape *s = arena_push_struct(a, Shape);
     s->x = x - blur; s->y = y - blur; s->w = w + 2.0f * blur; s->h = h + 2.0f * blur;
     s->r = 0.0f; s->g = 0.0f; s->b = 0.0f; s->a = alpha;   // ombre noire, opacite reglable
-    s->radius_tl = s->radius_tr = s->radius_br = s->radius_bl = radius;
+    s->radius_tl = s->radius_tr = s->radius_br = s->radius_bl = radius * g_radius_scale;
     s->clip_x = cx; s->clip_y = cy; s->clip_w = cw; s->clip_h = ch;
     s->tex_u0 = blur; s->tex_v0 = 0; s->tex_u1 = blur; s->tex_v1 = 0;   // u0==u1 : constant
     s->use_texture = 3.0f;

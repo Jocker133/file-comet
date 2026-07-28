@@ -3,6 +3,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <winioctl.h>   // IOCTL_STORAGE_QUERY_PROPERTY (detection SSD / disque a plateaux)
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -247,6 +248,65 @@ void size_cache_load(void) {
 // Sur le thread UI : pour chaque dossier du listing, applique la taille DEPUIS LE CACHE si
 // elle est fraiche (affichage instantane, aucun job), sinon enfile un job de calcul.
 // `force` = 1 (refresh F5 / watcher) -> ignore le cache et recalcule tout.
+// --- Politique "ou calcule-t-on les tailles de dossiers ?" -------------------------------
+// Le calcul recursif est cher : sur un disque a plateaux ou surtout un partage reseau, il peut
+// durer et saturer le lien. D'ou des interrupteurs par TYPE de support. La detection SSD passe
+// par la penalite de deplacement rapportee par le pilote de stockage (un SSD n'en a pas).
+// Le resultat est mis en cache par lettre de lecteur : l'IOCTL ouvre le volume, on ne veut pas
+// le refaire a chaque navigation.
+enum { MEDIA_UNKNOWN = 0, MEDIA_SSD, MEDIA_HDD, MEDIA_NET };
+
+static int media_probe(const char *dir) {
+    if (!dir || !dir[0]) return MEDIA_UNKNOWN;
+    if (dir[0] == '\\' && dir[1] == '\\') return MEDIA_NET;   // chemin UNC : \\serveur\partage
+    if (!dir[1] || dir[1] != ':')         return MEDIA_UNKNOWN;
+
+    int letter = (unsigned char)dir[0];
+    if (letter >= 'a' && letter <= 'z') letter -= 32;
+    if (letter < 'A' || letter > 'Z')   return MEDIA_UNKNOWN;
+
+    static int cache[26];   // 0 = pas encore sonde
+    int ci = letter - 'A';
+    if (cache[ci]) return cache[ci];
+
+    wchar_t root[8] = { (wchar_t)letter, L':', L'\\', 0 };
+    UINT dt = GetDriveTypeW(root);
+    if (dt == DRIVE_REMOTE) { cache[ci] = MEDIA_NET; return MEDIA_NET; }
+
+    int r = MEDIA_UNKNOWN;
+    wchar_t vol[8] = { L'\\', L'\\', L'.', L'\\', (wchar_t)letter, L':', 0 };
+    // Aucun droit d'acces demande (0) : suffisant pour interroger les proprietes du
+    // peripherique, et evite d'exiger l'elevation.
+    HANDLE h = CreateFileW(vol, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        STORAGE_PROPERTY_QUERY q;
+        memset(&q, 0, sizeof(q));
+        q.PropertyId = StorageDeviceSeekPenaltyProperty;
+        q.QueryType  = PropertyStandardQuery;
+        DEVICE_SEEK_PENALTY_DESCRIPTOR d;
+        memset(&d, 0, sizeof(d));
+        DWORD br = 0;
+        if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof(q), &d, sizeof(d), &br, NULL))
+            r = d.IncursSeekPenalty ? MEDIA_HDD : MEDIA_SSD;
+        CloseHandle(h);
+    }
+    // Support non identifie (cle USB, lecteur virtuel, pilote muet) : on le traite comme un
+    // SSD, c'est-a-dire on calcule -- ne rien afficher serait plus surprenant que d'attendre.
+    if (r == MEDIA_UNKNOWN) r = MEDIA_SSD;
+    cache[ci] = r;
+    return r;
+}
+
+// Le calcul de taille est-il autorise pour ce dossier, vu les reglages ?
+static int sizes_allowed(const char *dir) {
+    if (!g_calc_sizes) return 0;
+    switch (media_probe(dir)) {
+        case MEDIA_NET: return g_calc_net;
+        case MEDIA_HDD: return g_calc_hdd;
+        default:        return g_calc_ssd;
+    }
+}
+
 void kick_size_jobs(Pane *pane, int pane_idx, int force) {
     {   // Dossier VIRTUEL (dans une archive .zip) : zip_scan a DEJA rempli tailles et
         // compteurs exacts ; un job disque sur un chemin virtuel echouerait puis
@@ -255,6 +315,10 @@ void kick_size_jobs(Pane *pane, int pane_idx, int force) {
         if (zip_split_path(pane->dir, zp, sizeof(zp), zi, sizeof(zi))) return;
     }
     pane->size_gen++;   // invalide les resultats des jobs precedents de ce panneau
+    // Reglages "Calculer la taille des dossiers" (+ par type de support). L'increment de
+    // size_gen ci-dessus reste FAIT : desactiver le calcul doit aussi annuler les jobs deja
+    // en vol, sinon leurs resultats continueraient d'arriver apres coup.
+    if (!sizes_allowed(pane->dir)) return;
 
     EnterCriticalSection(&g_size_lock);
     // Abandonner les requetes EN ATTENTE de ce panneau (re-navigation -> obsoletes).

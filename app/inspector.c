@@ -40,6 +40,15 @@
 
 static int   g_open  = 0;
 static int   g_mode  = 0;        // placement : 0 = auto, 1 = force droite, 2 = force bas
+
+// Reglage Options : impose la disposition par defaut. Les boutons de l'inspecteur ecrivent
+// dans la meme variable -- le reglage donne l'etat de depart, l'utilisateur reste libre de
+// le changer a la volee pour la session.
+void inspector_set_layout(int mode) {
+    if (mode < 0 || mode > 2) mode = 0;
+    g_mode  = mode;
+    g_dirty = 1;
+}
 static int   g_side_right = 1;   // cote EFFECTIF de la frame courante (1 = droite, 0 = bas)
 static float g_ratio = 0.42f;    // part du contenu occupee par l'inspector
 

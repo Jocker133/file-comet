@@ -12,6 +12,10 @@
 
 #include "theme.h"   // Theme
 
+// Disposition PAR DEFAUT a l'ouverture (reglage Options, persiste) :
+// 0 = auto (selon l'espace disponible), 1 = force a droite, 2 = force en bas.
+void inspector_set_layout(int mode);
+
 void inspector_toggle(void);       // barre Espace : ouvre/ferme
 void inspector_gpu_reset(void);    // device GPU perdu : oublie la texture, rechargera
 void inspector_file_changed(const char *dir);   // le dossier du fichier affiche a change : recharger

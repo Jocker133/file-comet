@@ -198,6 +198,15 @@ extern int       g_show_system;         // afficher les fichiers systeme
 extern int       g_show_ext;            // afficher l'extension des fichiers
 extern int       g_row_spacing;         // marge verticale d'une ligne (px de design)
 extern int       g_inactive_opacity;    // opacite du contenu des panneaux inactifs (%)
+extern int       g_round_corners;       // coins arrondis de l'interface
+extern int       g_calc_sizes;          // calculer la taille des dossiers
+extern int       g_calc_ssd;            // ...sur les SSD
+extern int       g_calc_hdd;            // ...sur les disques a plateaux
+extern int       g_calc_net;            // ...sur les emplacements reseau
+extern int       g_single_click;        // ouvrir d'un simple clic
+extern int       g_single_click_dirs;   // ...dossiers uniquement
+extern int       g_hover_select;        // pointer pour selectionner
+extern int       g_inspector_layout;    // disposition par defaut de l'inspecteur
 
 // Primitives du pool de l'arbre/onglets (definies dans main.c), partagees avec les modules.
 PaneNode *node_alloc(void);

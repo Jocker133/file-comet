@@ -232,6 +232,15 @@ int          g_show_system     = 0;       // afficher les fichiers systeme
 int          g_show_ext        = 1;       // afficher l'extension des fichiers
 int          g_row_spacing     = 6;       // marge verticale d'une ligne (px de design) -> ROW_H
 int          g_inactive_opacity = 100;    // opacite du contenu des panneaux INACTIFS (%)
+int          g_round_corners   = 1;       // coins arrondis de l'interface (0 = angles vifs)
+int          g_calc_sizes      = 1;       // calculer la taille des dossiers
+int          g_calc_ssd        = 1;       // ...sur les SSD
+int          g_calc_hdd        = 1;       // ...sur les disques a plateaux
+int          g_calc_net        = 0;       // ...sur les emplacements reseau (lent : OFF par defaut)
+int          g_single_click    = 0;       // ouvrir d'un simple clic
+int          g_single_click_dirs = 0;     // ...pour les dossiers uniquement
+int          g_hover_select    = 0;       // pointer pour selectionner (sans cliquer)
+int          g_inspector_layout = 0;      // 0 = auto, 1 = a droite, 2 = en bas
 static float g_anim_dt = 0.0f;
 static int anim_approach(float *v, float target, float speed) {
     if (!g_anim_enabled) { *v = target; return 0; }
@@ -2565,6 +2574,17 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 // refresh (preserve_next), on garde scroll/selection/filtre ; sinon on reinitialise.
 // (entry_hidden -> app/tfpop.c : partage avec fs/scan.c, qui batit lui aussi la liste filtree)
 
+// Le geste de cette frame OUVRE-t-il l'entree survolee ? Le double-clic ouvre toujours ; le
+// simple clic n'ouvre que si le reglage est actif -- et, en option, seulement les dossiers.
+// Ctrl et Maj sont exclus : meme en mode simple clic, ils servent a etendre la selection,
+// jamais a ouvrir (sans quoi toute selection multiple deviendrait impossible).
+static int gesture_opens(int is_dir) {
+    if (g_dblclick) return 1;
+    if (!g_single_click || !g_click) return 0;
+    if (g_click_ctrl || g_click_shift) return 0;
+    return !g_single_click_dirs || is_dir;
+}
+
 // Nom tel qu'AFFICHE : identique au nom reel, sauf si "Afficher l'extension" est desactive --
 // auquel cas on coupe au dernier point. Purement cosmetique : le tri, la recherche, le
 // renommage et toutes les operations fichiers continuent d'utiliser e->name.
@@ -3557,7 +3577,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
                 if (g_rpress) { if (!gfl->entries[ei].selected) apply_selection(pane, di, 0, 0);   // press droit :
                                 g_rdrag_arm = 1; g_rdrag_x0 = g_mouse_x; g_rdrag_y0 = g_mouse_y;   // arme le drag droit
                                 g_rpress = 0; }
-                if (g_dblclick) g_nav_into = ei;
+                if (gesture_opens(gfl->entries[ei].is_dir)) g_nav_into = ei;
                 if (g_rclick) { if (!gfl->entries[ei].selected) apply_selection(pane, di, 0, 0);
                                 g_menu_tree = 0; entry_abs_path(pane, ei, g_menu_path, sizeof(g_menu_path));
                                 menu_open_for_item(ei, w, h); grclick_on = 1; }
@@ -3963,7 +3983,14 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
                     g_fdrag_arm = 1; g_fdrag_x0 = g_mouse_x; g_fdrag_y0 = g_mouse_y;   // drag sortant possible
                 }
             }
-            if (g_dblclick) {
+            // Reglage "Pointer pour selectionner" : le survol seul selectionne, sans clic.
+            // Uniquement sur le panneau ACTIF et hors selection multiple en cours -- sinon
+            // promener la souris apres un Ctrl+clic detruirait ce qu'on vient de construire.
+            if (g_hover_select && active && !g_click && !g_rclick &&
+                pane->selected != di && !g_fdrag_arm && !g_rdrag_arm) {
+                apply_selection(pane, di, 0, 0);
+            }
+            if (gesture_opens(r_is_dir)) {
                 if (on_chevron) {                               // chevron = bouton bascule : le 2e clic
                     snprintf(g_tree_toggle_path, sizeof(g_tree_toggle_path), "%s", r_path);  // re-bascule (referme)
                 } else if (pane->disp_active) {                 // dossier -> y ENTRER ; fichier -> ouvrir
@@ -4325,7 +4352,7 @@ static int tm_cell(const Theme *th, Pane *pane, int di, float rx, float ry, floa
     }
 
     if (hov && g_click)    { apply_selection(pane, di, g_click_ctrl, g_click_shift); g_click = 0; }
-    if (hov && g_dblclick) { g_nav_into = flt[di]; g_dblclick = 0; }   // dossier -> entrer ; fichier -> ouvrir
+    if (hov && gesture_opens(fl->entries[flt[di]].is_dir)) { g_nav_into = flt[di]; g_dblclick = 0; }   // dossier -> entrer ; fichier -> ouvrir
     if (hov && g_rclick)   {
         if (!e->selected) apply_selection(pane, di, 0, 0);
         g_menu_tree = 0;
@@ -7600,7 +7627,7 @@ static const OptRow g_optrows[] = {
     // jour agrandir le contenu sans grossir l'interface, ce sera un zoom Ctrl+molette dans
     // l'inspecteur, pas une ligne d'options.
     { OPT_SPACING, 0, "Spacing", "Espacement", "Vertical breathing room between rows.", "Espace entre les éléments d'une liste.", 2, 1, 0, 0, "4" },
-    { OPT_ROUNDCORNERS, 0, "Rounded Corners", "Coins arrondis", "Applies rounding to the corners of UI elements such as popups, buttons and selections.", "Arrondit les coins des popups, boutons et sélections.", 0, 0, 0, 1, 0 },
+    { OPT_ROUNDCORNERS, 0, "Rounded Corners", "Coins arrondis", "Applies rounding to the corners of UI elements such as popups, buttons and selections.", "Arrondit les coins des popups, boutons et sélections.", 0, 1, 0, 1, 0 },
     { OPT_SYSSCHEME, 0, "Follow System Theme", "Thème clair/sombre système", "Switch between the two palettes below whenever Windows does.", "Bascule clair/sombre selon les réglages du système.", 0, 0, 0, 0, 0 },
     { OPT_SCHEME_LIGHT, 0, "Palette When Light", "Palette claire", "Theme used while the system runs in light mode.", "Thème appliqué quand le système est en mode clair.", 1, 0, "Clair", 0, 0 },
     { OPT_SCHEME_DARK, 0, "Palette When Dark", "Palette sombre", "Theme used while the system runs in dark mode.", "Thème appliqué quand le système est en mode sombre.", 1, 0, "Umbra", 0, 0 },
@@ -7623,17 +7650,17 @@ static const OptRow g_optrows[] = {
     { OPT_SORT_RECENTS, 0, "Recent Files First", "Récents en tête", "Lift the most recently opened entries to the top of the list.", "Place les fichiers récemment ouverts en haut.", 0, 0, 0, 0, 0 },
 
     // --- Taille des dossiers ---
-    { OPT_CALC_SIZES, 0, "Calculate Folder Sizes", "Calculer la taille des dossiers", "Calculate and display the total size of folders.", "Calcule et affiche la taille totale des dossiers.", 0, 0, 0, 1, 0 },
-    { OPT_CALC_SSD, 0, "SSDs", "SSD", "Calculate folder sizes on SSD drives.", "Calculer la taille sur les SSD.", 0, 0, 0, 1, 0 },
-    { OPT_CALC_HDD, 0, "HDDs", "Disques durs", "Calculate folder sizes on hard drives.", "Calculer la taille sur les disques durs.", 0, 0, 0, 0, 0 },
-    { OPT_CALC_NET, 0, "Network Locations", "Emplacements réseau", "Calculate folder sizes on network locations.", "Calculer la taille sur les emplacements réseau.", 0, 0, 0, 0, 0 },
+    { OPT_CALC_SIZES, 0, "Calculate Folder Sizes", "Calculer la taille des dossiers", "Calculate and display the total size of folders.", "Calcule et affiche la taille totale des dossiers.", 0, 1, 0, 1, 0 },
+    { OPT_CALC_SSD, 0, "SSDs", "SSD", "Calculate folder sizes on SSD drives.", "Calculer la taille sur les SSD.", 0, 1, 0, 1, 0 },
+    { OPT_CALC_HDD, 0, "HDDs", "Disques durs", "Calculate folder sizes on hard drives.", "Calculer la taille sur les disques durs.", 0, 1, 0, 0, 0 },
+    { OPT_CALC_NET, 0, "Network Locations", "Emplacements réseau", "Calculate folder sizes on network locations.", "Calculer la taille sur les emplacements réseau.", 0, 1, 0, 0, 0 },
 
     // --- Interaction ---
     { OPT_TOOLTIPS, 0, "Show Tooltips", "Afficher les infobulles", "Pop up a short caption when the pointer rests on something.", "Affiche les infobulles au survol des fichiers et de l'interface.", 0, 1, 0, 1, 0 },
     { OPT_CHECKBOXES, 0, "Selection Checkboxes", "Cases de sélection", "Put a checkbox on each row for multi-select without modifiers.", "Affiche des cases à cocher lors de la sélection multiple.", 0, 1, 0, 1, 0 },
-    { OPT_SINGLECLICK, 0, "Open On One Click", "Ouvrir au simple clic", "One click opens instead of selecting.", "Ouvre les éléments d'un simple clic.", 0, 0, 0, 0, 0 },
-    { OPT_SINGLECLICK_DIRS, 0, "Restrict To Folders", "Dossiers uniquement", "Leave files on double-click; only folders open on one click.", "Le simple clic ne s'applique qu'aux dossiers.", 0, 0, 0, 0, 0 },
-    { OPT_HOVER_SELECT, 0, "Hover Selects", "Pointer pour sélectionner", "Select items by pointing at them without clicking.", "Sélectionne les éléments en les pointant, sans cliquer.", 0, 0, 0, 0, 0 },
+    { OPT_SINGLECLICK, 0, "Open On One Click", "Ouvrir au simple clic", "One click opens instead of selecting.", "Ouvre les éléments d'un simple clic.", 0, 1, 0, 0, 0 },
+    { OPT_SINGLECLICK_DIRS, 0, "Restrict To Folders", "Dossiers uniquement", "Leave files on double-click; only folders open on one click.", "Le simple clic ne s'applique qu'aux dossiers.", 0, 1, 0, 0, 0 },
+    { OPT_HOVER_SELECT, 0, "Hover Selects", "Pointer pour sélectionner", "Select items by pointing at them without clicking.", "Sélectionne les éléments en les pointant, sans cliquer.", 0, 1, 0, 0, 0 },
     { OPT_HOVER_UNDERLINE, 0, "Underline Under Pointer", "Souligner au survol", "Draw a line under whatever the pointer is over.", "Souligne les éléments uniquement au survol.", 0, 1, 0, 0, 0 },
     { OPT_DBLCLICK_PARENT, 0, "Background Opens Parent", "Double-clic vers le parent", "Go to parent folder by double clicking the background.", "Remonte au dossier parent en double-cliquant le fond.", 0, 1, 0, 0, 0 },
     { OPT_OVERSCROLL, 0, "Allow Overscroll", "Défiler au-delà du dernier", "Allow scrolling past the last item.", "Autorise le défilement au-delà du dernier élément.", 0, 1, 0, 0, 0 },
@@ -7641,7 +7668,7 @@ static const OptRow g_optrows[] = {
     { OPT_CHARKEY, 0, "Plain Letter Keys", "Action des touches", "Determines the action when you press character keys without modifiers.", "Action déclenchée en tapant une lettre sans modificateur.", 1, 0, "Send To Filter", 0, 0 },
 
     // --- Démarrage, disposition, moteur graphique ---
-    { OPT_INSPECTOR_LAYOUT, 0, "Inspector Placement", "Disposition de l'inspecteur", "Where the inspector opens by default.", "Disposition par défaut de l'inspecteur.", 1, 0, "Auto", 0, 0 },
+    { OPT_INSPECTOR_LAYOUT, 0, "Inspector Placement", "Disposition de l'inspecteur", "Where the inspector opens by default.", "Disposition par défaut de l'inspecteur.", 1, 1, "Auto", 0, 0 },
     { OPT_STARTUP, 0, "Open At Launch", "Au démarrage", "Previous session, location or custom layout to load on startup.", "Session, emplacement ou disposition chargés au démarrage.", 1, 0, "Last Session", 0, 0 },
     { OPT_NEWTAB, 0, "New Tab Opens", "Nouvel onglet affiche", "Folder shown when opening a new tab.", "Dossier affiché à l'ouverture d'un nouvel onglet.", 1, 0, "Home", 0, 0 },
     // Pas de reglage "moteur graphique" : le backend GPU est un choix de PLATEFORME fixe a la
@@ -7674,6 +7701,14 @@ static int opt_toggle_state(int id) {
         case OPT_SHOW_EXT:         return g_show_ext;
         case OPT_HIDDEN_FILES:     return g_show_hidden;
         case OPT_SYSTEM_FILES:     return g_show_system;
+        case OPT_ROUNDCORNERS:     return g_round_corners;
+        case OPT_CALC_SIZES:       return g_calc_sizes;
+        case OPT_CALC_SSD:         return g_calc_ssd;
+        case OPT_CALC_HDD:         return g_calc_hdd;
+        case OPT_CALC_NET:         return g_calc_net;
+        case OPT_SINGLECLICK:      return g_single_click;
+        case OPT_SINGLECLICK_DIRS: return g_single_click_dirs;
+        case OPT_HOVER_SELECT:     return g_hover_select;
     }
     return 0;
 }
@@ -7694,6 +7729,12 @@ static const char *opt_pill_value(int id, const Theme *th) {
     switch (id) {
         case OPT_THEME: return th->name;
         case OPT_LANG:  return i18n_lang_name(i18n_get_lang());
+        case OPT_INSPECTOR_LAYOUT: {
+            int fr = (i18n_get_lang() == LANG_FR);
+            return (g_inspector_layout == 1) ? (fr ? "À droite" : "Right")
+                 : (g_inspector_layout == 2) ? (fr ? "En bas"   : "Bottom")
+                                             : (fr ? "Auto"     : "Auto");
+        }
     }
     return "";
 }
@@ -7768,6 +7809,31 @@ static void opt_activate_id(int id, int dir) {
             if (ns != g_row_spacing) { g_row_spacing = ns; row_h_recompute(); settings_mark_dirty(); }
             break;
         }
+        case OPT_ROUNDCORNERS:
+            g_round_corners = !g_round_corners;
+            ui_set_corner_radius_scale(g_round_corners ? 1.0f : 0.0f);
+            settings_mark_dirty();
+            break;
+        case OPT_SINGLECLICK:      g_single_click      = !g_single_click;      settings_mark_dirty(); break;
+        case OPT_SINGLECLICK_DIRS: g_single_click_dirs = !g_single_click_dirs; settings_mark_dirty(); break;
+        case OPT_HOVER_SELECT:     g_hover_select      = !g_hover_select;      settings_mark_dirty(); break;
+        // Tailles de dossiers : activer relance les calculs sur les panneaux ouverts (sinon il
+        // faudrait naviguer ailleurs et revenir pour voir les tailles apparaitre).
+        case OPT_CALC_SIZES: case OPT_CALC_SSD: case OPT_CALC_HDD: case OPT_CALC_NET: {
+            if      (id == OPT_CALC_SIZES) g_calc_sizes = !g_calc_sizes;
+            else if (id == OPT_CALC_SSD)   g_calc_ssd   = !g_calc_ssd;
+            else if (id == OPT_CALC_HDD)   g_calc_hdd   = !g_calc_hdd;
+            else                           g_calc_net   = !g_calc_net;
+            for (int t = 0; t < MAX_TABS; t++)
+                if (g_tab_used[t] && !g_tabs[t].search_mode) kick_size_jobs(&g_tabs[t], t, 0);
+            settings_mark_dirty();
+            break;
+        }
+        case OPT_INSPECTOR_LAYOUT:     // auto -> a droite -> en bas (cycle)
+            g_inspector_layout = (g_inspector_layout + (dir >= 0 ? 1 : 2)) % 3;
+            inspector_set_layout(g_inspector_layout);
+            settings_mark_dirty();
+            break;
         case OPT_INACTIVE_OPACITY: {   // opacite du contenu des panneaux non focalises
             int no = g_inactive_opacity + (dir >= 0 ? 5 : -5);
             if (no < 20)  no = 20;     // en dessous, un panneau inactif devient illisible
@@ -10612,7 +10678,10 @@ int main(void) {
     // ont ete initialises AVANT (dpi_rebuild_fonts / renderer_set_vsync plus haut) : on
     // re-applique les valeurs chargees, sinon elles n'agissent qu'au prochain clic Options.
     if (g_font_delta != 0) dpi_rebuild_fonts();
+    else                   row_h_recompute();     // l'espacement charge change ROW_H
     renderer_set_vsync(g_vsync_on);
+    ui_set_corner_radius_scale(g_round_corners ? 1.0f : 0.0f);
+    inspector_set_layout(g_inspector_layout);
     size_cache_load();   // recharge les tailles de dossiers persistees -> affichage instantane
 
     // (Pre-indexation au demarrage RETIREE 2026-05-27 : gagner ~3 s sur la 1re recherche

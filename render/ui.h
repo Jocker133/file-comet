@@ -65,6 +65,12 @@ Shape *ui_emit_shapes(UiContext *ui, Arena *arena, int *out_count);
 // Borne `scroll` dans [0, max] ou max = content_h - viewport_h (>= 0).
 float ui_clamp_scroll(float scroll, float content_h, float viewport_h);
 
+// Facteur applique a TOUS les rayons de coin emis (1 = rayons nominaux, 0 = angles vifs).
+// Expose comme un reglage du module plutot qu'un global d'application : ui.c n'a aucune
+// dependance, et on tient a l'y garder. Ne touche PAS push_line, qui detourne les champs de
+// rayon pour transporter les extremites du segment.
+void ui_set_corner_radius_scale(float s);
+
 // Calcule la plage de lignes visibles (avec une petite marge) pour la virtualisation.
 void  ui_visible_range(float scroll, float viewport_h, float row_h, int count,
                        int *out_first, int *out_vis_count);

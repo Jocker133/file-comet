@@ -298,6 +298,16 @@ void settings_load(void) {
         g_inactive_opacity = json_get_int(g_sroot, "inactive_opacity", 100);
         if (g_inactive_opacity < 20)  g_inactive_opacity = 20;
         if (g_inactive_opacity > 100) g_inactive_opacity = 100;
+        g_round_corners     = json_get_int(g_sroot, "round_corners", 1);
+        g_calc_sizes        = json_get_int(g_sroot, "calc_sizes", 1);
+        g_calc_ssd          = json_get_int(g_sroot, "calc_ssd", 1);
+        g_calc_hdd          = json_get_int(g_sroot, "calc_hdd", 1);
+        g_calc_net          = json_get_int(g_sroot, "calc_net", 0);
+        g_single_click      = json_get_int(g_sroot, "single_click", 0);
+        g_single_click_dirs = json_get_int(g_sroot, "single_click_dirs", 0);
+        g_hover_select      = json_get_int(g_sroot, "hover_select", 0);
+        g_inspector_layout  = json_get_int(g_sroot, "inspector_layout", 0);
+        if (g_inspector_layout < 0 || g_inspector_layout > 2) g_inspector_layout = 0;
         {   // Colonnes (ordre + visibilite) ; absent -> on garde cols_default().
             JsonValue *cols = json_obj_get(g_sroot, "columns");
             int cn = json_arr_count(cols);
@@ -448,6 +458,15 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "show_ext", g_show_ext);
     json_w_kv_int(&w, "row_spacing", g_row_spacing);
     json_w_kv_int(&w, "inactive_opacity", g_inactive_opacity);
+    json_w_kv_int(&w, "round_corners", g_round_corners);
+    json_w_kv_int(&w, "calc_sizes", g_calc_sizes);
+    json_w_kv_int(&w, "calc_ssd", g_calc_ssd);
+    json_w_kv_int(&w, "calc_hdd", g_calc_hdd);
+    json_w_kv_int(&w, "calc_net", g_calc_net);
+    json_w_kv_int(&w, "single_click", g_single_click);
+    json_w_kv_int(&w, "single_click_dirs", g_single_click_dirs);
+    json_w_kv_int(&w, "hover_select", g_hover_select);
+    json_w_kv_int(&w, "inspector_layout", g_inspector_layout);
     json_w_key(&w, "columns");
     json_w_arr_begin(&w);
     for (int i = 0; i < COL_COUNT; i++) {
