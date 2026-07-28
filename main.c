@@ -241,6 +241,8 @@ int          g_single_click    = 0;       // ouvrir d'un simple clic
 int          g_single_click_dirs = 0;     // ...pour les dossiers uniquement
 int          g_hover_select    = 0;       // pointer pour selectionner (sans cliquer)
 int          g_inspector_layout = 0;      // 0 = auto, 1 = a droite, 2 = en bas
+int          g_newtab_show     = 0;       // nouvel onglet : 0 = dossier courant, 1 = personnel, 2 = Ce PC
+int          g_breadcrumbs     = 1;       // fil d'Ariane du chemin dans la barre d'adresse
 static float g_anim_dt = 0.0f;
 static int anim_approach(float *v, float target, float speed) {
     if (!g_anim_enabled) { *v = target; return 0; }
@@ -4572,7 +4574,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             const char *root = tr(STR_SIDEBAR_DRIVES);
             float sw = font_text_width(&g_menu_font, root);
             float pw = seg_pad + sw + seg_pad;
-            int has_next = !pane->is_thispc || pane->crumb[0];   // un chemin suivra-t-il ?
+            int has_next = !pane->is_thispc || (g_breadcrumbs && pane->crumb[0]);   // un chemin suivra-t-il ?
             float chevw = has_next ? (font_text_width(&g_menu_font, "\xE2\x80\xBA") + 8.0f) : 0.0f;
             int in_y = !g_bcpop_open && g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h && bcx < bc_right;
             int hovA = in_y && g_mouse_x >= bcx && g_mouse_x < bcx + pw;
@@ -4605,7 +4607,10 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // autres (ancetres ET descendants restes affiches) sont gris.
         {
         int bc_prev_open = bc_root_open;   // le segment precedent a-t-il son dropdown ouvert ? (chevron v blanc)
-        const char *trail = pane->crumb[0] ? pane->crumb : (pane->is_thispc ? "" : pane->dir);
+        // Reglage "Fil d'Ariane du chemin" : desactive, on n'itere que sur le dossier COURANT,
+        // donc les sous-dossiers deja visites ne restent plus affiches en grise derriere lui.
+        const char *trail = (g_breadcrumbs && pane->crumb[0]) ? pane->crumb
+                                                              : (pane->is_thispc ? "" : pane->dir);
         p = trail;                                         // itere sur le TRAIL (la racine est deja rendue)
         size_t dirlen = strlen(pane->dir);
         while (dirlen > 3 && pane->dir[dirlen - 1] == '\\') dirlen--;   // normalise (pas de \ final, sauf racine)
@@ -7642,7 +7647,7 @@ static const OptRow g_optrows[] = {
     // declaration du manifeste, figee a la compilation. Laissee telle quelle en attendant.
     { OPT_LONGPATHS, 0, "Paths Over 260 Characters", "Chemins longs", "Enable support for paths longer than 260 characters (admin access required).", "Prend en charge les chemins de plus de 260 caractères (droits admin requis).", 0, 0, 0, 0, 0 },
     { OPT_COMPACT_PATHS, 0, "Shorten Long Paths", "Chemins compacts", "Shorten long paths shown in the address bar.", "Raccourcit les chemins longs dans la barre d'adresse.", 0, 0, 0, 0, 0 },
-    { OPT_BREADCRUMBS, 0, "Subfolder Trail", "Fil d'Ariane du chemin", "Keep already visited subfolders in the address bar.", "Affiche les sous-dossiers visités dans la barre d'adresse.", 0, 0, 0, 1, 0 },
+    { OPT_BREADCRUMBS, 0, "Subfolder Trail", "Fil d'Ariane du chemin", "Keep already visited subfolders in the address bar.", "Affiche les sous-dossiers visités dans la barre d'adresse.", 0, 1, 0, 1, 0 },
     { OPT_HIDDEN_FILES, 0, "Show Hidden Files", "Fichiers cachés", "Toggle the visibility of hidden and dot files (e.g. .gitignore, .config).", "Affiche les fichiers cachés et les fichiers point (.gitignore, .config).", 0, 1, 0, 0, 0 },
     { OPT_SYSTEM_FILES, 0, "Show System Files", "Fichiers système", "List files Windows marks as system.", "Affiche les fichiers système.", 0, 1, 0, 0, 0 },
 
@@ -7670,7 +7675,7 @@ static const OptRow g_optrows[] = {
     // --- Démarrage, disposition, moteur graphique ---
     { OPT_INSPECTOR_LAYOUT, 0, "Inspector Placement", "Disposition de l'inspecteur", "Where the inspector opens by default.", "Disposition par défaut de l'inspecteur.", 1, 1, "Auto", 0, 0 },
     { OPT_STARTUP, 0, "Open At Launch", "Au démarrage", "Previous session, location or custom layout to load on startup.", "Session, emplacement ou disposition chargés au démarrage.", 1, 0, "Last Session", 0, 0 },
-    { OPT_NEWTAB, 0, "New Tab Opens", "Nouvel onglet affiche", "Folder shown when opening a new tab.", "Dossier affiché à l'ouverture d'un nouvel onglet.", 1, 0, "Home", 0, 0 },
+    { OPT_NEWTAB, 0, "New Tab Opens", "Nouvel onglet affiche", "Folder shown when opening a new tab.", "Dossier affiché à l'ouverture d'un nouvel onglet.", 1, 1, "Home", 0, 0 },
     // Pas de reglage "moteur graphique" : le backend GPU est un choix de PLATEFORME fixe a la
     // compilation (Direct3D 11 sous Windows, OpenGL pour le portage Linux), pas une option
     // utilisateur -- un seul backend est lie dans le binaire, il n'y aurait rien a basculer.
@@ -7709,6 +7714,7 @@ static int opt_toggle_state(int id) {
         case OPT_SINGLECLICK:      return g_single_click;
         case OPT_SINGLECLICK_DIRS: return g_single_click_dirs;
         case OPT_HOVER_SELECT:     return g_hover_select;
+        case OPT_BREADCRUMBS:      return g_breadcrumbs;
     }
     return 0;
 }
@@ -7729,6 +7735,12 @@ static const char *opt_pill_value(int id, const Theme *th) {
     switch (id) {
         case OPT_THEME: return th->name;
         case OPT_LANG:  return i18n_lang_name(i18n_get_lang());
+        case OPT_NEWTAB: {
+            int fr = (i18n_get_lang() == LANG_FR);
+            return (g_newtab_show == 1) ? (fr ? "Dossier personnel" : "Home")
+                 : (g_newtab_show == 2) ? (fr ? "Ce PC"             : "This PC")
+                                        : (fr ? "Dossier courant"   : "Current");
+        }
         case OPT_INSPECTOR_LAYOUT: {
             int fr = (i18n_get_lang() == LANG_FR);
             return (g_inspector_layout == 1) ? (fr ? "À droite" : "Right")
@@ -7817,6 +7829,11 @@ static void opt_activate_id(int id, int dir) {
         case OPT_SINGLECLICK:      g_single_click      = !g_single_click;      settings_mark_dirty(); break;
         case OPT_SINGLECLICK_DIRS: g_single_click_dirs = !g_single_click_dirs; settings_mark_dirty(); break;
         case OPT_HOVER_SELECT:     g_hover_select      = !g_hover_select;      settings_mark_dirty(); break;
+        case OPT_BREADCRUMBS:      g_breadcrumbs       = !g_breadcrumbs;       settings_mark_dirty(); break;
+        case OPT_NEWTAB:           // dossier courant -> personnel -> Ce PC (cycle)
+            g_newtab_show = (g_newtab_show + (dir >= 0 ? 1 : 2)) % 3;
+            settings_mark_dirty();
+            break;
         // Tailles de dossiers : activer relance les calculs sur les panneaux ouverts (sinon il
         // faudrait naviguer ailleurs et revenir pour voir les tailles apparaitre).
         case OPT_CALC_SIZES: case OPT_CALC_SSD: case OPT_CALC_HDD: case OPT_CALC_NET: {

@@ -207,6 +207,8 @@ extern int       g_single_click;        // ouvrir d'un simple clic
 extern int       g_single_click_dirs;   // ...dossiers uniquement
 extern int       g_hover_select;        // pointer pour selectionner
 extern int       g_inspector_layout;    // disposition par defaut de l'inspecteur
+extern int       g_newtab_show;         // dossier d'ouverture d'un nouvel onglet
+extern int       g_breadcrumbs;         // fil d'Ariane du chemin (sous-dossiers visites)
 
 // Primitives du pool de l'arbre/onglets (definies dans main.c), partagees avec les modules.
 PaneNode *node_alloc(void);

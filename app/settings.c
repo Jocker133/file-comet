@@ -308,6 +308,9 @@ void settings_load(void) {
         g_hover_select      = json_get_int(g_sroot, "hover_select", 0);
         g_inspector_layout  = json_get_int(g_sroot, "inspector_layout", 0);
         if (g_inspector_layout < 0 || g_inspector_layout > 2) g_inspector_layout = 0;
+        g_newtab_show       = json_get_int(g_sroot, "newtab_show", 0);
+        if (g_newtab_show < 0 || g_newtab_show > 2) g_newtab_show = 0;
+        g_breadcrumbs       = json_get_int(g_sroot, "breadcrumbs", 1);
         {   // Colonnes (ordre + visibilite) ; absent -> on garde cols_default().
             JsonValue *cols = json_obj_get(g_sroot, "columns");
             int cn = json_arr_count(cols);
@@ -467,6 +470,8 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "single_click_dirs", g_single_click_dirs);
     json_w_kv_int(&w, "hover_select", g_hover_select);
     json_w_kv_int(&w, "inspector_layout", g_inspector_layout);
+    json_w_kv_int(&w, "newtab_show", g_newtab_show);
+    json_w_kv_int(&w, "breadcrumbs", g_breadcrumbs);
     json_w_key(&w, "columns");
     json_w_arr_begin(&w);
     for (int i = 0; i < COL_COUNT; i++) {

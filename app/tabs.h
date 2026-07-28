@@ -26,6 +26,8 @@ void  detach_leaf_keep(PaneNode *leaf);                  // sort une feuille de 
 void  leaf_detach_tab(PaneNode *leaf, int tab);          // retire un onglet d'une feuille sans le liberer
 
 void  focus_split(SplitDir dir);                         // scinde le focus en clonant le dossier courant
+// Dossier d'ouverture d'un nouvel onglet selon le reglage (courant / personnel / Ce PC).
+void  newtab_start_dir(const char *current, char *out, int cap);
 void  leaf_new_tab(PaneNode *leaf);                      // ouvre un nouvel onglet (clone) dans `leaf`
 void  leaf_activate_tab(PaneNode *leaf, int pos);        // active l'onglet `pos` de `leaf`
 void  leaf_close_tab(PaneNode *leaf, int pos);           // ferme l'onglet `pos` de `leaf`

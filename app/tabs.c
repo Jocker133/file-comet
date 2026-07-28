@@ -3,6 +3,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shlobj.h>     // SHGetKnownFolderPath (dossier personnel du nouvel onglet)
 #include <string.h>
 #include <stdio.h>
 #include "tabs.h"
@@ -239,10 +240,26 @@ void focus_split(SplitDir dir) {
 }
 
 // Ouvre un nouvel onglet (clone du dossier de l'onglet actif) dans le panneau `leaf`.
+// Dossier d'ouverture d'un NOUVEL onglet, selon le reglage "Nouvel onglet affiche" :
+// 0 = le dossier courant (clone), 1 = le dossier personnel, 2 = "Ce PC".
+// Repli sur le dossier courant si le dossier personnel est introuvable.
+void newtab_start_dir(const char *current, char *out, int cap) {
+    if (g_newtab_show == 2) { snprintf(out, (size_t)cap, "%s", THISPC_PATH); return; }
+    if (g_newtab_show == 1) {
+        wchar_t *w = NULL;
+        if (SHGetKnownFolderPath(&FOLDERID_Profile, 0, NULL, &w) == S_OK && w) {
+            int ok = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, cap, NULL, NULL) > 0;
+            CoTaskMemFree(w);
+            if (ok) return;
+        }
+    }
+    snprintf(out, (size_t)cap, "%s", current ? current : "");
+}
+
 void leaf_new_tab(PaneNode *leaf) {
     if (!leaf || leaf->kind != NODE_LEAF || leaf->ntabs >= MAX_TABS) return;
     char start[1024];
-    snprintf(start, sizeof(start), "%s", g_tabs[leaf->tabs[leaf->active]].dir);
+    newtab_start_dir(g_tabs[leaf->tabs[leaf->active]].dir, start, (int)sizeof(start));
     int nt = tab_alloc(start);
     if (nt < 0) return;
     leaf->tabs[leaf->ntabs++] = nt;
