@@ -18,6 +18,7 @@
 #include "sizes.h"
 #include "bookmarks.h"
 #include "columns.h"
+#include "places.h"    // THISPC_PATH (dossier de demarrage)
 #include "json.h"
 
 #pragma comment(lib, "advapi32.lib")   // registre (migration uniquement)
@@ -147,6 +148,21 @@ static void settings_ensure_loaded(void) {
         free(txt);
     }
     if (!g_sroot) g_migrate = registry_present();   // pas de JSON valide -> migration unique
+}
+
+// Dossier a ouvrir au demarrage quand on NE restaure PAS la session precedente.
+// Repli sur C:\ (le defaut historique) si le dossier personnel est introuvable.
+static void startup_dir(char *out, int cap) {
+    if (g_startup == STARTUP_THISPC) { snprintf(out, (size_t)cap, "%s", THISPC_PATH); return; }
+    if (g_startup == STARTUP_HOME) {
+        PWSTR w = NULL;
+        if (SHGetKnownFolderPath(&FOLDERID_Profile, 0, NULL, &w) == S_OK && w) {
+            int ok = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, cap, NULL, NULL) > 0;
+            CoTaskMemFree(w);
+            if (ok) return;
+        }
+    }
+    snprintf(out, (size_t)cap, "C:\\");
 }
 
 // =============================== § Layout (arbre) =============================
@@ -317,6 +333,8 @@ void settings_load(void) {
             const char *fn = json_get_str(g_sroot, "font_name", "Segoe UI");
             snprintf(g_font_name, FONT_FAMILY_MAX, "%s", fn && fn[0] ? fn : "Segoe UI");
         }
+        g_startup           = json_get_int(g_sroot, "startup", 0);
+        if (g_startup < 0 || g_startup > 2) g_startup = 0;
         g_charkey           = json_get_int(g_sroot, "charkey", 0);
         if (g_charkey < 0 || g_charkey > 2) g_charkey = 0;
         g_compact_paths     = json_get_int(g_sroot, "compact_paths", 0);
@@ -364,7 +382,13 @@ void settings_load(void) {
             }
         }
 
-        g_root = load_node_json(json_obj_get(g_sroot, "layout"));
+        // Reglage "Au demarrage" : seul le mode "derniere session" restaure la disposition
+        // enregistree. Sur les autres, on laisse g_root NUL et on retombe volontairement sur
+        // le bloc par defaut plus bas, qui ouvre UN onglet sur le dossier voulu. Le layout
+        // continue d'etre SAUVEGARDE dans tous les cas : rebasculer sur "derniere session"
+        // doit retrouver la disposition, pas une page blanche.
+        if (g_startup == STARTUP_LAST_SESSION)
+            g_root = load_node_json(json_obj_get(g_sroot, "layout"));
 
         // Marque-pages (liste vide au demarrage -> bookmark_toggle ajoute).
         JsonValue *bm = json_obj_get(g_sroot, "bookmarks");
@@ -409,8 +433,10 @@ void settings_load(void) {
         }
     }
 
-    // --- Defaut : un panneau, un onglet sur C:\ ---
-    int t0 = tab_alloc("C:\\");
+    // --- Defaut : un panneau, un onglet sur le dossier de demarrage ---
+    char sd[1024];
+    startup_dir(sd, (int)sizeof(sd));
+    int t0 = tab_alloc(sd);
     g_root = node_alloc();
     g_root->kind = NODE_LEAF; g_root->ntabs = 1; g_root->tabs[0] = t0; g_root->active = 0;
     g_focus_leaf = g_root; g_active = t0; P = &g_tabs[t0];
@@ -489,6 +515,7 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "newtab_show", g_newtab_show);
     json_w_kv_int(&w, "breadcrumbs", g_breadcrumbs);
     json_w_kv_str(&w, "font_name", g_font_name);
+    json_w_kv_int(&w, "startup", g_startup);
     json_w_kv_int(&w, "charkey", g_charkey);
     json_w_kv_int(&w, "compact_paths", g_compact_paths);
     json_w_kv_int(&w, "sys_scheme", g_sys_scheme);

@@ -250,6 +250,7 @@ enum { CHARKEY_FILTER = 0,     // ouvre le champ de filtre et y tape (defaut)
        CHARKEY_TYPEAHEAD,      // saute a la premiere entree qui commence par la frappe
        CHARKEY_HOTKEY };       // ne consomme rien : les raccourcis a touche nue s'appliquent
 int          g_charkey         = CHARKEY_FILTER;
+int          g_startup         = STARTUP_LAST_SESSION;   // que charger au demarrage
 int          g_compact_paths   = 0;       // tronquer les segments longs du fil d'Ariane
 // Famille de police de l'interface. Vide = defaut. Une famille introuvable n'est PAS un
 // probleme : font_init retombe sur la 1re famille du systeme.
@@ -7825,7 +7826,7 @@ static const OptRow g_optrows[] = {
 
     // --- Démarrage, disposition, moteur graphique ---
     { OPT_INSPECTOR_LAYOUT, 0, "Inspector Placement", "Disposition de l'inspecteur", "Where the inspector opens by default.", "Disposition par défaut de l'inspecteur.", 1, 1, "Auto", 0, 0 },
-    { OPT_STARTUP, 0, "Open At Launch", "Au démarrage", "Previous session, location or custom layout to load on startup.", "Session, emplacement ou disposition chargés au démarrage.", 1, 0, "Last Session", 0, 0 },
+    { OPT_STARTUP, 0, "Open At Launch", "Au démarrage", "Previous session, location or custom layout to load on startup.", "Session, emplacement ou disposition chargés au démarrage.", 1, 1, "Last Session", 0, 0 },
     { OPT_NEWTAB, 0, "New Tab Opens", "Nouvel onglet affiche", "Folder shown when opening a new tab.", "Dossier affiché à l'ouverture d'un nouvel onglet.", 1, 1, "Home", 0, 0 },
     // Pas de reglage "moteur graphique" : le backend GPU est un choix de PLATEFORME fixe a la
     // compilation (Direct3D 11 sous Windows, OpenGL pour le portage Linux), pas une option
@@ -7889,6 +7890,12 @@ static const char *opt_pill_value(int id, const Theme *th) {
         case OPT_THEME: return th->name;
         case OPT_LANG:  return i18n_lang_name(i18n_get_lang());
         case OPT_FONT:  return g_font_name[0] ? g_font_name : "Segoe UI";
+        case OPT_STARTUP: {
+            int fr = (i18n_get_lang() == LANG_FR);
+            return (g_startup == STARTUP_HOME)   ? (fr ? "Dossier personnel" : "Home")
+                 : (g_startup == STARTUP_THISPC) ? (fr ? "Ce PC"             : "This PC")
+                                                 : (fr ? "Dernière session"  : "Last Session");
+        }
         case OPT_CHARKEY: {
             int fr = (i18n_get_lang() == LANG_FR);
             return (g_charkey == CHARKEY_TYPEAHEAD) ? (fr ? "Sélectionner l'élément" : "Jump To Match")
@@ -7995,6 +8002,10 @@ static void opt_activate_id(int id, int dir) {
         case OPT_HOVER_SELECT:     g_hover_select      = !g_hover_select;      settings_mark_dirty(); break;
         case OPT_BREADCRUMBS:      g_breadcrumbs       = !g_breadcrumbs;       settings_mark_dirty(); break;
         case OPT_COMPACT_PATHS:    g_compact_paths = !g_compact_paths;  settings_mark_dirty(); break;
+        case OPT_STARTUP:          // derniere session -> dossier personnel -> Ce PC (cycle)
+            g_startup = (g_startup + (dir >= 0 ? 1 : 2)) % 3;
+            settings_mark_dirty();
+            break;
         case OPT_CHARKEY:          // filtre -> selection par frappe -> raccourci (cycle)
             g_charkey = (g_charkey + (dir >= 0 ? 1 : 2)) % 3;
             g_ta_buf[0] = 0;       // changer de mode annule une frappe en cours

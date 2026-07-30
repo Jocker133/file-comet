@@ -211,6 +211,9 @@ extern int       g_inspector_layout;    // disposition par defaut de l'inspecteu
 extern int       g_newtab_show;         // dossier d'ouverture d'un nouvel onglet
 extern int       g_breadcrumbs;         // fil d'Ariane du chemin (sous-dossiers visites)
 extern char      g_font_name[];         // famille de police de l'interface ("" = defaut)
+// Que charger au demarrage. Valeurs PERSISTEES : ne jamais renumeroter.
+enum { STARTUP_LAST_SESSION = 0, STARTUP_HOME, STARTUP_THISPC };
+extern int       g_startup;             // cf. STARTUP_*
 extern int       g_charkey;             // action d'une touche de caractere sans modificateur
 extern int       g_compact_paths;       // segments longs du fil d'Ariane tronques
 extern int       g_sys_scheme;          // suivre le mode clair/sombre de Windows
