@@ -22,7 +22,14 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
        ACT_VIEW_BASE  = 200,    // + 0..5 : Details, Liste, Colonnes, Icones M, L, XL
        ACT_SORT_BASE  = 210,    // + SortCol (SORT_NAME/TYPE/DATE/SIZE)
        ACT_GROUP_NONE = 230, ACT_GROUP_DATE,
-       ACT_NEWFROM_BASE = 300 };  // + index du modele "Nouveau" (Document texte, Word, ZIP...)
+       ACT_NEWFROM_BASE = 300,  // + index du modele "Nouveau" (Document texte, Word, ZIP...)
+       // Popup d'options du CHEMIN (bouton "..." a droite du fil d'Ariane). Les deux dernieres
+       // entrees sont des BASCULES d'affichage : traitees dans menu_activate (elles gardent le
+       // menu ouvert, comme les items de vue du menu de fond), pas dans menu_action.
+       ACT_PATH_OPEN = 400, ACT_PATH_OPEN_TAB, ACT_PATH_OPEN_WINDOW,
+       ACT_PATH_OPEN_RIGHT, ACT_PATH_OPEN_BOTTOM,
+       ACT_PATH_EDIT, ACT_PATH_COPY,
+       ACT_PATH_COMPACT, ACT_PATH_CRUMBS };
 
 // --- Geometrie / glyphes du menu ---
 #define MENU_W        (236.0f * g_dpi_scale)
@@ -150,6 +157,8 @@ void menu_open_for_bg(int w, int h);
 void menu_open_for_drive(const char *path, int with_open, int w, int h);
 void menu_open_for_recent(Pane *pane, float mx, float my, int w, int h);
 void menu_open_for_lang(float mx, float my, int w, int h);
+// Popup d'options du CHEMIN (bouton "..." a droite du fil d'Ariane).
+void menu_open_for_path(Pane *pane, float mx, float my, int w, int h);
 int  draw_context_menu(const Theme *th, int w, int h);
 int  menu_hit(int h);
 int  menu_activate(int it, int w);

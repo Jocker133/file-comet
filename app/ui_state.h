@@ -44,6 +44,12 @@ extern int   g_rename_sel;              // ancre de selection ; selection = [min
 extern char  g_rename_pending[768];     // nom a selectionner+renommer a l'arrivee du scan ("" = aucun)
 extern char  g_rename_pending_dir[1024];// ...mais SEULEMENT dans ce dossier
 
+// Popup d'options du CHEMIN (bouton "..." du fil d'Ariane) : action demandee (un ACT_PATH_*,
+// 0 = aucune) et dossier vise. menu_action la POSE, main.c la consomme en fin de frame -- ses
+// cibles (onglets, volets, nouvelle fenetre) sont des etats internes de main.c.
+extern int   g_path_req;
+extern char  g_path_req_dir[1024];
+
 // --- Demandes differees consommees en fin de frame ---
 extern int   g_nav_into;                // index (dans P->files) du dossier ou entrer (-1 = aucun)
 extern char  g_tree_open_path[1024];    // entree (arbre) a ouvrir/naviguer ("" = aucune)

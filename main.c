@@ -819,7 +819,14 @@ static int  g_rename_start  = -1;      // demande d'ouvrir le renommage (entree 
 static int  g_rename_commit = 0;       // demande de valider (Entree / clic ailleurs)
 static int  g_rename_cancel = 0;       // demande d'annuler (Echap)
 char g_rename_pending[768] = "";// nom a selectionner+renommer des l'arrivee du scan...
-char g_rename_pending_dir[1024] = "";// ...mais SEULEMENT dans ce dossier (sinon mauvais dossier)
+char g_rename_pending_dir[1024] = "";
+// Popup d'options du chemin (cf. ui_state.h) : demande posee par menu_action, consommee
+// en fin de frame. g_cli_dir : dossier passe en ligne de commande ("Ouvrir dans une
+// nouvelle fenetre" relance l'exe avec le dossier vise en argument).
+int  g_path_req = 0;
+char g_path_req_dir[1024] = "";
+static char g_cli_dir[1024] = "";
+static float g_path_anchor_x = 0, g_path_anchor_y = 0;   // ou ancrer l'editeur de chemin// ...mais SEULEMENT dans ce dossier (sinon mauvais dossier)
 
 // --- Creation d'entree (0 = aucune, 1 = dossier, 2 = fichier) ---
 static int  g_new_request = 0;
@@ -4856,8 +4863,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
 
         // --- Zone "continuite" : l'espace libre a DROITE du fil d'Ariane est
         //     cliquable. Survol = longue pastille arrondie ; clic = popup CHEMIN du dossier
-        //     courant (le meme que le clic sur le segment actif). Puis bouton "..." (le popup
-        //     d'options viendra plus tard).
+        //     courant (le meme que le clic sur le segment actif). Puis le bouton "...", qui
+        //     ouvre le popup d'options du chemin.
         {
             float dots_w = 20.0f;
             float dots_x = fb_x - 8.0f - dots_w;
@@ -4887,7 +4894,12 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 count += push_rect(&g_frame_arena, dcx - 1.0f, dy - 1.0f, 2.0f, 2.0f, COL(dc2), 1.0f,
                                    bx, tb_y, fb_x - bx, tb_h + 2.0f);
             }
-            // (clic sur "..." : popup d'options a venir)
+            if (dhov && g_click) {
+                g_path_anchor_x = bx;                    // meme ancre que l'editeur de chemin
+                g_path_anchor_y = tb_y + tb_h + 4.0f;    // ouvert par un clic dans la barre
+                menu_open_for_path(pane, dots_x, tb_y + tb_h + 4.0f, w, h);
+                g_click = 0;
+            }
         }
 
         // --- Champ de filtre/recherche : plat au repos (loupe + placeholder), cadre en
@@ -10632,6 +10644,49 @@ static void render_frame(HWND hwnd) {
 
     // Arbre + focus (avant la navigation : ils changent le panneau actif P).
     // Ordre : on donne le focus AVANT de fermer (fermer une feuille focus la recible).
+    // Popup d'options du chemin : les cinq actions "ouvrir". Traite AVANT g_split_req, dont
+    // deux d'entre elles se servent -- on pose la demande de split et la suite du bloc
+    // l'execute dans la meme frame.
+    if (g_path_req) {
+        int    pa = g_path_req; g_path_req = 0;
+        const char *pd = g_path_req_dir;
+        switch (pa) {
+            case ACT_PATH_OPEN:        snprintf(g_nav_path, sizeof(g_nav_path), "%s", pd); break;
+            case ACT_PATH_OPEN_TAB:    snprintf(g_goto_newtab, sizeof(g_goto_newtab), "%s", pd); break;
+            // Les volets clonent le dossier du panneau FOCUS ; le popup vise justement ce
+            // dossier-la, focus_split fait donc exactement ce qu'il faut.
+            case ACT_PATH_OPEN_RIGHT:  g_split_req = SPLIT_V; break;
+            case ACT_PATH_OPEN_BOTTOM: g_split_req = SPLIT_H; break;
+            case ACT_PATH_OPEN_WINDOW: {
+                // Seconde INSTANCE de l'application sur ce dossier. L'exe accepte un dossier
+                // en argument (cf. main) -- sans cela, la nouvelle fenetre rouvrirait la
+                // session au lieu du dossier vise.
+                wchar_t exe[1024];
+                DWORD n = GetModuleFileNameW(NULL, exe, 1024);
+                if (n > 0 && n < 1024) {
+                    wchar_t wdir[1024];
+                    if (MultiByteToWideChar(CP_UTF8, 0, pd, -1, wdir, 1024) > 0) {
+                        wchar_t cmd[2200];
+                        _snwprintf(cmd, 2200, L"\"%ls\" \"%ls\"", exe, wdir); cmd[2199] = 0;
+                        STARTUPINFOW si; memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
+                        PROCESS_INFORMATION pi; memset(&pi, 0, sizeof(pi));
+                        if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+                            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+                        }
+                    }
+                }
+                break;
+            }
+            case ACT_PATH_EDIT: bcpop_open_path(pd, g_path_anchor_x, g_path_anchor_y); break;
+            case ACT_PATH_COPY: {
+                // Entre guillemets, comme le "Copier le chemin" du menu contextuel.
+                char q[1100];
+                snprintf(q, sizeof(q), "\"%s\"", pd);
+                fileops_copy_text(q, g_hwnd);
+                break;
+            }
+        }
+    }
     if (g_split_req >= 0) { SplitDir d = (SplitDir)g_split_req; g_split_req = -1; focus_split(d); }
     if (g_focus_req)      { PaneNode *f = g_focus_req; g_focus_req = NULL; focus_leaf_set(f); }
     if (g_close_req)      { PaneNode *c = g_close_req; g_close_req = NULL; leaf_close(c); }
@@ -10853,7 +10908,16 @@ static DWORD WINAPI shell_prewarm_thread(void *arg) {
     return 0;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    // Un DOSSIER peut etre passe en argument : c'est ainsi que "Ouvrir dans une nouvelle
+    // fenetre" (popup du chemin) fait viser le bon dossier a la seconde instance. Sans lui,
+    // elle rouvrirait la session enregistree. On ne fait que le MEMORISER ici : il est
+    // applique apres settings_load, sinon la restauration de disposition l'ecraserait.
+    if (argc > 1 && argv[1] && argv[1][0]) {
+        DWORD att = GetFileAttributesA(argv[1]);
+        if (att != INVALID_FILE_ATTRIBUTES && (att & FILE_ATTRIBUTE_DIRECTORY))
+            snprintf(g_cli_dir, sizeof(g_cli_dir), "%s", argv[1]);
+    }
     // OLE (et donc COM STA) sur le thread UI : requis par les extensions de menu contextuel
     // du shell (IContextMenu), les icones shell, ET le drag-and-drop OLE (RegisterDragDrop).
     OleInitialize(NULL);
@@ -10979,6 +11043,9 @@ int main(void) {
     ui_set_corner_radius_scale(g_round_corners ? 1.0f : 0.0f);
     inspector_set_layout(g_inspector_layout);
     apply_system_scheme();   // suivi actif : le mode systeme prime sur le theme charge
+    // Dossier passe en ligne de commande : il prime sur la disposition restauree (l'utilisateur
+    // a demande CE dossier). Navigation differee : consommee des la 1re frame.
+    if (g_cli_dir[0]) snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_cli_dir);
     size_cache_load();   // recharge les tailles de dossiers persistees -> affichage instantane
 
     // (Pre-indexation au demarrage RETIREE 2026-05-27 : gagner ~3 s sur la 1re recherche

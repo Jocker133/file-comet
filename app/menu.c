@@ -545,6 +545,17 @@ int menu_activate(int it, int w) {
     if (mi->submenu) { mnode_toggle((MNode *)mi->node); menu_compute_width(w); return 0; }   // (re)plie en place
     if (mi->action == ACT_NAV_RECENT) { snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_menu_paths[it]); return 1; }
     if (mi->action == ACT_SHELL)      { shellmenu_invoke(mi->shell_cmd, g_hwnd); return 1; }
+    // Bascules d'affichage du popup de CHEMIN : ce sont les memes reglages que dans Options,
+    // pas des etats paralleles -- on ecrit donc les globaux et on marque les reglages a
+    // sauvegarder. Le menu RESTE ouvert et sa pastille suit, comme les items de vue.
+    if (mi->action == ACT_PATH_COMPACT || mi->action == ACT_PATH_CRUMBS) {
+        if (mi->action == ACT_PATH_COMPACT) g_compact_paths = !g_compact_paths;
+        else                                g_breadcrumbs   = !g_breadcrumbs;
+        mi->radio = ((mi->action == ACT_PATH_COMPACT) ? g_compact_paths : g_breadcrumbs) ? 2 : 1;
+        settings_mark_dirty();
+        g_dirty = 1;
+        return 0;
+    }
     // Items RADIO du menu de fond : appliques ICI (etat de vue du panneau), et le menu RESTE
     // ouvert -- la pastille suit, comme la checklist de colonnes. Re-cliquer le tri actif
     // inverse sa direction (la fleche de la pastille bascule).
@@ -891,6 +902,51 @@ void menu_open_for_recent(Pane *pane, float mx, float my, int w, int h) {
     g_menu_count  = n;
     g_menu_target = -1;
     g_menu_searchable = 0;   // menu simple (historique) : pas de champ de recherche
+    menu_compute_width(w);
+    menu_place(mx, my, w, h);
+}
+
+// Popup d'options du CHEMIN : bouton "..." a droite du fil d'Ariane. Trois blocs --
+// ouvrir le dossier courant (ici / onglet / fenetre / split droite / split bas), agir sur le
+// chemin (editer, copier), puis deux BASCULES d'affichage. Ces deux dernieres montrent leur
+// etat par une pastille et gardent le menu ouvert (traitees dans menu_activate).
+void menu_open_for_path(Pane *pane, float mx, float my, int w, int h) {
+    int fr = (i18n_get_lang() == LANG_FR);
+    int n = 0;
+    MenuItem *it;
+
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ fr ? "Ouvrir" : "Open", ACT_PATH_OPEN, ICON_M_OPEN };
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ fr ? "Ouvrir dans un nouvel onglet" : "Open In New Tab", ACT_PATH_OPEN_TAB, ICON_ADD };
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ fr ? "Ouvrir dans une nouvelle fenêtre" : "Open In New Window", ACT_PATH_OPEN_WINDOW, ICON_M_OPEN };
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ fr ? "Ouvrir en volet droit" : "Open In Right Split", ACT_PATH_OPEN_RIGHT, ICON_CHEVRON_RIGHT };
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ fr ? "Ouvrir en volet bas" : "Open In Bottom Split", ACT_PATH_OPEN_BOTTOM, ICON_CHEVRON_DOWN };
+    it->sep_after = 1;
+
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ fr ? "Modifier le chemin" : "Edit Path", ACT_PATH_EDIT, ICON_M_RENAME };
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ fr ? "Copier le chemin" : "Copy Path", ACT_PATH_COPY, ICON_M_COPYPATH };
+    it->sep_after = 1;
+
+    // Bascules : radio 2 = pastille pleine (actif), 1 = pastille vide (inactif).
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ fr ? "Chemins compacts" : "Compact Paths", ACT_PATH_COMPACT };
+    it->radio = g_compact_paths ? 2 : 1;
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ fr ? "Fil d'Ariane du chemin" : "Path Breadcrumbs", ACT_PATH_CRUMBS };
+    it->radio = g_breadcrumbs ? 2 : 1;
+
+    g_menu_count  = n;
+    g_menu_target = -1;
+    g_menu_tree   = 0;
+    g_menu_searchable = 0;   // menu court : pas de champ de recherche
+    snprintf(g_menu_path, sizeof(g_menu_path), "%s", pane->dir);   // cible des actions
+    g_menu_is_dir = 1;
     menu_compute_width(w);
     menu_place(mx, my, w, h);
 }

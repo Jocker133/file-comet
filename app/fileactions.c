@@ -170,6 +170,14 @@ void menu_action(int action) {
     // L'UI etant immediate-mode, tout le reste se retraduit a la frame suivante.
     // "Nouveau > <modele>" : action = ACT_NEWFROM_BASE + index du modele. A tester AVANT
     // les plages plus basses (ACT_LANG_BASE...), sinon leur borne ouverte l'avale.
+    // Popup d'options du CHEMIN : teste AVANT ACT_NEWFROM_BASE, dont la plage est ouverte vers
+    // le haut et avalerait ces codes. On ne fait que poser la demande : les cibles (onglets,
+    // volets, nouvelle fenetre) appartiennent a main.c, qui la consomme en fin de frame.
+    if (action >= ACT_PATH_OPEN && action <= ACT_PATH_CRUMBS) {
+        g_path_req = action;
+        snprintf(g_path_req_dir, sizeof(g_path_req_dir), "%s", g_menu_path);
+        return;
+    }
     if (action >= ACT_NEWFROM_BASE) { create_new_from_template(action - ACT_NEWFROM_BASE); return; }
     if (action >= ACT_LANG_BASE && action < ACT_LANG_BASE + LANG_COUNT) {
         i18n_set_lang((Lang)(action - ACT_LANG_BASE));
