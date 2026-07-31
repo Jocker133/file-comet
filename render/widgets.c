@@ -73,12 +73,12 @@ int toolbar_button(const Theme *th, float x, float y, float bw, float bh,
 }
 
 // Dessine une case a cocher de cote `sz`. Cochee -> fond accent + coche ; sinon -> anneau.
-int push_checkbox(float x, float y, float sz, int checked, const Theme *th,
+int push_checkbox(Font *f, float x, float y, float sz, int checked, const Theme *th,
                          float clx, float cly, float clw, float clh) {
     int n = 0;
     if (checked) {
         n += push_rect(&g_frame_arena, x, y, sz, sz, COL(th->accent), 5.0f, clx, cly, clw, clh);
-        n += font_emit_icon(&g_frame_arena, &g_font, ICON_CHECK, x, y, sz, sz,
+        n += font_emit_icon(&g_frame_arena, f, ICON_CHECK, x, y, sz, sz,
                             1.0f, 1.0f, 1.0f, 1.0f, clx, cly, clw, clh);
     } else {
         Color ring = th->text_faint; ring.a = 0.38f;   // contour FIN et clair (1px, ni trait fonce ni ombre)

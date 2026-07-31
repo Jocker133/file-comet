@@ -8,6 +8,10 @@
 #include <string.h>
 #include <stdio.h>
 #include "menu.h"
+#include "inspector.h"   // inspector_is_open (etat de la case "Inspecteur")
+#include "tfpop.h"       // tfilter_rebuild (bascule caches/systeme -> revoir la visibilite)
+#include "widgets.h"     // push_checkbox (cases a cocher du menu)
+#include "settings.h"    // settings_mark_dirty (les bascules ecrivent des reglages persistes)
 #include "app.h"
 #include "ui_state.h"
 #include "scan.h"       // sort_current_view (items "Trier par" du menu de fond)
@@ -256,6 +260,23 @@ int draw_context_menu(const Theme *th, int w, int h) {
                         mi->expanded ? ICON_CHEVRON_DOWN : ICON_CHEVRON_RIGHT,
                         right - 13.0f, top, 13.0f, MENU_ITEM_H, 9.0f, COL(fg), clx, cly, clw, clh);
             right -= 17.0f;
+        }
+        if (mi->check) {
+            // CASE A COCHER carree, collee au bord droit : bascule independante.
+            float cs = 15.0f, cxb = right - cs, cyb = top + (MENU_ITEM_H - cs) * 0.5f;
+            if (ihov) {
+                // Ligne SURVOLEE : son fond est deja l'accent, une case pleine accent y
+                // disparaitrait. Contour BLANC au trait (l'interieur laisse voir le bleu) +
+                // coche blanche -- la case reste lisible, cochee comme decochee.
+                cnt += push_ring4(&g_frame_arena, cxb, cyb, cs, cs, 1.0f, 1.0f, 1.0f, 0.95f,
+                                  4.0f, 4.0f, 4.0f, 4.0f, 1.0f, clx, cly, clw, clh);
+                if (mi->check >= 2)
+                    cnt += font_emit_icon(&g_frame_arena, &g_menu_font, ICON_CHECK, cxb, cyb, cs, cs,
+                                          1.0f, 1.0f, 1.0f, 1.0f, clx, cly, clw, clh);
+            } else {
+                cnt += push_checkbox(&g_menu_font, cxb, cyb, cs, mi->check >= 2, th, clx, cly, clw, clh);
+            }
+            right -= cs + 4.0f;
         }
         if (mi->radio) {
             // PASTILLE radio : cercle a droite. Pleine = choix actif ; sur le TRI
@@ -545,13 +566,28 @@ int menu_activate(int it, int w) {
     if (mi->submenu) { mnode_toggle((MNode *)mi->node); menu_compute_width(w); return 0; }   // (re)plie en place
     if (mi->action == ACT_NAV_RECENT) { snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_menu_paths[it]); return 1; }
     if (mi->action == ACT_SHELL)      { shellmenu_invoke(mi->shell_cmd, g_hwnd); return 1; }
-    // Bascules d'affichage du popup de CHEMIN : ce sont les memes reglages que dans Options,
-    // pas des etats paralleles -- on ecrit donc les globaux et on marque les reglages a
-    // sauvegarder. Le menu RESTE ouvert et sa pastille suit, comme les items de vue.
-    if (mi->action == ACT_PATH_COMPACT || mi->action == ACT_PATH_CRUMBS) {
-        if (mi->action == ACT_PATH_COMPACT) g_compact_paths = !g_compact_paths;
-        else                                g_breadcrumbs   = !g_breadcrumbs;
-        mi->radio = ((mi->action == ACT_PATH_COMPACT) ? g_compact_paths : g_breadcrumbs) ? 2 : 1;
+    // Bascules d'affichage du popup du bouton "..." : ce sont les MEMES reglages que dans
+    // Options, pas des etats paralleles -- on ecrit donc les globaux et on marque les reglages
+    // a sauvegarder. Le menu RESTE ouvert et la case suit, comme les items de vue.
+    if (mi->action >= ACT_PATH_EXT && mi->action <= ACT_PATH_SORTRECENTS) {
+        int on = 0;
+        switch (mi->action) {
+            case ACT_PATH_EXT:    g_show_ext     = !g_show_ext;     on = g_show_ext;     break;
+            case ACT_PATH_HIDDEN: g_show_hidden  = !g_show_hidden;  on = g_show_hidden;  break;
+            case ACT_PATH_SYSTEM: g_show_system  = !g_show_system;  on = g_show_system;  break;
+            case ACT_PATH_RECENTS:g_recents_track= !g_recents_track;on = g_recents_track;break;
+        }
+        mi->check = on ? 2 : 1;
+        // Caches / systeme changent la VISIBILITE : il faut rebatir la liste filtree de tous
+        // les onglets (cf. le meme traitement dans le popup Options).
+        if (mi->action == ACT_PATH_HIDDEN || mi->action == ACT_PATH_SYSTEM) {
+            for (int t = 0; t < MAX_TABS; t++)
+                if (g_tab_used[t] && !g_tabs[t].search_mode) tfilter_rebuild(&g_tabs[t]);
+            // La ligne "Fichiers systeme" est grisee tant que les caches le sont : son etat
+            // d'activation depend de l'autre, il faut donc le recalculer ici.
+            for (int k = 0; k < g_menu_count; k++)
+                if (g_menu_items[k].action == ACT_PATH_SYSTEM) g_menu_items[k].dis = !g_show_hidden;
+        }
         settings_mark_dirty();
         g_dirty = 1;
         return 0;
@@ -906,40 +942,62 @@ void menu_open_for_recent(Pane *pane, float mx, float my, int w, int h) {
     menu_place(mx, my, w, h);
 }
 
-// Popup d'options du CHEMIN : bouton "..." a droite du fil d'Ariane. Trois blocs --
-// ouvrir le dossier courant (ici / onglet / fenetre / split droite / split bas), agir sur le
-// chemin (editer, copier), puis deux BASCULES d'affichage. Ces deux dernieres montrent leur
-// etat par une pastille et gardent le menu ouvert (traitees dans menu_activate).
+// Popup du bouton "..." a droite du fil d'Ariane : raccourcis d'actions de PANNEAU et
+// bascules d'affichage rapides. Cinq blocs. Les bascules montrent leur etat par une CASE a
+// cocher et gardent le menu ouvert (traitees dans menu_activate) ; les actions le ferment.
 void menu_open_for_path(Pane *pane, float mx, float my, int w, int h) {
     int fr = (i18n_get_lang() == LANG_FR);
     int n = 0;
     MenuItem *it;
 
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Ouvrir" : "Open", ACT_PATH_OPEN, ICON_M_OPEN };
+    *it = (MenuItem){ fr ? "Sous-dossiers" : "Include Subfolders", ACT_PATH_SUBFOLDERS, ICON_M_SEARCH, "Ctrl + E" };
+    it->check = pane->search_mode ? 2 : 1;
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Ouvrir dans un nouvel onglet" : "Open In New Tab", ACT_PATH_OPEN_TAB, ICON_ADD };
-    it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Ouvrir dans une nouvelle fenêtre" : "Open In New Window", ACT_PATH_OPEN_WINDOW, ICON_M_OPEN };
-    it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Ouvrir en volet droit" : "Open In Right Split", ACT_PATH_OPEN_RIGHT, ICON_CHEVRON_RIGHT };
-    it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Ouvrir en volet bas" : "Open In Bottom Split", ACT_PATH_OPEN_BOTTOM, ICON_CHEVRON_DOWN };
+    *it = (MenuItem){ fr ? "Inspecteur" : "Show Inspector", ACT_PATH_INSPECTOR, ICON_M_PROPS, "Espace" };
+    it->check = inspector_is_open() ? 2 : 1;
     it->sep_after = 1;
 
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Modifier le chemin" : "Edit Path", ACT_PATH_EDIT, ICON_M_RENAME };
+    *it = (MenuItem){ fr ? "Scinder à droite" : "Split Right", ACT_PATH_SPLIT_RIGHT, ICON_CHEVRON_RIGHT, "F6" };
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Copier le chemin" : "Copy Path", ACT_PATH_COPY, ICON_M_COPYPATH };
+    *it = (MenuItem){ fr ? "Scinder en bas" : "Split Bottom", ACT_PATH_SPLIT_BOTTOM, ICON_CHEVRON_DOWN, "Maj + F6" };
     it->sep_after = 1;
 
-    // Bascules : radio 2 = pastille pleine (actif), 1 = pastille vide (inactif).
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Chemins compacts" : "Compact Paths", ACT_PATH_COMPACT };
-    it->radio = g_compact_paths ? 2 : 1;
+    *it = (MenuItem){ fr ? "Nouvel onglet" : "Open New Tab", ACT_PATH_NEWTAB, ICON_ADD, "Ctrl + T" };
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Fil d'Ariane du chemin" : "Path Breadcrumbs", ACT_PATH_CRUMBS };
-    it->radio = g_breadcrumbs ? 2 : 1;
+    *it = (MenuItem){ fr ? "Fermer l'onglet" : "Close Tab", ACT_PATH_CLOSETAB, ICON_CANCEL, "Ctrl + W" };
+    it->sep_after = 1;
+
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ fr ? "Options" : "Options", ACT_PATH_OPTIONS, ICON_M_PROPS, "Ctrl + ," };
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ fr ? "Ouvrir dans l'Explorateur" : "Open File Explorer", ACT_PATH_EXPLORER, ICON_M_OPEN };
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ fr ? "Ouvrir une console" : "Open Console", ACT_PATH_CONSOLE, ICON_M_NEWFILE };
+    it->sep_after = 1;
+
+    // Bascules d'AFFICHAGE : memes globaux que le popup Options, pas des etats paralleles.
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ fr ? "Afficher l'extension" : "Show Extensions", ACT_PATH_EXT };
+    it->check = g_show_ext ? 2 : 1;
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ fr ? "Fichiers cachés" : "Show Hidden Files", ACT_PATH_HIDDEN, 0, "Ctrl + H" };
+    it->check = g_show_hidden ? 2 : 1;
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ fr ? "Fichiers système" : "Show System Files", ACT_PATH_SYSTEM };
+    it->check = g_show_system ? 2 : 1;
+    // Grisee tant que les fichiers caches sont masques : les entrees systeme portent presque
+    // toujours AUSSI l'attribut cache, la bascule seule n'aurait donc aucun effet visible.
+    it->dis = !g_show_hidden;
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ fr ? "Suivre les récents" : "Track Recent Files", ACT_PATH_RECENTS };
+    it->check = g_recents_track ? 2 : 1;
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ fr ? "Récents en tête" : "Recent Files First", ACT_PATH_SORTRECENTS };
+    it->check = 1;
+    it->dis   = 1;   // pas encore implemente (demande un suivi de recence par fichier)
 
     g_menu_count  = n;
     g_menu_target = -1;

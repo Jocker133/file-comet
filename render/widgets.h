@@ -6,7 +6,8 @@
 // le survol/clic. Le rendu reste immediate : aucun widget persistant. Extrait de main.c.
 
 #include "arena.h"
-#include "theme.h"   // Theme, Color
+#include "theme.h"
+#include "font.h"    // Font (police de la coche)   // Theme, Color
 
 // Bouton de barre d'outils (fond au survol + glyphe centre). Ajoute ses shapes a *pcount,
 // renvoie 1 s'il est clique cette frame (seulement si `enabled`). clx..clh = rect de clip.
@@ -15,7 +16,10 @@ int toolbar_button(const Theme *th, float x, float y, float bw, float bh,
                    float clx, float cly, float clw, float clh, int *pcount);
 
 // Case a cocher de cote `sz` : cochee -> fond accent + coche ; sinon -> anneau fin. Renvoie le nb de shapes.
-int push_checkbox(float x, float y, float sz, int checked, const Theme *th,
+// `f` : police d'ou vient le glyphe de COCHE. Elle doit etre celle de la PASSE DE RENDU qui
+// dessinera la shape (g_font pour le contenu de frame, g_menu_font pour les menus) -- une
+// coche prise dans l'autre atlas sort en glyphe arbitraire, les UV ne s'y rapportant pas.
+int push_checkbox(Font *f, float x, float y, float sz, int checked, const Theme *th,
                   float clx, float cly, float clw, float clh);
 
 // Tronque `src` (UTF-8) pour tenir dans `maxw` px ; ajoute "..." si coupe. Ecrit dans out (cap octets).

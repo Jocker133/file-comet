@@ -3063,7 +3063,9 @@ static int mouse_over_hampop(void) {
 }
 
 // Recalcule pane->filtered (mode normal) = filtre texte ET filtre par type, puis re-trie.
-static void tfilter_rebuild(Pane *p) {
+// Rebatit la liste filtree d'un panneau (filtre texte + visibilite). Non-static : le menu du
+// bouton "..." bascule caches/systeme et doit rafraichir tous les onglets (declaree dans tfpop.h).
+void tfilter_rebuild(Pane *p) {
     int w = 0;
     for (int i = 0; i < p->files.count; i++) {
         FileEntry *e = &p->files.entries[i];
@@ -5307,7 +5309,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             int allsel = (fcs > 0);
             for (int i = 0; i < fcs; i++) if (!pl2->entries[pf[i]].selected) { allsel = 0; break; }
             // (Pas de curseur "main" sur la checkbox : fleche standard.)
-            count += push_checkbox(x_name, colhead_y + (ROW_H - 16.0f) * 0.5f, 16.0f, allsel, th,
+            count += push_checkbox(&g_font, x_name, colhead_y + (ROW_H - 16.0f) * 0.5f, 16.0f, allsel, th,
                                    v->list_x, colhead_y, v->row_w, ROW_H);
         }
         Color hdr_press = { 1.0f, 1.0f, 1.0f, 1.0f };   // libelle sur fond accent (colonne enfoncee)
@@ -10001,7 +10003,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             count += font_emit_text(&g_frame_arena, &g_font, cnt, cnt_right - cntw, lty, COL(th->text_faint),
                                     px, listtop, pw, listbot - listtop);
             // Case a cocher (cochee = type affiche).
-            count += push_checkbox(cbx, ry + (TFPOP_ROW_H - 16.0f) * 0.5f, 16.0f,
+            count += push_checkbox(&g_font, cbx, ry + (TFPOP_ROW_H - 16.0f) * 0.5f, 16.0f,
                                    type_label_shown(tp, t->label), th, px, listtop, pw, listbot - listtop);
         }
     }
@@ -10651,38 +10653,28 @@ static void render_frame(HWND hwnd) {
         int    pa = g_path_req; g_path_req = 0;
         const char *pd = g_path_req_dir;
         switch (pa) {
-            case ACT_PATH_OPEN:        snprintf(g_nav_path, sizeof(g_nav_path), "%s", pd); break;
-            case ACT_PATH_OPEN_TAB:    snprintf(g_goto_newtab, sizeof(g_goto_newtab), "%s", pd); break;
-            // Les volets clonent le dossier du panneau FOCUS ; le popup vise justement ce
-            // dossier-la, focus_split fait donc exactement ce qu'il faut.
-            case ACT_PATH_OPEN_RIGHT:  g_split_req = SPLIT_V; break;
-            case ACT_PATH_OPEN_BOTTOM: g_split_req = SPLIT_H; break;
-            case ACT_PATH_OPEN_WINDOW: {
-                // Seconde INSTANCE de l'application sur ce dossier. L'exe accepte un dossier
-                // en argument (cf. main) -- sans cela, la nouvelle fenetre rouvrirait la
-                // session au lieu du dossier vise.
-                wchar_t exe[1024];
-                DWORD n = GetModuleFileNameW(NULL, exe, 1024);
-                if (n > 0 && n < 1024) {
-                    wchar_t wdir[1024];
-                    if (MultiByteToWideChar(CP_UTF8, 0, pd, -1, wdir, 1024) > 0) {
-                        wchar_t cmd[2200];
-                        _snwprintf(cmd, 2200, L"\"%ls\" \"%ls\"", exe, wdir); cmd[2199] = 0;
-                        STARTUPINFOW si; memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
-                        PROCESS_INFORMATION pi; memset(&pi, 0, sizeof(pi));
-                        if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
-                            CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-                        }
-                    }
-                }
+            case ACT_PATH_SUBFOLDERS:   g_search_toggle = g_active; break;
+            case ACT_PATH_INSPECTOR:    inspector_toggle(); break;
+            // Les volets clonent le dossier du panneau FOCUS, soit la cible du popup.
+            case ACT_PATH_SPLIT_RIGHT:  g_split_req = SPLIT_V; break;
+            case ACT_PATH_SPLIT_BOTTOM: g_split_req = SPLIT_H; break;
+            case ACT_PATH_NEWTAB:       g_tabnew_leaf = g_focus_leaf; break;
+            case ACT_PATH_CLOSETAB:
+                if (g_focus_leaf) { g_tabclose_leaf = g_focus_leaf; g_tabclose_pos = g_focus_leaf->active; }
+                break;
+            case ACT_PATH_OPTIONS:
+                g_opt_open = 1; g_opt_sel = 0; g_opt_open_t = 0.0f; g_opt_drop = -1; g_opt_scroll = 0.0f;
+                break;
+            case ACT_PATH_EXPLORER: {   // ouvre CE dossier dans l'Explorateur de Windows
+                wchar_t wdir[1024];
+                if (MultiByteToWideChar(CP_UTF8, 0, pd, -1, wdir, 1024) > 0)
+                    ShellExecuteW(g_hwnd, L"open", L"explorer.exe", wdir, NULL, SW_SHOWNORMAL);
                 break;
             }
-            case ACT_PATH_EDIT: bcpop_open_path(pd, g_path_anchor_x, g_path_anchor_y); break;
-            case ACT_PATH_COPY: {
-                // Entre guillemets, comme le "Copier le chemin" du menu contextuel.
-                char q[1100];
-                snprintf(q, sizeof(q), "\"%s\"", pd);
-                fileops_copy_text(q, g_hwnd);
+            case ACT_PATH_CONSOLE: {    // console avec CE dossier comme repertoire courant
+                wchar_t wdir[1024];
+                if (MultiByteToWideChar(CP_UTF8, 0, pd, -1, wdir, 1024) > 0)
+                    ShellExecuteW(g_hwnd, L"open", L"cmd.exe", NULL, wdir, SW_SHOWNORMAL);
                 break;
             }
         }

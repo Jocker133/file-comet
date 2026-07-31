@@ -38,6 +38,9 @@ int  type_is_hidden(Pane *p, const FileEntry *e);           // cachee par le fil
 // par tout code qui construit la liste filtree (main.c, fs/scan.c) -- ne pas appeler
 // type_is_hidden seul, il ne connait que la moitie de la regle.
 int  entry_hidden(Pane *p, const FileEntry *e);
+// Rebatit p->filtered depuis p->files (filtre texte + entry_hidden), puis re-trie. A appeler
+// apres tout changement qui modifie la VISIBILITE des entrees. Definie dans main.c.
+void tfilter_rebuild(Pane *p);
 void type_label_set_shown(Pane *p, const char *label, int show); // coche/decoche un type
 void tfilter_reset(Pane *p);                                // vide le filtre (set vide)
 

@@ -26,10 +26,12 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
        // Popup d'options du CHEMIN (bouton "..." a droite du fil d'Ariane). Les deux dernieres
        // entrees sont des BASCULES d'affichage : traitees dans menu_activate (elles gardent le
        // menu ouvert, comme les items de vue du menu de fond), pas dans menu_action.
-       ACT_PATH_OPEN = 400, ACT_PATH_OPEN_TAB, ACT_PATH_OPEN_WINDOW,
-       ACT_PATH_OPEN_RIGHT, ACT_PATH_OPEN_BOTTOM,
-       ACT_PATH_EDIT, ACT_PATH_COPY,
-       ACT_PATH_COMPACT, ACT_PATH_CRUMBS };
+       ACT_PATH_SUBFOLDERS = 400, ACT_PATH_INSPECTOR,
+       ACT_PATH_SPLIT_RIGHT, ACT_PATH_SPLIT_BOTTOM,
+       ACT_PATH_NEWTAB, ACT_PATH_CLOSETAB,
+       ACT_PATH_OPTIONS, ACT_PATH_EXPLORER, ACT_PATH_CONSOLE,
+       ACT_PATH_EXT, ACT_PATH_HIDDEN, ACT_PATH_SYSTEM,
+       ACT_PATH_RECENTS, ACT_PATH_SORTRECENTS };
 
 // --- Geometrie / glyphes du menu ---
 #define MENU_W        (236.0f * g_dpi_scale)
@@ -95,6 +97,10 @@ typedef struct MenuItem {
     int          img;
     float        u0, v0, u1, v1;
     int          radio;      // 0 = aucun ; 1 = pastille vide ; 2 = pleine ; 3 = pleine+asc ; 4 = pleine+desc
+    // Case a COCHER carree a droite (0 = aucune, 1 = decochee, 2 = cochee). Distincte de
+    // `radio` : la pastille ronde marque un choix EXCLUSIF dans un groupe, la case marque une
+    // bascule INDEPENDANTE. Meme widget que les cases des lignes de fichiers (push_checkbox).
+    int          check;
     int          dis;        // 1 = grise/inactif (ex. Coller sans presse-papiers)
 } MenuItem;
 
