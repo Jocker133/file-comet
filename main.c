@@ -3154,7 +3154,7 @@ void command_app_action(int what) {
             break;
         case CMDA_OPEN_OPTIONS:
             g_hampop_open = 0;
-            g_opt_open = 1; g_opt_sel = 0; g_opt_open_t = 0.0f; g_opt_drop = -1;
+            g_opt_open = 1; g_opt_sel = 0; g_opt_open_t = 0.0f; g_opt_drop = -1; g_opt_scroll = 0.0f;
             break;
         case CMDA_OPEN_PALETTE:
             g_hampop_open = 0;
@@ -6754,7 +6754,7 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
                 g_cmd_open = 1; g_cmd_query[0] = 0; g_cmd_caret = 0; g_cmd_sel = 0; g_cmd_cat = -1; g_cmd_scroll = 0.0f; g_cmd_h = 0.0f; g_cmd_open_t = 0.0f; g_cmd_fresh = 1;
                 break;
             case HACT_OPTIONS:                                    // ouvre le popup Options
-                g_opt_open = 1; g_opt_sel = 0; g_opt_open_t = 0.0f; g_opt_drop = -1;
+                g_opt_open = 1; g_opt_sel = 0; g_opt_open_t = 0.0f; g_opt_drop = -1; g_opt_scroll = 0.0f;
                 break;
             // Setup : a cabler plus tard (le clic ferme le popup).
             default: break;
@@ -7873,6 +7873,15 @@ static int opt_toggle_state(int id) {
     return 0;
 }
 
+// Ce reglage a-t-il une LISTE deroulante ? Les autres pilules cyclent au clic. Ce predicat
+// et le rendu du dropdown doivent lister EXACTEMENT les memes ids : ouvrir un dropdown que
+// personne ne dessine fige le popup (plus aucune ligne survolable, et rien a cliquer pour en
+// sortir puisque c'est le bloc de rendu qui referme).
+static int opt_has_dropdown(int id) {
+    return id == OPT_THEME || id == OPT_LANG || id == OPT_FONT ||
+           id == OPT_SCHEME_LIGHT || id == OPT_SCHEME_DARK;
+}
+
 // Valeur AFFICHEE d'un pas-a-pas, par id (lignes branchees seulement). Chaque reglage a son
 // unite : px de police, px d'espacement, pourcentage... d'ou le formatage par id.
 static void opt_stepper_value(int id, char *out, int cap) {
@@ -8220,7 +8229,8 @@ static void draw_options_popup(const Theme *th, int w, int h) {
             if (r->dis) { g_opt_sel = i; g_click = 0; }        // inactive : focus seulement
             else if (r->wired && g_opt_drop < 0 && r->kind != 2) {
                 if (r->kind == 0) opt_activate(i, +1);
-                else            { g_opt_drop = i; g_opt_drop_scroll = -1.0f; }   // -1 : a caler sur la valeur courante
+                else if (opt_has_dropdown(r->id)) { g_opt_drop = i; g_opt_drop_scroll = -1.0f; }  // -1 : a caler sur la valeur courante
+                else opt_activate(i, +1);        // pilule sans liste : le clic fait avancer la valeur
             }
             g_opt_sel = i;
             g_click = 0;
@@ -8282,7 +8292,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     int drop_fonts  = (drop_id == OPT_FONT);
     if (drop_fonts && g_opt_fonts_n < 0)      // enumere a la PREMIERE ouverture seulement
         g_opt_fonts_n = font_list_families(g_opt_fonts, OPT_FONTS_MAX);
-    if (drop_themes || drop_fonts || drop_id == OPT_LANG) {
+    if (drop_id >= 0 && opt_has_dropdown(drop_id)) {
         int nit = drop_themes ? g_theme_count : drop_fonts ? g_opt_fonts_n : (int)LANG_COUNT;
         float irh = 26.0f * dpi;
         float dw2 = g_opt_dropw;
