@@ -46,16 +46,17 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
 #define MENU_ICON_X   (12.0f * g_dpi_scale)
 #define MENU_ICON_SZ  (16.0f * g_dpi_scale)
 #define MENU_LABEL_X  (35.0f * g_dpi_scale)
-// Indentation d'un niveau de sous-menu (accordeon) : l'icone d'un enfant est
-// a ~+56 px du bord de la carte, contre +34 pour le TEXTE du parent -> l'enfant est nettement
-// decale a droite. Avec MENU_ICON_X=12, il faut donc ~44 px d'indentation (nos 16 px d'avant
-// laissaient l'icone enfant a GAUCHE du texte parent, d'ou l'impression de quasi-alignement).
+// Indentation d'un niveau de sous-menu (accordeon). Elle doit depasser MENU_LABEL_X, sinon
+// l'icone de l'enfant se retrouve a GAUCHE du texte de son parent et la hierarchie ne se lit
+// plus (c'est ce que faisaient nos 16 px d'avant : tout paraissait aligne). 44 px place
+// l'icone enfant franchement a droite du libelle parent, l'imbrication saute aux yeux.
 #define MENU_INDENT   (44.0f * g_dpi_scale)
 #define MENU_SEARCH_H (30.0f * g_dpi_scale)
 #define MENU_SBAR_W    (8.0f * g_dpi_scale)   // largeur de la barre de defilement du menu
-// Quand une barre apparait, la carte S'ELARGIT a droite d'une BANDE dediee (le
-// menu passe de 388 a 402 px, +14) : le contenu (croix, chevrons, raccourcis) ne bouge pas, la
-// barre vit dans la bande, separee du contenu par un espace. gap = espace contenu<->barre ;
+// Quand une barre apparait, la carte S'ELARGIT a droite d'une BANDE dediee (+19 px) plutot que
+// de la superposer au contenu : ainsi la croix, les chevrons et les raccourcis ne se decalent
+// pas au moment ou la barre surgit. La barre vit dans la bande, separee du contenu par un
+// espace. gap = espace contenu<->barre ;
 // pad = marge barre<->bord ; band = largeur totale ajoutee.
 #define MENU_SBAR_GAP  (7.0f * g_dpi_scale)
 #define MENU_SBAR_PAD  (4.0f * g_dpi_scale)

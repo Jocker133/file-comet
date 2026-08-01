@@ -312,11 +312,12 @@ static int       g_hdrag_sort   = -1;  // SortCol a appliquer au relachement (-1
 static int       g_hsort_req    = -1;  // demande de tri differee (posee par WM_LBUTTONUP)
 static int       g_hsort_pane   = -1;
 // REDIMENSIONNEMENT de colonnes a la souris : saisir la BARRE entre deux titres et la glisser.
-// Semantique :
-//   - les colonnes A DROITE de la barre sont mises a l'echelle PROPORTIONNELLEMENT (facteur
-//     uniforme) pour remplir l'espace entre la barre et le bord droit ;
-//   - la VOISINE DE GAUCHE de la barre absorbe le delta (ex. : Type 205->113 pour -92px de
-//     barre, entonnoir suiveur) -- elle s'ecrase/s'etire, le reste a gauche NE BOUGE PAS ;
+// Semantique retenue -- elle evite le defaut des redimensionnements naifs, ou tirer une barre
+// decale toute la rangee et fait fuir les colonnes hors du panneau :
+//   - les colonnes A DROITE de la barre sont mises a l'echelle PROPORTIONNELLEMENT (un facteur
+//     uniforme) pour occuper exactement l'espace entre la barre et le bord droit ;
+//   - la VOISINE DE GAUCHE de la barre absorbe seule le delta -- elle s'ecrase/s'etire, et
+//     tout ce qui est plus a gauche NE BOUGE PAS, donc les colonnes deja reglees sont stables ;
 //   - si la voisine de gauche est Nom (flexible), elle absorbe naturellement (largeur derivee).
 // Zones des barres saisissables, RE-ENREGISTREES chaque frame par pane_build (tous panneaux).
 // WM_SETCURSOR les hit-teste EN DIRECT : un flag pose au rendu serait en retard d'une frame
@@ -3335,7 +3336,7 @@ struct PaneView {
 
 #define SBAR_W (14.0f * g_dpi_scale)    // largeur de la barre de scroll
 
-// Respiration entre la barre d'en-tete des colonnes et la 1re ligne de la liste. 5 px, assez
+// Respiration entre la barre d'en-tete des colonnes et la 1re ligne de la liste : 5 px, assez
 // pour detacher l'en-tete sans ouvrir un trou dans la grille. Sert AUSSI a
 // ancrer le popup d'options de colonne (il s'aligne sur la 1re ligne) : une seule source, pas de derive.
 #define COLHEAD_GAP (5.0f * g_dpi_scale)
@@ -5821,8 +5822,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     else    snprintf(dt, sizeof(dt), "--");
                     font_emit_text(&g_small_arena, &g_menu_font, dt, cx, ty_s, COL(cdim), cx, cy, cw - 6, ch);
                 } else if (id == COL_VOLUMEUSAGE || id == COL_FOLDERUSAGE) {
-                    // JAUGE d'utilisation : cadre 1px arrondi (#C6C6C7),
-                    // interieur gris tres clair, hauteur ~17px, pourcentage centre gris. Ratio =
+                    // JAUGE d'utilisation : cadre 1px arrondi gris moyen, interieur gris tres
+                    // clair, hauteur ~17px, pourcentage centre en gris. Ratio =
                     // taille / capacite du volume OU / total du dossier courant.
                     double tot = (id == COL_VOLUMEUSAGE) ? v->vol_total : v->fold_total;
                     double ratio = (tot > 0.0) ? (double)e->size / tot : 0.0;
