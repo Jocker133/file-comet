@@ -10576,10 +10576,21 @@ static void render_frame(HWND hwnd) {
     // re-trier cote panneaux -- ils n'alimentent que la barre laterale.
     if (shares_consume()) {
         int sn = 0; const NetShare *sl = shares_list(&sn);
+        if (sn > PLACES_NET_MAX) sn = PLACES_NET_MAX;
+        static char  netlbl[PLACES_NET_MAX][80];
+        const char  *lbl[PLACES_NET_MAX], *pth[PLACES_NET_MAX];
+        for (int i = 0; i < sn; i++) {
+            // Libelle "partage (serveur)" : deux serveurs peuvent tres bien exposer un
+            // "public" ou un "data", le nom seul serait ambigu. On retire les deux antislashs
+            // de tete du serveur, qui n'apportent rien une fois sous l'en-tete "Reseau".
+            const char *srv = sl[i].server;
+            while (*srv == '\\') srv++;
+            snprintf(netlbl[i], sizeof(netlbl[0]), "%s (%s)", sl[i].name, srv);
+            lbl[i] = netlbl[i];
+            pth[i] = sl[i].unc;
+        }
+        places_network_set(lbl, pth, sn);
         LOG("partages : %d connus (%d enumerations en vol)", sn, shares_pending());
-        for (int i = 0; i < sn; i++)
-            LOG("  %s  (%s)  libre %llu / %llu", sl[i].unc, sl[i].remark,
-                sl[i].free_bytes, sl[i].total_bytes);
     }
 
     unsigned _size_changed = consume_size_results();

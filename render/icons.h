@@ -53,4 +53,10 @@ void icons_menu_cache_clear(void);   // appele par icons_reset_gpu
 // Meme chose depuis un HICON (icone d'un verbe shell extraite du registre).
 int icons_add_hicon_keyed(const char *key, void *hicon, float *u0, float *v0, float *u1, float *v1);
 
+// Icone GENERIQUE de dossier, obtenue SANS toucher au disque ni au reseau. A utiliser pour
+// toute entree dont le chemin peut etre lent ou injoignable : icons_get_path interroge le
+// shell sur le chemin REEL, ce qui sur un partage reseau qui ne repond plus bloque le thread
+// UI le temps du delai SMB. Ici on decrit juste "un dossier" et le shell rend son icone.
+void icons_get_folder(float *u0, float *v0, float *u1, float *v1);
+
 #endif // ICONS_H

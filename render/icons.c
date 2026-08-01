@@ -442,6 +442,12 @@ void icons_get_thispc(float *u0, float *v0, float *u1, float *v1) {
     if (g_thispc_idx >= 0) sm_uv(g_thispc_idx, u0, v0, u1, v1);
 }
 
+void icons_get_folder(float *u0, float *v0, float *u1, float *v1) {
+    *u0 = *v0 = *u1 = *v1 = 0.0f;
+    Entry *e = lookup_or_fetch("\x01folder", L"dossier", FILE_ATTRIBUTE_DIRECTORY);
+    if (e && e->sm >= 0) sm_uv(e->sm, u0, v0, u1, v1);
+}
+
 void icons_get_path(const char *path, float *u0, float *v0, float *u1, float *v1) {
     *u0 = *v0 = *u1 = *v1 = 0.0f;
     if (!path || !path[0]) return;

@@ -13,6 +13,7 @@ typedef struct Place {
     int   is_drive;       // 1 = lecteur (barre de remplissage ; affiche dans la vue "Ce PC")
     int   is_thispc;      // 1 = item "Ce PC" (folder-like, navigue vers la vue virtuelle)
     int   is_remote;      // 1 = lecteur RESEAU (une lettre montee sur un partage distant)
+    int   is_share;       // 1 = partage d'un serveur, decouvert par enumeration (section Reseau)
     char  unc[1024];      // racine UNC "\\serveur\partage" si is_remote, "" sinon
     float fill;           // taux de remplissage 0..1 (si is_drive), -1 sinon
     unsigned long long free_bytes, total_bytes;  // espace libre / total (si is_drive)
@@ -43,5 +44,14 @@ int places_unc_split(const char *unc, char *server, int server_cap, const char *
 
 // Chemin UTF-8 du dossier Telechargements ("" si indisponible). Pour le tri par defaut.
 const char *places_downloads(void);
+
+// Remplace la SECTION RESEAU de la liste (en-tete + un raccourci par partage). Le reste de la
+// liste n'est pas reconstruit : places_init() interroge chaque volume, ce qui coute cher et
+// bloque sur un lecteur reseau -- le refaire a chaque lot de partages qui arrive serait
+// absurde. La section est memorisee, donc places_init() la remet en place toute seule (un
+// changement de langue rebatit les libelles sans faire disparaitre le reseau).
+// `n` <= PLACES_NET_MAX ; au-dela le surplus est ignore.
+#define PLACES_NET_MAX 64
+void places_network_set(const char *const *labels, const char *const *paths, int n);
 
 #endif // PLACES_H

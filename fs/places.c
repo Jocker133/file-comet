@@ -15,10 +15,16 @@
 #pragma comment(lib, "uuid.lib")     // GUID FOLDERID_*
 #pragma comment(lib, "mpr.lib")      // WNetGetConnectionW
 
-#define MAX_PLACES 64
+#define MAX_PLACES 160   // dossiers connus + lecteurs + section reseau (jusqu'a 64 partages)
 static Place g_places[MAX_PLACES];
 static int   g_count;
 static char  g_downloads[1024] = "";   // chemin du dossier Telechargements (pour le tri par defaut)
+
+// Section RESEAU, memorisee a part : places_init() la rebatit en queue de liste apres avoir
+// reconstruit le reste, et places_network_set() la remplace sans toucher au reste.
+static struct { char label[80]; char path[1024]; } g_net[PLACES_NET_MAX];
+static int   g_net_n;
+static int   g_base_count;   // taille de la liste SANS la section reseau
 
 static void add_header(const char *label) {
     if (g_count >= MAX_PLACES) return;
@@ -61,6 +67,34 @@ static int known_folder(const KNOWNFOLDERID *id, char *out, int cap) {
     int ok = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, cap, NULL, NULL) > 0;
     CoTaskMemFree(w);
     return ok;
+}
+
+// Ajoute l'en-tete "Reseau" et ses partages en queue de liste. Rien si aucun partage : un
+// en-tete seul, sans rien dessous, ne ferait qu'occuper une ligne pour ne rien dire.
+static void append_network(void) {
+    if (g_net_n <= 0) return;
+    add_header(tr(STR_SIDEBAR_NETWORK));
+    for (int i = 0; i < g_net_n; i++) {
+        Place *p = add_entry(g_net[i].label, g_net[i].path);
+        if (!p) break;
+        p->is_share = 1;
+        // Icone SANS I/O : un partage injoignable ferait pendre le thread UI (cf. icons.h).
+        icons_get_folder(&p->u0, &p->v0, &p->u1, &p->v1);
+    }
+}
+
+void places_network_set(const char *const *labels, const char *const *paths, int n) {
+    if (n < 0) n = 0;
+    if (n > PLACES_NET_MAX) n = PLACES_NET_MAX;
+    g_net_n = n;
+    for (int i = 0; i < n; i++) {
+        snprintf(g_net[i].label, sizeof(g_net[i].label), "%s", labels[i]);
+        snprintf(g_net[i].path,  sizeof(g_net[i].path),  "%s", paths[i]);
+    }
+    if (g_base_count > 0) {      // places_init a deja tourne : on remplace juste la queue
+        g_count = g_base_count;
+        append_network();
+    }
 }
 
 void places_init(void) {
@@ -141,6 +175,11 @@ void places_init(void) {
         }
     }
     if (known_folder(&FOLDERID_Favorites, buf, sizeof(buf))) add_entry(tr(STR_FOLDER_FAVORITES), buf);
+
+    // Fin de la partie FIXE : on retient sa taille pour pouvoir remplacer la section reseau
+    // seule, puis on remet celle-ci (elle survit donc a un changement de langue).
+    g_base_count = g_count;
+    append_network();
 }
 
 const Place *places_list(int *count) { *count = g_count; return g_places; }
