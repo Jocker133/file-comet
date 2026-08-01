@@ -17,6 +17,7 @@
 #include "i18n.h"
 #include "sizes.h"
 #include "bookmarks.h"
+#include "netloc.h"
 #include "columns.h"
 #include "places.h"    // THISPC_PATH (dossier de demarrage)
 #include "json.h"
@@ -396,6 +397,13 @@ void settings_load(void) {
             const char *p = json_get_str(json_arr_at(bm, i), "path", NULL);
             if (p && p[0]) bookmark_toggle(p);
         }
+        // Emplacements reseau saisis a la main (netloc_add revalide : un fichier edite a la
+        // main ne peut pas injecter une entree bancale dans la barre laterale).
+        JsonValue *nl = json_obj_get(g_sroot, "netlocations");
+        for (int i = 0, c = json_arr_count(nl); i < c; i++) {
+            const char *p = json_get_str(json_arr_at(nl, i), "path", NULL);
+            if (p && p[0]) netloc_add(p);
+        }
         // Recents (ordre du fichier = plus recent en tete).
         JsonValue *rc = json_obj_get(g_sroot, "recents");
         for (int i = 0, c = json_arr_count(rc); i < c; i++) {
@@ -565,6 +573,15 @@ void settings_save(HWND hwnd) {
         json_w_obj_begin(&w);
         json_w_kv_str(&w, "path", g_bm[i].path);
         json_w_kv_bool(&w, "thispc", g_bm[i].is_thispc);
+        json_w_obj_end(&w);
+    }
+    json_w_arr_end(&w);
+
+    json_w_key(&w, "netlocations");
+    json_w_arr_begin(&w);
+    for (int i = 0; i < g_nl_n; i++) {
+        json_w_obj_begin(&w);
+        json_w_kv_str(&w, "path", g_nl[i].path);
         json_w_obj_end(&w);
     }
     json_w_arr_end(&w);

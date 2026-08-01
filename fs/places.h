@@ -13,7 +13,10 @@ typedef struct Place {
     int   is_drive;       // 1 = lecteur (barre de remplissage ; affiche dans la vue "Ce PC")
     int   is_thispc;      // 1 = item "Ce PC" (folder-like, navigue vers la vue virtuelle)
     int   is_remote;      // 1 = lecteur RESEAU (une lettre montee sur un partage distant)
-    int   is_share;       // 1 = partage d'un serveur, decouvert par enumeration (section Reseau)
+    int   is_share;       // 1 = entree de la section Reseau (partage decouvert OU emplacement saisi)
+    int   is_netloc;      // 1 = emplacement SAISI a la main -> retirable (poubelle au survol)
+    int   is_netadd;      // 1 = ligne d'action "Ajouter un emplacement..." (pas un vrai chemin)
+    int   netloc_idx;     // index dans g_nl si is_netloc
     char  unc[1024];      // racine UNC "\\serveur\partage" si is_remote, "" sinon
     float fill;           // taux de remplissage 0..1 (si is_drive), -1 sinon
     unsigned long long free_bytes, total_bytes;  // espace libre / total (si is_drive)
@@ -53,5 +56,11 @@ const char *places_downloads(void);
 // `n` <= PLACES_NET_MAX ; au-dela le surplus est ignore.
 #define PLACES_NET_MAX 64
 void places_network_set(const char *const *labels, const char *const *paths, int n);
+// Rebatit la section reseau sans toucher aux partages : a appeler apres avoir ajoute ou retire
+// un emplacement SAISI (la section lit g_nl directement).
+void places_network_refresh(void);
+
+// Chemin sentinelle de la ligne d'action "Ajouter un emplacement...". Jamais navigable.
+#define NETADD_PATH "::AddNetworkLocation"
 
 #endif // PLACES_H

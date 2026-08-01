@@ -45,7 +45,8 @@
 #include "fileactions.h"// operations fichiers + dispatch menu (extrait dans app/fileactions.c)
 #include "inspector.h"  // panneau de preview (Espace) (app/inspector.c)
 #include "sizes.h"      // calcul des tailles de dossiers + cache (extrait dans fs/sizes.c)
-#include "shares.h"     // enumeration des partages des serveurs reseau connus (fs/shares.c)
+#include "shares.h"
+#include "netloc.h"    // emplacements reseau saisis a la main (app/netloc.c)     // enumeration des partages des serveurs reseau connus (fs/shares.c)
 #include "unc.h"        // unc_split (decoupage "\\serveur\partage")
 #include "settings.h"   // persistance registre (theme/langue/fenetre/layout) (app/settings.c)
 #include <objbase.h>   // CoInitializeEx (COM sur le thread UI, pour le menu shell)
@@ -384,6 +385,26 @@ static int   g_drop_x = 0, g_drop_y = 0;
 int          g_hover_link   = 0;   // survol cliquable (curseur main) -- extern dans ui_state.h
 int          g_hover_text   = 0;   // survol champ texte (curseur I-beam) -- extern dans ui_state.h
 static int   g_filter_editing = 0; // le champ de filtre du panneau focus a-t-il le focus clavier ?
+// --- Saisie d'un emplacement reseau ("Ajouter un emplacement..." dans la barre laterale) ---
+// L'enumeration ne trouve que les serveurs deja connus par une lettre montee ; une adresse que
+// l'utilisateur est seul a connaitre ne peut arriver que par la saisie.
+static int       g_netadd_open  = 0;
+static char      g_netadd_buf[1024] = "";
+static EditField g_netadd_ef = {0};
+static int       g_netadd_err = 0;   // 0 = aucune, sinon STR_NET_ADD_BAD / STR_NET_ADD_DUP
+
+// Carte centree en haut du contenu : assez large pour un chemin UNC realiste sans couvrir la
+// fenetre.
+static void netadd_geom(int w, int h, float *px, float *py, float *pw, float *ph) {
+    (void)h;
+    float cw = 520.0f * g_dpi_scale;
+    if (cw > (float)w - 60.0f) cw = (float)w - 60.0f;
+    *pw = cw;
+    *ph = 132.0f * g_dpi_scale;
+    *px = ((float)w - cw) * 0.5f;
+    *py = 120.0f * g_dpi_scale;
+}
+
 static EditField g_filter_ef = {0}; // curseur + selection + glissement du champ de filtre (buffer = P->filter_input)
 
 // Ctrl+C / Ctrl+X / Ctrl+V dans un champ EditField. Renvoie 1 si la touche a ete CONSOMMEE
@@ -2007,6 +2028,41 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 else if (wparam == VK_ESCAPE) g_icongrid = 0;
                 g_dirty = 1; if (g_ready) render_frame(hwnd); return 0;
             }
+            // Saisie d'un emplacement reseau : deplacements, selection, presse-papiers.
+            // Le collage compte plus qu'ailleurs ici : une adresse UNC se recopie depuis un
+            // courriel ou une note bien plus souvent qu'elle ne se retape.
+            if (g_netadd_open) {
+                int nctrl  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                int nshift = (GetKeyState(VK_SHIFT)   & 0x8000) != 0;
+                switch (wparam) {
+                    case VK_ESCAPE: g_netadd_open = 0; break;
+                    case VK_RETURN: {
+                        char norm[1024];
+                        netloc_normalize(g_netadd_buf, norm, sizeof(norm));
+                        if (!netloc_path_valid(norm))    g_netadd_err = STR_NET_ADD_BAD;
+                        else if (netloc_find(norm) >= 0) g_netadd_err = STR_NET_ADD_DUP;
+                        else if (netloc_add(norm)) {
+                            places_network_refresh(); settings_mark_dirty();
+                            g_netadd_open = 0;
+                        }
+                        break;
+                    }
+                    case VK_LEFT:   ef_left  (&g_netadd_ef, g_netadd_buf, nctrl, nshift); break;
+                    case VK_RIGHT:  ef_right (&g_netadd_ef, g_netadd_buf, nctrl, nshift); break;
+                    case VK_HOME:   ef_home  (&g_netadd_ef, nshift); break;
+                    case VK_END:    ef_end   (&g_netadd_ef, g_netadd_buf, nshift); break;
+                    case VK_DELETE: ef_delete(&g_netadd_ef, g_netadd_buf); g_netadd_err = 0; break;
+                    case 'A':       if (nctrl) ef_select_all(&g_netadd_ef, g_netadd_buf); break;
+                    case 'C': case 'X': case 'V':
+                        // Champ de CHEMIN -> guillemets retires d'une adresse collee.
+                        if (ef_clipboard_key(&g_netadd_ef, g_netadd_buf, (int)sizeof(g_netadd_buf),
+                                             (unsigned)wparam, nctrl, 1, hwnd)) g_netadd_err = 0;
+                        break;
+                    default: break;
+                }
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             if (g_tabmenu_open) {   // menu des onglets : Echap ferme, le reste est avale
                 if (wparam == VK_ESCAPE) g_tabmenu_open = 0;
                 g_dirty = 1;
@@ -2507,6 +2563,20 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (g_rebind_cmd >= 0) return 0;
 
             if (g_opt_open) return 0;   // popup Options modal : pas de saisie derriere
+
+            // Saisie d'un emplacement reseau : capte tout le clavier tant qu'elle est ouverte.
+            // Toute frappe efface le message d'erreur -- le laisser affiche pendant que
+            // l'utilisateur corrige donnerait l'impression que sa correction ne prend pas.
+            if (g_netadd_open) {
+                if (c == '\b') { ef_backspace(&g_netadd_ef, g_netadd_buf); g_netadd_err = 0; }
+                else if (c == 27) g_netadd_open = 0;
+                else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF)) {
+                    ef_insert_cp(&g_netadd_ef, g_netadd_buf, (int)sizeof(g_netadd_buf), c);
+                    g_netadd_err = 0;
+                }
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
 
             // Dropdown du fil d'Ariane : la frappe alimente son champ de filtre.
             if (g_bcpop_open) {
@@ -6943,12 +7013,12 @@ static int goto_build(GotoRow *out, int cap) {
         if (!filtering && n < cap) { hdr = n; out[n++] = (GotoRow){ tr(STR_SIDEBAR_PLACES), "", 0,0,0,0, 0, 1, GS_PLACES, ICON_SB_QUICKACCESS }; }
         if (filtering || !coll)
         for (int i = 0; i < np && n < cap; i++) {
-            if (pl[i].is_header || pl[i].is_drive || !pl[i].path[0]) continue;
+            if (pl[i].is_header || pl[i].is_drive || pl[i].is_netadd || !pl[i].path[0]) continue;
             if (filtering && !goto_ci_contains(pl[i].label, g_goto_query) &&
                              !goto_ci_contains(pl[i].path, g_goto_query)) continue;
             out[n++] = (GotoRow){ pl[i].label, pl[i].path, pl[i].u0, pl[i].v0, pl[i].u1, pl[i].v1, pl[i].is_thispc, 0, -1, 0 };
         }
-        if (hdr >= 0) { int has = 0; for (int i = 0; i < np; i++) if (!pl[i].is_header && !pl[i].is_drive && pl[i].path[0]) { has = 1; break; }
+        if (hdr >= 0) { int has = 0; for (int i = 0; i < np; i++) if (!pl[i].is_header && !pl[i].is_drive && !pl[i].is_netadd && pl[i].path[0]) { has = 1; break; }
                         if (!has) out[hdr].dim = 1; }
     }
 
@@ -9629,11 +9699,40 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                                 sx + sw - 22.0f, sy, 18.0f, rh, 11.0f, COL((hov && !selected) ? white_t : th->text_faint), scx, scy, scw, sch);
                 if (on_chevron && (g_click || g_dblclick))   // double-clic = 2 bascules (2 clics separes)
                     g_thispc_collapsed = !g_thispc_collapsed;
+                // Poubelle sur les emplacements SAISIS : ils sont a nous, donc retirables.
+                // Les partages decouverts n'en ont pas -- les retirer n'aurait aucun sens,
+                // l'enumeration suivante les ramenerait.
+                float nl_trx = sx + sw - 22.0f;
+                int on_nltrash = hov && e->is_netloc &&
+                                 g_mouse_x >= nl_trx && g_mouse_x < nl_trx + 18.0f;
+                if (hov && e->is_netloc) {
+                    Color tcol = on_nltrash ? white_t : (Color){ 1.0f, 1.0f, 1.0f, 0.65f };
+                    count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_TRASH,
+                                nl_trx, sy, 18.0f, row_h, 13.0f, COL(tcol), scx, scy, scw, sch);
+                }
+                if (on_chevron && (g_click || g_dblclick)) { /* deja traite */ }
+                else if (hov && g_click && e->is_netadd) {
+                    // Ouverture de la saisie : champ VIDE et curseur remis a zero. Rouvrir sur
+                    // le reste d'une tentative precedente ferait croire a une entree deja la.
+                    g_netadd_open = 1; g_netadd_buf[0] = 0; g_netadd_err = 0;
+                    ef_reset(&g_netadd_ef);
+                }
+                else if (hov && g_click && on_nltrash) {
+                    netloc_remove(e->netloc_idx);
+                    places_network_refresh(); settings_mark_dirty();
+                    break;   // la liste vient de bouger : `pl` est perime, on refait une frame
+                }
                 else if (hov && g_click) {
                     snprintf(g_nav_path,    sizeof(g_nav_path),    "%s", e->path);
                     snprintf(g_sb_sel_path, sizeof(g_sb_sel_path), "%s", e->path);   // entree cliquee -> selectionnee (bleu)
                 }
-                if (!e->is_thispc && e->path[0]) dnd_reg_rect(sx, sy, sw, rh, 1, e->path);   // emplacement/lecteur = cible du drag
+                // Ni cible de glissement ni infobulle pour la ligne d'ajout : elle ne designe
+                // aucun emplacement, y deposer des fichiers n'aurait pas de sens.
+                if (!e->is_thispc && !e->is_netadd && e->path[0]) dnd_reg_rect(sx, sy, sw, rh, 1, e->path);
+                if (hov && e->is_share && !e->is_netadd && !on_nltrash) {   // infobulle : adresse complete
+                    g_sbtip_cand = e->path; g_sbtip_cand_dead = 0;
+                    g_sbtip_cx = sx + sw + 8.0f; g_sbtip_cy = sy;
+                }
 
                 // Indentation : "Ce PC" (menu) NON decale ; ses ELEMENTS (lecteurs) et les dossiers
                 // d'acces rapide sont decales sous leur menu, facon arbre.
@@ -9886,6 +9985,54 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     }
 
     // 5a-bis) Popup "retirer ce marque-page ?" (au-dessus de tout) : question + Oui / Annuler.
+    // --- Carte de saisie d'un emplacement reseau ---
+    if (g_netadd_open) {
+        float px, py, pw, ph;
+        netadd_geom(w, h, &px, &py, &pw, &ph);
+        count += push_shadow(&g_frame_arena, px, py + 3.0f, pw, ph, 6.0f, 16.0f, 0.24f, 0, 0, (float)w, (float)h);
+        Color brd = th->text_faint; brd.a = 0.45f;
+        count += push_rect(&g_frame_arena, px, py, pw, ph, COL(brd), 6.0f, 0, 0, (float)w, (float)h);
+        count += push_rect(&g_frame_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f,
+                           COL(th->menu_bg), 5.0f, 0, 0, (float)w, (float)h);
+
+        // TOUT passe par l'arene de frame avec la GRANDE police, et chaque emission cumule
+        // dans `count` : a ce stade de la frame la passe petite police est deja emise, un
+        // texte pousse dans g_small_arena n'irait nulle part (invariant de l'arene de frame).
+        Font *nf = &g_font;
+        float nlh = nf->line_height;
+        float pad = 14.0f * g_dpi_scale;
+        float tx  = px + pad, ty = py + pad;
+        count += font_emit_text(&g_frame_arena, nf, tr(STR_NET_ADD_TITLE), tx, ty,
+                                COL(th->text), px, py, pw, ph);
+        ty += nlh + 10.0f * g_dpi_scale;
+
+        // Champ : cadre accent -- il a le focus par construction, la carte capte le clavier.
+        float fh = 30.0f * g_dpi_scale, fw = pw - pad * 2.0f;
+        Color fbrd = th->accent; fbrd.a = 0.9f;
+        count += push_rect(&g_frame_arena, tx, ty, fw, fh, COL(fbrd), 5.0f, px, py, pw, ph);
+        count += push_rect(&g_frame_arena, tx + 1.0f, ty + 1.0f, fw - 2.0f, fh - 2.0f,
+                           COL(th->panel), 4.0f, px, py, pw, ph);
+        float qx = tx + 8.0f * g_dpi_scale;
+        float qy = ty + (fh - nlh) * 0.5f;
+        if (ef_has_sel(&g_netadd_ef)) {   // selection DERRIERE le texte
+            float s0 = qx + tx_prefix_width(nf, g_netadd_buf, ef_sel_lo(&g_netadd_ef));
+            float s1 = qx + tx_prefix_width(nf, g_netadd_buf, ef_sel_hi(&g_netadd_ef));
+            count += push_rect(&g_frame_arena, s0, qy, s1 - s0, nlh, COL(th->accent), 0, px, py, pw, ph);
+        }
+        count += font_emit_text(&g_frame_arena, nf, g_netadd_buf, qx, qy, COL(th->text), px, py, pw, ph);
+        { float cx2 = qx + tx_prefix_width(nf, g_netadd_buf, g_netadd_ef.caret);
+          count += push_rect(&g_frame_arena, cx2 + 1.0f, qy, 1.5f * g_dpi_scale, nlh,
+                             COL(th->text), 0, px, py, pw, ph); }
+        ty += fh + 9.0f * g_dpi_scale;
+
+        // Sous le champ : l'aide, ou le motif du refus. Jamais les deux -- l'erreur REMPLACE
+        // l'aide, sinon le message utile se noie dans celui qu'on vient de lire.
+        Color hint = th->text_faint;
+        const char *msg = tr(STR_NET_ADD_HINT);
+        if (g_netadd_err) { msg = tr(g_netadd_err); hint = (Color){ 0.85f, 0.30f, 0.25f, 1.0f }; }
+        count += font_emit_text(&g_frame_arena, nf, msg, tx, ty, COL(hint), px, py, pw, ph);
+    }
+
     if (g_bm_confirm && g_bm_confirm_idx >= 0 && g_bm_confirm_idx < g_bm_n) {
         float px, py, pw, ph, ox, oy, ow, oh, ax, ay, aw, ah;
         bm_confirm_geom(w, h, &px, &py, &pw, &ph, &ox, &oy, &ow, &oh, &ax, &ay, &aw, &ah);
@@ -11132,6 +11279,10 @@ int main(int argc, char **argv) {
     cols_default();                // colonnes par defaut AVANT la surcharge JSON
     command_snapshot_defaults();   // raccourcis d'usine memorises AVANT la surcharge JSON
     settings_load();
+    // places_init a tourne AVANT settings_load : la section reseau a donc ete batie alors que
+    // la liste des emplacements saisis etait encore vide. On la rebatit maintenant qu'ils sont
+    // relus -- sans quoi ils ne reapparaitraient qu'apres un changement de langue.
+    places_network_refresh();
     // settings_load vient de charger font_delta / vsync... mais les polices et le renderer
     // ont ete initialises AVANT (dpi_rebuild_fonts / renderer_set_vsync plus haut) : on
     // re-applique les valeurs chargees, sinon elles n'agissent qu'au prochain clic Options.

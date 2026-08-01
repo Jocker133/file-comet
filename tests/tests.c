@@ -9,6 +9,7 @@
 #include "i18n.h"
 #include "unc.h"
 #include "shares.h"
+#include "netloc.h"
 #include <stdint.h>
 #include <wchar.h>
 
@@ -941,6 +942,67 @@ static void test_share_is_folder(void) {
     CHECK(share_is_folder(0xC0000000u) == 0);
 }
 
+// netloc : saisie d'un emplacement reseau a la main. La validation est PURE -- on ne teste
+// pas l'existence du chemin, ce serait un aller-retour reseau bloquant sous les doigts.
+static void test_netloc_normalize(void) {
+    char out[1024];
+
+    netloc_normalize("  \\\\nas\\photos  ", out, sizeof(out));
+    CHECK_STR(out, "\\\\nas\\photos");
+
+    // L'utilisateur tape souvent des slashs : on les accepte.
+    netloc_normalize("//nas/photos", out, sizeof(out));
+    CHECK_STR(out, "\\\\nas\\photos");
+
+    // Antislashs de fin retires, mais JAMAIS les deux de tete.
+    netloc_normalize("\\\\nas\\photos\\\\", out, sizeof(out));
+    CHECK_STR(out, "\\\\nas\\photos");
+    netloc_normalize("\\\\", out, sizeof(out));
+    CHECK_STR(out, "\\\\");
+
+    // Separateur double au milieu : coquille de frappe, absorbee.
+    netloc_normalize("\\\\nas\\\\photos", out, sizeof(out));
+    CHECK_STR(out, "\\\\nas\\photos");
+}
+
+static void test_netloc_valid(void) {
+    CHECK(netloc_path_valid("\\\\nas\\photos") == 1);
+    CHECK(netloc_path_valid("\\\\nas\\pub\\2026") == 1);
+
+    CHECK(netloc_path_valid("\\\\nas") == 0);          // serveur sans partage
+    CHECK(netloc_path_valid("\\\\") == 0);
+    CHECK(netloc_path_valid("C:\\Windows") == 0);      // chemin local
+    CHECK(netloc_path_valid("nas\\photos") == 0);      // pas de prefixe UNC
+    CHECK(netloc_path_valid("") == 0);
+    CHECK(netloc_path_valid("\\\\nas\\*") == 0);       // joker
+    CHECK(netloc_path_valid("\\\\nas\\a?b") == 0);
+}
+
+static void test_netloc_add(void) {
+    g_nl_n = 0;
+
+    CHECK(netloc_add("  //nas/photos/  ") == 1);       // normalise avant d'ajouter
+    CHECK_EQ(g_nl_n, 1);
+    CHECK_STR(g_nl[0].path, "\\\\nas\\photos");
+    CHECK_STR(g_nl[0].label, "photos (nas)");
+
+    CHECK(netloc_add("\\\\NAS\\PHOTOS") == 0);         // doublon, casse ignoree
+    CHECK_EQ(g_nl_n, 1);
+    CHECK(netloc_add("\\\\nas") == 0);                 // invalide
+    CHECK_EQ(g_nl_n, 1);
+
+    // Un sous-dossier se nomme par son DERNIER composant, pas par le partage.
+    CHECK(netloc_add("\\\\srv\\pub\\2026") == 1);
+    CHECK_STR(g_nl[1].label, "2026 (srv)");
+
+    netloc_remove(0);
+    CHECK_EQ(g_nl_n, 1);
+    CHECK_STR(g_nl[0].path, "\\\\srv\\pub\\2026");     // le suivant a bien glisse
+    netloc_remove(5);                                  // hors bornes : sans effet
+    CHECK_EQ(g_nl_n, 1);
+    g_nl_n = 0;
+}
+
 int main(void) {
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
@@ -998,6 +1060,9 @@ int main(void) {
 
     RUN_TEST(test_unc_split);
     RUN_TEST(test_share_is_folder);
+    RUN_TEST(test_netloc_normalize);
+    RUN_TEST(test_netloc_valid);
+    RUN_TEST(test_netloc_add);
 
     printf("\n%d verifications, %d echec(s)\n", g_check_count, g_fail_count);
     return g_fail_count == 0 ? 0 : 1;   // code retour non-zero si un test echoue

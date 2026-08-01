@@ -1,4 +1,5 @@
 #include "places.h"
+#include "netloc.h"  // emplacements reseau saisis a la main (g_nl)
 #include "unc.h"      // unc_split (logique pure, testee a part)
 #include "icons.h"
 #include "i18n.h"
@@ -69,11 +70,17 @@ static int known_folder(const KNOWNFOLDERID *id, char *out, int cap) {
     return ok;
 }
 
-// Ajoute l'en-tete "Reseau" et ses partages en queue de liste. Rien si aucun partage : un
-// en-tete seul, sans rien dessous, ne ferait qu'occuper une ligne pour ne rien dire.
+// Section "Reseau" en queue de liste : emplacements SAISIS, puis partages DECOUVERTS, puis la
+// ligne d'ajout.
 static void append_network(void) {
-    if (g_net_n <= 0) return;
     add_header(tr(STR_SIDEBAR_NETWORK));
+    // Les emplacements SAISIS passent devant : ce sont ceux que l'utilisateur a choisis.
+    for (int i = 0; i < g_nl_n; i++) {
+        Place *p = add_entry(g_nl[i].label, g_nl[i].path);
+        if (!p) break;
+        p->is_share = 1; p->is_netloc = 1; p->netloc_idx = i;
+        icons_get_folder(&p->u0, &p->v0, &p->u1, &p->v1);
+    }
     for (int i = 0; i < g_net_n; i++) {
         Place *p = add_entry(g_net[i].label, g_net[i].path);
         if (!p) break;
@@ -81,6 +88,18 @@ static void append_network(void) {
         // Icone SANS I/O : un partage injoignable ferait pendre le thread UI (cf. icons.h).
         icons_get_folder(&p->u0, &p->v0, &p->u1, &p->v1);
     }
+    // Ligne d'ajout, TOUJOURS presente : sans elle, une machine sans aucun lecteur reseau
+    // n'offrirait aucun moyen de saisir une adresse -- exactement le cas ou on en a besoin.
+    // Chemin SENTINELLE parce que add_entry refuse une entree sans chemin, et que cette ligne
+    // ne navigue nulle part : le rendu l'intercepte sur is_netadd.
+    Place *a = add_entry(tr(STR_NET_ADD), NETADD_PATH);
+    if (a) { a->is_share = 1; a->is_netadd = 1; a->u0 = a->v0 = a->u1 = a->v1 = 0.0f; }
+}
+
+void places_network_refresh(void) {
+    if (g_base_count <= 0) return;
+    g_count = g_base_count;
+    append_network();
 }
 
 void places_network_set(const char *const *labels, const char *const *paths, int n) {
