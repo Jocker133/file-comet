@@ -6,6 +6,7 @@ build/
 
 # Fichiers d'EXECUTION (produits par l'app au lancement, propres a la machine)
 fc_debug.log
+fc_stderr.log
 fc_sizecache.dat
 FileComet-UserData.json
 *.dmp

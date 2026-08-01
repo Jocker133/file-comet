@@ -10917,6 +10917,16 @@ int main(int argc, char **argv) {
     g_log_t0 = now_ms();
     fopen_s(&g_log_file, "fc_debug.log", "w");
     if (g_log_file) setvbuf(g_log_file, NULL, _IOFBF, 65536);   // gros buffer (64 KB)
+    // Une assertion qui echoue ecrit sur stderr puis abort(). En sous-systeme FENETRE il n'y a
+    // pas de console : le message se perd et l'application meurt sans rien dire -- vu le
+    // 2026-08-01, ou seul l'Observateur d'evenements a revele un abort(). On redirige donc
+    // stderr vers un fichier, NON BUFFERISE pour qu'il survive a une mort brutale : le message
+    // d'assertion (expression, fichier, ligne) y est lisible apres coup.
+    {
+        FILE *errf = NULL;
+        if (freopen_s(&errf, "fc_stderr.log", "w", stderr) == 0 && errf)
+            setvbuf(errf, NULL, _IONBF, 0);
+    }
     CreateThread(NULL, 0, log_flush_run, NULL, 0, NULL);        // flush en arriere-plan
     LOG("start (log file: fc_debug.log)");
 
