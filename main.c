@@ -2066,6 +2066,36 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     case VK_END:    ef_end   (&g_bcpop_ef, g_bcpop_query, bshift); break;
                     case VK_DELETE: ef_delete(&g_bcpop_ef, g_bcpop_query); g_bcpop_sel = 0; break;
                     case 'A':       if (bctrl) ef_select_all(&g_bcpop_ef, g_bcpop_query); break;
+                    case 'C':
+                    case 'X':
+                        if (bctrl && ef_has_sel(&g_bcpop_ef)) {
+                            int lo = ef_sel_lo(&g_bcpop_ef), ln = ef_sel_hi(&g_bcpop_ef) - lo;
+                            char part[1024];
+                            if (ln >= (int)sizeof(part)) ln = (int)sizeof(part) - 1;
+                            memcpy(part, g_bcpop_query + lo, (size_t)ln);
+                            part[ln] = 0;
+                            fileops_copy_text(part, hwnd);
+                            if (wparam == 'X') { ef_del_sel(&g_bcpop_ef, g_bcpop_query); g_bcpop_sel = 0; }
+                        }
+                        break;
+                    case 'V':
+                        if (bctrl) {
+                            char clip[1024];
+                            if (fileops_paste_text(clip, sizeof(clip))) {
+                                // Un chemin copie ailleurs arrive souvent ENTRE GUILLEMETS
+                                // (notre propre "Copier le chemin" en met, l'Explorateur aussi
+                                // avec "Copier en tant que chemin d'acces"). On les retire :
+                                // colles tels quels, ils rendraient le chemin introuvable.
+                                char *t = clip;
+                                int tl = (int)strlen(t);
+                                while (tl > 0 && (t[tl - 1] == ' ' || t[tl - 1] == '\t')) t[--tl] = 0;
+                                while (*t == ' ' || *t == '\t') { t++; tl--; }
+                                if (tl >= 2 && t[0] == '"' && t[tl - 1] == '"') { t[tl - 1] = 0; t++; }
+                                ef_insert_text(&g_bcpop_ef, g_bcpop_query, (int)sizeof(g_bcpop_query), t);
+                                g_bcpop_sel = 0; g_bcpop_scroll = 0;
+                            }
+                        }
+                        break;
                     default: break;
                 }
                 g_dirty = 1; if (g_ready) render_frame(hwnd);

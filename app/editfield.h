@@ -27,6 +27,7 @@ void ef_del_sel(EditField *e, char *buf);       // supprime [lo, hi) ; curseur -
 
 // --- Edition (le buffer doit avoir une capacite `cap`, terminateur compris) ---
 void ef_insert_cp(EditField *e, char *buf, int cap, unsigned int cp);  // remplace la selection puis insere
+void ef_insert_text(EditField *e, char *buf, int cap, const char *s); // idem, pour une CHAINE (collage)
 void ef_backspace(EditField *e, char *buf);     // supprime la selection, sinon le caractere a GAUCHE
 void ef_delete(EditField *e, char *buf);        // supprime la selection, sinon le caractere a DROITE
 

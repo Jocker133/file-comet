@@ -27,6 +27,23 @@ void ef_insert_cp(EditField *e, char *buf, int cap, unsigned int cp) {
     e->caret = utf8_insert_cp(buf, cap, e->caret, cp);
     e->sel = e->caret;
 }
+// Insere une CHAINE UTF-8 au curseur (remplace la selection s'il y en a une). Les caracteres
+// de CONTROLE sont ignores : un collage venu d'ailleurs traine souvent un retour a la ligne
+// ou une tabulation, qui n'ont aucun sens dans un champ d'une seule ligne.
+void ef_insert_text(EditField *e, char *buf, int cap, const char *s) {
+    if (!s || !*s) return;
+    if (ef_has_sel(e)) ef_del_sel(e, buf);
+    const char *p = s;
+    while (*p) {
+        unsigned int cp = utf8_decode(&p);
+        if (cp < 32 || cp == 127) continue;
+        int before = e->caret;
+        e->caret = utf8_insert_cp(buf, cap, e->caret, cp);
+        if (e->caret == before) break;   // buffer plein : inutile d'insister
+    }
+    e->sel = e->caret;
+}
+
 void ef_backspace(EditField *e, char *buf) {
     if (ef_has_sel(e)) { ef_del_sel(e, buf); return; }
     if (e->caret > 0) e->caret = utf8_delete_before(buf, e->caret);
