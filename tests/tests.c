@@ -7,6 +7,7 @@
 #include "utf8.h"
 #include "fileops.h"
 #include "i18n.h"
+#include "unc.h"
 #include <stdint.h>
 #include <wchar.h>
 
@@ -890,6 +891,34 @@ static void test_zip_deflate_fixture(void) {
     zip_close(&za);
 }
 
+// unc_split : decoupage "\\serveur\partage". Le piege est le prefixe : le serveur doit
+// GARDER ses deux antislashs (les API reseau veulent "\\serveur", pas "serveur"), et une racine
+// sans partage ("\\serveur" seul) n'est pas une forme valide -- il n'y a rien a monter.
+static void test_unc_split(void) {
+    char s[128]; const char *sh;
+
+    CHECK(unc_split("\\\\nas\\photos", s, sizeof(s), &sh) == 1);
+    CHECK(strcmp(s, "\\\\nas") == 0);
+    CHECK(strcmp(sh, "photos") == 0);
+
+    // Sous-chemin : tout ce qui suit le premier antislash reste dans la part "partage".
+    CHECK(unc_split("\\\\srv\\pub\\docs", s, sizeof(s), &sh) == 1);
+    CHECK(strcmp(s, "\\\\srv") == 0);
+    CHECK(strcmp(sh, "pub\\docs") == 0);
+
+    // Formes refusees : serveur seul, antislash final sans nom, chemin local, chaine vide.
+    CHECK(unc_split("\\\\serveur", s, sizeof(s), &sh) == 0);
+    CHECK(s[0] == 0 && sh[0] == 0);
+    CHECK(unc_split("\\\\serveur\\", s, sizeof(s), &sh) == 0);
+    CHECK(unc_split("C:\\Windows", s, sizeof(s), &sh) == 0);
+    CHECK(unc_split("", s, sizeof(s), &sh) == 0);
+
+    // Troncature : un nom de serveur plus long que le tampon doit couper, pas deborder.
+    char tiny[6];
+    CHECK(unc_split("\\\\serveur-tres-long\\p", tiny, sizeof(tiny), &sh) == 1);
+    CHECK(strlen(tiny) == 5 && strcmp(tiny, "\\\\ser") == 0);
+}
+
 int main(void) {
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
@@ -944,6 +973,8 @@ int main(void) {
     RUN_TEST(test_zip_deflate_fixture);
     RUN_TEST(test_zip_crc32);
     RUN_TEST(test_zip_scan);
+
+    RUN_TEST(test_unc_split);
 
     printf("\n%d verifications, %d echec(s)\n", g_check_count, g_fail_count);
     return g_fail_count == 0 ? 0 : 1;   // code retour non-zero si un test echoue

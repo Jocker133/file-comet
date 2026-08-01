@@ -1,16 +1,19 @@
 #include "places.h"
+#include "unc.h"      // unc_split (logique pure, testee a part)
 #include "icons.h"
 #include "i18n.h"
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <shlobj.h>     // SHGetKnownFolderPath, FOLDERID_*
+#include <winnetwk.h>   // WNetGetConnectionW (lettre montee -> racine UNC)
 #include <string.h>
 #include <stdio.h>
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")    // CoTaskMemFree
 #pragma comment(lib, "uuid.lib")     // GUID FOLDERID_*
+#pragma comment(lib, "mpr.lib")      // WNetGetConnectionW
 
 #define MAX_PLACES 64
 static Place g_places[MAX_PLACES];
@@ -35,6 +38,20 @@ static Place *add_entry(const char *label, const char *path) {
     p->fill = -1.0f;
     icons_get_path(p->path, &p->u0, &p->v0, &p->u1, &p->v1);
     return p;
+}
+
+// Racine UNC derriere une lettre montee ("Z:" -> "\\serveur\partage"), "" si ce n'est pas un
+// lecteur reseau. WNetGetConnectionW interroge la table LOCALE du redirecteur : c'est un appel
+// immediat, sans aller-retour vers le serveur -- il reste donc sans danger meme quand la
+// machine distante ne repond plus (contrairement a GetVolumeInformationW, cf. plus bas).
+// Le nom local se donne SANS antislash final : "Z:", pas "Z:\".
+static void drive_unc(char letter, char *out, int cap) {
+    out[0] = 0;
+    wchar_t local[3]     = { (wchar_t)letter, L':', 0 };
+    wchar_t remote[1024] = {0};
+    DWORD   n            = 1024;
+    if (WNetGetConnectionW(local, remote, &n) != NO_ERROR) return;   // pas monte, ou pas reseau
+    WideCharToMultiByte(CP_UTF8, 0, remote, -1, out, cap, NULL, NULL);
 }
 
 // Chemin d'un dossier connu -> UTF-8 dans `out`. 1 si ok.
@@ -65,7 +82,20 @@ void places_init(void) {
         wchar_t wroot[4] = { (wchar_t)(L'A' + i), L':', L'\\', 0 };
         wchar_t vol[128] = {0};
         char label[80];
-        if (GetVolumeInformationW(wroot, vol, 128, NULL, NULL, NULL, NULL, 0) && vol[0]) {
+
+        // Lecteur RESEAU : la lettre ne dit rien, c'est la racine UNC qui identifie l'emplacement.
+        // On la resout et on batit le libelle a partir d'elle -- "partage (\\serveur) (Z:)" --
+        // ce qui evite AUSSI d'interroger le volume : sur un partage devenu injoignable,
+        // GetVolumeInformationW attend l'expiration du delai reseau, et le demarrage entier
+        // (places_init tourne sur le thread UI) attendrait avec lui.
+        char unc[1024] = "";
+        int  remote = (GetDriveTypeW(wroot) == DRIVE_REMOTE);
+        if (remote) drive_unc((char)('A' + i), unc, sizeof(unc));
+
+        char server[128]; const char *share = "";
+        if (remote && unc_split(unc, server, sizeof(server), &share)) {
+            snprintf(label, sizeof(label), "%s (%s) (%c:)", share, server, 'A' + i);
+        } else if (GetVolumeInformationW(wroot, vol, 128, NULL, NULL, NULL, NULL, 0) && vol[0]) {
             char volu[80];
             WideCharToMultiByte(CP_UTF8, 0, vol, -1, volu, sizeof(volu), NULL, NULL);
             snprintf(label, sizeof(label), "%s (%c:)", volu, 'A' + i);
@@ -74,7 +104,9 @@ void places_init(void) {
         }
         Place *dp = add_entry(label, root);
         if (dp) {
-            dp->is_drive = 1;
+            dp->is_drive  = 1;
+            dp->is_remote = remote;
+            snprintf(dp->unc, sizeof(dp->unc), "%s", unc);
             // Taux de remplissage du lecteur (utilise / total) pour la petite barre bleue.
             ULARGE_INTEGER freeAvail, total, totalFree;
             if (GetDiskFreeSpaceExW(wroot, &freeAvail, &total, &totalFree) && total.QuadPart > 0) {
@@ -139,6 +171,20 @@ int places_drive_icon(const char *root, float *u0, float *v0, float *u1, float *
         char pd = g_places[i].path[0];
         if (pd >= 'a' && pd <= 'z') pd = (char)(pd - 32);
         if (pd == up) { *u0 = g_places[i].u0; *v0 = g_places[i].v0; *u1 = g_places[i].u1; *v1 = g_places[i].v1; return 1; }
+    }
+    return 0;
+}
+
+int places_drive_unc(const char *root, char *out, int cap) {
+    if (cap > 0) out[0] = 0;
+    if (!root || !root[0] || root[1] != ':') return 0;
+    if (root[2] != 0 && !(root[2] == '\\' && root[3] == 0)) return 0;
+    char up = (root[0] >= 'a' && root[0] <= 'z') ? (char)(root[0] - 32) : root[0];
+    for (int i = 0; i < g_count; i++) {
+        if (!g_places[i].is_remote || !g_places[i].unc[0] || !g_places[i].path[0]) continue;
+        char pd = g_places[i].path[0];
+        if (pd >= 'a' && pd <= 'z') pd = (char)(pd - 32);
+        if (pd == up) { snprintf(out, (size_t)cap, "%s", g_places[i].unc); return 1; }
     }
     return 0;
 }

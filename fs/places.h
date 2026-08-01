@@ -12,6 +12,8 @@ typedef struct Place {
     int   is_header;      // 1 = titre de section (non cliquable)
     int   is_drive;       // 1 = lecteur (barre de remplissage ; affiche dans la vue "Ce PC")
     int   is_thispc;      // 1 = item "Ce PC" (folder-like, navigue vers la vue virtuelle)
+    int   is_remote;      // 1 = lecteur RESEAU (une lettre montee sur un partage distant)
+    char  unc[1024];      // racine UNC "\\serveur\partage" si is_remote, "" sinon
     float fill;           // taux de remplissage 0..1 (si is_drive), -1 sinon
     unsigned long long free_bytes, total_bytes;  // espace libre / total (si is_drive)
     float u0, v0, u1, v1; // UV de l'icone (si !is_header)
@@ -29,6 +31,15 @@ int places_drive_label(const char *root, char *out, int cap);
 
 // UV de l'icone de disque d'une RACINE de lecteur, depuis le cache (pas d'I/O disque). 1 si trouve.
 int places_drive_icon(const char *root, float *u0, float *v0, float *u1, float *v1);
+
+// Racine UNC d'une lettre de lecteur RESEAU ("Z:" ou "Z:\" -> "\\serveur\partage") dans `out`.
+// 1 si c'est bien un lecteur reseau monte, 0 sinon (`out` vide). Lu dans le cache : pas d'I/O.
+int places_drive_unc(const char *root, char *out, int cap);
+
+// Decoupe "\\serveur\partage" -> server = "\\serveur" (antislashs de tete GARDES, c'est ce
+// qu'attendent les API reseau) et *share = "partage" (pointeur DANS `unc`, pas une copie).
+// 1 si la chaine a bien cette forme, 0 sinon (server vide, *share = ""). Logique pure.
+int places_unc_split(const char *unc, char *server, int server_cap, const char **share);
 
 // Chemin UTF-8 du dossier Telechargements ("" si indisponible). Pour le tri par defaut.
 const char *places_downloads(void);
