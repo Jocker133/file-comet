@@ -42,11 +42,16 @@ int type_is_hidden(Pane *p, const FileEntry *e) {
 // type_is_hidden, pour que TOUS les constructeurs de la liste filtree y accedent -- ceux de
 // main.c comme reset_view_to_all (fs/scan.c), qui ne filtrait rien du tout et laissait donc
 // passer les fichiers caches a chaque navigation.
-int entry_hidden(Pane *p, const FileEntry *e) {
-    if (type_is_hidden(p, e)) return 1;
+int entry_attr_hidden(Pane *p, const FileEntry *e) {
+    (void)p;
     if (!g_show_hidden && e->is_hidden) return 1;
     if (!g_show_system && e->is_system) return 1;
     return 0;
+}
+
+int entry_hidden(Pane *p, const FileEntry *e) {
+    if (type_is_hidden(p, e)) return 1;
+    return entry_attr_hidden(p, e);
 }
 // Ajoute (show=1) ou retire (show=0) un libelle de type du set d'inclusion.
 void type_label_set_shown(Pane *p, const char *label, int show) {

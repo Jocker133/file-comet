@@ -5566,10 +5566,11 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         Box *row = v->rows[k];
         // Resolution de la ligne : arbre aplati (disp) ou liste plate.
         int   ridx = -1;
-        FileEntry *e; int depth = 0, r_expanded = 0; const char *r_path = NULL;
+        FileEntry *e; int depth = 0, r_expanded = 0, r_dim = 0; const char *r_path = NULL;
         if (pane->disp_active) {
             DispRow *dr = &pane->disp[first + k];
             e = dr->e; depth = dr->depth; r_expanded = dr->expanded; r_path = dr->path; (void)r_path;
+            r_dim = dr->dim;   // ancetre d'une correspondance : contexte, pas resultat
         } else {
             ridx = flt[first + k];
             e = &fl->entries[ridx];
@@ -5801,6 +5802,10 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                          pane->search_query, x_text_r, cy, x_nameend - x_text_r - 6, ch);
         } else {
             Color nc = e->is_dir ? th->dir : th->file;
+            // Ancetre d'une correspondance : attenue. La hierarchie reste lisible sans que le
+            // contexte se confonde avec les resultats. Jamais sur une ligne selectionnee, ou le
+            // texte est deja blanc sur accent -- l'attenuer le rendrait illisible.
+            if (r_dim && !rsel) nc.a *= 0.45f;
             // Nom TRONQUE avec "..." s'il deborde de sa colonne (ecrasee par un redimensionnement,
             // ou nom tres long) --, au lieu d'une coupe seche par le clip.
             char nmbuf[512];
@@ -9842,6 +9847,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         int sfold = 0, sfil = 0;
         { int *flt = pane_filt(P); int fc = pane_fcount(P);
           for (int i = 0; i < fc; i++) { if (cfl2->entries[flt[i]].is_dir) sfold++; else sfil++; } }
+        // Vue arbre : la liste filtree plate ne connait que la racine, donc elle annoncait
+        // "0/7" pendant qu'une correspondance profonde s'affichait. On recompte sur l'arbre.
+        if (P->disp_active && !P->search_mode && !P->group_date)
+            tree_count_matches(P, &nfold, &nfil, &sfold, &sfil);
         char nfs[24], nls[24];
         if (sfold == nfold) snprintf(nfs, sizeof(nfs), "%d", nfold); else snprintf(nfs, sizeof(nfs), "%d/%d", sfold, nfold);
         if (sfil  == nfil)  snprintf(nls, sizeof(nls), "%d", nfil);  else snprintf(nls, sizeof(nls), "%d/%d", sfil, nfil);

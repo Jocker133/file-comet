@@ -38,6 +38,11 @@ int  type_is_hidden(Pane *p, const FileEntry *e);           // cachee par le fil
 // par tout code qui construit la liste filtree (main.c, fs/scan.c) -- ne pas appeler
 // type_is_hidden seul, il ne connait que la moitie de la regle.
 int  entry_hidden(Pane *p, const FileEntry *e);
+// Moitie ATTRIBUTS de la regle ci-dessus (reglages "Fichiers caches" / "Fichiers systeme"),
+// isolee parce qu'elle ne se comporte pas comme l'autre : en vue arbre, le filtre par TYPE
+// devient tri-etat (un dossier ecarte reste affiche s'il mene a une correspondance) alors
+// qu'un fichier cache, lui, reste cache -- il n'est pas un resultat qu'on aurait rate.
+int  entry_attr_hidden(Pane *p, const FileEntry *e);
 // Rebatit p->filtered depuis p->files (filtre texte + entry_hidden), puis re-trie. A appeler
 // apres tout changement qui modifie la VISIBILITE des entrees. Definie dans main.c.
 void tfilter_rebuild(Pane *p);

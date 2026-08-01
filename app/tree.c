@@ -8,6 +8,7 @@
 #include "app.h"
 #include "files.h"
 #include "filter.h"
+#include "tfpop.h"   // entry_attr_hidden, type_is_hidden
 #include "arena.h"
 #include "i18n.h"     // libelles des sections de la chronologie (tr)
 
@@ -75,53 +76,144 @@ int  tree_is_expanded(Pane *p, const char *path)   { return tree_find(p, path) !
 void tree_expand_path(Pane *p, const char *path)   { if (!tree_find(p, path)) tree_expand(p, path); }
 void tree_collapse_path(Pane *p, const char *path) { tree_collapse(p, path); }
 
-// Compte les lignes d'affichage : la liste `order` (de `fl`) + recursion dans les deplies.
-static int tree_flatten_count(Pane *p, const char *base, FileList *fl, int *order, int count) {
-    int total = 0;
+// --- Filtrage EN VUE ARBRE ---------------------------------------------------------------
+// La hierarchie est un INVARIANT : filtrer ne remonte rien et ne reorganise rien, ca ne fait
+// que decider ce qui reste visible a sa place. Trois etats par ligne :
+//   correspond          -> affichee normalement ;
+//   ancetre d'une corr. -> affichee ATTENUEE (DispRow.dim), c'est du contexte, pas un resultat ;
+//   ni l'un ni l'autre  -> masquee.
+// Sans ca, un dossier au nom non correspondant disparaissait meme s'il contenait la cible, ce
+// qui rendait le filtre incapable de repondre a la seule question qui compte ici : OU est ce
+// fichier. Un dossier qui correspond, lui, est un resultat en soi : tout son contenu s'affiche
+// tel quel (`exempt`), sans quoi on filtrerait a l'interieur d'un resultat.
+//
+// Portee : les branches DEPLIEES. Une branche repliee n'est pas scannee, donc une
+// correspondance qui s'y trouve reste invisible -- c'est l'objet de l'etape suivante.
+
+// L'entree passe-t-elle les filtres qui, eux, sont tri-etats (texte et type) ?
+static int tree_entry_matches(Pane *p, const FileEntry *e) {
+    if (p->filter[0] && !filter_match(e->name, p->filter)) return 0;
+    if (type_is_hidden(p, e)) return 0;
+    return 1;
+}
+
+// Une branche DEPLIEE mene-t-elle a au moins une correspondance ? Meme predicat que l'emission,
+// sinon un ancetre serait garde alors que rien ne s'afficherait dessous (ligne fantome).
+static int tree_any_kept(Pane *p, const char *base, FileList *fl, int *order, int count) {
     char path[1024];
     for (int i = 0; i < count; i++) {
         FileEntry *e = &fl->entries[order[i]];
-        total++;
+        if (entry_attr_hidden(p, e)) continue;          // cache/systeme : binaire, jamais un resultat
+        if (tree_entry_matches(p, e)) return 1;
         if (e->is_dir) {
             files_path_join(path, sizeof(path), base, e->name);
             TreeDir *t = tree_find(p, path);
-            if (t) total += tree_flatten_count(p, t->path, &t->files, t->sorted, t->count);
+            if (t && tree_any_kept(p, t->path, &t->files, t->sorted, t->count)) return 1;
         }
     }
-    return total;
+    return 0;
 }
 
-static void tree_flatten_fill(Pane *p, const char *base, FileList *fl, int *order, int count,
-                              int depth, int *idx) {
+// Parcours unique, en deux passes (compter puis remplir) : `out` NULL = on compte seulement.
+// `exempt` = on est DANS un dossier qui correspond, donc plus rien n'est filtre en dessous.
+static int tree_walk(Pane *p, const char *base, FileList *fl, int *order, int count,
+                     int depth, int exempt, int filtering, DispRow *out, int *idx) {
+    int emitted = 0;
+    char tmp[1024];
     for (int i = 0; i < count; i++) {
         FileEntry *e = &fl->entries[order[i]];
-        DispRow *r = &p->disp[(*idx)++];
-        r->e = e; r->depth = depth; r->is_dir = e->is_dir; r->expanded = 0; r->is_header = 0;
-        char tmp[1024];
+        if (entry_attr_hidden(p, e)) continue;
+
         files_path_join(tmp, sizeof(tmp), base, e->name);
-        int len = (int)strlen(tmp) + 1;
-        char *path = arena_push_array(&p->disp_arena, char, len);
-        memcpy(path, tmp, (size_t)len);
-        r->path = path;
-        if (e->is_dir) {
-            TreeDir *t = tree_find(p, path);
-            if (t) {
-                r->expanded = 1;
-                tree_flatten_fill(p, t->path, &t->files, t->sorted, t->count, depth + 1, idx);
+        TreeDir *t = e->is_dir ? tree_find(p, tmp) : NULL;
+
+        int match = 1, dim = 0;
+        if (filtering && !exempt) {
+            match = tree_entry_matches(p, e);
+            if (!match) {
+                // Pas une correspondance : on ne le garde que s'il MENE a l'une d'elles.
+                if (!t || !tree_any_kept(p, t->path, &t->files, t->sorted, t->count)) continue;
+                dim = 1;
             }
+        }
+
+        if (out) {
+            DispRow *r = &out[*idx];
+            r->e = e; r->depth = depth; r->is_dir = e->is_dir;
+            r->expanded = t ? 1 : 0; r->is_header = 0; r->dim = dim;
+            int len = (int)strlen(tmp) + 1;
+            char *path = arena_push_array(&p->disp_arena, char, len);
+            memcpy(path, tmp, (size_t)len);
+            r->path = path;
+        }
+        (*idx)++; emitted++;
+
+        if (t) {
+            // Un dossier qui CORRESPOND exempte tout son sous-arbre ; un simple ancetre, non.
+            int child_exempt = exempt || (filtering && !dim);
+            emitted += tree_walk(p, t->path, &t->files, t->sorted, t->count,
+                                 depth + 1, child_exempt, filtering, out, idx);
+        }
+    }
+    return emitted;
+}
+
+// Compte, sur l'arbre CONNU (racine + dossiers deplies), les entrees visibles et celles qui
+// correspondent. Les compteurs de la barre de statut doivent porter sur la MEME population que
+// ce qui est affiche : en vue arbre une correspondance peut etre profonde, la rapporter au seul
+// contenu de la racine donnait "0/7" alors qu'un resultat etait bien a l'ecran.
+// N'ALLOUE RIEN : compter ne depend pas de l'ordre, on parcourt donc les entrees dans l'ordre
+// naturel. La premiere version empruntait p->disp_arena pour un tableau d'indices -- or c'est
+// l'arene qui porte p->disp et ses chemins, et cette fonction tourne a chaque frame depuis la
+// barre de statut : elle ecrasait l'affichage qu'elle etait censee decrire.
+static void tree_count_rec(Pane *p, const char *base, FileList *fl,
+                           int *nfold, int *nfil, int *sfold, int *sfil) {
+    char path[1024];
+    for (int i = 0; i < fl->count; i++) {
+        FileEntry *e = &fl->entries[i];
+        if (entry_attr_hidden(p, e)) continue;
+        if (e->is_dir) (*nfold)++; else (*nfil)++;
+        if (tree_entry_matches(p, e)) { if (e->is_dir) (*sfold)++; else (*sfil)++; }
+        if (e->is_dir) {
+            files_path_join(path, sizeof(path), base, e->name);
+            TreeDir *t = tree_find(p, path);
+            if (t) tree_count_rec(p, t->path, &t->files, nfold, nfil, sfold, sfil);
         }
     }
 }
 
-// (Re)construit p->disp depuis la racine filtree + les dossiers deplies, et active l'affichage
-// par `disp`. Appele a chaque pane_build du mode Details (hors recherche).
+void tree_count_matches(Pane *p, int *nfold, int *nfil, int *sfold, int *sfil) {
+    *nfold = *nfil = *sfold = *sfil = 0;
+    tree_count_rec(p, p->dir, &p->files, nfold, nfil, sfold, sfil);
+}
+
+// (Re)construit p->disp depuis la racine + les dossiers deplies, et active l'affichage par
+// `disp`. Appele a chaque pane_build du mode Details (hors recherche).
 void tree_flatten(Pane *p) {
     if (!p->disp_arena.base) p->disp_arena = arena_create(64 * 1024 * 1024);
     arena_reset(&p->disp_arena);
-    int total = tree_flatten_count(p, p->dir, &p->files, p->filtered, p->filtered_count);
-    p->disp = arena_push_array(&p->disp_arena, DispRow, total > 0 ? total : 1);
+
+    int filtering = (p->filter[0] != 0) || (p->tfilter_shown_n != 0);
+
+    // Racine : p->filtered ne convient pas quand on filtre -- il a deja jete les ancetres, or
+    // ce sont eux qui portent le contexte. On repart donc de la liste complete, attributs
+    // caches/systeme exclus (eux restent binaires), et on tranche ligne par ligne.
+    int *root = p->filtered;
+    int  rootn = p->filtered_count;
+    if (filtering) {
+        root = arena_push_array(&p->disp_arena, int, p->files.count > 0 ? p->files.count : 1);
+        rootn = 0;
+        for (int i = 0; i < p->files.count; i++)
+            if (!entry_attr_hidden(p, &p->files.entries[i])) root[rootn++] = i;
+        files_set_dir_order(p->dir_order);
+        files_sort_indices(&p->files, root, rootn, p->sort_col, p->sort_desc);
+    }
+
+    int probe = 0;
+    tree_walk(p, p->dir, &p->files, root, rootn, 0, 0, filtering, NULL, &probe);
+    p->disp = arena_push_array(&p->disp_arena, DispRow, probe > 0 ? probe : 1);
     int idx = 0;
-    tree_flatten_fill(p, p->dir, &p->files, p->filtered, p->filtered_count, 0, &idx);
+    tree_walk(p, p->dir, &p->files, root, rootn, 0, 0, filtering, p->disp, &idx);
     p->disp_count  = idx;
     p->disp_active = 1;
 }

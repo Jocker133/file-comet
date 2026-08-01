@@ -16,7 +16,10 @@ void tree_toggle_path(Pane *p, const char *path); // plie/deplie le dossier `pat
 int  tree_is_expanded(Pane *p, const char *path);  // le dossier est-il deplie ?
 void tree_expand_path(Pane *p, const char *path);   // deplie (si pas deja) -- anim de revelation
 void tree_collapse_path(Pane *p, const char *path); // replie -- commit differe de l'anim
-void tree_flatten(Pane *p);                       // (re)construit p->disp depuis racine + deplies
+void tree_flatten(Pane *p);
+// Compteurs "correspondances / total" sur l'arbre CONNU (racine + deplies). A utiliser plutot
+// que la liste filtree plate des que la vue arbre est active : elle ne connait que la racine.
+void tree_count_matches(Pane *p, int *nfold, int *nfil, int *sfold, int *sfil);                       // (re)construit p->disp depuis racine + deplies
 
 // Chronologie : (re)construit p->disp par SECTIONS de date de modification (en-tetes
 // repliables). Meme contrat que tree_flatten ; appele quand pane->group_date est actif.

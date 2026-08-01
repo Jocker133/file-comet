@@ -27,6 +27,8 @@ typedef struct DispRow {
     int         expanded;
     int         is_header;   // 1 = EN-TETE de section (chronologie) : e==NULL, path=libelle,
                              //     depth=id de bucket (pliage via Pane.tl_collapsed)
+    int         dim;         // 1 = ANCETRE d'une correspondance, pas une correspondance lui-meme :
+                             //     affiche en attenue (contexte), mais reste cliquable
     const char *path;
 } DispRow;
 
