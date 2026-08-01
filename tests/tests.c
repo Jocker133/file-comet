@@ -8,6 +8,7 @@
 #include "fileops.h"
 #include "i18n.h"
 #include "unc.h"
+#include "shares.h"
 #include <stdint.h>
 #include <wchar.h>
 
@@ -919,6 +920,27 @@ static void test_unc_split(void) {
     CHECK(strlen(tiny) == 5 && strcmp(tiny, "\\\\ser") == 0);
 }
 
+// share_is_folder : ce qu'on retient de l'enumeration d'un serveur. Le piege est que le type
+// melange un type de BASE (bits faibles) et des DRAPEAUX (bits forts) : un partage
+// d'administration est un DISQUE, il ne se distingue que par son bit SPECIAL.
+static void test_share_is_folder(void) {
+    CHECK(share_is_folder(0x00000000u) == 1);   // partage de dossier ordinaire
+
+    CHECK(share_is_folder(0x00000001u) == 0);   // file d'impression
+    CHECK(share_is_folder(0x00000002u) == 0);   // peripherique
+    CHECK(share_is_folder(0x00000003u) == 0);   // canal IPC
+
+    // C$ / ADMIN$ : type de base DISQUE, mais drapeau SPECIAL -> ecartes.
+    CHECK(share_is_folder(0x80000000u) == 0);
+    // IPC$ : IPC *et* SPECIAL.
+    CHECK(share_is_folder(0x80000003u) == 0);
+
+    // Un partage TEMPORAIRE reste un vrai dossier : on le garde.
+    CHECK(share_is_folder(0x40000000u) == 1);
+    // ...mais temporaire ET special reste ecarte.
+    CHECK(share_is_folder(0xC0000000u) == 0);
+}
+
 int main(void) {
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
@@ -975,6 +997,7 @@ int main(void) {
     RUN_TEST(test_zip_scan);
 
     RUN_TEST(test_unc_split);
+    RUN_TEST(test_share_is_folder);
 
     printf("\n%d verifications, %d echec(s)\n", g_check_count, g_fail_count);
     return g_fail_count == 0 ? 0 : 1;   // code retour non-zero si un test echoue

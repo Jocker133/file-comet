@@ -45,6 +45,8 @@
 #include "fileactions.h"// operations fichiers + dispatch menu (extrait dans app/fileactions.c)
 #include "inspector.h"  // panneau de preview (Espace) (app/inspector.c)
 #include "sizes.h"      // calcul des tailles de dossiers + cache (extrait dans fs/sizes.c)
+#include "shares.h"     // enumeration des partages des serveurs reseau connus (fs/shares.c)
+#include "unc.h"        // unc_split (decoupage "\\serveur\partage")
 #include "settings.h"   // persistance registre (theme/langue/fenetre/layout) (app/settings.c)
 #include <objbase.h>   // CoInitializeEx (COM sur le thread UI, pour le menu shell)
 
@@ -10570,6 +10572,16 @@ static void render_frame(HWND hwnd) {
     // tries par taille : sans ca, une taille arrivant apres coup laissait la ligne a sa place
     // (liste mal triee tant qu'on ne recliquait pas l'en-tete). SORT_SIZE couvre Taille, Total
     // d'elements, Utilisation du volume et du dossier (tous mappes dessus). Selection preservee.
+    // Partages reseau decouverts en tache de fond : on les integre a la liste stable. Rien a
+    // re-trier cote panneaux -- ils n'alimentent que la barre laterale.
+    if (shares_consume()) {
+        int sn = 0; const NetShare *sl = shares_list(&sn);
+        LOG("partages : %d connus (%d enumerations en vol)", sn, shares_pending());
+        for (int i = 0; i < sn; i++)
+            LOG("  %s  (%s)  libre %llu / %llu", sl[i].unc, sl[i].remark,
+                sl[i].free_bytes, sl[i].total_bytes);
+    }
+
     unsigned _size_changed = consume_size_results();
     for (int t = 0; t < MAX_TABS && _size_changed; t++) {
         if (!(_size_changed & (1u << t)) || !g_tab_used[t]) continue;
@@ -11086,6 +11098,22 @@ int main(int argc, char **argv) {
 
     InitializeCriticalSection(&g_mailbox_lock);
     sizes_init();   // section critique du module tailles (g_size_lock vit dans sizes.c)
+    shares_init();
+
+    // Les lettres reseau montees nous donnent les SERVEURS ; on leur demande la liste complete
+    // de leurs partages, pour pouvoir proposer ceux que l'utilisateur n'a pas montes. Un job
+    // par serveur, en tache de fond : un serveur injoignable ferait autrement pendre le
+    // demarrage sur le delai SMB.
+    {
+        int np = 0;
+        const Place *pl = places_list(&np);
+        for (int i = 0; i < np; i++) {
+            if (!pl[i].is_remote || !pl[i].unc[0]) continue;
+            char server[128]; const char *share = "";
+            if (unc_split(pl[i].unc, server, sizeof(server), &share))
+                shares_scan_server(server);
+        }
+    }
 
     g_hwnd  = hwnd;   // doit etre defini AVANT tout scan (le worker poste a g_hwnd)
 
@@ -11236,6 +11264,7 @@ int main(int argc, char **argv) {
     if (pool_wait_idle(2000)) {
         DeleteCriticalSection(&g_mailbox_lock);
         sizes_shutdown();   // g_size_lock vit dans sizes.c
+        shares_shutdown();
         arena_destroy(&g_frame_arena);
     }
     // Si l'attente a expire, on ne libere RIEN : un job survivant continuerait a se servir de
