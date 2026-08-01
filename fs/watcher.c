@@ -70,7 +70,16 @@ static DWORD WINAPI watcher_proc(LPVOID arg) {
         for (int i = 0; i < nent; ) {              // fermer ce qui n'est plus voulu
             int keep = 0;
             for (int j = 0; j < wn; j++) if (strcmp(ent[i].dir, want[j]) == 0) { keep = 1; break; }
-            if (!keep) { entry_close(&ent[i]); ent[i] = ent[nent - 1]; nent--; }
+            // Une entree dont la poignee est morte (ouverture ratee, ou lecture refusee a
+            // l'etape 2 : dossier supprime/demonte, reseau coupe) DOIT etre jetee ici. Sinon
+            // elle reste dans ent[] et, comme le test de presence ci-dessous ne compare que
+            // les CHEMINS, elle passe pour "deja surveillee" : plus jamais rouverte, alors
+            // que l'etape 2 la saute faute de poignee valide. Resultat : ce dossier cesse
+            // definitivement de se rafraichir tout seul. entry_close libere aussi son
+            // evenement, qui fuyait au passage.
+            if (!keep || ent[i].handle == INVALID_HANDLE_VALUE) {
+                entry_close(&ent[i]); ent[i] = ent[nent - 1]; nent--;
+            }
             else i++;
         }
         for (int j = 0; j < wn; j++) {             // ouvrir ce qui manque
@@ -100,7 +109,13 @@ static DWORD WINAPI watcher_proc(LPVOID arg) {
             if (ent[i].armed) { waits[k] = ent[i].io; map[k] = i; k++; }
         waits[k] = g_wake;
 
-        DWORD r = WaitForMultipleObjects((DWORD)(k + 1), waits, FALSE, INFINITE);
+        // Si des dossiers sont voulus mais qu'AUCUN n'est arme, c'est que leur ouverture vient
+        // d'echouer (partage reseau qui repond mal, dossier momentanement verrouille). Une
+        // attente infinie les condamnerait jusqu'au prochain reveil ; on repasse donc dans une
+        // seconde pour retenter. Cas normal (tout est arme) : attente infinie, 0% de CPU.
+        DWORD tmo = (k == 0 && wn > 0) ? 1000 : INFINITE;
+        DWORD r = WaitForMultipleObjects((DWORD)(k + 1), waits, FALSE, tmo);
+        if (r == WAIT_TIMEOUT) continue;
         if (r == (DWORD)(WAIT_OBJECT_0 + k)) {
             continue;   // reveil : reboucle pour resync (et test g_stop)
         }

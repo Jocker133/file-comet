@@ -11227,9 +11227,19 @@ int main(int argc, char **argv) {
     }
 
     watcher_stop();
-    DeleteCriticalSection(&g_mailbox_lock);
-    sizes_shutdown();   // g_size_lock vit dans sizes.c
-    arena_destroy(&g_frame_arena);
+    // Les jobs du pool (listing, tailles, recherche) ecrivent dans g_size_queue et la boite
+    // aux lettres du scan, sous les sections critiques ci-dessous. Les detruire pendant qu'un
+    // job tourne encore = EnterCriticalSection sur une section liberee -> plantage a la
+    // fermeture. On demande donc l'abandon, puis on attend que le pool se vide.
+    pool_begin_shutdown();
+    if (pool_wait_idle(2000)) {
+        DeleteCriticalSection(&g_mailbox_lock);
+        sizes_shutdown();   // g_size_lock vit dans sizes.c
+        arena_destroy(&g_frame_arena);
+    }
+    // Si l'attente a expire, on ne libere RIEN : un job survivant continuerait a se servir de
+    // ces objets. La sortie du processus rend la memoire de toute facon -- fuir ici ne coute
+    // rien, planter si.
     renderer_destroy();
 
     printf("\nFermeture. %d frames dessinees au total.\n", g_frame_count);

@@ -67,6 +67,10 @@ static void dir_stats_w(const wchar_t *dir, unsigned long long *size,
     IO_STATUS_BLOCK_LOCAL iosb;
     BOOLEAN restart = TRUE;
     for (;;) {
+        // Sonde d'abandon : ce parcours peut durer des minutes (C:\Windows). A la fermeture,
+        // l'attente du pool ne tiendra que si les longues boucles renoncent d'elles-memes.
+        // Un lot de 64 Ko a la fois : la granularite est largement assez fine.
+        if (pool_aborting()) break;
         NTSTATUS st = pNtQueryDirectoryFile(h, NULL, NULL, NULL, &iosb,
                                             buffer, 65536, FileDirectoryInformation,
                                             FALSE, NULL, restart);

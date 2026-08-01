@@ -415,12 +415,22 @@ static void ds_set_drag_image(IDataObject *dobj, const char *first_path) {
     dsh->lpVtbl->Release(dsh);
 }
 
+// Garde de REENTRANCE. DoDragDrop est une boucle MODALE : elle continue a distribuer des
+// messages a notre fenetre pendant le glissement. Si l'un d'eux relancait un glissement, on
+// entrerait une seconde fois ici -- or g_src_paths / g_ds_right sont des GLOBAUX : le
+// glissement interne verrait les chemins du mauvais, et le retour du plus profond les
+// remettrait a NULL alors que le premier tourne encore (lecture de pointeur nul dans la garde
+// "on se lache sur soi-meme"). La boucle modale mange les messages souris, ce qui rend le cas
+// difficile a provoquer -- raison de plus pour le fermer plutot que de parier dessus.
+static int g_dd_inside = 0;
+
 static int dd_begin(const char *const *paths, int count, HWND hwnd, int right) {
     (void)hwnd;
-    if (count <= 0) return 0;
+    if (count <= 0 || g_dd_inside) return 0;
+    g_dd_inside = 1;
     g_ds_right = right;
     IDataObject *dobj = ds_make_dataobject(paths, count);
-    if (!dobj) return 0;
+    if (!dobj) { g_dd_inside = 0; return 0; }
     ds_set_drag_image(dobj, paths[0]);
 
     DropSource src2 = {0};
@@ -433,6 +443,7 @@ static int dd_begin(const char *const *paths, int count, HWND hwnd, int right) {
     g_src_paths = NULL; g_src_n = 0;
     dobj->lpVtbl->Release(dobj);
     g_ds_right = 0;
+    g_dd_inside = 0;
     if (hr != DRAGDROP_S_DROP) return 0;
     return (eff & DROPEFFECT_MOVE) ? 2 : (eff & DROPEFFECT_COPY) ? 1 : 0;
 }

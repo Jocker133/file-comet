@@ -103,6 +103,9 @@ static void search_flush_batch(SearchCtx *c, SearchJob **pbatch);               
 // Recherche encore d'actualite ? (generation courante, plafond non atteint)
 static int search_aborted(SearchCtx *c) {
     if (c->aborted) return 1;
+    // Fermeture de l'application : un parcours de C:\ entier doit lacher tout de suite,
+    // sinon l'attente d'arret du pool expire et on renonce a liberer proprement.
+    if (pool_aborting()) { c->aborted = 1; return 1; }
     if (g_search_cur_gen[c->sh->pane] != (LONG)c->sh->gen || c->sh->total >= SEARCH_MAX) {
         c->aborted = 1;
         return 1;
