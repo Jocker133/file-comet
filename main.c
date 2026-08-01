@@ -382,6 +382,43 @@ int          g_hover_link   = 0;   // survol cliquable (curseur main) -- extern 
 int          g_hover_text   = 0;   // survol champ texte (curseur I-beam) -- extern dans ui_state.h
 static int   g_filter_editing = 0; // le champ de filtre du panneau focus a-t-il le focus clavier ?
 static EditField g_filter_ef = {0}; // curseur + selection + glissement du champ de filtre (buffer = P->filter_input)
+
+// Ctrl+C / Ctrl+X / Ctrl+V dans un champ EditField. Renvoie 1 si la touche a ete CONSOMMEE
+// (meme sans effet : sans selection, Ctrl+C ne doit pas retomber dans les raccourcis globaux
+// et declencher une copie de FICHIERS). `unquote` : retire les guillemets englobants du texte
+// colle -- vrai pour un champ de CHEMIN (notre "Copier le chemin" et celui de l'Explorateur en
+// mettent), faux pour un champ de recherche ou les guillemets peuvent etre voulus.
+static int ef_clipboard_key(EditField *e, char *buf, int cap, unsigned key, int ctrl,
+                            int unquote, HWND hwnd) {
+    if (!ctrl) return 0;
+    if (key == 'C' || key == 'X') {
+        if (ef_has_sel(e)) {
+            int lo = ef_sel_lo(e), ln = ef_sel_hi(e) - lo;
+            char part[1024];
+            if (ln >= (int)sizeof(part)) ln = (int)sizeof(part) - 1;
+            memcpy(part, buf + lo, (size_t)ln);
+            part[ln] = 0;
+            fileops_copy_text(part, hwnd);
+            if (key == 'X') ef_del_sel(e, buf);
+        }
+        return 1;
+    }
+    if (key == 'V') {
+        char clip[1024];
+        if (fileops_paste_text(clip, sizeof(clip))) {
+            char *t = clip;
+            if (unquote) {
+                int tl = (int)strlen(t);
+                while (tl > 0 && (t[tl - 1] == ' ' || t[tl - 1] == '	')) t[--tl] = 0;
+                while (*t == ' ' || *t == '	') { t++; tl--; }
+                if (tl >= 2 && t[0] == '"' && t[tl - 1] == '"') { t[tl - 1] = 0; t++; }
+            }
+            ef_insert_text(e, buf, cap, t);
+        }
+        return 1;
+    }
+    return 0;
+}
 static int   g_search_toggle = -1; // bascule du mode recherche a appliquer (index pool, differe)
 static Pane *g_sbar_drag = NULL;   // panneau dont on glisse la barre de scroll (NULL = aucun)
 static float g_sbar_grab = 0;      // offset souris dans le curseur de la barre au debut du glissement
@@ -2066,34 +2103,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     case VK_END:    ef_end   (&g_bcpop_ef, g_bcpop_query, bshift); break;
                     case VK_DELETE: ef_delete(&g_bcpop_ef, g_bcpop_query); g_bcpop_sel = 0; break;
                     case 'A':       if (bctrl) ef_select_all(&g_bcpop_ef, g_bcpop_query); break;
-                    case 'C':
-                    case 'X':
-                        if (bctrl && ef_has_sel(&g_bcpop_ef)) {
-                            int lo = ef_sel_lo(&g_bcpop_ef), ln = ef_sel_hi(&g_bcpop_ef) - lo;
-                            char part[1024];
-                            if (ln >= (int)sizeof(part)) ln = (int)sizeof(part) - 1;
-                            memcpy(part, g_bcpop_query + lo, (size_t)ln);
-                            part[ln] = 0;
-                            fileops_copy_text(part, hwnd);
-                            if (wparam == 'X') { ef_del_sel(&g_bcpop_ef, g_bcpop_query); g_bcpop_sel = 0; }
-                        }
-                        break;
-                    case 'V':
-                        if (bctrl) {
-                            char clip[1024];
-                            if (fileops_paste_text(clip, sizeof(clip))) {
-                                // Un chemin copie ailleurs arrive souvent ENTRE GUILLEMETS
-                                // (notre propre "Copier le chemin" en met, l'Explorateur aussi
-                                // avec "Copier en tant que chemin d'acces"). On les retire :
-                                // colles tels quels, ils rendraient le chemin introuvable.
-                                char *t = clip;
-                                int tl = (int)strlen(t);
-                                while (tl > 0 && (t[tl - 1] == ' ' || t[tl - 1] == '\t')) t[--tl] = 0;
-                                while (*t == ' ' || *t == '\t') { t++; tl--; }
-                                if (tl >= 2 && t[0] == '"' && t[tl - 1] == '"') { t[tl - 1] = 0; t++; }
-                                ef_insert_text(&g_bcpop_ef, g_bcpop_query, (int)sizeof(g_bcpop_query), t);
-                                g_bcpop_sel = 0; g_bcpop_scroll = 0;
-                            }
+                    case 'C': case 'X': case 'V':
+                        // Champ de CHEMIN -> on retire les guillemets d'un chemin colle.
+                        if (ef_clipboard_key(&g_bcpop_ef, g_bcpop_query, (int)sizeof(g_bcpop_query),
+                                             (unsigned)wparam, bctrl, 1, hwnd)) {
+                            g_bcpop_sel = 0; g_bcpop_scroll = 0;
                         }
                         break;
                     default: break;
@@ -2118,6 +2132,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     case VK_END:    ef_end   (&g_tabsw_ef, g_tabsw_query, tshift); break;
                     case VK_DELETE: ef_delete(&g_tabsw_ef, g_tabsw_query); g_tabsw_sel = 0; break;
                     case 'A':       if (tctrl) ef_select_all(&g_tabsw_ef, g_tabsw_query); break;  // Ctrl+A : tout selectionner
+                    case 'C': case 'X': case 'V':
+                        if (ef_clipboard_key(&g_tabsw_ef, g_tabsw_query, (int)sizeof(g_tabsw_query),
+                                             (unsigned)wparam, tctrl, 0, hwnd)) g_tabsw_sel = 0;
+                        break;
                     default: break;
                 }
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
@@ -2251,6 +2269,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     case VK_END:    ef_end   (&g_tfpop_ef, g_tfpop_search, fshift); break;
                     case VK_DELETE: ef_delete(&g_tfpop_ef, g_tfpop_search); break;
                     case 'A':       if (fctrl) ef_select_all(&g_tfpop_ef, g_tfpop_search); break;  // tout selectionner
+                    case 'C': case 'X': case 'V':
+                        if (ef_clipboard_key(&g_tfpop_ef, g_tfpop_search, (int)sizeof(g_tfpop_search),
+                                             (unsigned)wparam, fctrl, 0, hwnd)) g_tfpop_scroll = 0;
+                        break;
                     case VK_ESCAPE: g_tfpop_open = 0; break;
                     default: break;   // lettres / Retour arriere -> WM_CHAR
                 }
@@ -2344,6 +2366,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     case VK_END:    ef_end   (&g_filter_ef, P->filter_input, fshift); break;
                     case VK_DELETE: ef_delete(&g_filter_ef, P->filter_input); break;
                     case 'A':       if (fctrl) ef_select_all(&g_filter_ef, P->filter_input); break;  // tout selectionner
+                    case 'C': case 'X': case 'V':
+                        if (ef_clipboard_key(&g_filter_ef, P->filter_input, (int)sizeof(P->filter_input),
+                                             (unsigned)wparam, fctrl, 0, hwnd)) { /* le filtre s'applique a la frame suivante */ }
+                        break;
                     default: break;   // le reste (lettres, Echap, Retour arriere) -> WM_CHAR
                 }
                 g_dirty = 1;
