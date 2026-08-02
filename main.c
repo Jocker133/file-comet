@@ -793,6 +793,8 @@ static int g_scroll_to_sel = 0;  // demande d'amener la selection a l'ecran
 static int g_page_rows = 0;      // nb de lignes visibles (mis a jour a chaque frame)
 static int g_grid_cols = 0;      // nb de colonnes de la grille du panneau ACTIF (0 = mode liste) ; pour le clavier
 static float g_content_left = 0; // x du bord gauche de la zone des panneaux (= bord droit sidebar)
+static float g_content_right = 0; // x du bord DROIT des panneaux : au-dela commence la tranche de
+                                  // l'inspecteur (= largeur fenetre s'il est ferme, ou place en bas)
 static int   g_sb_collapsed[8] = {0};  // sections repliees de la sidebar (par index d'en-tete)
 static int   g_thispc_collapsed = 0;   // "Ce PC" replie dans la sidebar -> masque les lecteurs
 char  g_sb_sel_path[1024] = ""; // entree de sidebar SELECTIONNEE (bleu) ; "" = aucune (l'emplacement courant reste grise)
@@ -1558,8 +1560,17 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             // 0-) Bande TITRE (frame custom) : zone vide a gauche des onglets -> on DEPLACE la
             //     fenetre (delegue au systeme : double-clic = agrandir, accroche aux bords).
-            if (g_mouse_y < (int)LEAF_TAB_H &&
-                g_mouse_x < (int)fmaxf(g_content_left + TABS_LGAP, SB_BTNZONE)) {
+            int cap_left  = g_mouse_x < (int)fmaxf(g_content_left + TABS_LGAP, SB_BTNZONE);
+            int cap_right = 0;
+            if (inspector_is_open() && g_content_right > 1.0f) {
+                // Bande au-dessus de l'inspecteur : elle fait partie du titre, elle doit donc
+                // deplacer la fenetre. On s'arrete avant le groupe reduire/agrandir/fermer,
+                // qui a ses propres clics.
+                RECT rcc; GetClientRect(hwnd, &rcc);
+                cap_right = g_mouse_x >= (int)g_content_right &&
+                            g_mouse_x <  rcc.right - (int)WINBTN_CLUSTER;
+            }
+            if (g_mouse_y < (int)LEAF_TAB_H && (cap_left || cap_right)) {
                 if (is_dbl) { ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE); return 0; }  // double-clic titre = agrandir/restaurer
                 ReleaseCapture();
                 SendMessageA(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, lparam);   // BLOQUE jusqu'au relache
@@ -9430,6 +9441,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // recoivent le reste. (Son contenu est dessine plus bas, apres les pane_emit.)
     if (inspector_is_open())
         inspector_split(&content_x, &content_y, &content_w, &content_h, LEAF_TAB_H);
+    g_content_right = content_x + content_w;   // apres le split : les panneaux s'arretent la
 
     layout_node(&ui, th, g_root, content_x, content_y, content_w, content_h, w, h);
 
@@ -9783,6 +9795,18 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         Color bl = th->text_faint; bl.a = 0.30f;
         count += push_rect(&g_frame_arena, sidebar->x, content_y + LEAF_TAB_H - 1.0f, content_x - sidebar->x, 1.0f,
                            COL(bl), 0, 0, 0, (float)w, (float)h);
+    }
+
+    // Bande du haut AU-DESSUS de l'inspecteur. Depuis qu'il demarre sous le chrome, cette
+    // portion n'appartient plus a personne : sans elle, le fond restait blanc au lieu du gris
+    // du header, et le filet qui souligne celui-ci s'arretait net au bord de l'inspecteur.
+    if (inspector_is_open() && g_content_right < (float)w - 1.0f) {
+        float bx2 = g_content_right, bw2 = (float)w - g_content_right;
+        count += push_rect(&g_frame_arena, bx2, 0.0f, bw2, LEAF_TAB_H,
+                           COL(titlebar_fill(th)), 0, 0, 0, (float)w, (float)h);
+        Color bl2 = th->text_faint; bl2.a = 0.30f;
+        count += push_rect(&g_frame_arena, bx2, LEAF_TAB_H - 1.0f, bw2, 1.0f,
+                           COL(bl2), 0, 0, 0, (float)w, (float)h);
     }
 
     // Contenu de l'arbre : panneaux (barre d'outils/lignes), separateurs, cadre focus,
