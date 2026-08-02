@@ -30,6 +30,7 @@
 #include "utf8.h"         // utf8_next (hit-test du caret dans le texte)
 #include "renderer.h"     // renderer_texture_*, renderer_set_preview
 #include "arena.h"
+#include <math.h>
 
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "propsys.lib")
@@ -599,13 +600,21 @@ static int text_button(const Theme *th, float x, float y, float bw, float bh,
 // `r` = demi-etendue du symbole. `on` = fonction active ; sinon on la barre.
 static void toggle_glyph(float cx, float cy, float r, int kind, int on, Color c,
                          float clx, float cly, float clw, float clh, int *cnt) {
-    float t = 1.5f * g_dpi_scale;
+    // 1 px : c'est l'epaisseur des glyphes de la police dans les groupes voisins (mesuree a
+    // #878787 sur un seul pixel). A 1,5 la capsule SDF en couvrait deux, et ces deux symboles
+    // paraissaient gras a cote de leurs voisins.
+    float t = 1.0f * g_dpi_scale;
     if (kind == 0) {                     // DIESE : deux barres verticales, deux horizontales
-        float q = r * 0.44f;
-        *cnt += push_line(&g_frame_arena, cx - q, cy - r, cx - q, cy + r, t, COL(c), clx, cly, clw, clh);
-        *cnt += push_line(&g_frame_arena, cx + q, cy - r, cx + q, cy + r, t, COL(c), clx, cly, clw, clh);
-        *cnt += push_line(&g_frame_arena, cx - r, cy - q, cx + r, cy - q, t, COL(c), clx, cly, clw, clh);
-        *cnt += push_line(&g_frame_arena, cx - r, cy + q, cx + r, cy + q, t, COL(c), clx, cly, clw, clh);
+        // Barres CALEES sur la grille : un trait de 1 px n'est net que centre sur un
+        // demi-pixel. Sans ce calage, une barre couvrait deux pixels pleins et sa voisine un
+        // plein plus un attenue -- le diese paraissait de guingois.
+        float q  = r * 0.44f;
+        float vx1 = floorf(cx - q) + 0.5f, vx2 = floorf(cx + q) + 0.5f;
+        float hy1 = floorf(cy - q) + 0.5f, hy2 = floorf(cy + q) + 0.5f;
+        *cnt += push_line(&g_frame_arena, vx1, cy - r, vx1, cy + r, t, COL(c), clx, cly, clw, clh);
+        *cnt += push_line(&g_frame_arena, vx2, cy - r, vx2, cy + r, t, COL(c), clx, cly, clw, clh);
+        *cnt += push_line(&g_frame_arena, cx - r, hy1, cx + r, hy1, t, COL(c), clx, cly, clw, clh);
+        *cnt += push_line(&g_frame_arena, cx - r, hy2, cx + r, hy2, t, COL(c), clx, cly, clw, clh);
     } else {                             // LOSANGE : quatre aretes
         *cnt += push_line(&g_frame_arena, cx,     cy - r, cx + r, cy,     t, COL(c), clx, cly, clw, clh);
         *cnt += push_line(&g_frame_arena, cx + r, cy,     cx,     cy + r, t, COL(c), clx, cly, clw, clh);
