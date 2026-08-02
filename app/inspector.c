@@ -560,8 +560,11 @@ void inspector_divider_move(int mx, int my) {
 #define BTN_PAD_Y (2.0f * g_dpi_scale)   // vertical : cadre 28, pastille 20
 #define BTN_PAD_X (3.0f * g_dpi_scale)   // horizontal : la pastille ne remplit pas la cellule
 
+// `f` choisit la police ET, avec elle, la bande de rendu : la grande police vit dans l'arene
+// de frame (emissions comptees), la petite dans la bande small (jamais comptee). Melanger les
+// deux ferait disparaitre le texte -- c'est la regle des bandes.
 static int text_button(const Theme *th, float x, float y, float bw, float bh,
-                       const char *txt, int active,
+                       const char *txt, int active, Font *f,
                        float clx, float cly, float clw, float clh, int *cnt) {
     int hov = g_mouse_x >= x && g_mouse_x < x + bw && g_mouse_y >= y && g_mouse_y < y + bh;
     if (active) {
@@ -573,12 +576,15 @@ static int text_button(const Theme *th, float x, float y, float bw, float bh,
         *cnt += push_rect(&g_frame_arena, x + BTN_PAD_X, y + pi, bw - 2.0f * BTN_PAD_X,
                           bh - 2.0f * pi, COL(afill), 4.0f, clx, cly, clw, clh);
     } else if (hov) {
-        *cnt += push_rect(&g_frame_arena, x, y, bw, bh, COL(th->hover), 4.0f, clx, cly, clw, clh);
+        // Survol BLEU, comme toolbar_button et comme le reste de l'application. Ce bouton
+        // utilisait th->hover (gris) : seul de la rangee, il s'allumait d'une autre couleur.
+        *cnt += push_rect(&g_frame_arena, x + BTN_PAD_X, y + BTN_PAD_Y, bw - 2.0f * BTN_PAD_X,
+                          bh - 2.0f * BTN_PAD_Y, COL(theme_hover_fill(th)), 4.0f, clx, cly, clw, clh);
     }
-    float tw = font_text_width(&g_menu_font, txt);
-    font_emit_text(&g_small_arena, &g_menu_font, txt,
-                   x + (bw - tw) * 0.5f, y + (bh - g_menu_font.line_height) * 0.5f,
-                   COL(th->text), clx, cly, clw, clh);   // bande small : NE PAS compter
+    float tw = font_text_width(f, txt);
+    float tx = x + (bw - tw) * 0.5f, ty = y + (bh - f->line_height) * 0.5f;
+    if (f == &g_font) *cnt += font_emit_text(&g_frame_arena, f, txt, tx, ty, COL(th->text), clx, cly, clw, clh);
+    else              font_emit_text(&g_small_arena, f, txt, tx, ty, COL(th->text), clx, cly, clw, clh);
     return hov && (g_click || g_dblclick);
 }
 
@@ -667,7 +673,10 @@ int inspector_build_emit(const Theme *th, int w, int h) {
     float bcw   = 32.0f * dpi;          // largeur d'une cellule DANS un groupe
     float x     = g_ix + 8.0f * dpi;
 
-    if (toolbar_button(th, x, bar_y, bsz, bsz, ICON_CLOSE, 1, clx, cly, clw, clh, &cnt))
+    // Croix : boite REDUITE en hauteur. toolbar_button dimensionne son glyphe a 65 % de la
+    // hauteur recue -- a 24 px cela donnait une croix de 16, nettement plus grosse que le reste
+    // de la rangee. A 20 px on retombe sur les ~13 px que la fonction vise.
+    if (toolbar_button(th, x, bar_y + 2.0f, bsz, bsz - 4.0f, ICON_CLOSE, 1, clx, cly, clw, clh, &cnt))
         { inspector_close(); g_dirty = 1; }
     x += bsz + 10.0f * dpi;
 
@@ -691,17 +700,20 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         if (icon_button(th, x, bar_y, bcw, bsz, ICON_I_FIT, g_zoom_mode == 0, clx, cly, clw, clh, &cnt))
             { g_zoom_mode = 0; g_dirty = 1; }
         x += bcw;
-        if (text_button(th, x, bar_y, bcw, bsz, "1:1", g_zoom_mode == 1, clx, cly, clw, clh, &cnt))
+        if (text_button(th, x, bar_y, bcw, bsz, "1:1", g_zoom_mode == 1, &g_menu_font, clx, cly, clw, clh, &cnt))
             { g_zoom_mode = 1; g_dirty = 1; }
         x += bcw;
         if (icon_button(th, x, bar_y, bcw, bsz, ICON_I_FILL, g_zoom_mode == 2, clx, cly, clw, clh, &cnt))
             { g_zoom_mode = 2; g_ext_capture = 1; g_dirty = 1; }   // fige la taille "ajuste" courante
         x += bcw + 16.0f * dpi;
 
-        if (text_button(th, x, bar_y, bsz, bsz, "#", g_checker, clx, cly, clw, clh, &cnt))
+        // Les deux bascules de fond sont des CARACTERES, pas des glyphes d'icone : dans la
+        // petite police elles paraissaient minuscules a cote des icones voisines. La grande
+        // police les remet au meme poids visuel.
+        if (text_button(th, x, bar_y, bsz, bsz, "#", g_checker, &g_font, clx, cly, clw, clh, &cnt))
             { g_checker = !g_checker; g_dirty = 1; }
-        x += bsz + 4.0f;
-        if (text_button(th, x, bar_y, bsz, bsz, "\xE2\x97\x87", g_dark_bg, clx, cly, clw, clh, &cnt))  // ◇
+        x += bsz + 6.0f;
+        if (text_button(th, x, bar_y, bsz, bsz, "\xE2\x97\x87", g_dark_bg, &g_font, clx, cly, clw, clh, &cnt))  // ◇
             { g_dark_bg = !g_dark_bg; g_dirty = 1; }
     }
 
