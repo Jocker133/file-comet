@@ -638,10 +638,16 @@ static int toggle_button(const Theme *th, float x, float y, float bw, float bh, 
         *cnt += push_rect(&g_frame_arena, x + BTN_PAD_X, y + BTN_PAD_Y,
                           bw - 2.0f * BTN_PAD_X, bh - 2.0f * BTN_PAD_Y,
                           COL(theme_hover_fill(th)), 4.0f, clx, cly, clw, clh);
-    // Taille et couleur : symbole d'environ 12 px pour un bouton de
-    // 24, trace dans un gris clair -- pas dans la couleur du texte. Mes premieres valeurs
-    // (16 px, quasi noir) faisaient deux pates sombres au bout de la rangee.
-    Color gc = th->text_faint; gc.a = 0.72f;   // ~#B8B9BA, un cran plus clair que text_faint
+    // Meme POIDS VISUEL que les icones voisines. Elles recoivent th->text et sortent a
+    // #878787 : leur trait, dessine par la police, est plus FIN qu'un pixel et s'eclaircit
+    // donc tout seul par couverture partielle. Notre capsule SDF, elle, couvre le pixel
+    // entier et sortirait au nominal, soit quasi noir. On reproduit cette couverture par
+    // l'alpha -- et non par une couleur grise en dur, qui serait fausse en theme sombre.
+    // 0,73 : valeur INTERPOLEE entre deux mesures, parce que le rendu ne suit pas l alpha
+    // proportionnellement -- le melange est gamma-correct, et une capsule SDF disperse une part
+    // de son encre dans ses halos. Releves : alpha 0,53 -> #B8B8B8, alpha 0,90 -> #5E5E5F ;
+    // la cible #878787 (le poids des glyphes voisins) tombe entre les deux.
+    Color gc = th->text; gc.a = 0.73f;
     toggle_glyph(x + bw * 0.5f, y + bh * 0.5f, bh * 0.25f, kind, on, gc,
                  clx, cly, clw, clh, cnt);
     return hov && (g_click || g_dblclick);
