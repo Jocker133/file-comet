@@ -589,6 +589,51 @@ static int text_button(const Theme *th, float x, float y, float bw, float bh,
 }
 
 // Bouton ICONE avec etat actif (les toolbar_button de la barre d'outils n'en ont pas).
+// --- Bascules de fond (damier, fond sombre) : icones DESSINEES ---------------------------
+// Deux raisons de ne pas les rendre comme du texte. La taille d'abord :
+// font_emit_icon_sized ne sait que REDUIRE un glyphe, jamais l'agrandir, donc un caractere
+// plafonne a la taille de la police -- et a cette taille ces deux-la etaient illisibles. L'etat
+// ensuite : un fond bleu qui reste allume ne dit pas CE QUE fait le bouton. Un symbole BARRE,
+// si. Le trace maison donne les deux, et le projet le fait deja ailleurs (cadenas, marque-page).
+//
+// `r` = demi-etendue du symbole. `on` = fonction active ; sinon on la barre.
+static void toggle_glyph(float cx, float cy, float r, int kind, int on, Color c,
+                         float clx, float cly, float clw, float clh, int *cnt) {
+    float t = 1.7f * g_dpi_scale;
+    if (kind == 0) {                     // DIESE : deux barres verticales, deux horizontales
+        float q = r * 0.44f;
+        *cnt += push_line(&g_frame_arena, cx - q, cy - r, cx - q, cy + r, t, COL(c), clx, cly, clw, clh);
+        *cnt += push_line(&g_frame_arena, cx + q, cy - r, cx + q, cy + r, t, COL(c), clx, cly, clw, clh);
+        *cnt += push_line(&g_frame_arena, cx - r, cy - q, cx + r, cy - q, t, COL(c), clx, cly, clw, clh);
+        *cnt += push_line(&g_frame_arena, cx - r, cy + q, cx + r, cy + q, t, COL(c), clx, cly, clw, clh);
+    } else {                             // LOSANGE : quatre aretes
+        *cnt += push_line(&g_frame_arena, cx,     cy - r, cx + r, cy,     t, COL(c), clx, cly, clw, clh);
+        *cnt += push_line(&g_frame_arena, cx + r, cy,     cx,     cy + r, t, COL(c), clx, cly, clw, clh);
+        *cnt += push_line(&g_frame_arena, cx,     cy + r, cx - r, cy,     t, COL(c), clx, cly, clw, clh);
+        *cnt += push_line(&g_frame_arena, cx - r, cy,     cx,     cy - r, t, COL(c), clx, cly, clw, clh);
+    }
+    if (!on) {                           // coupe : on barre, de bas-gauche a haut-droite
+        float d = r * 1.25f;
+        *cnt += push_line(&g_frame_arena, cx - d, cy + d, cx + d, cy - d, t + 0.3f,
+                          COL(c), clx, cly, clw, clh);
+    }
+}
+
+// Bouton d'une bascule. PAS de pastille persistante : c'est le symbole qui porte l'etat, et
+// deux signaux pour la meme information se contrediraient a l'oeil. Le survol reste bleu, comme
+// partout ailleurs.
+static int toggle_button(const Theme *th, float x, float y, float bw, float bh, int kind, int on,
+                         float clx, float cly, float clw, float clh, int *cnt) {
+    int hov = g_mouse_x >= x && g_mouse_x < x + bw && g_mouse_y >= y && g_mouse_y < y + bh;
+    if (hov)
+        *cnt += push_rect(&g_frame_arena, x + BTN_PAD_X, y + BTN_PAD_Y,
+                          bw - 2.0f * BTN_PAD_X, bh - 2.0f * BTN_PAD_Y,
+                          COL(theme_hover_fill(th)), 4.0f, clx, cly, clw, clh);
+    toggle_glyph(x + bw * 0.5f, y + bh * 0.5f, bh * 0.34f, kind, on, th->text,
+                 clx, cly, clw, clh, cnt);
+    return hov && (g_click || g_dblclick);
+}
+
 // Cadre d'un GROUPE de boutons (placement, zoom) : fond de la barre, cerne d'un trait fin.
 // Le fond reste celui de la barre -- j'avais essaye une teinte grise, elle alourdit la rangee
 // sans rien apporter : ce qui fait respirer un groupe, ce n'est pas son fond mais l'air autour
@@ -707,13 +752,10 @@ int inspector_build_emit(const Theme *th, int w, int h) {
             { g_zoom_mode = 2; g_ext_capture = 1; g_dirty = 1; }   // fige la taille "ajuste" courante
         x += bcw + 16.0f * dpi;
 
-        // Les deux bascules de fond sont des CARACTERES, pas des glyphes d'icone : dans la
-        // petite police elles paraissaient minuscules a cote des icones voisines. La grande
-        // police les remet au meme poids visuel.
-        if (text_button(th, x, bar_y, bsz, bsz, "#", g_checker, &g_font, clx, cly, clw, clh, &cnt))
+        if (toggle_button(th, x, bar_y, bsz, bsz, 0, g_checker, clx, cly, clw, clh, &cnt))
             { g_checker = !g_checker; g_dirty = 1; }
         x += bsz + 6.0f;
-        if (text_button(th, x, bar_y, bsz, bsz, "\xE2\x97\x87", g_dark_bg, &g_font, clx, cly, clw, clh, &cnt))  // ◇
+        if (toggle_button(th, x, bar_y, bsz, bsz, 1, g_dark_bg, clx, cly, clw, clh, &cnt))
             { g_dark_bg = !g_dark_bg; g_dirty = 1; }
     }
 
