@@ -555,18 +555,23 @@ void inspector_divider_move(int mx, int my) {
 // (compteur de la bande PRINCIPALE). Le texte en g_menu_font part dans g_small_arena, dont
 // la bande est comptee A PART (pos/sizeof(Shape)) -- l'additionner ici ferait lire au
 // renderer des shapes au-dela de la fin du tableau (fantomes, voire crash).
+// Retrait vertical de la pastille active a l'interieur de sa cellule. C'est lui qui donne son
+// air a la rangee : la pastille flotte au lieu de toucher le cadre du groupe.
+#define BTN_PAD_Y (2.0f * g_dpi_scale)   // vertical : cadre 28, pastille 20
+#define BTN_PAD_X (3.0f * g_dpi_scale)   // horizontal : la pastille ne remplit pas la cellule
+
 static int text_button(const Theme *th, float x, float y, float bw, float bh,
                        const char *txt, int active,
                        float clx, float cly, float clw, float clh, int *cnt) {
     int hov = g_mouse_x >= x && g_mouse_x < x + bw && g_mouse_y >= y && g_mouse_y < y + bh;
     if (active) {
-        // ACTIF = le traitement employe partout ailleurs dans l'application : fond bleu
-        // clair cerne d'un trait accent. Le voile d'accent a 18 % qu'on avait ici etait si
-        // pale qu'il ne se lisait pas -- rien n'indiquait quel mode etait courant.
-        Color aedge = th->accent; aedge.a = 1.0f;
-        *cnt += push_rect(&g_frame_arena, x, y, bw, bh, COL(aedge), 4.0f, clx, cly, clw, clh);
-        *cnt += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, bw - 2.0f, bh - 2.0f,
-                          COL(theme_hover_fill(th)), 3.0f, clx, cly, clw, clh);
+        // Pastille ACTIVE : fond seul, SANS contour, et retrait vertical -- elle ne doit pas
+        // toucher le cadre du groupe. C'est ce retrait qui donne a la rangee son air aere ;
+        // une pastille pleine hauteur, collee au cadre, la rend etouffee.
+        Color afill = theme_hover_fill(th);
+        float pi = BTN_PAD_Y;
+        *cnt += push_rect(&g_frame_arena, x + BTN_PAD_X, y + pi, bw - 2.0f * BTN_PAD_X,
+                          bh - 2.0f * pi, COL(afill), 4.0f, clx, cly, clw, clh);
     } else if (hov) {
         *cnt += push_rect(&g_frame_arena, x, y, bw, bh, COL(th->hover), 4.0f, clx, cly, clw, clh);
     }
@@ -578,29 +583,25 @@ static int text_button(const Theme *th, float x, float y, float bw, float bh,
 }
 
 // Bouton ICONE avec etat actif (les toolbar_button de la barre d'outils n'en ont pas).
-// Cadre d'un GROUPE de boutons (placement, zoom). Il etait rempli en th->panel, c'est-a-dire
-// en blanc sur une barre blanche : seul le bouton actif se voyait, et le groupe ne se lisait pas
-// comme un ensemble. On pose donc une teinte legere -- th->stripe, qui est sombre en theme clair
-// et claire en theme sombre, donc juste dans les deux -- et on adoucit le trait, qui n'a plus a
-// porter la forme a lui seul.
+// Cadre d'un GROUPE de boutons (placement, zoom) : fond de la barre, cerne d'un trait fin.
+// Le fond reste celui de la barre -- j'avais essaye une teinte grise, elle alourdit la rangee
+// sans rien apporter : ce qui fait respirer un groupe, ce n'est pas son fond mais l'air autour
+// de ses boutons (cf. BTN_W plus bas). Le trait suffit a le delimiter.
 static void group_frame(const Theme *th, float x, float y, float w, float h,
                         float clx, float cly, float clw, float clh, int *cnt) {
-    Color edge = th->text_faint; edge.a = 0.22f;
-    Color fill = th->stripe;     fill.a = 0.06f;
+    Color edge = th->text_faint; edge.a = 0.55f;   // vise un gris ~#C6C6C7 sur fond clair
     *cnt += push_rect(&g_frame_arena, x, y, w, h, COL(edge), 6.0f, clx, cly, clw, clh);
     *cnt += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f,
-                      COL(fill), 5.0f, clx, cly, clw, clh);
+                      COL(th->panel), 5.0f, clx, cly, clw, clh);
 }
 
-static int icon_button(const Theme *th, float x, float y, float sz, unsigned int cp, int active,
-                       float clx, float cly, float clw, float clh, int *cnt) {
-    if (active) {   // meme traitement que text_button ci-dessus
-        Color aedge = th->accent; aedge.a = 1.0f;
-        *cnt += push_rect(&g_frame_arena, x, y, sz, sz, COL(aedge), 4.0f, clx, cly, clw, clh);
-        *cnt += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, sz - 2.0f, sz - 2.0f,
-                          COL(theme_hover_fill(th)), 3.0f, clx, cly, clw, clh);
+static int icon_button(const Theme *th, float x, float y, float w, float h, unsigned int cp,
+                       int active, float clx, float cly, float clw, float clh, int *cnt) {
+    if (active) {   // meme pastille que text_button ci-dessus
+        *cnt += push_rect(&g_frame_arena, x + BTN_PAD_X, y + BTN_PAD_Y, w - 2.0f * BTN_PAD_X,
+                          h - 2.0f * BTN_PAD_Y, COL(theme_hover_fill(th)), 4.0f, clx, cly, clw, clh);
     }
-    return toolbar_button(th, x, y, sz, sz, cp, 1, clx, cly, clw, clh, cnt);
+    return toolbar_button(th, x, y, w, h, cp, 1, clx, cly, clw, clh, cnt);
 }
 
 // Bouton ICONE dessine ENTIEREMENT dans la bande "petite police" (g_small_arena). La carte
@@ -612,10 +613,8 @@ static int sm_icon_button(const Theme *th, float x, float y, float sz, unsigned 
                           float clx, float cly, float clw, float clh) {
     int hov = g_mouse_x >= x && g_mouse_x < x + sz && g_mouse_y >= y && g_mouse_y < y + sz;
     if (active) {   // idem ; tout part dans la bande petite police (regle des bandes)
-        Color aedge = th->accent; aedge.a = 1.0f;
-        push_rect(&g_small_arena, x, y, sz, sz, COL(aedge), 4.0f, clx, cly, clw, clh);
-        push_rect(&g_small_arena, x + 1.0f, y + 1.0f, sz - 2.0f, sz - 2.0f,
-                  COL(theme_hover_fill(th)), 3.0f, clx, cly, clw, clh);
+        push_rect(&g_small_arena, x, y + BTN_PAD_Y, sz, sz - 2.0f * BTN_PAD_Y,
+                  COL(theme_hover_fill(th)), 4.0f, clx, cly, clw, clh);
     } else if (hov) {
         push_rect(&g_small_arena, x, y, sz, sz, COL(th->hover), 4.0f, clx, cly, clw, clh);
     }
@@ -662,7 +661,10 @@ int inspector_build_emit(const Theme *th, int w, int h) {
 
     // --- Barre du haut : [X] [auto|droite|bas]   [ajuste|1:1|rempli] [#|fond]  ...  nom > ---
     float bar_y = g_iy + 8.0f * dpi;
-    float bsz   = 24.0f * dpi;
+    float bsz   = 24.0f * dpi;          // hauteur d'un bouton (et cote des boutons isoles)
+    // Cellule plus LARGE que haute : c'est ce qui aere la rangee. A cellule carree les
+    // boutons se touchent, et un groupe de trois ressemble a un bloc plutot qu'a un choix.
+    float bcw   = 32.0f * dpi;          // largeur d'une cellule DANS un groupe
     float x     = g_ix + 8.0f * dpi;
 
     if (toolbar_button(th, x, bar_y, bsz, bsz, ICON_CLOSE, 1, clx, cly, clw, clh, &cnt))
@@ -670,31 +672,31 @@ int inspector_build_emit(const Theme *th, int w, int h) {
     x += bsz + 10.0f * dpi;
 
     {   // groupe placement
-        float gw = bsz * 3 + 8.0f;
+        float gw = bcw * 3 + 8.0f;
         group_frame(th, x - 4.0f, bar_y - 2.0f, gw, bsz + 4.0f, clx, cly, clw, clh, &cnt);
-        if (icon_button(th, x, bar_y, bsz, ICON_I_AUTO, g_mode == 0, clx, cly, clw, clh, &cnt))
+        if (icon_button(th, x, bar_y, bcw, bsz, ICON_I_AUTO, g_mode == 0, clx, cly, clw, clh, &cnt))
             { g_mode = 0; g_dirty = 1; }
-        x += bsz;
-        if (icon_button(th, x, bar_y, bsz, ICON_I_RIGHT, g_mode == 1, clx, cly, clw, clh, &cnt))
+        x += bcw;
+        if (icon_button(th, x, bar_y, bcw, bsz, ICON_I_RIGHT, g_mode == 1, clx, cly, clw, clh, &cnt))
             { g_mode = 1; g_dirty = 1; }
-        x += bsz;
-        if (icon_button(th, x, bar_y, bsz, ICON_I_BOTTOM, g_mode == 2, clx, cly, clw, clh, &cnt))
+        x += bcw;
+        if (icon_button(th, x, bar_y, bcw, bsz, ICON_I_BOTTOM, g_mode == 2, clx, cly, clw, clh, &cnt))
             { g_mode = 2; g_dirty = 1; }
-        x += bsz + 14.0f * dpi;
+        x += bcw + 16.0f * dpi;
     }
 
     if (g_tex) {   // groupe zoom + habillage : seulement pour les images decodees
-        float gw = bsz * 3 + 8.0f;
+        float gw = bcw * 3 + 8.0f;
         group_frame(th, x - 4.0f, bar_y - 2.0f, gw, bsz + 4.0f, clx, cly, clw, clh, &cnt);
-        if (icon_button(th, x, bar_y, bsz, ICON_I_FIT, g_zoom_mode == 0, clx, cly, clw, clh, &cnt))
+        if (icon_button(th, x, bar_y, bcw, bsz, ICON_I_FIT, g_zoom_mode == 0, clx, cly, clw, clh, &cnt))
             { g_zoom_mode = 0; g_dirty = 1; }
-        x += bsz;
-        if (text_button(th, x, bar_y, bsz, bsz, "1:1", g_zoom_mode == 1, clx, cly, clw, clh, &cnt))
+        x += bcw;
+        if (text_button(th, x, bar_y, bcw, bsz, "1:1", g_zoom_mode == 1, clx, cly, clw, clh, &cnt))
             { g_zoom_mode = 1; g_dirty = 1; }
-        x += bsz;
-        if (icon_button(th, x, bar_y, bsz, ICON_I_FILL, g_zoom_mode == 2, clx, cly, clw, clh, &cnt))
+        x += bcw;
+        if (icon_button(th, x, bar_y, bcw, bsz, ICON_I_FILL, g_zoom_mode == 2, clx, cly, clw, clh, &cnt))
             { g_zoom_mode = 2; g_ext_capture = 1; g_dirty = 1; }   // fige la taille "ajuste" courante
-        x += bsz + 14.0f * dpi;
+        x += bcw + 16.0f * dpi;
 
         if (text_button(th, x, bar_y, bsz, bsz, "#", g_checker, clx, cly, clw, clh, &cnt))
             { g_checker = !g_checker; g_dirty = 1; }
