@@ -1,6 +1,8 @@
 #include "fileops.h"
 #include "zipfmt.h"   // ouvrir un fichier situe DANS une archive .zip
-#include <shellapi.h>   // SHFILEOPSTRUCTW, FO_*, DragQueryFileW
+#include <shellapi.h>   // DragQueryFileW, FOF_* (drapeaux partages avec IFileOperation)
+#include <shobjidl.h>   // IFileOperation, IShellItem, SHCreateItemFromParsingName
+#include <objbase.h>    // CoInitializeEx / CoCreateInstance
 #include <shlobj.h>     // struct DROPFILES
 #include <stdlib.h>     // malloc / free
 #include <stdio.h>      // snprintf
@@ -9,6 +11,8 @@
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "user32.lib")   // presse-papier (Open/SetClipboardData...)
+#pragma comment(lib, "ole32.lib")    // COM : IFileOperation
+#pragma comment(lib, "uuid.lib")     // CLSID_FileOperation / IID_IFileOperation
 
 // Effet de presse-papier (memes valeurs que les DROPEFFECT d'OLE). On les definit
 // ici pour eviter d'inclure tout l'en-tete OLE juste pour deux constantes.
@@ -45,42 +49,115 @@ static wchar_t *make_pathlist_alloc(const char *const *paths, int count) {
     return buf;
 }
 
-int fileops_delete(const char *const *paths, int count, HWND owner) {
+// === Operations de fichiers : IFileOperation ===============================================
+// Toutes les operations destructives ou longues passent par IFileOperation, et non par
+// SHFileOperation. Ce dernier est l'API d'avant Vista : elle affiche l'ancienne boite de
+// progression (sans courbe de debit ni mise en pause), gere mal les chemins longs, et les
+// outils tiers qui savent s'inserer dans les copies ne peuvent pas s'y accrocher.
+//
+// Un autre gain, discret mais reel : IFileOperation prend un LOT d'elements et n'ouvre qu'UNE
+// boite pour l'ensemble, la ou l'ancienne voie demandait une liste double-nul a plat.
+typedef enum { FOP_DELETE, FOP_COPY, FOP_MOVE, FOP_RENAME } FopKind;
+
+// Coeur, en chemins LARGES : c'est la forme naturelle du shell, et celle que le collage a
+// deja en main (le presse-papier rend de l'UTF-16). Les appelants UTF-8 passent par le
+// convertisseur juste en dessous.
+static int shell_op_w(FopKind kind, const wchar_t *const *wpaths, int count,
+                      const wchar_t *wdest, const wchar_t *wname, HWND owner) {
     if (count <= 0) return 0;
-    wchar_t *from = make_pathlist_alloc(paths, count);
-    if (!from) return 0;
 
-    SHFILEOPSTRUCTW op = {0};
-    op.hwnd   = owner;
-    op.wFunc  = FO_DELETE;
-    op.pFrom  = from;
-    op.fFlags = FOF_ALLOWUNDO;   // corbeille (recuperable) ; garde la confirmation Windows
-    int rc = SHFileOperationW(&op);
+    // Le thread UI est deja en appartement cloisonne, mais on ne le suppose pas : S_FALSE
+    // (deja initialise) compte quand meme une reference, donc il faut liberer dans les deux
+    // cas. Seul RPC_E_CHANGED_MODE signifie "pas a nous de liberer".
+    HRESULT hrco  = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    int     uninit = (hrco != RPC_E_CHANGED_MODE);
 
-    free(from);
-    return rc == 0 && !op.fAnyOperationsAborted;
+    IFileOperation *op = NULL;
+    int ok = 0;
+    if (FAILED(CoCreateInstance(&CLSID_FileOperation, NULL, CLSCTX_ALL,
+                                &IID_IFileOperation, (void **)&op)) || !op) {
+        if (uninit) CoUninitialize();
+        return 0;
+    }
+
+    op->lpVtbl->SetOwnerWindow(op, owner);
+    // FOF_ALLOWUNDO : suppression vers la corbeille et operations annulables (Ctrl+Z de
+    // l'Explorateur). On NE MET PAS FOF_NOCONFIRMATION : les confirmations de Windows restent,
+    // c'est le comportement qu'on avait et celui que l'utilisateur attend.
+    op->lpVtbl->SetOperationFlags(op, FOF_ALLOWUNDO);
+
+    IShellItem *dest = NULL;
+    if (wdest && wdest[0] &&
+        (FAILED(SHCreateItemFromParsingName(wdest, NULL, &IID_IShellItem, (void **)&dest)) || !dest)) {
+        op->lpVtbl->Release(op);
+        if (uninit) CoUninitialize();
+        return 0;
+    }
+
+    int queued = 0;
+    for (int i = 0; i < count; i++) {
+        IShellItem *src = NULL;
+        if (FAILED(SHCreateItemFromParsingName(wpaths[i], NULL, &IID_IShellItem, (void **)&src))
+            || !src) continue;                       // chemin disparu entre-temps : on l'ignore
+        HRESULT h = E_FAIL;
+        switch (kind) {
+            case FOP_DELETE: h = op->lpVtbl->DeleteItem(op, src, NULL);            break;
+            // `wname` (facultatif) renomme a la volee -- utilise pour la copie vers un nom
+            // unique ("fichier (2).txt"). N'a de sens que sur un lot d'UN seul element.
+            case FOP_COPY:   h = op->lpVtbl->CopyItem  (op, src, dest, wname, NULL); break;
+            case FOP_MOVE:   h = op->lpVtbl->MoveItem  (op, src, dest, NULL, NULL); break;
+            case FOP_RENAME: h = op->lpVtbl->RenameItem(op, src, wname, NULL);      break;
+        }
+        if (SUCCEEDED(h)) queued++;
+        src->lpVtbl->Release(src);
+    }
+
+    if (queued > 0 && SUCCEEDED(op->lpVtbl->PerformOperations(op))) {
+        // PerformOperations reussit meme si l'utilisateur a annule en cours de route :
+        // c'est GetAnyOperationsAborted qui le dit.
+        BOOL aborted = FALSE;
+        op->lpVtbl->GetAnyOperationsAborted(op, &aborted);
+        ok = !aborted;
+    }
+
+    if (dest) dest->lpVtbl->Release(dest);
+    op->lpVtbl->Release(op);
+    if (uninit) CoUninitialize();
+    return ok;
+}
+
+// Meme chose depuis des chemins UTF-8 (le format interne de l'application).
+static int shell_op(FopKind kind, const char *const *paths, int count,
+                    const char *dest, const char *name, HWND owner) {
+    if (count <= 0) return 0;
+    wchar_t  *flat = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)count * 1024);
+    wchar_t **wp   = (wchar_t **)malloc(sizeof(wchar_t *) * (size_t)count);
+    if (!flat || !wp) { free(flat); free(wp); return 0; }
+
+    int n = 0;
+    for (int i = 0; i < count; i++) {
+        wchar_t *slot = flat + (size_t)n * 1024;
+        if (MultiByteToWideChar(CP_UTF8, 0, paths[i], -1, slot, 1024) > 0) wp[n++] = slot;
+    }
+
+    wchar_t wdest[1024], wname[520];
+    wdest[0] = wname[0] = 0;
+    if (dest && dest[0]) MultiByteToWideChar(CP_UTF8, 0, dest, -1, wdest, 1024);
+    if (name && name[0]) MultiByteToWideChar(CP_UTF8, 0, name, -1, wname, 520);
+
+    int ok = shell_op_w(kind, (const wchar_t *const *)wp, n,
+                        wdest[0] ? wdest : NULL, wname[0] ? wname : NULL, owner);
+    free(flat); free(wp);
+    return ok;
+}
+
+int fileops_delete(const char *const *paths, int count, HWND owner) {
+    return shell_op(FOP_DELETE, paths, count, NULL, NULL, owner);
 }
 
 int fileops_copy_move(const char *const *paths, int count, const char *dest_dir, int move, HWND owner) {
-    if (count <= 0 || !dest_dir || !dest_dir[0]) return 0;
-    wchar_t *from = make_pathlist_alloc(paths, count);
-    if (!from) return 0;
-
-    wchar_t to[1026];
-    int n = MultiByteToWideChar(CP_UTF8, 0, dest_dir, -1, to, 1024);
-    if (n <= 0) { free(from); return 0; }
-    to[n] = 0;                       // double-null (n inclut deja le NUL du chemin)
-
-    SHFILEOPSTRUCTW op = {0};
-    op.hwnd   = owner;
-    op.wFunc  = move ? FO_MOVE : FO_COPY;
-    op.pFrom  = from;
-    op.pTo    = to;
-    op.fFlags = FOF_ALLOWUNDO;       // annulable (Ctrl+Z Explorateur) ; dialogues natifs sinon
-    int rc = SHFileOperationW(&op);
-
-    free(from);
-    return rc == 0 && !op.fAnyOperationsAborted;
+    if (!dest_dir || !dest_dir[0]) return 0;
+    return shell_op(move ? FOP_MOVE : FOP_COPY, paths, count, dest_dir, NULL, owner);
 }
 
 int fileops_clipboard_set(const char *const *paths, int count, int cut, HWND owner) {
@@ -127,19 +204,23 @@ int fileops_clipboard_set(const char *const *paths, int count, int cut, HWND own
 
 // Copie un seul fichier (chemins wide, double-null) vers un chemin cible precis.
 static int copy_one(const wchar_t *src, const wchar_t *dst, HWND owner) {
-    int sl = (int)wcslen(src), dl = (int)wcslen(dst);
-    wchar_t from[1024], to[1024];
-    if (sl + 2 > 1024 || dl + 2 > 1024) return 0;
-    memcpy(from, src, (size_t)(sl + 1) * sizeof(wchar_t)); from[sl + 1] = 0;
-    memcpy(to,  dst, (size_t)(dl + 1) * sizeof(wchar_t)); to[dl + 1]  = 0;
+    // CopyItem prend un DOSSIER destination plus un nom, la ou l'ancienne voie recevait un
+    // chemin de fichier complet. C'est mieux adapte a ce que fait l'appelant : il a justement
+    // calcule un nom unique ("fichier (2).txt") pour eviter la boite de conflit.
+    const wchar_t *leaf = dst;
+    for (const wchar_t *p = dst; *p; p++) if (*p == L'\\' || *p == L'/') leaf = p + 1;
+    size_t fl = (size_t)(leaf - dst);
+    if (fl == 0 || fl >= 1024 || !leaf[0]) return 0;
+    // Antislash final retire, SAUF sur une racine de lecteur : "C:" sans antislash ne designe
+    // pas la racine mais le dossier courant de ce lecteur.
+    while (fl > 3 && (dst[fl - 1] == L'\\' || dst[fl - 1] == L'/')) fl--;
 
-    SHFILEOPSTRUCTW op = {0};
-    op.hwnd  = owner;
-    op.wFunc = FO_COPY;
-    op.pFrom = from;
-    op.pTo   = to;
-    op.fFlags = FOF_ALLOWUNDO;
-    return SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
+    wchar_t folder[1024];
+    memcpy(folder, dst, fl * sizeof(wchar_t));
+    folder[fl] = 0;
+
+    const wchar_t *one[1] = { src };
+    return shell_op_w(FOP_COPY, one, 1, folder, leaf, owner);
 }
 
 int fileops_paste(const char *dest_dir, HWND owner) {
@@ -192,10 +273,8 @@ int fileops_paste(const char *dest_dir, HWND owner) {
                 off += l + 1;
             }
             from[off] = 0;
-            SHFILEOPSTRUCTW op = {0};
-            op.hwnd = owner; op.wFunc = FO_MOVE; op.pFrom = from; op.pTo = to;
-            op.fFlags = FOF_ALLOWUNDO;
-            ok = SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
+            (void)from;   // la liste double-nul ne sert plus : IFileOperation prend un tableau
+            ok = shell_op_w(FOP_MOVE, (const wchar_t *const *)srcs, (int)n, to, NULL, owner);
         } else {
             ok = 0;
         }
@@ -236,23 +315,16 @@ int fileops_paste(const char *dest_dir, HWND owner) {
 }
 
 int fileops_rename(const char *old_path, const char *new_path, HWND owner) {
-    wchar_t from[1024], to[1024];
-    int fn = MultiByteToWideChar(CP_UTF8, 0, old_path, -1, from, 1023);  // fn inclut le \0
-    if (fn <= 0) return 0;
-    from[fn] = 0;   // double-null
-    int tn = MultiByteToWideChar(CP_UTF8, 0, new_path, -1, to, 1023);
-    if (tn <= 0) return 0;
-    to[tn] = 0;
+    if (!old_path || !new_path) return 0;
+    // RenameItem attend un NOM, pas un chemin -- c'est la difference de contrat avec l'ancien
+    // FO_RENAME, a qui on donnait la destination complete. On prend donc le dernier composant.
+    const char *leaf = new_path;
+    for (const char *p = new_path; *p; p++)
+        if (*p == '\\' || *p == '/') leaf = p + 1;
+    if (!leaf[0]) return 0;
 
-    SHFILEOPSTRUCTW op = {0};
-    op.hwnd   = owner;
-    op.wFunc  = FO_RENAME;
-    op.pFrom  = from;
-    op.pTo    = to;
-    op.fFlags = FOF_ALLOWUNDO;
-    int rc = SHFileOperationW(&op);
-
-    return rc == 0 && !op.fAnyOperationsAborted;
+    const char *one[1] = { old_path };
+    return shell_op(FOP_RENAME, one, 1, NULL, leaf, owner);
 }
 
 // Fichier situe DANS une archive .zip : extrait vers %TEMP%\FileComet-Zip\<nom> puis
