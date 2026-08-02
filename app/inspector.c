@@ -599,7 +599,7 @@ static int text_button(const Theme *th, float x, float y, float bw, float bh,
 // `r` = demi-etendue du symbole. `on` = fonction active ; sinon on la barre.
 static void toggle_glyph(float cx, float cy, float r, int kind, int on, Color c,
                          float clx, float cly, float clw, float clh, int *cnt) {
-    float t = 1.7f * g_dpi_scale;
+    float t = 1.5f * g_dpi_scale;
     if (kind == 0) {                     // DIESE : deux barres verticales, deux horizontales
         float q = r * 0.44f;
         *cnt += push_line(&g_frame_arena, cx - q, cy - r, cx - q, cy + r, t, COL(c), clx, cly, clw, clh);
@@ -629,7 +629,11 @@ static int toggle_button(const Theme *th, float x, float y, float bw, float bh, 
         *cnt += push_rect(&g_frame_arena, x + BTN_PAD_X, y + BTN_PAD_Y,
                           bw - 2.0f * BTN_PAD_X, bh - 2.0f * BTN_PAD_Y,
                           COL(theme_hover_fill(th)), 4.0f, clx, cly, clw, clh);
-    toggle_glyph(x + bw * 0.5f, y + bh * 0.5f, bh * 0.34f, kind, on, th->text,
+    // Taille et couleur : symbole d'environ 12 px pour un bouton de
+    // 24, trace dans un gris clair -- pas dans la couleur du texte. Mes premieres valeurs
+    // (16 px, quasi noir) faisaient deux pates sombres au bout de la rangee.
+    Color gc = th->text_faint; gc.a = 0.72f;   // ~#B8B9BA, un cran plus clair que text_faint
+    toggle_glyph(x + bw * 0.5f, y + bh * 0.5f, bh * 0.25f, kind, on, gc,
                  clx, cly, clw, clh, cnt);
     return hov && (g_click || g_dblclick);
 }
