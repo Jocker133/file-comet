@@ -578,6 +578,20 @@ static int text_button(const Theme *th, float x, float y, float bw, float bh,
 }
 
 // Bouton ICONE avec etat actif (les toolbar_button de la barre d'outils n'en ont pas).
+// Cadre d'un GROUPE de boutons (placement, zoom). Il etait rempli en th->panel, c'est-a-dire
+// en blanc sur une barre blanche : seul le bouton actif se voyait, et le groupe ne se lisait pas
+// comme un ensemble. On pose donc une teinte legere -- th->stripe, qui est sombre en theme clair
+// et claire en theme sombre, donc juste dans les deux -- et on adoucit le trait, qui n'a plus a
+// porter la forme a lui seul.
+static void group_frame(const Theme *th, float x, float y, float w, float h,
+                        float clx, float cly, float clw, float clh, int *cnt) {
+    Color edge = th->text_faint; edge.a = 0.22f;
+    Color fill = th->stripe;     fill.a = 0.06f;
+    *cnt += push_rect(&g_frame_arena, x, y, w, h, COL(edge), 6.0f, clx, cly, clw, clh);
+    *cnt += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f,
+                      COL(fill), 5.0f, clx, cly, clw, clh);
+}
+
 static int icon_button(const Theme *th, float x, float y, float sz, unsigned int cp, int active,
                        float clx, float cly, float clw, float clh, int *cnt) {
     if (active) {   // meme traitement que text_button ci-dessus
@@ -655,11 +669,9 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         { inspector_close(); g_dirty = 1; }
     x += bsz + 10.0f * dpi;
 
-    {   // groupe placement (cadre fin)
+    {   // groupe placement
         float gw = bsz * 3 + 8.0f;
-        Color gb = th->text_faint; gb.a = 0.30f;
-        cnt += push_rect(&g_frame_arena, x - 4.0f, bar_y - 2.0f, gw, bsz + 4.0f, COL(gb), 6.0f, clx, cly, clw, clh);
-        cnt += push_rect(&g_frame_arena, x - 3.0f, bar_y - 1.0f, gw - 2.0f, bsz + 2.0f, COL(th->panel), 5.0f, clx, cly, clw, clh);
+        group_frame(th, x - 4.0f, bar_y - 2.0f, gw, bsz + 4.0f, clx, cly, clw, clh, &cnt);
         if (icon_button(th, x, bar_y, bsz, ICON_I_AUTO, g_mode == 0, clx, cly, clw, clh, &cnt))
             { g_mode = 0; g_dirty = 1; }
         x += bsz;
@@ -673,9 +685,7 @@ int inspector_build_emit(const Theme *th, int w, int h) {
 
     if (g_tex) {   // groupe zoom + habillage : seulement pour les images decodees
         float gw = bsz * 3 + 8.0f;
-        Color gb = th->text_faint; gb.a = 0.30f;
-        cnt += push_rect(&g_frame_arena, x - 4.0f, bar_y - 2.0f, gw, bsz + 4.0f, COL(gb), 6.0f, clx, cly, clw, clh);
-        cnt += push_rect(&g_frame_arena, x - 3.0f, bar_y - 1.0f, gw - 2.0f, bsz + 2.0f, COL(th->panel), 5.0f, clx, cly, clw, clh);
+        group_frame(th, x - 4.0f, bar_y - 2.0f, gw, bsz + 4.0f, clx, cly, clw, clh, &cnt);
         if (icon_button(th, x, bar_y, bsz, ICON_I_FIT, g_zoom_mode == 0, clx, cly, clw, clh, &cnt))
             { g_zoom_mode = 0; g_dirty = 1; }
         x += bsz;
