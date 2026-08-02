@@ -9429,7 +9429,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // L'INSPECTOR (s'il est ouvert) reserve sa tranche a droite ou en bas ; les panneaux
     // recoivent le reste. (Son contenu est dessine plus bas, apres les pane_emit.)
     if (inspector_is_open())
-        inspector_split(&content_x, &content_y, &content_w, &content_h);
+        inspector_split(&content_x, &content_y, &content_w, &content_h, LEAF_TAB_H);
 
     layout_node(&ui, th, g_root, content_x, content_y, content_w, content_h, w, h);
 

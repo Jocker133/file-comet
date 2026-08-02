@@ -29,7 +29,13 @@ void inspector_set_file(const char *abs_path, const char *name,
 
 // Reserve la zone de l'inspector DANS le rect de contenu (le modifie en place : les
 // panneaux recoivent le reste). Memorise la zone + le rect du separateur pour la frame.
-void inspector_split(float *cx, float *cy, float *cw, float *ch);
+// Reserve la tranche de l'inspecteur dans la zone de contenu (le reste revient aux panneaux).
+// `top_reserved` : hauteur INTOUCHABLE en haut a droite -- c'est la bande des boutons de
+// fenetre (reduire / agrandir / fermer). Sans elle, l'inspecteur a droite demarre a y=0 et,
+// comme il est dessine apres eux, il les recouvre : la fenetre devient impossible a fermer
+// autrement qu'au clavier. Ne s'applique qu'au placement A DROITE ; en bas, la question ne se
+// pose pas.
+void inspector_split(float *cx, float *cy, float *cw, float *ch, float top_reserved);
 
 // Dessine l'inspector (chrome + image/icone + carte d'infos + badge %) et traite les
 // clics de SES boutons. A appeler apres les pane_emit, avant les overlays. Renvoie le

@@ -506,7 +506,7 @@ void inspector_set_file(const char *abs_path, const char *name,
     if (g_props_loaded == 0 && g_info == 2) load_props(wpath);   // carte complete deja ouverte
 }
 
-void inspector_split(float *cx, float *cy, float *cw, float *ch) {
+void inspector_split(float *cx, float *cy, float *cw, float *ch, float top_reserved) {
     g_ccx = *cx; g_ccy = *cy; g_ccw = *cw; g_cch = *ch;
     float divw = 6.0f * g_dpi_scale;
 
@@ -517,8 +517,9 @@ void inspector_split(float *cx, float *cy, float *cw, float *ch) {
         float min_w = 260.0f * g_dpi_scale, max_w = *cw - 320.0f * g_dpi_scale;
         if (iw < min_w) iw = min_w;
         if (iw > max_w) iw = max_w;
-        g_ix = *cx + *cw - iw; g_iy = *cy; g_iw = iw; g_ih = *ch;
-        g_dx = g_ix - divw;    g_dy = *cy; g_dw = divw; g_dh = *ch;
+        // Le panneau demarre SOUS la bande des boutons de fenetre (cf. inspector.h).
+        g_ix = *cx + *cw - iw; g_iy = *cy + top_reserved; g_iw = iw; g_ih = *ch - top_reserved;
+        g_dx = g_ix - divw;    g_dy = g_iy;               g_dw = divw; g_dh = g_ih;
         *cw -= iw + divw;
     } else {
         float ih = *ch * g_ratio;
