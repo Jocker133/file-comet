@@ -560,8 +560,13 @@ static int text_button(const Theme *th, float x, float y, float bw, float bh,
                        float clx, float cly, float clw, float clh, int *cnt) {
     int hov = g_mouse_x >= x && g_mouse_x < x + bw && g_mouse_y >= y && g_mouse_y < y + bh;
     if (active) {
-        Color a = th->accent; a.a = 0.18f;
-        *cnt += push_rect(&g_frame_arena, x, y, bw, bh, COL(a), 4.0f, clx, cly, clw, clh);
+        // ACTIF = le traitement employe partout ailleurs dans l'application : fond bleu
+        // clair cerne d'un trait accent. Le voile d'accent a 18 % qu'on avait ici etait si
+        // pale qu'il ne se lisait pas -- rien n'indiquait quel mode etait courant.
+        Color aedge = th->accent; aedge.a = 1.0f;
+        *cnt += push_rect(&g_frame_arena, x, y, bw, bh, COL(aedge), 4.0f, clx, cly, clw, clh);
+        *cnt += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, bw - 2.0f, bh - 2.0f,
+                          COL(theme_hover_fill(th)), 3.0f, clx, cly, clw, clh);
     } else if (hov) {
         *cnt += push_rect(&g_frame_arena, x, y, bw, bh, COL(th->hover), 4.0f, clx, cly, clw, clh);
     }
@@ -575,9 +580,11 @@ static int text_button(const Theme *th, float x, float y, float bw, float bh,
 // Bouton ICONE avec etat actif (les toolbar_button de la barre d'outils n'en ont pas).
 static int icon_button(const Theme *th, float x, float y, float sz, unsigned int cp, int active,
                        float clx, float cly, float clw, float clh, int *cnt) {
-    if (active) {
-        Color a = th->accent; a.a = 0.18f;
-        *cnt += push_rect(&g_frame_arena, x, y, sz, sz, COL(a), 4.0f, clx, cly, clw, clh);
+    if (active) {   // meme traitement que text_button ci-dessus
+        Color aedge = th->accent; aedge.a = 1.0f;
+        *cnt += push_rect(&g_frame_arena, x, y, sz, sz, COL(aedge), 4.0f, clx, cly, clw, clh);
+        *cnt += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, sz - 2.0f, sz - 2.0f,
+                          COL(theme_hover_fill(th)), 3.0f, clx, cly, clw, clh);
     }
     return toolbar_button(th, x, y, sz, sz, cp, 1, clx, cly, clw, clh, cnt);
 }
@@ -590,9 +597,11 @@ static int icon_button(const Theme *th, float x, float y, float sz, unsigned int
 static int sm_icon_button(const Theme *th, float x, float y, float sz, unsigned int cp, int active,
                           float clx, float cly, float clw, float clh) {
     int hov = g_mouse_x >= x && g_mouse_x < x + sz && g_mouse_y >= y && g_mouse_y < y + sz;
-    if (active) {
-        Color a = th->accent; a.a = 0.18f;
-        push_rect(&g_small_arena, x, y, sz, sz, COL(a), 4.0f, clx, cly, clw, clh);
+    if (active) {   // idem ; tout part dans la bande petite police (regle des bandes)
+        Color aedge = th->accent; aedge.a = 1.0f;
+        push_rect(&g_small_arena, x, y, sz, sz, COL(aedge), 4.0f, clx, cly, clw, clh);
+        push_rect(&g_small_arena, x + 1.0f, y + 1.0f, sz - 2.0f, sz - 2.0f,
+                  COL(theme_hover_fill(th)), 3.0f, clx, cly, clw, clh);
     } else if (hov) {
         push_rect(&g_small_arena, x, y, sz, sz, COL(th->hover), 4.0f, clx, cly, clw, clh);
     }
@@ -701,7 +710,9 @@ int inspector_build_emit(const Theme *th, int w, int h) {
             s->x = ax; s->y = ay; s->w = aw; s->h = ah;
             s->r = th->panel.r; s->g = th->panel.g; s->b = th->panel.b; s->a = 1.0f;
             s->clip_x = clx; s->clip_y = cly; s->clip_w = clw; s->clip_h = clh;
-            s->tex_u0 = s->tex_u1 = 8.0f * dpi;   // taille de case (constante : u0 == u1)
+            // Carreaux LARGES : a 8 px la trame etait si fine qu'elle grisaillait le fond au lieu
+        // de se lire comme un damier. 16 px donne une trame calme, qui reste un decor.
+        s->tex_u0 = s->tex_u1 = 16.0f * dpi;   // taille de case (constante : u0 == u1)
             s->use_texture = 5.0f;
             if (shape_clip_clamp(s)) cnt++; else arena_pop_to(&g_frame_arena, save);
         } else {
