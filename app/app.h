@@ -48,6 +48,8 @@ typedef struct TreeDir {
     FileList        files;
     int            *sorted;
     int             count;
+    int             auto_open;   // 1 = ouvert par le FILTRE, pas par l'utilisateur -> se
+                                 //     refermera tout seul quand le filtre disparaitra
     struct TreeDir *next;
 } TreeDir;
 

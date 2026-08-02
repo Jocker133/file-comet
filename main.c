@@ -46,6 +46,7 @@
 #include "inspector.h"  // panneau de preview (Espace) (app/inspector.c)
 #include "sizes.h"      // calcul des tailles de dossiers + cache (extrait dans fs/sizes.c)
 #include "shares.h"
+#include "treefind.h"  // dossiers a deplier pour reveler les correspondances (fs/treefind.c)
 #include "netloc.h"    // emplacements reseau saisis a la main (app/netloc.c)     // enumeration des partages des serveurs reseau connus (fs/shares.c)
 #include "unc.h"        // unc_split (decoupage "\\serveur\partage")
 #include "settings.h"   // persistance registre (theme/langue/fenetre/layout) (app/settings.c)
@@ -10728,6 +10729,23 @@ static void render_frame(HWND hwnd) {
     // tries par taille : sans ca, une taille arrivant apres coup laissait la ligne a sa place
     // (liste mal triee tant qu'on ne recliquait pas l'en-tete). SORT_SIZE couvre Taille, Total
     // d'elements, Utilisation du volume et du dossier (tous mappes dessus). Selection preservee.
+    // Vue arbre + filtre : les branches REPLIEES ne sont pas scannees, une correspondance qui
+    // s'y trouve serait donc invisible. Un parcours de fond dit quels dossiers ouvrir ; on les
+    // ouvre en les marquant, pour pouvoir les refermer quand le filtre disparait -- le pliage
+    // appartient a l'utilisateur, le filtre ne fait que l'emprunter.
+    if (P->disp_active && !P->search_mode && !P->group_date && P->filter[0]) {
+        treefind_request(P->dir, P->filter);
+        if (treefind_consume()) {
+            tree_collapse_auto(P);   // les ouvertures de la question precedente sont caduques
+            for (int i = 0, tn = treefind_count(); i < tn; i++)
+                tree_expand_auto(P, treefind_at(i));
+            g_dirty = 1;
+        }
+    } else {
+        treefind_request(NULL, NULL);   // annule la demande en cours
+        if (tree_collapse_auto(P)) g_dirty = 1;
+    }
+
     // Partages reseau decouverts en tache de fond : on les integre a la liste stable. Rien a
     // re-trier cote panneaux -- ils n'alimentent que la barre laterale.
     if (shares_consume()) {
@@ -11266,6 +11284,7 @@ int main(int argc, char **argv) {
     InitializeCriticalSection(&g_mailbox_lock);
     sizes_init();   // section critique du module tailles (g_size_lock vit dans sizes.c)
     shares_init();
+    treefind_init();
 
     // Les lettres reseau montees nous donnent les SERVEURS ; on leur demande la liste complete
     // de leurs partages, pour pouvoir proposer ceux que l'utilisateur n'a pas montes. Un job
@@ -11436,6 +11455,7 @@ int main(int argc, char **argv) {
         DeleteCriticalSection(&g_mailbox_lock);
         sizes_shutdown();   // g_size_lock vit dans sizes.c
         shares_shutdown();
+        treefind_shutdown();
         arena_destroy(&g_frame_arena);
     }
     // Si l'attente a expire, on ne libere RIEN : un job survivant continuerait a se servir de

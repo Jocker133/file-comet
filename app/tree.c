@@ -74,6 +74,27 @@ void tree_toggle_path(Pane *p, const char *path) {
 }
 int  tree_is_expanded(Pane *p, const char *path)   { return tree_find(p, path) != NULL; }
 void tree_expand_path(Pane *p, const char *path)   { if (!tree_find(p, path)) tree_expand(p, path); }
+
+void tree_expand_auto(Pane *p, const char *path) {
+    if (tree_find(p, path)) return;          // deja ouvert (par l'utilisateur) : on n'y touche pas
+    tree_expand(p, path);
+    TreeDir *t = tree_find(p, path);
+    if (t) t->auto_open = 1;
+}
+
+int tree_collapse_auto(Pane *p) {
+    int n = 0;
+    for (;;) {                               // tree_collapse defait le chainage : on reprend a zero
+        TreeDir *victim = NULL;
+        for (TreeDir *t = p->tree_head; t; t = t->next) if (t->auto_open) { victim = t; break; }
+        if (!victim) break;
+        char path[1024];
+        snprintf(path, sizeof(path), "%s", victim->path);
+        tree_collapse(p, path);
+        n++;
+    }
+    return n;
+}
 void tree_collapse_path(Pane *p, const char *path) { tree_collapse(p, path); }
 
 // --- Filtrage EN VUE ARBRE ---------------------------------------------------------------

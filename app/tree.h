@@ -15,6 +15,14 @@ void tree_free_all(Pane *p);                      // libere tous les dossiers de
 void tree_toggle_path(Pane *p, const char *path); // plie/deplie le dossier `path`
 int  tree_is_expanded(Pane *p, const char *path);  // le dossier est-il deplie ?
 void tree_expand_path(Pane *p, const char *path);   // deplie (si pas deja) -- anim de revelation
+// Deplie pour REVELER une correspondance du filtre. Un dossier deja ouvert par l'utilisateur
+// garde son statut : le filtre n'a pas a se l'approprier, sinon il le refermerait en partant.
+void tree_expand_auto(Pane *p, const char *path);
+// Referme tout ce que le filtre avait ouvert, et rien d'autre. Le pliage appartient a
+// l'utilisateur : ce qu'il a ouvert lui-meme reste ouvert.
+// Renvoie le nombre de dossiers refermes : l'appelant doit redessiner si c'est non nul, sinon
+// l'arbre se referme en memoire pendant que l'ecran garde l'image d'avant.
+int  tree_collapse_auto(Pane *p);
 void tree_collapse_path(Pane *p, const char *path); // replie -- commit differe de l'anim
 void tree_flatten(Pane *p);
 // Compteurs "correspondances / total" sur l'arbre CONNU (racine + deplies). A utiliser plutot
