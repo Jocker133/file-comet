@@ -19,7 +19,10 @@ void inspector_set_layout(int mode);
 void inspector_toggle(void);       // barre Espace : ouvre/ferme
 void inspector_gpu_reset(void);    // device GPU perdu : oublie la texture, rechargera
 void inspector_file_changed(const char *dir);   // le dossier du fichier affiche a change : recharger
-void inspector_close(void);        // croix / Echap
+void inspector_close(void);
+// Quart de tour de la VUE (dir > 0 : horaire). Ne touche PAS le fichier : c'est un etat
+// d'affichage, remis a zero au changement d'image.
+void inspector_rotate(int dir);        // croix / Echap
 int  inspector_is_open(void);
 
 // La selection a (peut-etre) change : charge `abs_path` si different du fichier courant.

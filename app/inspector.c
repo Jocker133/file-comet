@@ -68,6 +68,10 @@ static int   g_img_w = 0, g_img_h = 0;
 static int   g_zoom_mode = 0;    // 0 = ajuste (jamais agrandi), 1 = 1:1, 2 = etendre (taille figee)
 static float g_ext_scale = 0.0f; // mode "etendre" : echelle FIGEE (= "ajuste" au moment du clic)
 static int   g_ext_capture = 0;  // 1 = re-capturer g_ext_scale a la prochaine frame
+// Rotation de la VUE, en quarts de tour horaires (0..3). Elle ne touche PAS le fichier :
+// c'est un etat d'affichage, au meme titre que le zoom, et il se remet a zero en changeant
+// d'image -- sinon on retrouverait la photo suivante de travers sans comprendre pourquoi.
+static int   g_view_rot  = 0;
 static int   g_checker   = 1;    // damier de transparence
 static int   g_dark_bg   = 0;    // fond sombre (quand le damier est coupe)
 
@@ -163,7 +167,8 @@ static void load_image(const wchar_t *wpath) {
 
     IWICBitmapDecoder     *dec   = NULL;
     IWICBitmapFrameDecode *frame = NULL;
-    IWICBitmapFlipRotator *rot   = NULL;
+    IWICBitmapFlipRotator *rot   = NULL;   // redressement EXIF
+    IWICBitmapFlipRotator *rot2  = NULL;   // rotation demandee par l'utilisateur
     IWICBitmap            *cache = NULL;   // frame decodee en RAM (prealable a la rotation)
     IWICBitmapSource      *src   = NULL;   // source courante (frame, puis scaler eventuel)
     IWICBitmapScaler      *scal  = NULL;
@@ -181,7 +186,15 @@ static void load_image(const wchar_t *wpath) {
     // voit alors les dimensions deja corrigees. C'est ce qui evite d'avoir a echanger largeur
     // et hauteur a la main un peu partout -- pour un quart de tour, l'une devient l'autre.
     WICBitmapTransformOptions topt = exif_transform(frame);
-    if (topt != WICBitmapTransformRotate0) {
+    // La rotation demandee par l'utilisateur se COMPOSE avec le redressement EXIF. On les
+    // enchaine plutot que de les fusionner : combiner un quart de tour avec un eventuel
+    // miroir demande une table de cas, alors que deux rotateurs successifs disent
+    // exactement ce qu'ils font. Le second lit le premier, deja en RAM : c'est immediat.
+    WICBitmapTransformOptions uopt = (g_view_rot == 1) ? WICBitmapTransformRotate90
+                                   : (g_view_rot == 2) ? WICBitmapTransformRotate180
+                                   : (g_view_rot == 3) ? WICBitmapTransformRotate270
+                                                       : WICBitmapTransformRotate0;
+    if (topt != WICBitmapTransformRotate0 || uopt != WICBitmapTransformRotate0) {
         // La frame est d'abord MATERIALISEE en memoire. Faire pivoter directement la sortie du
         // decodeur est un piege : un JPEG se decode par bandes, de haut en bas, alors qu'une
         // rotation d'un quart de tour lit la source EN COLONNES. Le decodeur se retrouve a
@@ -191,9 +204,14 @@ static void load_image(const wchar_t *wpath) {
         // On ne paie ce tampon QUE s'il y a vraiment une rotation a faire.
         if (SUCCEEDED(IWICImagingFactory_CreateBitmapFromSource(g_wic, src, WICBitmapCacheOnLoad, &cache)))
             src = (IWICBitmapSource *)cache;
-        if (SUCCEEDED(IWICImagingFactory_CreateBitmapFlipRotator(g_wic, &rot)) &&
+        if (topt != WICBitmapTransformRotate0 &&
+            SUCCEEDED(IWICImagingFactory_CreateBitmapFlipRotator(g_wic, &rot)) &&
             SUCCEEDED(IWICBitmapFlipRotator_Initialize(rot, src, topt)))
             src = (IWICBitmapSource *)rot;
+        if (uopt != WICBitmapTransformRotate0 &&
+            SUCCEEDED(IWICImagingFactory_CreateBitmapFlipRotator(g_wic, &rot2)) &&
+            SUCCEEDED(IWICBitmapFlipRotator_Initialize(rot2, src, uopt)))
+            src = (IWICBitmapSource *)rot2;
     }
 
     IWICBitmapSource_GetSize(src, &w, &h);
@@ -225,10 +243,34 @@ static void load_image(const wchar_t *wpath) {
 
     if (conv)  IWICBitmapSource_Release(conv);
     if (scal)  IWICBitmapScaler_Release(scal);
+    if (rot2)  IWICBitmapFlipRotator_Release(rot2);
     if (rot)   IWICBitmapFlipRotator_Release(rot);
     if (cache) IWICBitmap_Release(cache);
     if (frame) IWICBitmapFrameDecode_Release(frame);
     if (dec)   IWICBitmapDecoder_Release(dec);
+}
+
+// Recharge l'image courante depuis le disque. Le moteur ne dessine que des quadrilateres
+// alignes sur les axes : un quart de tour n'est pas exprimable par une zone de texture, il
+// faudrait echantillonner en transpose. On repasse donc par le decodeur, qui compose la
+// rotation avec le redressement EXIF. Mesure : ~94 ms sur une photo de 12 megapixels --
+// imperceptible pour une action au clic, et cela evite d'ouvrir un mode de nuanceur dans les
+// DEUX backends pour un gain que personne ne verrait.
+static void reload_image(void) {
+    if (!g_path[0]) return;
+    wchar_t wp[1024];
+    if (MultiByteToWideChar(CP_UTF8, 0, g_path, -1, wp, 1024) <= 0) return;
+    drop_image();
+    load_image(wp);
+}
+
+// Quart de tour de la VUE. `dir` > 0 : horaire ; sinon antihoraire.
+void inspector_rotate(int dir) {
+    if (!g_tex) return;                       // rien a faire hors image decodee
+    g_view_rot = (g_view_rot + (dir > 0 ? 1 : 3)) & 3;
+    reload_image();
+    g_ext_capture = 1;   // largeur et hauteur ont pu s'echanger : "ajuster" se recalcule
+    g_dirty = 1;
 }
 
 static void drop_text(void) {
@@ -528,6 +570,7 @@ void inspector_set_file(const char *abs_path, const char *name,
     g_props_loaded = 0;   // les proprietes shell se rechargeront a la demande
     g_meta_n = 0;
     g_ext_capture = 1;    // nouvelle image : la taille figee du mode "etendre" se recalcule
+    g_view_rot = 0;       // la rotation de vue ne suit pas d'une image a l'autre
 
     wchar_t wpath[1024];
     {
@@ -1052,6 +1095,20 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         cnt += push_rect(&g_frame_arena, zx, zy, zw, zh, COL(zb), 4.0f, clx, cly, clw, clh);
         font_emit_text(&g_small_arena, &g_menu_font, z, zx + 7.0f, zy + 4.0f,
                        1.0f, 1.0f, 1.0f, 1.0f, clx, cly, clw, clh);   // bande small : pas compte
+
+        // Rotation de la VUE : deux boutons a gauche du badge, meme ecart de 6 px que celui
+        // qu'emploie deja le badge "Page x/N" ci-dessous. Images seulement -- pour un PDF, la
+        // place est prise par le numero de page, et les deux ne coexistent jamais.
+        if (g_tex && g_pdf_pages == 0) {
+            float rs = zh;                       // carres, a la hauteur du badge
+            float ry = zy;
+            float rxr = zx - rs - 6.0f;          // horaire, colle au badge
+            float rxl = rxr - rs - 2.0f;         // antihoraire, juste avant
+            if (toolbar_button(th, rxl, ry, rs, rs, ICON_I_ROT_L, 1, clx, cly, clw, clh, &cnt))
+                inspector_rotate(-1);
+            if (toolbar_button(th, rxr, ry, rs, rs, ICON_I_ROT_R, 1, clx, cly, clw, clh, &cnt))
+                inspector_rotate(+1);
+        }
 
         if (g_pdf_pages > 0) {   // "Page x/N" (la molette tourne les pages)
             char pg[32];

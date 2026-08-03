@@ -39,4 +39,10 @@
 #define ICON_WIN_RESTORE 0xE923   // restaurer (2 carres)
 #define ICON_WIN_CLOSE   0xE8BB   // fermer (croix)
 
+// Rotation de l'apercu. Paire MIROIR voisine de l'icone de recadrage dans la police : les
+// concepteurs y ont groupe les outils d'image, contrairement aux fleches courbes de la plage
+// E10x qui vivent parmi les icones d'historique.
+#define ICON_I_ROT_R 0xE7A6   // quart de tour horaire
+#define ICON_I_ROT_L 0xE7A7   // quart de tour antihoraire
+
 #endif // GLYPHS_H
