@@ -164,6 +164,7 @@ static void load_image(const wchar_t *wpath) {
     IWICBitmapDecoder     *dec   = NULL;
     IWICBitmapFrameDecode *frame = NULL;
     IWICBitmapFlipRotator *rot   = NULL;
+    IWICBitmap            *cache = NULL;   // frame decodee en RAM (prealable a la rotation)
     IWICBitmapSource      *src   = NULL;   // source courante (frame, puis scaler eventuel)
     IWICBitmapScaler      *scal  = NULL;
     IWICBitmapSource      *conv  = NULL;
@@ -180,10 +181,20 @@ static void load_image(const wchar_t *wpath) {
     // voit alors les dimensions deja corrigees. C'est ce qui evite d'avoir a echanger largeur
     // et hauteur a la main un peu partout -- pour un quart de tour, l'une devient l'autre.
     WICBitmapTransformOptions topt = exif_transform(frame);
-    if (topt != WICBitmapTransformRotate0 &&
-        SUCCEEDED(IWICImagingFactory_CreateBitmapFlipRotator(g_wic, &rot)) &&
-        SUCCEEDED(IWICBitmapFlipRotator_Initialize(rot, src, topt)))
-        src = (IWICBitmapSource *)rot;
+    if (topt != WICBitmapTransformRotate0) {
+        // La frame est d'abord MATERIALISEE en memoire. Faire pivoter directement la sortie du
+        // decodeur est un piege : un JPEG se decode par bandes, de haut en bas, alors qu'une
+        // rotation d'un quart de tour lit la source EN COLONNES. Le decodeur se retrouve a
+        // reprendre l'image pour chaque colonne demandee -- sur une photo de 12 megapixels,
+        // l'apercu ne rendait plus la main (fenetre marquee "ne repond pas"). Decodee une fois
+        // en RAM, la source offre un acces aleatoire et la rotation devient immediate.
+        // On ne paie ce tampon QUE s'il y a vraiment une rotation a faire.
+        if (SUCCEEDED(IWICImagingFactory_CreateBitmapFromSource(g_wic, src, WICBitmapCacheOnLoad, &cache)))
+            src = (IWICBitmapSource *)cache;
+        if (SUCCEEDED(IWICImagingFactory_CreateBitmapFlipRotator(g_wic, &rot)) &&
+            SUCCEEDED(IWICBitmapFlipRotator_Initialize(rot, src, topt)))
+            src = (IWICBitmapSource *)rot;
+    }
 
     IWICBitmapSource_GetSize(src, &w, &h);
 
@@ -215,6 +226,7 @@ static void load_image(const wchar_t *wpath) {
     if (conv)  IWICBitmapSource_Release(conv);
     if (scal)  IWICBitmapScaler_Release(scal);
     if (rot)   IWICBitmapFlipRotator_Release(rot);
+    if (cache) IWICBitmap_Release(cache);
     if (frame) IWICBitmapFrameDecode_Release(frame);
     if (dec)   IWICBitmapDecoder_Release(dec);
 }
