@@ -118,6 +118,43 @@ static void drop_image(void) {
 }
 
 // Decode `wpath` via WIC -> texture GPU BGRA mipmappee. Echec silencieux (pas une image).
+// --- Orientation EXIF -----------------------------------------------------------------------
+// Un appareil photo n'oriente pas ses pixels : le capteur ne tourne pas avec le boitier. Une
+// photo prise a la verticale est donc ENREGISTREE couchee, accompagnee d'un champ qui dit
+// comment la redresser a l'affichage. Ne pas lire ce champ, c'est montrer la photo de travers
+// -- ce que faisaient nos apercus, seuls a le faire face a l'Explorateur ou a un navigateur.
+//
+// Le champ vaut 1 a 8 : quatre rotations, chacune avec ou sans miroir. 1, 3, 6 et 8 couvrent
+// l'immense majorite des cas ; les variantes miroir viennent des cameras frontales et des
+// scanners.
+static WICBitmapTransformOptions exif_transform(IWICBitmapFrameDecode *frame) {
+    IWICMetadataQueryReader *qr = NULL;
+    if (FAILED(IWICBitmapFrameDecode_GetMetadataQueryReader(frame, &qr)) || !qr)
+        return WICBitmapTransformRotate0;
+
+    unsigned o = 1;
+    PROPVARIANT pv;
+    PropVariantInit(&pv);
+    // Chemin JPEG. Les autres conteneurs rangent le champ ailleurs (ou pas du tout) : l'echec
+    // est le cas NORMAL pour un PNG ou une capture d'ecran, pas une erreur a signaler.
+    if (SUCCEEDED(IWICMetadataQueryReader_GetMetadataByName(qr, L"/app1/ifd/{ushort=274}", &pv))
+        && pv.vt == VT_UI2)
+        o = pv.uiVal;
+    PropVariantClear(&pv);
+    IWICMetadataQueryReader_Release(qr);
+
+    switch (o) {
+        case 2: return WICBitmapTransformFlipHorizontal;
+        case 3: return WICBitmapTransformRotate180;
+        case 4: return WICBitmapTransformFlipVertical;
+        case 5: return WICBitmapTransformRotate90  | WICBitmapTransformFlipHorizontal;
+        case 6: return WICBitmapTransformRotate90;
+        case 7: return WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal;
+        case 8: return WICBitmapTransformRotate270;
+        default: return WICBitmapTransformRotate0;   // 1, absent, ou valeur aberrante
+    }
+}
+
 static void load_image(const wchar_t *wpath) {
     drop_image();
     if (!g_wic &&
@@ -126,6 +163,7 @@ static void load_image(const wchar_t *wpath) {
 
     IWICBitmapDecoder     *dec   = NULL;
     IWICBitmapFrameDecode *frame = NULL;
+    IWICBitmapFlipRotator *rot   = NULL;
     IWICBitmapSource      *src   = NULL;   // source courante (frame, puis scaler eventuel)
     IWICBitmapScaler      *scal  = NULL;
     IWICBitmapSource      *conv  = NULL;
@@ -136,8 +174,18 @@ static void load_image(const wchar_t *wpath) {
     if (FAILED(IWICBitmapDecoder_GetFrame(dec, 0, &frame))) { IWICBitmapDecoder_Release(dec); return; }
 
     UINT w = 0, h = 0;
-    IWICBitmapFrameDecode_GetSize(frame, &w, &h);
     src = (IWICBitmapSource *)frame;
+
+    // Redressement EXIF EN TETE de chaine : tout ce qui suit (reduction, conversion, texture)
+    // voit alors les dimensions deja corrigees. C'est ce qui evite d'avoir a echanger largeur
+    // et hauteur a la main un peu partout -- pour un quart de tour, l'une devient l'autre.
+    WICBitmapTransformOptions topt = exif_transform(frame);
+    if (topt != WICBitmapTransformRotate0 &&
+        SUCCEEDED(IWICImagingFactory_CreateBitmapFlipRotator(g_wic, &rot)) &&
+        SUCCEEDED(IWICBitmapFlipRotator_Initialize(rot, src, topt)))
+        src = (IWICBitmapSource *)rot;
+
+    IWICBitmapSource_GetSize(src, &w, &h);
 
     // Tres grandes images : reduites a 4096 max (limite raisonnable de texture + de RAM).
     if (w > 4096 || h > 4096) {
@@ -166,6 +214,7 @@ static void load_image(const wchar_t *wpath) {
 
     if (conv)  IWICBitmapSource_Release(conv);
     if (scal)  IWICBitmapScaler_Release(scal);
+    if (rot)   IWICBitmapFlipRotator_Release(rot);
     if (frame) IWICBitmapFrameDecode_Release(frame);
     if (dec)   IWICBitmapDecoder_Release(dec);
 }
