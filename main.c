@@ -3298,6 +3298,11 @@ void tfilter_rebuild(Pane *p) {
 // Hauteur d'une ligne. RECALCULEE depuis line_height apres font_init (= texte + marge
 // constante), pour que la densite suive la taille de police sans jamais comprimer le
 // texte. La valeur ici n'est qu'un defaut avant l'init.
+// Gabarit d'une tuile de lecteur (vue "Ce PC"). Partage entre la MESURE du contenu et son
+// DESSIN : les deux doivent s'accorder, sinon le defilement se borne sur une hauteur qui n'est
+// pas celle affichee.
+#define THISPC_TILE_W (270.0f * g_dpi_scale)
+#define THISPC_TILE_H (54.0f  * g_dpi_scale)
 static float ROW_H = 22.0f;
 // Marge verticale -> ROW_H ~25px a la valeur par defaut (g_row_spacing = 6). Reglable via
 // Options ("Espacement") : c'est la DENSITE de la liste, independante de la taille de police.
@@ -3490,6 +3495,7 @@ struct PaneView {
     int    active;        // ce panneau a-t-il le focus ?
     int    has_bar;       // la barre de scroll est-elle visible (contenu deborde) ?
     float  bar_x, thumb_y, thumb_h;   // geometrie de la barre (piste = list_y..list_y+list_h)
+    float  content_h;     // hauteur du contenu (vues qui bornent elles-memes leur defilement)
     int    is_thispc;     // 1 = vue virtuelle "Ce PC" (liste des lecteurs)
     int    is_treemap;    // 1 = vue TREEMAP des tailles (mosaique proportionnelle)
     int    anim_P;        // anim depliage : index disp du dossier anime (-1 si aucun) ; lignes di>anim_P sont EN MOUVEMENT
@@ -3609,6 +3615,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     FileList *fl  = pane_list(pane);
     int      *flt = pane_filt(pane);
     pane->disp_active = 0;   // par defaut affichage plat ; le mode Details (plus bas) l'active
+    v->content_h = 0.0f;     // arene de frame : rien n'est remis a zero tout seul
     v->is_thispc = 0;        // IMPORTANT : la PaneView vient de l'arene de frame (non remise a zero) ;
                              // sans ca, la valeur 1 d'une frame "Ce PC" persisterait apres navigation.
     v->is_treemap = 0;       // idem (vue treemap)
@@ -3860,6 +3867,23 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         v->is_thispc = 1; v->is_grid = 0; v->active = active; v->rows = NULL; v->vis = 0;
         v->has_bar = 0; v->list_y = content->y + 44.0f;
         v->list_h = (content->y + content->h) - v->list_y;
+
+        // Cette vue sort AVANT le bornage commun (plus bas), mais son emission applique quand
+        // meme `- scroll_y`. Sans le calcul qui suit, la molette faisait donc glisser les
+        // lecteurs indefiniment, jusqu'a les sortir de l'ecran sans retour possible -- alors
+        // qu'une liste de fichiers, elle, se bornait normalement.
+        {
+            int nplaces; const Place *pls = places_list(&nplaces);
+            int ndrv = 0;
+            for (int i = 0; i < nplaces; i++) if (pls[i].is_drive) ndrv++;
+            // Meme decoupage que l'emission : marge haute, titre de section, puis les tuiles.
+            float tp_content = 6.0f * g_dpi_scale
+                             + g_menu_font.line_height + 10.0f * g_dpi_scale
+                             + (float)ndrv * THISPC_TILE_H
+                             + 8.0f * g_dpi_scale;
+            pane->scroll_y = ui_clamp_scroll(pane->scroll_y, tp_content, v->list_h);
+            v->content_h = tp_content;   // relu a l'emission pour le pouce
+        }
         if (active) { g_page_rows = 0; g_grid_cols = 0; }
         return;
     }
@@ -5256,13 +5280,28 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         float clx = v->list_x, cly = v->list_y, clw = v->inner_w, clh = v->list_h;
         // Largeur de tuile FIXE (icone + nom + barre + texte), pas toute la largeur du panneau :
         // la zone de survol/clic colle ainsi a l'apparence visuelle (facon natif).
-        float x = v->list_x + 4.0f, tile_w = 270.0f, tile_h = 54.0f;
-        if (tile_w > v->inner_w - 10.0f) tile_w = v->inner_w - 10.0f;
-        float y = v->list_y + 6.0f - pane->scroll_y;
+        float x = v->list_x + 4.0f * g_dpi_scale, tile_w = THISPC_TILE_W, tile_h = THISPC_TILE_H;
+        if (tile_w > v->inner_w - 10.0f * g_dpi_scale) tile_w = v->inner_w - 10.0f * g_dpi_scale;
+        float y = v->list_y + 6.0f * g_dpi_scale - pane->scroll_y;
         // Titre de section.
         font_emit_text(&g_small_arena, &g_menu_font, "Périphériques et lecteurs",
                        x + 8.0f, y, COL(th->text_dim), clx, cly, clw, clh);
-        y += g_menu_font.line_height + 10.0f;
+        y += g_menu_font.line_height + 10.0f * g_dpi_scale;
+
+        // Pouce de defilement, meme traitement que la barre laterale : seul, sans piste, et
+        // seulement s'il y a matiere. Le pouce commun est court-circuite ici (has_bar = 0).
+        if (v->content_h > v->list_h + 0.5f) {
+            float maxs = v->content_h - v->list_h;
+            float bw = 4.0f * g_dpi_scale;
+            float bx = v->list_x + v->inner_w - bw - 2.0f * g_dpi_scale;
+            float thh = v->list_h * (v->list_h / v->content_h);
+            float thmin = 28.0f * g_dpi_scale;
+            if (thh < thmin) thh = thmin;
+            float ty = v->list_y + (pane->scroll_y / maxs) * (v->list_h - thh);
+            Color tbc = th->text_faint; tbc.a = 0.42f;
+            count += push_rect(&g_frame_arena, bx, ty, bw, thh, COL(tbc), bw * 0.5f,
+                               clx, cly, clw, clh);
+        }
 
         int nplaces; const Place *pls = places_list(&nplaces);
         int di = 0, hit_tile = 0, rclick_done = 0;   // di = rang du lecteur (sert d'indice de selection)
