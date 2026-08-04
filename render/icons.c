@@ -40,6 +40,7 @@ static int    g_lg_region_h;   // hauteur de la region GRANDE (debut de la regio
 static int    g_max_lg;        // nb max de grandes cellules
 static int    g_next_lg, g_next_sm;
 static IImageList *g_himl;     // image-list jumbo
+static int    g_mips_dirty;    // des cellules attendent une regeneration des mips
 static float  g_dpi = 1.0f;     // echelle memorisee : icons_reset_gpu doit rebatir a la MEME taille
 
 typedef struct { char key[24]; int sm, lg; } Entry;   // sm/lg = index de cellule (-1 = absent)
@@ -97,6 +98,7 @@ void icons_init(float dpi_scale) {
     g_max_lg  = g_cols_lg * (g_lg_region_h / g_lg);
     g_next_lg = 0; g_next_sm = 0; g_cache_n = 0;
 
+    g_mips_dirty = 0;   // nouvelle texture : plus rien en attente
     g_tex = renderer_texture_create(ATLAS_W, ATLAS_H, RTEX_BGRA_MIPS);
 }
 
@@ -148,8 +150,18 @@ static void downscale_bgra(const unsigned char *src, int sw, unsigned char *dst,
     }
 }
 
+// Regenerer la chaine de mips coute une passe complete sur 2048x2048. Le faire a CHAQUE
+// cellule rendait ce cout proportionnel au nombre d'icones posees : au demarrage la barre
+// laterale en pose une dizaine d'un coup, soit autant de passes entieres pour un resultat
+// identique a une seule. On marque ici, icons_pump regenere une fois par frame.
 static void upload_cell(int cx, int cy, int cell, const unsigned char *px) {
     renderer_texture_update(g_tex, cx, cy, cell, cell, px);
+    g_mips_dirty = 1;
+}
+
+void icons_pump(void) {
+    if (!g_mips_dirty) return;
+    g_mips_dirty = 0;
     renderer_texture_gen_mips(g_tex);   // sans mips a jour, une grande cellule "s'efface" en petit
 }
 

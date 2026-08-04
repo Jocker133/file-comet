@@ -11304,6 +11304,10 @@ static void render_frame(HWND hwnd) {
     if (_t_g - _t_f > 30.0) LOG("rf #%d: update_watcher_set %.1f ms", g_frame_count, _t_g - _t_f);
 
     {
+        // Une SEULE regeneration de mips pour toutes les icones posees pendant la frame, juste
+        // avant de dessiner -- donc a jour pour ce qu'on s'apprete a montrer.
+        icons_pump();
+
         // Rendu en bandes pour gerer DEUX polices (atlas separes) avec un seul batch chacun :
         //   [0, overlay_start)   = UI principale (police 14)  ->  atlas g_font
         //   g_small_arena        = texte de la LISTE (police 12) au-dessus des cartes, sous les overlays

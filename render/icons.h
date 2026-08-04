@@ -15,6 +15,9 @@ unsigned int icons_atlas_tex(void);
 
 // Taille (cote, en pixels) d'une icone dans l'atlas.
 int icons_size(void);
+// Regenere les mips de l atlas SI des cellules ont ete posees. A appeler une fois par frame,
+// avant de dessiner : sans mips a jour, une grande cellule s efface quand on la montre petite.
+void icons_pump(void);
 
 // Remplit les UV de l'icone correspondant a l'entree (nom UTF-8, dossier ou non).
 // `want_big` = 1 -> icone jumbo (grandes vignettes, nette en grand) ; 0 -> petite icone NATIVE
