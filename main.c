@@ -4044,7 +4044,10 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
                  g_mouse_y >= colhead_y && g_mouse_y < colhead_y + ROW_H;
     // Checkbox "tout selectionner / tout deselectionner" a gauche de "Nom" (colonne icone).
     float cb_x = x_name;
-    int cb_hit = g_mouse_x >= cb_x - 2.0f && g_mouse_x < cb_x + 18.0f &&
+    // Zone alignee sur la case DESSINEE (16 px a l'echelle, plus 2 px de marge de chaque
+    // cote). Elle etait figee en pixels : a fort DPI la case grandissait mais pas sa zone,
+    // et il fallait viser le centre de l'icone pour la faire apparaitre.
+    int cb_hit = g_mouse_x >= cb_x - 2.0f * g_dpi_scale && g_mouse_x < cb_x + 18.0f * g_dpi_scale &&
                  g_mouse_y >= colhead_y && g_mouse_y < colhead_y + ROW_H;
     // Clic MILIEU sur un en-tete = fermer cette colonne (le raccourci que le menu annonce).
     // La colonne Nom est verrouillee : on ignore, sinon la vue n'aurait plus aucune colonne.
@@ -4303,7 +4306,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
             // Consomme le clic : pas de navigation/renommage derriere.
             float icx_cb = x_name + (pane->disp_active ? indent + TREE_CHEV_W : 0.0f);
             if ((g_click || g_dblclick) && !on_chevron &&
-                g_mouse_x >= icx_cb - 2.0f && g_mouse_x < icx_cb + 18.0f) {
+                g_mouse_x >= icx_cb - 2.0f * g_dpi_scale && g_mouse_x < icx_cb + 18.0f * g_dpi_scale) {
                 apply_selection(pane, di, 1, 0);
                 click_on_row = 1;
                 if (g_click) { g_fdrag_arm = 1; g_fdrag_x0 = g_mouse_x; g_fdrag_y0 = g_mouse_y; }
@@ -5447,7 +5450,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     int rep = colseg_at(vncol, vcol_id, vcol_x, v->list_x + 3.0f, hr, (float)g_mouse_x, &hx0, &hx1);
                     if (rep == COL_NAME) is_name = 1;
                 }
-                int on_cb = is_name && g_mouse_x >= x_name - 2.0f && g_mouse_x < x_name + 18.0f;
+                int on_cb = is_name && g_mouse_x >= x_name - 2.0f * g_dpi_scale &&
+                                       g_mouse_x < x_name + 18.0f * g_dpi_scale;
                 Color fill, hc;
                 if (on_cb) {                                 // survol checkbox -> blanc + contour gris
                     fill = th->panel;
@@ -5785,7 +5789,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             // une ligne selectionnee ; vide au survol de la zone icone sinon (cliquable =
             // bascule additive, cf. hit-test dans pane_build). Meme gabarit que la case
             // "tout selectionner" de l'en-tete (16px, coins arrondis r5).
-            int cb_over = g_mouse_x >= (int)(x_name_r - 2.0f) && g_mouse_x < (int)(x_name_r + 18.0f) &&
+            int cb_over = g_mouse_x >= (int)(x_name_r - 2.0f * g_dpi_scale) &&
+                          g_mouse_x <  (int)(x_name_r + 18.0f * g_dpi_scale) &&
                           g_mouse_y >= row->y && g_mouse_y < row->y + row_h &&
                           !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() &&
                           !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
@@ -6145,7 +6150,7 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
         }
         int thov = (g_mouse_x >= tx && g_mouse_x < tx + tw && g_mouse_y >= sy && g_mouse_y < sy + LEAF_TAB_H);
         float cxx = tx + tw - 33.0f;   // bouton croix : centre a ~22px du bord droit (// sa pastille s'arrete ~9px AVANT le bord de l'onglet)
-        int chov = (g_mouse_x >= cxx && g_mouse_x < cxx + 18.0f && g_mouse_y >= sy && g_mouse_y < sy + LEAF_TAB_H);
+        int chov = (g_mouse_x >= cxx && g_mouse_x < cxx + 18.0f * g_dpi_scale && g_mouse_y >= sy && g_mouse_y < sy + LEAF_TAB_H);
         // (Le curseur sur l'onglet est gere dans WM_SETCURSOR : fleche standard, pas de main.)
         // Onglet : arrondi en HAUT seulement, plaque au contenu en dessous (PAS d'espace,
         // taille pleine). Astuce : on dessine un rect arrondi qui DEBORDE sous la barre
@@ -6285,7 +6290,7 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
     // Bouton fermer-panneau (tout a droite), seulement s'il y a plus d'un panneau.
     if (multi) {
         float qx = sx + sw - winbtn_reserve - 20.0f;
-        int qhov = (g_mouse_x >= qx && g_mouse_x < qx + 18.0f && g_mouse_y >= sy && g_mouse_y < sy + LEAF_TAB_H);
+        int qhov = (g_mouse_x >= qx && g_mouse_x < qx + 18.0f * g_dpi_scale && g_mouse_y >= sy && g_mouse_y < sy + LEAF_TAB_H);
         if (qhov) g_hover_link = 1;
         if (qhov)
             count += push_rect(&g_frame_arena, qx, sy + 4.0f, 18.0f, LEAF_TAB_H - 8.0f, COL(th->hover), 5, sx, sy, sw, LEAF_TAB_H);
@@ -9666,7 +9671,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                                g_mouse_y >= sy && g_mouse_y < sy + row_h &&
                                !mouse_over_hampop() && !g_bcpop_open && !mouse_over_goto();
                     float trx = sx + sw - 22.0f;
-                    int on_trash = rhov && g_mouse_x >= trx && g_mouse_x < trx + 18.0f;
+                    int on_trash = rhov && g_mouse_x >= trx && g_mouse_x < trx + 18.0f * g_dpi_scale;
                     if (rhov) {
                         float t = 1.0f, rr = 6.0f;
                         count += push_rect(&g_frame_arena, sx, sy, sw, row_h, COL(sb_edge), rr, scx, scy, scw, sch);
@@ -9776,7 +9781,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 // l'enumeration suivante les ramenerait.
                 float nl_trx = sx + sw - 22.0f;
                 int on_nltrash = hov && e->is_netloc &&
-                                 g_mouse_x >= nl_trx && g_mouse_x < nl_trx + 18.0f;
+                                 g_mouse_x >= nl_trx && g_mouse_x < nl_trx + 18.0f * g_dpi_scale;
                 if (hov && e->is_netloc) {
                     Color tcol = on_nltrash ? white_t : (Color){ 1.0f, 1.0f, 1.0f, 0.65f };
                     count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_TRASH,
