@@ -1366,6 +1366,21 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             g_filter_editing = 0;   // tout clic sort du champ de filtre ; un clic SUR le champ
                                     // le re-active pendant le rendu (cf. pane_emit)
+            // Menu contextuel ouvert : un clic AILLEURS le ferme, quelle que soit la zone visee.
+            //
+            // La fermeture vivait dans la construction de frame, pilotee par g_click. Or plusieurs
+            // branches ci-dessous retournent tot -- boutons de fenetre, bande titre, onglets --
+            // sans jamais poser g_click : cliquer la laissait le menu affiche. La regle appartient
+            // donc ici, avant toute branche, ou elle s'applique une fois pour toutes.
+            //
+            // Le clic est CONSOMME, comme le faisait deja la fermeture d'origine : refermer un
+            // menu est une action a soi seule, elle ne doit pas en declencher une seconde dessous.
+            if (g_menu_open && !mouse_over_menu()) {
+                g_menu_open = 0;
+                shellmenu_free();
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             // 0--) Boutons fenetre (frame custom) : reduire / agrandir-restaurer / fermer / chevron.
             //      Clic gere par NOUS (fiable, contrairement aux codes HT* natifs sur Win11).
             //      Le press ne fait qu'ARMER le bouton : l'action part au RELACHEMENT (WM_LBUTTONUP)
