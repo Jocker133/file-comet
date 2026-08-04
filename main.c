@@ -5493,7 +5493,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             int allsel = (fcs > 0);
             for (int i = 0; i < fcs; i++) if (!pl2->entries[pf[i]].selected) { allsel = 0; break; }
             // (Pas de curseur "main" sur la checkbox : fleche standard.)
-            count += push_checkbox(&g_font, x_name, colhead_y + (ROW_H - 16.0f) * 0.5f, 16.0f, allsel, th,
+            count += push_checkbox(&g_font, x_name, colhead_y + (ROW_H - 16.0f * g_dpi_scale) * 0.5f,
+                                      16.0f * g_dpi_scale, allsel, th,
                                    v->list_x, colhead_y, v->row_w, ROW_H);
         }
         Color hdr_press = { 1.0f, 1.0f, 1.0f, 1.0f };   // libelle sur fond accent (colonne enfoncee)
@@ -5791,7 +5792,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             // Reglage "Cases de selection" : desactive -> la case ne remplace jamais l'icone
             // (l'icone du fichier reste visible en toute circonstance).
             if (g_show_checkboxes && (cb_over || (rsel && sel_multi))) {
-                float cbsz = 16.0f;
+                float cbsz = 16.0f * g_dpi_scale;
                 float cbx2 = (float)(int)(x_name_r + 0.5f);
                 float cby2 = (float)(int)(row->y + (row_h - cbsz) * 0.5f + 0.5f);
                 if (rsel) {
@@ -9561,7 +9562,11 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         float sx = sidebar->x + 8;
         float sw = sidebar->w - 16;
         float sy = sidebar->y + 14.0f;   // plus de ligne "Theme" au-dessus : le contenu remonte
-        float row_h = 24.0f;
+        // Pas des ELEMENTS. Les en-tetes de section voisins utilisent deja `line_height + 4` ;
+        // les elements, eux, avancaient d'un 24 px fixe. Les deux coincidaient par accident a
+        // 96 ppp avec la police par defaut -- au-dela, les en-tetes s'ecartaient pendant que les
+        // elements restaient colles, jusqu'au chevauchement. Meme derivation pour les deux.
+        float row_h = g_font.line_height + 4.0f;
         float ic = (float)icons_size();
         float sb_indent = 32.0f;   // decalage des ELEMENTS sous leur menu (icone a ~46px du bord)
         Color white_t = { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -9590,7 +9595,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                            sy + (rhrh - g_menu_font.line_height) * 0.5f, COL(rchc), scx, scy, scw, sch);
             count += font_emit_icon_sized(&g_frame_arena, &g_font,
                         g_recents_collapsed ? ICON_CHEVRON_RIGHT : ICON_CHEVRON_DOWN,
-                        sx + sw - 22.0f, sy, 18.0f, rhrh, 11.0f, COL(rchc), scx, scy, scw, sch);
+                        sx + sw - 22.0f * g_dpi_scale, sy, 18.0f * g_dpi_scale, rhrh, 11.0f * g_dpi_scale, COL(rchc), scx, scy, scw, sch);
             if (rchov && (g_click || g_dblclick)) g_recents_collapsed = !g_recents_collapsed;
             sy += rhrh;
             if (!g_recents_collapsed) {
@@ -9651,7 +9656,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                            sy + (bhrh - g_menu_font.line_height) * 0.5f, COL(bmhc), scx, scy, scw, sch);
             count += font_emit_icon_sized(&g_frame_arena, &g_font,
                         g_bm_collapsed ? ICON_CHEVRON_RIGHT : ICON_CHEVRON_DOWN,
-                        sx + sw - 22.0f, sy, 18.0f, bhrh, 11.0f, COL(bmhc), scx, scy, scw, sch);
+                        sx + sw - 22.0f * g_dpi_scale, sy, 18.0f * g_dpi_scale, bhrh, 11.0f * g_dpi_scale, COL(bmhc), scx, scy, scw, sch);
             if (bmhov && (g_click || g_dblclick)) g_bm_collapsed = !g_bm_collapsed;
             sy += bhrh;
             if (!g_bm_collapsed) {
@@ -9724,7 +9729,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 // Chevron a droite : bas = deplie, droite = replie. Clic = bascule.
                 count += font_emit_icon_sized(&g_frame_arena, &g_font,
                             collapsed ? ICON_CHEVRON_RIGHT : ICON_CHEVRON_DOWN,
-                            sx + sw - 22.0f, sy, 18.0f, hrh, 11.0f, COL(hcol), scx, scy, scw, sch);
+                            sx + sw - 22.0f * g_dpi_scale, sy, 18.0f * g_dpi_scale, hrh, 11.0f * g_dpi_scale, COL(hcol), scx, scy, scw, sch);
                 // On accepte AUSSI g_dblclick : sinon un 2e clic rapide (WM_LBUTTONDBLCLK) est ignore.
                 if (hhov && (g_click || g_dblclick) && hdr_idx < 8) g_sb_collapsed[hdr_idx] = !g_sb_collapsed[hdr_idx];
                 sy += hrh;
@@ -9763,7 +9768,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 if (e->is_thispc)
                     count += font_emit_icon_sized(&g_frame_arena, &g_font,
                                 g_thispc_collapsed ? ICON_CHEVRON_RIGHT : ICON_CHEVRON_DOWN,
-                                sx + sw - 22.0f, sy, 18.0f, rh, 11.0f, COL((hov && !selected) ? white_t : th->text_faint), scx, scy, scw, sch);
+                                sx + sw - 22.0f * g_dpi_scale, sy, 18.0f * g_dpi_scale, rh, 11.0f * g_dpi_scale, COL((hov && !selected) ? white_t : th->text_faint), scx, scy, scw, sch);
                 if (on_chevron && (g_click || g_dblclick))   // double-clic = 2 bascules (2 clics separes)
                     g_thispc_collapsed = !g_thispc_collapsed;
                 // Poubelle sur les emplacements SAISIS : ils sont a nous, donc retirables.
@@ -11377,6 +11382,7 @@ int main(int argc, char **argv) {
     // Affine l'echelle avec le DPI du MONITEUR ou la fenetre est reellement apparue
     // (peut differer du DPI systeme en multi-ecrans).
     if (pGetDpiForWindow) g_dpi_scale = (float)pGetDpiForWindow(hwnd) / 96.0f;
+
     LOG("DPI scale initial : %.2f", g_dpi_scale);
 
     // Icone "comete" de la fenetre (barre de titre + barre des taches), generee en code.
@@ -11396,7 +11402,7 @@ int main(int argc, char **argv) {
     }
     renderer_set_vsync(g_vsync_on);   // preference persistee (Options)
     dpi_rebuild_fonts();   // polices a la taille physique du DPI + ROW_H + atlas courant
-    icons_init();
+    icons_init(g_dpi_scale);
     renderer_set_icon_atlas(icons_atlas_tex());
 
     // Miniatures de la vue grille : thread d'extraction (cache de miniatures du shell) +

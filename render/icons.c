@@ -40,6 +40,7 @@ static int    g_lg_region_h;   // hauteur de la region GRANDE (debut de la regio
 static int    g_max_lg;        // nb max de grandes cellules
 static int    g_next_lg, g_next_sm;
 static IImageList *g_himl;     // image-list jumbo
+static float  g_dpi = 1.0f;     // echelle memorisee : icons_reset_gpu doit rebatir a la MEME taille
 
 typedef struct { char key[24]; int sm, lg; } Entry;   // sm/lg = index de cellule (-1 = absent)
 #define MAX_TYPES 96
@@ -59,8 +60,19 @@ typedef struct {
 static FileIcon g_ficache[FICACHE_MAX];
 static int      g_ficache_n;
 
-void icons_init(void) {
-    g_disp = GetSystemMetrics(SM_CXSMICON); if (g_disp <= 0) g_disp = 16;
+void icons_init(float dpi_scale) {
+    // GetSystemMetrics repond pour le DPI SYSTEME. Sur une application consciente du DPI par
+    // moniteur, il renvoie donc 16 sur un ecran a 200 % pendant que tout le reste double : les
+    // icones se retrouvent deux fois trop petites a cote du texte. On applique l'echelle nous-
+    // memes plutot que de faire confiance a une valeur qui decrit un autre ecran.
+    //
+    // Agrandir la cellule ne coute AUCUNE qualite : la source est un image-list JUMBO (256 px)
+    // reduit a la taille voulue. On paie seulement de la place d'atlas, dont la geometrie se
+    // recalcule plus bas a partir de g_sm.
+    if (dpi_scale > 0.0f) g_dpi = dpi_scale;
+    int base = GetSystemMetrics(SM_CXSMICON); if (base <= 0) base = 16;
+    base = (int)((float)base * g_dpi + 0.5f);
+    g_disp = base;
     g_sm   = g_disp;
 
     g_himl = NULL;
@@ -141,24 +153,51 @@ static void upload_cell(int cx, int cy, int cell, const unsigned char *px) {
     renderer_texture_gen_mips(g_tex);   // sans mips a jour, une grande cellule "s'efface" en petit
 }
 
-// Petite icone NATIVE (16 px) d'un chemin (fictif ou reel) -> index de petite cellule, ou -1.
+// Petite icone d'un chemin (fictif ou reel) -> index de petite cellule, ou -1.
+//
+// La cellule fait g_sm de cote, qui suit le DPI. A 96 ppp elle vaut 16 et l'icone SMALL du shell
+// tombe pile. Au-dela, cette icone reste de 16 px et n'occuperait qu'un COIN de la cellule --
+// symptome trompeur : l'icone parait simplement petite, alors que la cellule, elle, a bien
+// grandi. On repasse donc par la source jumbo reduite, comme le fait deja le chemin des grandes
+// icones ; a defaut par l'icone LARGE (32 px). Reduire coute moins qu'agrandir : on part
+// toujours d'une source au moins aussi grande que la cible.
 static int store_small(const wchar_t *path, DWORD attr, UINT flags) {
-    SHFILEINFOW sfi = {0};
-    if (!SHGetFileInfoW(path, attr, &sfi, sizeof(sfi), flags | SHGFI_ICON | SHGFI_SMALLICON) || !sfi.hIcon)
-        return -1;
-    int idx = -1;
-    unsigned char *buf = (unsigned char *)malloc((size_t)g_sm * g_sm * 4);
-    if (buf) {
-        memset(buf, 0, (size_t)g_sm * g_sm * 4);
-        if (icon_to_bgra(sfi.hIcon, buf, g_sm)) {
+    HICON hic = NULL;
+    int   src = 0;                       // cote de la source a decoder
+    if (g_sm > 16 && g_himl) {
+        SHFILEINFOW sfi = {0};
+        if (SHGetFileInfoW(path, attr, &sfi, sizeof(sfi), flags | SHGFI_SYSICONINDEX))
+            g_himl->lpVtbl->GetIcon(g_himl, sfi.iIcon, ILD_TRANSPARENT, &hic);
+        if (hic) src = g_src;
+    }
+    if (!hic) {
+        SHFILEINFOW sfi = {0};
+        UINT want = (g_sm > 16) ? SHGFI_LARGEICON : SHGFI_SMALLICON;
+        if (!SHGetFileInfoW(path, attr, &sfi, sizeof(sfi), flags | SHGFI_ICON | want) || !sfi.hIcon)
+            return -1;
+        hic = sfi.hIcon;
+        src = (g_sm > 16) ? GetSystemMetrics(SM_CXICON) : 16;
+        if (src <= 0) src = (g_sm > 16) ? 32 : 16;
+    }
+
+    int idx = 0;
+    unsigned char *buf = (unsigned char *)malloc((size_t)src * src * 4);
+    unsigned char *dst = (src == g_sm) ? buf
+                       : (unsigned char *)malloc((size_t)g_sm * g_sm * 4);
+    idx = -1;
+    if (buf && dst) {
+        memset(buf, 0, (size_t)src * src * 4);
+        if (icon_to_bgra(hic, buf, src)) {
+            if (dst != buf) downscale_bgra(buf, src, dst, g_sm);
             idx = g_next_sm++;
             int cx = (idx % g_cols_sm) * g_sm;
             int cy = g_lg_region_h + (idx / g_cols_sm) * g_sm;
-            if (cy + g_sm <= ATLAS_H) upload_cell(cx, cy, g_sm, buf); else idx = -1;
+            if (cy + g_sm <= ATLAS_H) upload_cell(cx, cy, g_sm, dst); else idx = -1;
         }
-        free(buf);
     }
-    DestroyIcon(sfi.hIcon);
+    if (dst != buf) free(dst);
+    free(buf);
+    DestroyIcon(hic);
     return idx;
 }
 
@@ -506,5 +545,5 @@ void icons_reset_gpu(void) {
     g_ficache_n  = 0;
     g_thispc_idx = -2;
     icons_menu_cache_clear();   // les UV memorisees pointent vers l'ancien atlas
-    icons_init();   // reset des compteurs/caches de type + NOUVELLE texture d'atlas
+    icons_init(g_dpi);   // MEME echelle : une perte de device ne doit pas changer la taille
 }

@@ -6,7 +6,9 @@
 // on les met en cache dans une texture RGBA, et on renvoie leurs coords UV.
 
 // A appeler une fois, apres que le contexte GL est courant.
-void icons_init(void);
+// `dpi_scale` : 1.0 a 96 ppp, 2.0 a 200 %. Passe explicitement car GetSystemMetrics repond
+// pour le DPI SYSTEME, pas celui de la fenetre (cf. icons_init).
+void icons_init(float dpi_scale);
 
 // Texture GL de l'atlas d'icones (a passer au renderer).
 unsigned int icons_atlas_tex(void);
