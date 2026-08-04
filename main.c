@@ -3658,8 +3658,33 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
             vncol++;
         }
         if (name_k >= 0) {
-            float nw2 = (inner_w - cols_right_pad) - fixed_w;
-            if (nw2 < 120.0f) nw2 = 120.0f;   // plancher : le nom reste lisible
+            float avail = inner_w - cols_right_pad;
+            float nw2   = avail - fixed_w;
+            if (nw2 < 120.0f) {
+                // Le nom a atteint son plancher : il ne peut plus tout absorber. Le laisser
+                // simplement abandonner poussait les dernieres colonnes AU-DELA du bord droit,
+                // ou elles n'etaient pas seulement invisibles mais INATTEIGNABLES -- aucun
+                // defilement horizontal n'existe pour aller les chercher. Une colonne activee
+                // qui disparait sans laisser de prise est pire qu'une colonne etroite.
+                //
+                // On comprime donc les largeurs fixes proportionnellement, pour que l'ensemble
+                // tienne quelle que soit la largeur. Deux facons d'y arriver : reduire assez le
+                // panneau (le plancher est en PIXELS alors que les autres largeurs sont des
+                // FRACTIONS -- plus c'est etroit, plus il pese lourd), ou activer beaucoup de
+                // colonnes (les douze hors Nom sommant a ~1,6 fois la largeur disponible).
+                //
+                // Volontairement AUCUN plancher par colonne ici : en imposer un rendrait le
+                // debordement possible a nouveau des que leur nombre depasse la place. Passe une
+                // certaine etroitesse tout devient donc illisible -- c'est la, et seulement la,
+                // qu'un vrai defilement horizontal aurait un sens.
+                nw2 = (avail < 120.0f) ? avail : 120.0f;
+                if (nw2 < 0.0f) nw2 = 0.0f;
+                float k = (fixed_w > 0.0f) ? (avail - nw2) / fixed_w : 0.0f;
+                if (k < 0.0f) k = 0.0f;
+                if (k > 1.0f) k = 1.0f;
+                for (int j = 0; j < vncol; j++)
+                    if (j != name_k) vcol_w[j] *= k;
+            }
             vcol_w[name_k] = nw2;
         }
         float rx = list_x;
