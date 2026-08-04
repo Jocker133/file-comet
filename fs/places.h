@@ -25,6 +25,8 @@ typedef struct Place {
 
 // Construit la liste. A appeler APRES icons_init (les icones vont dans l'atlas).
 void places_init(void);
+// Applique les mesures d'espace disque revenues du fond. 1 = quelque chose a change (redessiner).
+int  places_freespace_consume(void);
 
 // Renvoie la liste et son nombre d'entrees.
 const Place *places_list(int *count);

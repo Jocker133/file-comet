@@ -3,6 +3,8 @@
 #include "unc.h"      // unc_split (logique pure, testee a part)
 #include "icons.h"
 #include "app.h"      // LOG (chronometrage du demarrage)
+#include "pool.h"     // mesure d'espace disque des lettres reseau, hors thread UI
+
 
 // Chronometrage de places_init. Il tourne sur le thread d interface : tout ce qu il attend,
 // l utilisateur l attend aussi, fenetre vide. Le decoupage sert a savoir QUI attend.
@@ -24,6 +26,71 @@ static double g_pl_icon_ms, g_pl_free_ms, g_pl_free_remote_ms;
 #define MAX_PLACES 160   // dossiers connus + lecteurs + section reseau (jusqu'a 64 partages)
 static Place g_places[MAX_PLACES];
 static int   g_count;
+
+// --- Espace disque des lecteurs RESEAU, mesure en tache de fond --------------------------------
+//
+// places_init tourne sur le thread d'interface. GetDiskFreeSpaceExW sur une lettre reseau parle au
+// serveur : s'il dort, est eteint ou repond mal, l'appel attend le delai SMB ENTIER -- et la
+// fenetre reste vide pendant ce temps, sans que rien n'indique pourquoi. Une machine portant cinq
+// partages paie cinq fois cette attente avant d'afficher quoi que ce soit.
+//
+// Les lecteurs LOCAUX repondent en microsecondes : ils restent mesures sur place, il n'y a rien a
+// gagner a les differer. Seules les lettres reseau partent au fond.
+//
+// Rien ne s'affiche "faux" en attendant : fill = -1 et total_bytes = 0 sont deja les sentinelles
+// d'inconnu, et les quatre sites de dessin les testent. Une mesure absente ne dessine pas de barre
+// -- elle n'en dessine pas une erronee qu'il faudrait ensuite corriger sous les yeux de l'utilisateur.
+typedef struct { char letter; unsigned long long total, freeb; } FsMeasure;
+static FsMeasure    g_fs[26];
+static int          g_fs_n;              // ecrit par le worker, lu apres la barriere g_fs_ready
+static char         g_fs_pending[26];
+static int          g_fs_pending_n;
+static volatile LONG g_fs_ready;         // 1 = des mesures attendent d'etre appliquees
+static volatile LONG g_fs_busy;          // 1 = un job tourne deja
+
+// Applique le cache de mesures aux entrees courantes. Sans I/O : sert aussi bien au retour du
+// worker qu'apres une reconstruction des Places (changement de langue), ou les entrees repartent
+// a l'etat inconnu alors qu'on sait deja.
+static int fs_apply_cache(void) {
+    int changed = 0;
+    for (int r = 0; r < g_fs_n; r++) {
+        if (g_fs[r].total == 0) continue;
+        for (int i = 0; i < g_count; i++) {
+            if (!g_places[i].is_drive) continue;
+            if (g_places[i].path[0] != g_fs[r].letter) continue;
+            g_places[i].total_bytes = g_fs[r].total;
+            g_places[i].free_bytes  = g_fs[r].freeb;
+            g_places[i].fill = (float)((double)(g_fs[r].total - g_fs[r].freeb) / (double)g_fs[r].total);
+            changed = 1;
+        }
+    }
+    return changed;
+}
+
+static VOID CALLBACK fs_job(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
+    (void)inst; (void)ctx; (void)work;
+    int n = 0;
+    for (int i = 0; i < g_fs_pending_n && n < 26; i++) {
+        wchar_t root[8];
+        root[0] = (wchar_t)g_fs_pending[i]; root[1] = L':'; root[2] = L'\\'; root[3] = 0;
+        ULARGE_INTEGER avail, total, freeTotal;
+        if (GetDiskFreeSpaceExW(root, &avail, &total, &freeTotal) && total.QuadPart > 0) {
+            g_fs[n].letter = g_fs_pending[i];
+            g_fs[n].total  = total.QuadPart;
+            g_fs[n].freeb  = freeTotal.QuadPart;
+            n++;
+        }
+    }
+    g_fs_n = n;
+    InterlockedExchange(&g_fs_ready, 1);   // publie : barriere de sortie
+    InterlockedExchange(&g_fs_busy, 0);
+}
+
+int places_freespace_consume(void) {
+    if (InterlockedCompareExchange(&g_fs_ready, 0, 1) != 1) return 0;   // barriere d'entree
+    return fs_apply_cache();
+}
+
 static char  g_downloads[1024] = "";   // chemin du dossier Telechargements (pour le tri par defaut)
 
 // Section RESEAU, memorisee a part : places_init() la rebatit en queue de liste apres avoir
@@ -126,6 +193,7 @@ void places_network_set(const char *const *labels, const char *const *paths, int
 
 void places_init(void) {
     g_pl_icon_ms = g_pl_free_ms = g_pl_free_remote_ms = 0.0;
+    g_fs_pending_n = 0;
     g_count = 0;
     char buf[1024];
 
@@ -171,6 +239,13 @@ void places_init(void) {
             snprintf(dp->unc, sizeof(dp->unc), "%s", unc);
             // Taux de remplissage du lecteur (utilise / total) pour la petite barre bleue.
             ULARGE_INTEGER freeAvail, total, totalFree;
+            if (remote) {
+                // Lettre reseau : on ne l'interroge PAS ici. Elle part au fond, et la barre
+                // apparaitra quand la reponse arrivera -- ou jamais, si le serveur est mort,
+                // ce qui n'empeche alors rien d'autre de s'afficher.
+                if (g_fs_pending_n < 26) g_fs_pending[g_fs_pending_n++] = (char)('A' + i);
+                continue;
+            }
             LARGE_INTEGER _a, _b, _f; QueryPerformanceFrequency(&_f); QueryPerformanceCounter(&_a);
             int _ok = GetDiskFreeSpaceExW(wroot, &freeAvail, &total, &totalFree);
             QueryPerformanceCounter(&_b);
@@ -215,6 +290,12 @@ void places_init(void) {
     // seule, puis on remet celle-ci (elle survit donc a un changement de langue).
     g_base_count = g_count;
     append_network();
+    // Ce qu'on sait deja s'applique tout de suite (reconstruction apres changement de langue).
+    fs_apply_cache();
+    // Puis on (re)mesure au fond. Un seul job a la fois : si l'un traine sur un serveur mort,
+    // en empiler d'autres ne ferait qu'occuper le pool pour la meme reponse.
+    if (g_fs_pending_n > 0 && InterlockedCompareExchange(&g_fs_busy, 1, 0) == 0)
+        pool_submit(fs_job, NULL);
     LOG("places: icones %.1f ms | espace libre %.1f ms (dont reseau %.1f)",
         g_pl_icon_ms, g_pl_free_ms, g_pl_free_remote_ms);
 }

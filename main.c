@@ -11010,6 +11010,10 @@ static void render_frame(HWND hwnd) {
         if (tree_collapse_auto(P)) g_dirty = 1;
     }
 
+    // Mesures d'espace disque revenues du fond (lettres reseau) : les barres de remplissage
+    // apparaissent a ce moment, sans avoir fait attendre le demarrage.
+    if (places_freespace_consume()) g_dirty = 1;
+
     // Partages reseau decouverts en tache de fond : on les integre a la liste stable. Rien a
     // re-trier cote panneaux -- ils n'alimentent que la barre laterale.
     if (shares_consume()) {
