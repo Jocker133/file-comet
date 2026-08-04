@@ -10,6 +10,7 @@
 #include "unc.h"
 #include "shares.h"
 #include "netloc.h"
+#include "prof.h"
 #include <stdint.h>
 #include <wchar.h>
 
@@ -893,6 +894,70 @@ static void test_zip_deflate_fixture(void) {
     zip_close(&za);
 }
 
+// --- Profil de frame -------------------------------------------------------------------------
+// Un profileur qui ment est pire que pas de profileur : on optimiserait ce qu'il montre. Les
+// proprietes verifiees ici sont donc celles dont dependent les conclusions -- la moyenne porte
+// sur la bonne fenetre, le pic RETOMBE quand la lenteur en sort, et la somme des phases se
+// compare honnetement au total.
+static void test_prof_frame(void) {
+    prof_reset();
+    CHECK(prof_frames() == 0);
+    CHECK(prof_avg(PROF_BUILD) == 0.0f);   // aucun echantillon : pas de division par zero
+
+    prof_add(PROF_BUILD, 4.0);
+    prof_frame_end();
+    CHECK(prof_frames() == 1);
+    CHECK(prof_avg(PROF_BUILD)  == 4.0f);
+    CHECK(prof_peak(PROF_BUILD) == 4.0f);
+    CHECK(prof_last(PROF_BUILD) == 4.0f);
+
+    // Deux appels sur la meme phase s'ADDITIONNENT dans la frame courante.
+    prof_add(PROF_BUILD, 1.0);
+    prof_add(PROF_BUILD, 2.0);
+    prof_frame_end();
+    CHECK(prof_last(PROF_BUILD) == 3.0f);
+    CHECK(prof_avg(PROF_BUILD)  == 3.5f);   // (4 + 3) / 2
+
+    // Un delta negatif (horloge non monotone) est ignore, pas compte a l'envers.
+    prof_reset();
+    prof_add(PROF_DRAW, -5.0);
+    prof_frame_end();
+    CHECK(prof_avg(PROF_DRAW) == 0.0f);
+}
+
+static void test_prof_window(void) {
+    prof_reset();
+
+    for (int i = 0; i < PROF_WINDOW; i++) { prof_add(PROF_PRESENT, 1.0); prof_frame_end(); }
+    CHECK(prof_frames() == PROF_WINDOW);
+    CHECK(prof_peak(PROF_PRESENT) == 1.0f);
+
+    prof_add(PROF_PRESENT, 100.0);
+    prof_frame_end();
+    CHECK(prof_frames() == PROF_WINDOW);          // la fenetre ne grandit plus
+    CHECK(prof_peak(PROF_PRESENT) == 100.0f);
+
+    // Le point cle : la lenteur doit SORTIR de la fenetre. Sans ca le pic resterait affiche
+    // indefiniment et on chasserait un ralentissement deja disparu.
+    for (int i = 0; i < PROF_WINDOW; i++) { prof_add(PROF_PRESENT, 1.0); prof_frame_end(); }
+    CHECK(prof_peak(PROF_PRESENT) == 1.0f);
+    CHECK(prof_avg(PROF_PRESENT)  == 1.0f);
+}
+
+static void test_prof_coverage(void) {
+    prof_reset();
+    prof_add(PROF_BUILD,   2.0);
+    prof_add(PROF_DRAW,    1.0);
+    prof_add(PROF_PRESENT, 0.5);
+    prof_add(PROF_TOTAL,   5.0);   // plus que la somme : 1,5 ms non couvertes
+    prof_frame_end();
+
+    // prof_covered somme les phases SANS le total -- sinon le total se compterait lui-meme,
+    // l'ecart serait toujours nul, et il masquerait exactement ce qu'on cherche a voir.
+    CHECK(prof_covered() == 3.5f);
+    CHECK(prof_avg(PROF_TOTAL) == 5.0f);
+}
+
 // unc_split : decoupage "\\serveur\partage". Le piege est le prefixe : le serveur doit
 // GARDER ses deux antislashs (les API reseau veulent "\\serveur", pas "serveur"), et une racine
 // sans partage ("\\serveur" seul) n'est pas une forme valide -- il n'y a rien a monter.
@@ -1063,6 +1128,10 @@ int main(void) {
     RUN_TEST(test_netloc_normalize);
     RUN_TEST(test_netloc_valid);
     RUN_TEST(test_netloc_add);
+
+    RUN_TEST(test_prof_frame);
+    RUN_TEST(test_prof_window);
+    RUN_TEST(test_prof_coverage);
 
     printf("\n%d verifications, %d echec(s)\n", g_check_count, g_fail_count);
     return g_fail_count == 0 ? 0 : 1;   // code retour non-zero si un test echoue

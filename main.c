@@ -6,6 +6,7 @@
 #include <dwmapi.h>        // DwmExtendFrameIntoClientArea (ombre du frame custom)
 #pragma comment(lib, "dwmapi.lib")
 #include "arena.h"
+#include "prof.h"
 #include "renderer.h"
 #include "ui.h"
 #include "widgets.h"       // widgets de dessin (toolbar_button, push_checkbox, push_spinner...)
@@ -606,6 +607,7 @@ static float g_goto_open_t = 0.0f;      // progression de l'animation d'OUVERTUR
 static int   g_goto_fresh = 0;          // popup juste ouvert -> poser le focus sur le 1er ITEM (pas un en-tete)
 static int      g_icongrid = 0;         // DEBUG : grille d'icones (F10) pour identifier les codepoints Segoe
 static unsigned g_icongrid_base = 0xE700;
+static int g_prof_show = 0;   // DEBUG : superposition du profil de frame (F11)
 static void draw_icon_grid(const Theme *th, int w, int h);   // defini plus bas
 static float g_goto_rx, g_goto_ry, g_goto_rw, g_goto_rh;   // rect du popup (frame courante)
 
@@ -2032,6 +2034,16 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // DEBUG : F10 bascule la grille d'icones ; PgUp/PgDn defile la plage de codepoints.
             if (wparam == VK_F10) {
                 g_icongrid = !g_icongrid; if (g_icongrid) g_icongrid_base = 0xE700;
+                g_dirty = 1; if (g_ready) render_frame(hwnd); return 0;
+            }
+            // DEBUG : F11 affiche ou part le temps d'une frame. Tant que la superposition
+            // est visible on redessine en continu -- donc on mesure une application qui
+            // n'est JAMAIS au repos. Les chiffres decrivent une frame active, pas la vie
+            // normale de l'app ; c'est ce qu'on veut pour profiler, mais il ne faut pas en
+            // tirer de conclusion sur la consommation au repos.
+            if (wparam == VK_F11) {
+                g_prof_show = !g_prof_show;
+                prof_reset();   // repartir sur une fenetre propre
                 g_dirty = 1; if (g_ready) render_frame(hwnd); return 0;
             }
             if (g_icongrid) {
@@ -10622,6 +10634,56 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         }
     }
 
+    // DEBUG : profil de la frame (F11). Emis en TOUTE FIN du tampon de frame, donc dans la
+    // bande dessinee en dernier avec l'atlas de la grande police -- au-dessus de tout, et avec
+    // le bon atlas. Un texte pousse ici dans le petit tampon sortirait avec les mauvaises UV.
+    //
+    // Les chiffres sont ceux de la frame PRECEDENTE : les phases de la frame courante ne sont
+    // closes qu'apres la presentation, bien apres ce dessin. A 60 im/s l'ecart est invisible.
+    if (g_prof_show) {
+        Font *pf   = &g_font;
+        float pad  = 9.0f * g_dpi_scale;
+        float lh   = pf->line_height;
+        float pw   = 250.0f * g_dpi_scale;
+        float ph   = lh * (float)(PROF_COUNT + 2) + pad * 2.0f;
+        float px   = (float)w - pw - 12.0f * g_dpi_scale;
+        float py   = 52.0f * g_dpi_scale;
+        Color bd   = th->text_faint; bd.a = 0.55f;
+        Color bg   = th->panel;      bg.a = 0.96f;
+        count += push_rect(&g_frame_arena, px, py, pw, ph, COL(bd), 6.0f, 0, 0, (float)w, (float)h);
+        count += push_rect(&g_frame_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f,
+                           COL(bg), 5.0f, 0, 0, (float)w, (float)h);
+
+        float ty = py + pad;
+        char  ln[96];
+        Color hc = th->text; hc.a = 0.62f;
+        snprintf(ln, sizeof(ln), "profil de frame  (%d im)", prof_frames());
+        count += font_emit_text(&g_frame_arena, pf, ln, px + pad, ty, COL(hc),
+                                0, 0, (float)w, (float)h);
+        ty += lh;
+
+        for (int pi = 0; pi < PROF_COUNT; pi++) {
+            Color lc = th->text;
+            lc.a = (pi == PROF_TOTAL) ? 1.0f : 0.80f;
+            count += font_emit_text(&g_frame_arena, pf, prof_name((ProfPhase)pi),
+                                    px + pad, ty, COL(lc), 0, 0, (float)w, (float)h);
+            snprintf(ln, sizeof(ln), "%.2f  ^%.1f", prof_avg((ProfPhase)pi), prof_peak((ProfPhase)pi));
+            float nw = font_text_width(pf, ln);
+            count += font_emit_text(&g_frame_arena, pf, ln, px + pw - pad - nw, ty, COL(lc),
+                                    0, 0, (float)w, (float)h);
+            ty += lh;
+        }
+
+        // Somme des phases contre le total mesure bout en bout. Un ecart signale du temps que
+        // le decoupage ne voit pas -- a lire AVANT de conclure quoi que ce soit du reste.
+        float cov = prof_covered(), tot = prof_avg(PROF_TOTAL);
+        snprintf(ln, sizeof(ln), "couvert %.2f / %.2f", cov, tot);
+        count += font_emit_text(&g_frame_arena, pf, ln, px + pad, ty, COL(hc),
+                                0, 0, (float)w, (float)h);
+
+        g_dirty = 1;   // sinon les chiffres se figent des que l'app se met au repos
+    }
+
     *out_count = count;
     return shapes;
 }
@@ -10748,6 +10810,7 @@ static void render_frame(HWND hwnd) {
 
     // Un resultat de scan worker est-il pret ? Si oui, on l'adopte.
     double _t_a = now_ms();
+    prof_add(PROF_PRE, _t_a - _t_frame);
     consume_scan_result();
     // Des tailles de dossiers sont-elles arrivees ? On les applique, et on RE-TRIE les panneaux
     // tries par taille : sans ca, une taille arrivant apres coup laissait la ligne a sa place
@@ -10808,6 +10871,7 @@ static void render_frame(HWND hwnd) {
     // Des lots de recherche recursive sont-ils arrivees ? On les agrege.
     consume_search_results();
     double _t_b = now_ms();
+    prof_add(PROF_CONSUME, _t_b - _t_a);
     if (_t_b - _t_a > 30.0) LOG("rf #%d: consumes %.1f ms", g_frame_count, _t_b - _t_a);
 
     // Bascule du mode recherche (differee depuis pane_emit). On ne CANCEL PAS l'index
@@ -10841,6 +10905,7 @@ static void render_frame(HWND hwnd) {
     // (Plus de search_flatten ici : architecture C1, le tri est fait une fois dans
     //  final_merge.)
     double _t_d = now_ms();
+    prof_add(PROF_FILTER, _t_d - _t_b);
 
     // L'inspector suit la SELECTION du panneau actif (ne recharge que si le chemin change).
     if (inspector_is_open() && P->selected >= 0) {
@@ -10860,6 +10925,7 @@ static void render_frame(HWND hwnd) {
     int count = 0;
     Shape *shapes = build_frame_ui(w, h, &count);
     double _t_e = now_ms();
+    prof_add(PROF_BUILD, _t_e - _t_d);
     if (_t_e - _t_d > 30.0) LOG("rf #%d: build_frame_ui %.1f ms (shapes=%d)", g_frame_count, _t_e - _t_d, count);
 
     // Un atlas de glyphes a ete vide pendant la construction (plein -> flush) : les shapes
@@ -11054,8 +11120,10 @@ static void render_frame(HWND hwnd) {
     // Met a jour l'ensemble surveille (apres nav/onglets/arbre : les dossiers visibles
     // ont pu changer). Ne reveille le watcher que si l'ensemble a reellement change.
     double _t_f = now_ms();
+    prof_add(PROF_ACTIONS, _t_f - _t_e);
     update_watcher_set();
     double _t_g = now_ms();
+    prof_add(PROF_WATCH, _t_g - _t_f);
     if (_t_g - _t_f > 30.0) LOG("rf #%d: update_watcher_set %.1f ms", g_frame_count, _t_g - _t_f);
 
     {
@@ -11081,15 +11149,21 @@ static void render_frame(HWND hwnd) {
         if (count - rest > 0) renderer_draw(shapes + rest, count - rest, w, h);
     }
     double _t_h = now_ms();
+    prof_add(PROF_DRAW, _t_h - _t_g);
     if (_t_h - _t_g > 30.0) LOG("rf #%d: renderer_draw %.1f ms (shapes=%d)", g_frame_count, _t_h - _t_g, count);
 
     renderer_present();
     if (renderer_device_lost()) gpu_device_recover();   // veille/reset driver : tout recreer
     double _t_i = now_ms();
+    prof_add(PROF_PRESENT, _t_i - _t_h);
     if (_t_i - _t_h > 30.0) LOG("rf #%d: present %.1f ms", g_frame_count, _t_i - _t_h);
 
     double _dt = now_ms() - _t_frame;
     if (_dt > 30.0) LOG("rf #%d SLOW (%.1f ms, shapes=%d)", g_frame_count, _dt, count);
+    // Mesure bout en bout, INDEPENDANTE de la somme des phases : c'est ce qui permet de
+    // reperer du temps non couvert par le decoupage plutot que de le supposer nul.
+    prof_add(PROF_TOTAL, _dt);
+    prof_frame_end();
 }
 
 // Un panneau est-il en cours de chargement avec qq chose A ANIMER ? Si oui, la boucle
