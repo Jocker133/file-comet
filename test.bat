@@ -26,4 +26,27 @@ if errorlevel 1 (
 echo.
 echo === Execution des tests ===
 build\fc_tests.exe
-exit /b %errorlevel%
+if errorlevel 1 exit /b 1
+
+REM --- Verification du backend OpenGL ---
+REM  Le backend GL n'est pas celui qu'on construit au quotidien : il ne compile
+REM  que si on pense a le demander. Du code jamais compile pourrit -- l'interface
+REM  renderer.h bouge, le backend ne suit pas, et personne ne le voit avant le
+REM  jour du portage. Le rattacher aux tests remplace une discipline par une
+REM  contrainte.
+REM
+REM  Il faut le build COMPLET, edition de liens comprise, pas un simple /c :
+REM  une signature qui change dans renderer.h casse a la COMPILATION (un /c
+REM  suffirait), mais une fonction AJOUTEE a renderer.h et jamais implementee en
+REM  GL ne casse qu'au LIEN. C'est justement le cas le plus facile a laisser
+REM  passer, puisque le build normal, lui, reste vert.
+REM  Chemin du script courant (%~dp0) et non le repertoire de travail : test.bat
+REM  doit marcher meme lance depuis ailleurs.
+call "%~dp0build-gl.bat"
+if errorlevel 1 (
+    echo.
+    echo VERIFICATION DU BACKEND OPENGL FAILED
+    exit /b 1
+)
+
+exit /b 0
