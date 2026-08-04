@@ -2,6 +2,11 @@
 #include "netloc.h"  // emplacements reseau saisis a la main (g_nl)
 #include "unc.h"      // unc_split (logique pure, testee a part)
 #include "icons.h"
+#include "app.h"      // LOG (chronometrage du demarrage)
+
+// Chronometrage de places_init. Il tourne sur le thread d interface : tout ce qu il attend,
+// l utilisateur l attend aussi, fenetre vide. Le decoupage sert a savoir QUI attend.
+static double g_pl_icon_ms, g_pl_free_ms, g_pl_free_remote_ms;
 #include "i18n.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -43,7 +48,10 @@ static Place *add_entry(const char *label, const char *path) {
     snprintf(p->path, sizeof(p->path), "%s", path);
     p->is_header = 0;
     p->fill = -1.0f;
-    icons_get_path(p->path, &p->u0, &p->v0, &p->u1, &p->v1);
+    { LARGE_INTEGER _a, _b, _f; QueryPerformanceFrequency(&_f); QueryPerformanceCounter(&_a);
+      icons_get_path(p->path, &p->u0, &p->v0, &p->u1, &p->v1);
+      QueryPerformanceCounter(&_b);
+      g_pl_icon_ms += 1000.0 * (double)(_b.QuadPart - _a.QuadPart) / (double)_f.QuadPart; }
     return p;
 }
 
@@ -117,6 +125,7 @@ void places_network_set(const char *const *labels, const char *const *paths, int
 }
 
 void places_init(void) {
+    g_pl_icon_ms = g_pl_free_ms = g_pl_free_remote_ms = 0.0;
     g_count = 0;
     char buf[1024];
 
@@ -162,7 +171,14 @@ void places_init(void) {
             snprintf(dp->unc, sizeof(dp->unc), "%s", unc);
             // Taux de remplissage du lecteur (utilise / total) pour la petite barre bleue.
             ULARGE_INTEGER freeAvail, total, totalFree;
-            if (GetDiskFreeSpaceExW(wroot, &freeAvail, &total, &totalFree) && total.QuadPart > 0) {
+            LARGE_INTEGER _a, _b, _f; QueryPerformanceFrequency(&_f); QueryPerformanceCounter(&_a);
+            int _ok = GetDiskFreeSpaceExW(wroot, &freeAvail, &total, &totalFree);
+            QueryPerformanceCounter(&_b);
+            double _ms = 1000.0 * (double)(_b.QuadPart - _a.QuadPart) / (double)_f.QuadPart;
+            g_pl_free_ms += _ms;
+            if (remote) g_pl_free_remote_ms += _ms;
+            if (_ms > 50.0) LOG("places: espace libre %c: = %.0f ms%s", (char)(65+i), _ms, remote ? " (RESEAU)" : "");
+            if (_ok && total.QuadPart > 0) {
                 dp->total_bytes = total.QuadPart;
                 dp->free_bytes  = totalFree.QuadPart;
                 dp->fill = (float)((double)(total.QuadPart - totalFree.QuadPart) / (double)total.QuadPart);
@@ -199,6 +215,8 @@ void places_init(void) {
     // seule, puis on remet celle-ci (elle survit donc a un changement de langue).
     g_base_count = g_count;
     append_network();
+    LOG("places: icones %.1f ms | espace libre %.1f ms (dont reseau %.1f)",
+        g_pl_icon_ms, g_pl_free_ms, g_pl_free_remote_ms);
 }
 
 const Place *places_list(int *count) { *count = g_count; return g_places; }

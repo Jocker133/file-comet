@@ -11445,6 +11445,12 @@ int main(int argc, char **argv) {
     QueryPerformanceFrequency(&g_qpc_freq);
     g_log_t0 = now_ms();
     fopen_s(&g_log_file, "fc_debug.log", "w");
+    // Chronometrage du DEMARRAGE, permanent. Un demarrage lent ne se reproduit pas sur la
+    // machine du developpeur : il depend du disque, du shell, et surtout des lecteurs RESEAU
+    // montes. Sans releve, on en est reduit a supposer. Le cout est de quelques lignes de log.
+    double _boot_t0 = now_ms(), _boot_prev = _boot_t0;
+#define BOOT_STEP(nm) do { double _bn = now_ms(); \
+        LOG("boot: %-20s %7.1f ms", (nm), _bn - _boot_prev); _boot_prev = _bn; } while (0)
     if (g_log_file) setvbuf(g_log_file, NULL, _IOFBF, 65536);   // gros buffer (64 KB)
     // Une assertion qui echoue ecrit sur stderr puis abort(). En sous-systeme FENETRE il n'y a
     // pas de console : le message se perd et l'application meurt sans rien dire -- vu le
@@ -11535,15 +11541,19 @@ int main(int argc, char **argv) {
         g_surf_w = rc.right - rc.left;
         g_surf_h = rc.bottom - rc.top;
     }
+    BOOT_STEP("fenetre + rendu");
     renderer_set_vsync(g_vsync_on);   // preference persistee (Options)
     dpi_rebuild_fonts();   // polices a la taille physique du DPI + ROW_H + atlas courant
+    BOOT_STEP("polices");
     icons_init(g_dpi_scale);
+    BOOT_STEP("icones (shell)");
     renderer_set_icon_atlas(icons_atlas_tex());
 
     // Miniatures de la vue grille : thread d'extraction (cache de miniatures du shell) +
     // atlas GPU dedie. APRES renderer_create : thumbs_start cree sa texture sur le device.
     thumbs_start(hwnd, WM_THUMB);
     renderer_set_thumbs(thumbs_atlas_tex());
+    BOOT_STEP("miniatures");
 
     // Langue : defaut = langue de Windows ; un choix sauvegarde (JSON) a la priorite.
     // A determiner AVANT places_init (la sidebar batit ses libelles via tr()).
@@ -11553,9 +11563,14 @@ int main(int argc, char **argv) {
         if (lang >= 0 && lang < LANG_COUNT) i18n_set_lang((Lang)lang);
     }
 
+    // SUSPECT PRINCIPAL d'un demarrage lent : places_init interroge l'espace libre de CHAQUE
+    // lecteur, sur le thread d'interface. Une lettre reseau dont le serveur dort ou repond mal
+    // bloque alors le delai SMB complet, et rien ne s'affiche pendant ce temps.
     places_init();   // raccourcis sidebar (apres icons_init : icones dans l'atlas, langue fixee)
+    BOOT_STEP("lecteurs (places)");
     g_frame_arena = arena_create(64 * 1024 * 1024);  // shapes de la frame (reserve, peu commite)
     g_small_arena = arena_create(32 * 1024 * 1024);  // shapes texte petite police (liste)
+    BOOT_STEP("arenes");
 
     InitializeCriticalSection(&g_mailbox_lock);
     sizes_init();   // section critique du module tailles (g_size_lock vit dans sizes.c)
@@ -11582,7 +11597,9 @@ int main(int argc, char **argv) {
     // Restaure l'arbre de panneaux/onglets + le theme depuis le registre (ou defaut C:\).
     cols_default();                // colonnes par defaut AVANT la surcharge JSON
     command_snapshot_defaults();   // raccourcis d'usine memorises AVANT la surcharge JSON
+    BOOT_STEP("modules de fond");
     settings_load();
+    BOOT_STEP("reglages");
     // places_init a tourne AVANT settings_load : la section reseau a donc ete batie alors que
     // la liste des emplacements saisis etait encore vide. On la rebatit maintenant qu'ils sont
     // relus -- sans quoi ils ne reapparaitraient qu'apres un changement de langue.
@@ -11600,6 +11617,7 @@ int main(int argc, char **argv) {
     // a demande CE dossier). Navigation differee : consommee des la 1re frame.
     if (g_cli_dir[0]) snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_cli_dir);
     size_cache_load();   // recharge les tailles de dossiers persistees -> affichage instantane
+    BOOT_STEP("cache des tailles");
 
     // (Pre-indexation au demarrage RETIREE 2026-05-27 : gagner ~3 s sur la 1re recherche
     // ne valait pas le pic CPU au lancement + les ~485 Mo de RAM tenus en permanence par
@@ -11608,6 +11626,8 @@ int main(int argc, char **argv) {
     g_ready = 1;      // a partir d'ici, render_frame peut etre appele
 
     watcher_start(hwnd, WM_FSCHANGE);   // l'ensemble surveille est etabli a la 1re frame
+    BOOT_STEP("surveillance");
+    LOG("boot: PRET en %.1f ms", now_ms() - _boot_t0);
                                         // (update_watcher_set, fin de render_frame)
 
     restore_window(hwnd);   // position/taille sauvegardees (ou defaut au 1er lancement)
