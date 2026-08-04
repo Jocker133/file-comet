@@ -615,6 +615,21 @@ static int g_prof_show = 0;   // DEBUG : superposition du profil de frame (F11)
 static float g_sb_scroll = 0.0f;
 static float g_sb_maxscroll = 0.0f;                    // 0 = rien a defiler
 static float g_sb_x, g_sb_y, g_sb_w, g_sb_h;           // rect ecran, pour le test de la molette
+// Largeur de la barre laterale, en unites LOGIQUES (avant mise a l'echelle DPI) : c'est elle
+// qu'on persiste, pour qu'un reglage fait sur un ecran se retrouve identique sur un autre.
+float g_sidebar_w = 180.0f;
+#define SIDEBAR_W_MIN 120.0f
+#define SIDEBAR_W_MAX 520.0f
+static int g_sbdrag = 0;                               // frontiere en cours de glissement
+
+// Frontiere entre la barre laterale et le contenu. Bande de +-4 px : assez large pour se
+// saisir sans viser, assez etroite pour ne pas voler de clics aux lignes voisines.
+static int sb_border_at(int x, int y) {
+    if (!g_sidebar_shown || g_sb_w < 1.0f) return 0;   // masquee : rien a redimensionner
+    float bx = g_sb_x + g_sb_w;
+    return (float)x >= bx - 4.0f * g_dpi_scale && (float)x <= bx + 4.0f * g_dpi_scale &&
+           (float)y >= g_sb_y && (float)y < g_sb_y + g_sb_h;
+}
 static void draw_icon_grid(const Theme *th, int w, int h);   // defini plus bas
 static float g_goto_rx, g_goto_ry, g_goto_rw, g_goto_rh;   // rect du popup (frame courante)
 
@@ -1194,6 +1209,17 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 if (g_ready) render_frame(hwnd);
                 return 0;
             }
+            if (g_sbdrag) {   // glissement de la frontiere de la barre laterale
+                // On repasse en unites LOGIQUES : la largeur persistee ne doit pas dependre de
+                // l'ecran sur lequel le reglage a ete fait.
+                float nw = ((float)g_mouse_x - g_sb_x) / (g_dpi_scale > 0.0f ? g_dpi_scale : 1.0f);
+                if (nw < SIDEBAR_W_MIN) nw = SIDEBAR_W_MIN;
+                if (nw > SIDEBAR_W_MAX) nw = SIDEBAR_W_MAX;
+                g_sidebar_w = nw;
+                g_sidebar_w_anim = nw;   // colle au pointeur : pas d'easing pendant qu'on tire
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             if (g_insp_drag) {   // glissement du separateur de l'inspector
                 inspector_divider_move(g_mouse_x, g_mouse_y);
                 g_dirty = 1;
@@ -1601,6 +1627,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 }
                 return 0;
             }
+            // 0pre) Frontiere de la barre laterale. AVANT tout le reste : la bande recouvre le
+            // bord des lignes de la barre, qui sinon avaleraient le clic et navigueraient.
+            if (sb_border_at(g_mouse_x, g_mouse_y)) {
+                g_sbdrag = 1; SetCapture(hwnd); return 0;
+            }
             // 0) Separateur de l'INSPECTOR : demarrer son glissement.
             if (inspector_divider_at(g_mouse_x, g_mouse_y)) {
                 g_insp_drag = 1; SetCapture(hwnd); return 0;
@@ -1759,6 +1790,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
+            if (g_sbdrag) {   // fin du glissement de la frontiere
+                g_sbdrag = 0; ReleaseCapture();
+                settings_mark_dirty();   // largeur retenue
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             if (g_insp_drag) {   // fin du glissement du separateur de l'inspector
                 g_insp_drag = 0; ReleaseCapture();
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
@@ -1858,6 +1895,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         case WM_CAPTURECHANGED:
             g_winbtn_armed = -1;     // bouton fenetre arme
             g_div_drag     = NULL;   // separateur de panneau
+            g_sbdrag       = 0;      // frontiere de la barre laterale
             g_insp_drag    = 0;      // separateur de l'inspector
             g_insp_txt_drag = 0;     // selection de texte dans l'inspector
             g_drag_armed   = 0;      // onglet arme
@@ -1949,6 +1987,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 // fenetre. Hit-test EN DIRECT sur le registre de zones (un flag pose au rendu
                 // serait en retard d'une frame : WM_SETCURSOR precede le WM_MOUSEMOVE qui re-rend).
                 if (g_colresize_on) { SetCursor(LoadCursor(NULL, IDC_SIZEWE)); return TRUE; }
+                if (g_sbdrag || sb_border_at(pt.x, pt.y)) {
+                    SetCursor(LoadCursor(NULL, IDC_SIZEWE));
+                    return TRUE;
+                }
                 for (int cb2 = 0; cb2 < g_colbar_n; cb2++)
                     if (pt.x >= g_colbar_x[cb2] - 4.0f && pt.x <= g_colbar_x[cb2] + 4.0f &&
                         pt.y >= g_colbar_y0[cb2] && pt.y < g_colbar_y1[cb2]) {
@@ -9486,7 +9528,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // prend toute la largeur. La bascule est le bouton de droite de la bande titre.
     // Largeur ANIMEE : glisse vers 180 (ouverte) ou 0 (fermee). Tant que ca bouge -> g_dirty=1
     // (la boucle re-rend la frame suivante) ; animations OFF -> saut instantane.
-    if (anim_approach(&g_sidebar_w_anim, g_sidebar_shown ? 180.0f : 0.0f, 26.0f)) g_dirty = 1;
+    if (anim_approach(&g_sidebar_w_anim, g_sidebar_shown ? g_sidebar_w : 0.0f, 26.0f)) g_dirty = 1;
     float sbw = g_sidebar_w_anim * g_dpi_scale;
     Box *sidebar = ui_push(&ui, sbw, (float)h - 10 - LEAF_TAB_H);
     if (sbw > 0.5f) { box_color(sidebar, th->sidebar); sidebar->radius = 0; }   // dessine tant qu'il reste de la largeur (anim)

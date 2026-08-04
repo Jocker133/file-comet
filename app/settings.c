@@ -292,6 +292,9 @@ void settings_load(void) {
         int th = json_get_int(g_sroot, "theme", -1);
         if (th >= 0 && th < g_theme_count) g_theme_idx = th;
         g_anim_enabled = json_get_int(g_sroot, "animations", 1);   // animations UI (defaut: ON)
+        g_sidebar_w    = (float)json_get_int(g_sroot, "sidebar_w", 180);   // largeur logique
+        if (g_sidebar_w < 120.0f) g_sidebar_w = 120.0f;
+        if (g_sidebar_w > 520.0f) g_sidebar_w = 520.0f;
         g_font_delta   = json_get_int(g_sroot, "font_delta", 0);    // taille de police UI (delta px)
         if (g_font_delta < -3) g_font_delta = -3;
         if (g_font_delta >  6) g_font_delta =  6;
@@ -495,6 +498,7 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "theme", g_theme_idx);
     json_w_kv_int(&w, "lang",  (int)i18n_get_lang());
     json_w_kv_int(&w, "animations", g_anim_enabled);
+    json_w_kv_int(&w, "sidebar_w", (int)(g_sidebar_w + 0.5f));
     json_w_kv_int(&w, "font_delta", g_font_delta);
     json_w_kv_int(&w, "vsync", g_vsync_on);
     json_w_kv_int(&w, "recents_track", g_recents_track);
