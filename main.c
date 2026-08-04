@@ -366,6 +366,7 @@ static int       g_tabxclose_pivot = -1;
 static PaneNode *g_tabdup_leaf = NULL;               // dupliquer l'onglet...
 static int       g_tabdup_pos  = -1;                 // ...a cette position
 static int       g_copyother_req = 0;                // 1 = copier, 2 = deplacer vers l'autre panneau
+static int       g_rotate_req    = 0;                // +1 horaire / -1 antihoraire, applique en debut de frame
                                                      // (differe : peut etre demande PENDANT l'emission)
 
 // TOAST : petit message ephemere en bas de la fenetre (retour des actions silencieuses).
@@ -3335,6 +3336,11 @@ void command_app_action(int what) {
         case CMDA_NAV_UP:      g_nav_up = 1;      break;
         case CMDA_COPY_OTHER:  g_copyother_req = 1; break;   // differe en debut de frame :
         case CMDA_MOVE_OTHER:  g_copyother_req = 2; break;   // (palette = pendant l'emission !)
+        // Meme report, et pour une raison plus forte encore : pivoter RECREE la texture de
+        // l'apercu. La detruire au milieu d'une emission laisserait les shapes deja emises
+        // designer une texture morte.
+        case CMDA_ROTATE_CW:   g_rotate_req = +1; break;
+        case CMDA_ROTATE_CCW:  g_rotate_req = -1; break;
         default: break;
     }
     g_dirty = 1;
@@ -9224,6 +9230,12 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // Copier/Deplacer vers l'AUTRE panneau (facon commander). Cible : le dernier autre
     // panneau focalise, sinon n'importe quelle autre feuille. Traite ICI (zone sure de
     // debut de frame) : la demande peut venir de la palette, donc de PLEINE emission.
+    if (g_rotate_req) {
+        int rdir = g_rotate_req;
+        g_rotate_req = 0;
+        inspector_rotate(rdir);   // sans apercu d'image, l'appel ne fait rien
+    }
+
     if (g_copyother_req) {
         int mv = (g_copyother_req == 2);
         g_copyother_req = 0;

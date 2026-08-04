@@ -47,6 +47,12 @@ Command g_commands[] = {
     // Double panneau (facon commander) : la selection part vers le dossier de l'AUTRE panneau.
     { "file.copyother", STR_CMD_COPYOTHER, MODK_CTRL | MODK_SHIFT, 'C',   cmd_app, CMDA_COPY_OTHER },
     { "file.moveother", STR_CMD_MOVEOTHER, MODK_CTRL | MODK_SHIFT, 'X',   cmd_app, CMDA_MOVE_OTHER },
+    // Rotation de la VUE dans l'apercu. Ctrl+R aurait ete le choix naturel, mais il sert deja
+    // d'alternative historique a "actualiser". R et L restent des reperes anglais dans une
+    // interface bilingue -- c'est assume : le libelle traduit porte la decouverte, et ces deux
+    // raccourcis sont remappables comme les autres.
+    { "view.rotatecw",  STR_CMDA_ROTATE_CW,  MODK_CTRL | MODK_SHIFT, 'R', cmd_app, CMDA_ROTATE_CW },
+    { "view.rotateccw", STR_CMDA_ROTATE_CCW, MODK_CTRL | MODK_SHIFT, 'L', cmd_app, CMDA_ROTATE_CCW },
 };
 #define N_COMMANDS ((int)(sizeof(g_commands) / sizeof(g_commands[0])))
 

@@ -42,6 +42,7 @@ enum {
     CMDA_SPLIT_V, CMDA_SPLIT_H,
     CMDA_NAV_BACK, CMDA_NAV_FORWARD, CMDA_NAV_UP,
     CMDA_COPY_OTHER, CMDA_MOVE_OTHER,   // copier/deplacer la selection vers l'AUTRE panneau
+    CMDA_ROTATE_CW, CMDA_ROTATE_CCW,    // pivoter la VUE de l'apercu (le fichier n'est pas touche)
 };
 void command_app_action(int what);   // definie dans main.c
 
