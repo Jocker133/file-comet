@@ -609,6 +609,12 @@ static int   g_goto_fresh = 0;          // popup juste ouvert -> poser le focus 
 static int      g_icongrid = 0;         // DEBUG : grille d'icones (F10) pour identifier les codepoints Segoe
 static unsigned g_icongrid_base = 0xE700;
 static int g_prof_show = 0;   // DEBUG : superposition du profil de frame (F11)
+// Defilement de la barre laterale. Son contenu (recents, marque-pages, lecteurs, emplacements,
+// reseau) depasse la fenetre des qu'il y a quelques entrees : sans cela, tout ce qui passe sous
+// le bord bas est INATTEIGNABLE.
+static float g_sb_scroll = 0.0f;
+static float g_sb_maxscroll = 0.0f;                    // 0 = rien a defiler
+static float g_sb_x, g_sb_y, g_sb_w, g_sb_h;           // rect ecran, pour le test de la molette
 static void draw_icon_grid(const Theme *th, int w, int h);   // defini plus bas
 static float g_goto_rx, g_goto_ry, g_goto_rw, g_goto_rh;   // rect du popup (frame courante)
 
@@ -1288,6 +1294,17 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (inspector_wheel(g_mouse_x, g_mouse_y, delta)) {
                 g_dirty = 1;
                 if (g_ready) render_frame(hwnd);
+                return 0;
+            }
+            // Barre laterale sous la souris : elle defile SON contenu. Passe avant les panneaux,
+            // sinon pane_at renvoie quand meme un panneau et c'est la liste qui bougerait.
+            if (g_sb_maxscroll > 0.0f &&
+                g_mouse_x >= g_sb_x && g_mouse_x < g_sb_x + g_sb_w &&
+                g_mouse_y >= g_sb_y && g_mouse_y < g_sb_y + g_sb_h) {
+                g_sb_scroll -= (float)delta / 120.0f * (3.0f * (g_font.line_height + 4.0f));
+                if (g_sb_scroll < 0.0f) g_sb_scroll = 0.0f;
+                if (g_sb_scroll > g_sb_maxscroll) g_sb_scroll = g_sb_maxscroll;
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
             Pane *sp = pane_at(g_mouse_x, g_mouse_y);            // le panneau sous la souris
@@ -9543,6 +9560,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // 2) Sidebar : theme + langue + raccourcis (Places / Lecteurs). Pas de titre/logo ici :
     // l'identite (icone comete + "File Comet") est deja dans la barre de titre de la fenetre.
     float scx = sidebar->clip_x, scy = sidebar->clip_y, scw = sidebar->clip_w, sch = sidebar->clip_h;
+    g_sb_x = sidebar->x; g_sb_y = sidebar->y; g_sb_w = sidebar->w; g_sb_h = sidebar->h;
+    float sb_sy_end = sidebar->y;   // bas du contenu de la barre laterale (rempli plus bas)
     // (La ligne "Theme : X (Ctrl+T)" a ete RETIREE : le theme se regle dans Options, Ctrl+,.)
 
     // (Ligne "Langue : X" RETIREE pour l'instant -- le changement de langue passera par la
@@ -9566,7 +9585,9 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         }
         float sx = sidebar->x + 8;
         float sw = sidebar->w - 16;
-        float sy = sidebar->y + 14.0f;   // plus de ligne "Theme" au-dessus : le contenu remonte
+        // Origine du contenu, DECALEE du defilement. Tout le bloc ci-dessous fait avancer `sy` ;
+        // en decalant ici, dessin ET hit-tests suivent sans qu'aucun site n'ait a le savoir.
+        float sy = sidebar->y + 14.0f * g_dpi_scale - g_sb_scroll;
         // Pas des ELEMENTS. Les en-tetes de section voisins utilisent deja `line_height + 4` ;
         // les elements, eux, avancaient d'un 24 px fixe. Les deux coincidaient par accident a
         // 96 ppp avec la police par defaut -- au-dela, les en-tetes s'ecartaient pendant que les
@@ -9836,6 +9857,34 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 }
                 sy += rh;
             }
+        }
+        sb_sy_end = sy;   // bas atteint par le contenu (encore decale du defilement)
+    }
+
+    // --- Defilement de la barre laterale : bornage et pouce ---
+    {
+        float content_h = (sb_sy_end + g_sb_scroll) - sidebar->y + 10.0f * g_dpi_scale;
+        float maxs = content_h - sidebar->h;
+        if (maxs < 0.0f) maxs = 0.0f;
+        g_sb_maxscroll = maxs;
+        // Bornage APRES coup : la hauteur du contenu n'est connue qu'une fois pose, et elle
+        // depend de ce qui est replie. Au pire une frame deborde d'un cran puis se recale --
+        // invisible, et cela evite d'avoir a predire une hauteur variable.
+        if (g_sb_scroll > maxs) { g_sb_scroll = maxs; g_dirty = 1; }
+        if (g_sb_scroll < 0.0f) { g_sb_scroll = 0.0f; g_dirty = 1; }
+
+        if (maxs > 0.5f) {
+            // POUCE SEUL, sans piste : la barre laterale est etroite, une piste pleine hauteur
+            // y tracerait un trait permanent le long du contenu.
+            float bw = 4.0f * g_dpi_scale;
+            float bx = sidebar->x + sidebar->w - bw - 2.0f * g_dpi_scale;
+            float thh = sidebar->h * (sidebar->h / content_h);
+            float thmin = 28.0f * g_dpi_scale;
+            if (thh < thmin) thh = thmin;
+            float ty = sidebar->y + (g_sb_scroll / maxs) * (sidebar->h - thh);
+            Color sbc = th->text_faint; sbc.a = 0.42f;
+            count += push_rect(&g_frame_arena, bx, ty, bw, thh, COL(sbc), bw * 0.5f,
+                               scx, scy, scw, sch);
         }
     }
 
