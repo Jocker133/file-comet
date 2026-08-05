@@ -1148,26 +1148,37 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         font_emit_text(&g_small_arena, &g_menu_font, z, zx + 7.0f, zy + 4.0f,
                        1.0f, 1.0f, 1.0f, 1.0f, clx, cly, clw, clh);   // bande small : pas compte
 
-        // Rotation de la VUE : barre flottante POSEE SUR L'IMAGE, centree horizontalement et
-        // proche de son bas. Dans le coin bas-droite elle se perdait dans le decor ; en plein
-        // centre elle masquerait le sujet, ce qu'on cherche justement a eviter.
+        // Rotation de la VUE : barre FIXE en bas du panneau, sur la meme ligne que le badge de
+        // zoom. Elle n'est pas accrochee a l'image : une grande image passera dessous, une petite
+        // la laissera sur le fond -- dans les deux cas elle est a la meme place, ce qui vaut mieux
+        // qu'une barre qui se deplace avec le contenu.
         //
-        // Le fond ne vient PAS du theme mais du CONTRASTE avec l'image : une pastille sombre
-        // s'evanouit sur une photo sombre, une claire sur une photo claire. On bascule selon la
-        // luminance moyenne mesuree au chargement -- pastille claire a icones sombres sur une
-        // image sombre, et l'inverse.
+        // Centree sur la ZONE d'affichage, donc elle suit le redimensionnement du panneau.
+        //
+        // Le fond se decide sur ce qu'il y a DERRIERE la barre, pas sur l'image. Depuis qu'elle
+        // est fixe, elle peut aussi bien reposer sur l'image que sur le damier : choisir d'apres
+        // la seule luminance de l'image donnerait une pastille claire sur un damier clair.
         //
         // Images seulement : pour un PDF la place est prise par le numero de page, et les deux
         // ne coexistent jamais.
-        if (g_tex && g_pdf_pages == 0 && g_shown_w > 96.0f * dpi && g_shown_h > 64.0f * dpi) {
-            float bs = 30.0f * dpi, gp = 2.0f * dpi, pd = 5.0f * dpi;
+        if (g_tex && g_pdf_pages == 0 && g_img_aw > 120.0f * dpi) {
+            float ph2 = g_menu_font.line_height + 8.0f;   // meme hauteur que le badge de zoom
+            float pd  = 2.0f * dpi;
+            float bs  = ph2 - 2.0f * pd;
+            float gp  = 2.0f * dpi;
             float pw2 = bs * 2.0f + gp + pd * 2.0f;
-            float ph2 = bs + pd * 2.0f;
-            float pxp = (float)(int)(g_shown_x + (g_shown_w - pw2) * 0.5f + 0.5f);
-            float pyp = (float)(int)(g_shown_y + g_shown_h - ph2 - 14.0f * dpi + 0.5f);
-            int   dark = (g_img_luma < 0.5f);
+            float pxp = (float)(int)(g_img_ax + (g_img_aw - pw2) * 0.5f + 0.5f);
+            float pyp = (float)(int)(g_iy + g_ih - ph2 - 6.0f + 0.5f);   // meme ligne que le badge
+
+            float bcx = pxp + pw2 * 0.5f, bcy = pyp + ph2 * 0.5f;
+            int   over_img = (g_shown_w > 0.0f &&
+                              bcx >= g_shown_x && bcx < g_shown_x + g_shown_w &&
+                              bcy >= g_shown_y && bcy < g_shown_y + g_shown_h);
+            int   dark = over_img ? (g_img_luma < 0.5f) : g_dark_bg;
             Color pill = dark ? (Color){ 1.0f, 1.0f, 1.0f, 0.88f }
-                              : (Color){ 0.0f, 0.0f, 0.0f, 0.58f };
+                              : (Color){ 0.0f, 0.0f, 0.0f, 0.96f };   // mesure : 0.75 rendait 162 sur
+                                                                       // moyen : du blanc dessus
+                                                                       // manquait de mordant
             Color icc  = dark ? (Color){ 0.11f, 0.11f, 0.12f, 1.0f }
                               : (Color){ 1.0f, 1.0f, 1.0f, 1.0f };
             cnt += push_rect(&g_frame_arena, pxp, pyp, pw2, ph2, COL(pill), ph2 * 0.5f,
