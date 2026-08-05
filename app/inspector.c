@@ -72,6 +72,9 @@ static int   g_ext_capture = 0;  // 1 = re-capturer g_ext_scale a la prochaine f
 // c'est un etat d'affichage, au meme titre que le zoom, et il se remet a zero en changeant
 // d'image -- sinon on retrouverait la photo suivante de travers sans comprendre pourquoi.
 static int   g_view_rot  = 0;
+// Zone ou l'IMAGE est affichee, retenue pour le hit-test du clic droit. Largeur 0 = aucune
+// image a l'ecran (texte, PDF, ou rien) : le clic droit n'a alors pas de cible ici.
+static float g_img_ax, g_img_ay, g_img_aw, g_img_ah;
 static int   g_checker   = 1;    // damier de transparence
 static int   g_dark_bg   = 0;    // fond sombre (quand le damier est coupe)
 
@@ -889,8 +892,10 @@ int inspector_build_emit(const Theme *th, int w, int h) {
     float ah = g_iy + g_ih - 8.0f * dpi - ay;
     float zoom_pct = 0.0f;
     g_tx_w = 0.0f;   // zone texte invalide par defaut (re-posee si on affiche du texte)
+    g_img_aw = 0.0f; // idem pour la zone image
 
     if (g_tex && g_img_w > 0 && g_img_h > 0 && aw > 4 && ah > 4) {
+        g_img_ax = ax; g_img_ay = ay; g_img_aw = aw; g_img_ah = ah;
         // Habillage : damier de transparence (mode 5), ou fond uni clair/sombre.
         if (g_checker) {
             size_t save = g_frame_arena.pos;
@@ -1201,6 +1206,15 @@ int inspector_build_emit(const Theme *th, int w, int h) {
 }
 
 // ============================== Texte : selection / molette ==============================
+
+// Souris sur l'image affichee ? Sert au clic droit, qui doit y ouvrir le MEME menu que sur
+// le fichier dans la liste. Volontairement limite a l'image : la zone de texte a deja son
+// propre comportement (selection), et lui voler le clic droit serait une regression.
+int inspector_image_at(int mx, int my) {
+    return g_open && g_img_aw > 0.0f &&
+           (float)mx >= g_img_ax && (float)mx < g_img_ax + g_img_aw &&
+           (float)my >= g_img_ay && (float)my < g_img_ay + g_img_ah;
+}
 
 int inspector_text_at(int mx, int my) {
     return g_open && g_txt_active && g_tx_w > 0.0f &&

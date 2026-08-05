@@ -11114,6 +11114,24 @@ static void render_frame(HWND hwnd) {
                 char lbl[48];
                 files_type_label(e, lbl, sizeof(lbl));
                 inspector_set_file(ap, e->name, lbl, e->is_dir, e->size);
+
+                // Clic droit SUR L'IMAGE : meme menu que sur le fichier dans la liste. On reprend
+                // les deux formes existantes (liste plate / arbre) plutot que d'en inventer une
+                // troisieme -- le menu doit etre le meme objet, pas un cousin.
+                if (g_rclick && inspector_image_at(g_mouse_x, g_mouse_y)) {
+                    snprintf(g_menu_path, sizeof(g_menu_path), "%s", ap);
+                    g_menu_is_dir = e->is_dir;
+                    g_menu_tree   = P->disp_active ? 1 : 0;
+                    // Indice de RENOMMAGE : seul un element de la liste plate (ou une racine
+                    // d'arbre) en a un ; plus profond, le renommage inline ne sait pas se poser.
+                    if (P->disp_active)
+                        g_menu_rename_idx = (P->disp[P->selected].depth == 0)
+                                          ? (int)(e - P->files.entries) : -1;
+                    else
+                        g_menu_rename_idx = pane_filt(P)[P->selected];
+                    menu_open_for_item(g_menu_rename_idx, w, h);
+                    g_rclick = 0;   // consomme : sinon la construction de frame le refermerait
+                }
             }
         }
     }
