@@ -5782,9 +5782,12 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         int row_rename = active && !pane->search_mode && g_rename_active &&
             (pane->disp_active ? (g_rename_path[0] && r_path && strcmp(r_path, g_rename_path) == 0)
                                : (ridx == g_rename_index));
-        // Pendant une CREATION : toutes les AUTRES lignes sont grisees (voile en fin de bloc),
-        // pour que le fichier neuf (en renommage) ressorte instantanement. Pas de survol dessus.
-        int dim_row = g_rename_creating && !row_rename && active && !pane->search_mode;
+        // Pendant un RENOMMAGE, quelle qu'en soit l'origine : toutes les AUTRES lignes sont
+        // grisees (voile en fin de bloc), pour que la ligne editee ressorte instantanement. Pas
+        // de survol dessus. Le voile etait reserve a la creation ; renommer et creer sont pourtant
+        // le meme geste du point de vue de l'utilisateur -- une ligne en cours d'edition, et le
+        // reste qui attend. Les distinguer visuellement n'avait pas de raison d'etre.
+        int dim_row = g_rename_active && !row_rename && active && !pane->search_mode;
         float indent = (float)depth * TREE_INDENT;   // decalage horizontal (icone + nom)
         float ty = row->y + ty_off;
         float ty_s = row->y + ty_soff;                // ligne de base du texte en petite police
