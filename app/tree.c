@@ -68,6 +68,29 @@ static void tree_expand(Pane *p, const char *path) {
     p->tree_head = t;
 }
 
+// Recharge le contenu d'un dossier DEJA deplie, en place. Sans cela, l'arbre garde sa liste en
+// cache : un renommage dans une branche se fait bien sur le disque mais l'ancien nom reste
+// affiche, ce qui donne l'impression que l'action a echoue.
+//
+// En place, et pas un repli/deploiement : replier libere AUSSI les descendants (path_under),
+// donc les sous-branches ouvertes se refermeraient au passage. Ici les autres TreeDir sont
+// intacts -- ils sont indexes par CHEMIN, que le rechargement d'un parent ne change pas.
+void tree_rescan_path(Pane *p, const char *path) {
+    TreeDir *t = tree_find(p, path);
+    if (!t) return;
+    arena_reset(&t->arena);
+    arena_reset(&t->str_arena);
+    t->files  = files_scan(&t->arena, &t->str_arena, path);
+    t->count  = t->files.count;
+    t->sorted = arena_push_array(&t->arena, int, t->count > 0 ? t->count : 1);
+    for (int i = 0; i < t->count; i++) t->sorted[i] = i;
+    files_set_dir_order(p->dir_order);
+    files_sort_indices(&t->files, t->sorted, t->count, p->sort_col, p->sort_desc);
+    // IMPERATIF : p->disp porte des FileEntry* vers l'arene qu'on vient de reinitialiser.
+    // Le laisser tel quel serait un usage apres liberation des la frame suivante.
+    tree_flatten(p);
+}
+
 void tree_toggle_path(Pane *p, const char *path) {
     if (tree_find(p, path)) tree_collapse(p, path);
     else                    tree_expand(p, path);

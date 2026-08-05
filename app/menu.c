@@ -634,11 +634,16 @@ void menu_open_for_item(int ei, int w, int h) {
     // Groupe 2 : presse-papier.
     mroot_add(tr(STR_MENU_CUT),   ACT_CUT,   ICON_M_CUT,   "Ctrl + X	Maj + Suppr");
     mroot_add(tr(STR_MENU_COPY),  ACT_COPY,  ICON_M_COPY,  "Ctrl + C	Ctrl + Inser");
-    last = mroot_add(tr(STR_MENU_PASTE), ACT_PASTE, ICON_M_PASTE, "Ctrl + V	Maj + Inser"); last->sep_after = 1;
-    // Groupe 3 : Supprimer / Renommer.
-    last = mroot_add(tr(STR_MENU_DELETE), ACT_DELETE, ICON_M_DELETE, "Suppr");
-    if (!P->search_mode && !(g_menu_tree && g_menu_rename_idx < 0))
+    last = mroot_add(tr(STR_MENU_PASTE), ACT_PASTE, ICON_M_PASTE, "Ctrl + V	Maj + Inser");
+    // Renommer juste SOUS Coller, comme l'Explorateur -- c'est la que la main le cherche.
+    // La condition ne porte plus que sur la recherche : le renommage fonctionne desormais a
+    // TOUTE profondeur en vue arbre (l'identite est le chemin, plus un indice de liste plate),
+    // donc l'exclusion qui masquait l'entree au-dela de la racine n'a plus de raison d'etre.
+    if (!P->search_mode)
         last = mroot_add(tr(STR_MENU_RENAME), ACT_RENAME, ICON_M_RENAME, "F2");
+    last->sep_after = 1;
+    // Groupe 3 : Supprimer.
+    last = mroot_add(tr(STR_MENU_DELETE), ACT_DELETE, ICON_M_DELETE, "Suppr");
     last->sep_after = 1;
     // Groupe 4 : chemin.
     mroot_add(tr(STR_MENU_COPYPATH), ACT_COPYPATH, ICON_M_COPYPATH, NULL);

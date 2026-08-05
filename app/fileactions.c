@@ -79,6 +79,7 @@ void start_rename(int ei) {
                              // de creation (consume_scan_result) repositionne le flag a 1 apres.
     g_rename_index  = ei;
     snprintf(g_rename_buf, sizeof(g_rename_buf), "%s", P->files.entries[ei].name);
+    files_path_join(g_rename_path, sizeof(g_rename_path), P->dir, P->files.entries[ei].name);
 
     // Curseur place juste avant l'extension (dernier '.' qui n'est pas en tete),
     // pour pouvoir editer le nom sans toucher au ".ext". Sinon, en fin de chaine.
@@ -94,20 +95,59 @@ void start_rename(int ei) {
     g_menu_open = 0;
 }
 
+// Renommage d'un element designe par son CHEMIN. C'est la voie de la vue arbre, ou une entree
+// profonde n'a pas d'indice utilisable dans P->files -- et surtout, ou son dossier parent
+// n'est PAS celui du panneau.
+void start_rename_path(const char *abs_path) {
+    if (!abs_path || !abs_path[0]) return;
+    const char *leaf = strrchr(abs_path, '\\');
+    leaf = leaf ? leaf + 1 : abs_path;
+    if (!leaf[0]) return;
+
+    g_rename_active   = 1;
+    g_rename_creating = 0;
+    g_rename_index    = -1;   // aucune position dans la liste plate : l'identite est le chemin
+    snprintf(g_rename_path, sizeof(g_rename_path), "%s", abs_path);
+    snprintf(g_rename_buf,  sizeof(g_rename_buf),  "%s", leaf);
+
+    // Meme selection qu'ailleurs : le radical surligne, l'extension preservee.
+    int len = (int)strlen(g_rename_buf), dot = -1;
+    for (int i = 1; i < len; i++) if (g_rename_buf[i] == '.') dot = i;
+    g_rename_sel   = 0;
+    g_rename_caret = (dot > 0) ? dot : len;
+
+    g_menu_open = 0;
+}
+
 // Valide le renommage : applique le nouveau nom au fichier puis re-scanne.
 void commit_rename(void) {
     if (!g_rename_active) return;
-    int ei = g_rename_index;
     g_rename_active = 0;
     g_rename_creating = 0;   // fin du mode creation (plus de grisage)
-    if (ei < 0 || ei >= P->files.count) return;
-    if (g_rename_buf[0] == 0) return;                                  // nom vide -> on annule
-    if (strcmp(g_rename_buf, P->files.entries[ei].name) == 0) return;   // inchange -> rien
+    if (!g_rename_path[0] || g_rename_buf[0] == 0) return;   // pas de cible, ou nom vide
 
-    char oldp[1024], newp[1024];
-    files_path_join(oldp, sizeof(oldp), P->dir, P->files.entries[ei].name);
-    files_path_join(newp, sizeof(newp), P->dir, g_rename_buf);
-    if (fileops_rename(oldp, newp, g_hwnd)) refresh_current_dir();
+    // Le dossier vient du CHEMIN, pas de P->dir : en vue arbre l'element renomme est dans un
+    // SOUS-dossier, et batir la cible sur le dossier du panneau renommerait a cote.
+    const char *leaf = strrchr(g_rename_path, '\\');
+    leaf = leaf ? leaf + 1 : g_rename_path;
+    if (strcmp(g_rename_buf, leaf) == 0) return;   // inchange -> rien
+
+    char dir[1024];
+    int dl = (int)(leaf - g_rename_path);
+    if (dl > 3) dl--;            // retire l'antislash separateur, sauf sur "X:\" (racine)
+    if (dl <= 0 || dl >= (int)sizeof(dir)) return;
+    memcpy(dir, g_rename_path, (size_t)dl);
+    dir[dl] = 0;
+
+    char newp[1024];
+    files_path_join(newp, sizeof(newp), dir, g_rename_buf);
+    if (fileops_rename(g_rename_path, newp, g_hwnd)) {
+        // Le dossier qui CONTIENT l'element renomme peut etre une branche depliee de l'arbre,
+        // dont la liste est en cache : refresh_current_dir ne la touche pas. Sans ce rechargement
+        // l'ancien nom resterait affiche alors que le disque a change.
+        if (P->disp_active) tree_rescan_path(P, dir);
+        refresh_current_dir();
+    }
 }
 
 // "Nouveau > <modele>" : le handler shell nous a donne la LISTE (libelles localises, icones,
@@ -234,7 +274,9 @@ void menu_action(int action) {
             }
             break;
         case ACT_RENAME:
-            if (g_menu_tree) { if (g_menu_rename_idx >= 0) start_rename(g_menu_rename_idx); }
+            // En arbre, g_menu_path porte deja le chemin absolu de la ligne visee, a n'importe
+            // quelle profondeur : plus besoin d'un indice, donc plus de limite a la racine.
+            if (g_menu_tree) start_rename_path(g_menu_path);
             else             start_rename(t);
             break;
         case ACT_NEWDIR:  create_new_entry(1); break;

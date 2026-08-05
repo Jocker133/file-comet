@@ -252,6 +252,9 @@ FileEntry *pane_disp_entry(Pane *p, int di);// entree a la ligne d'affichage `di
 void      selection_clear(Pane *p);         // deselectionne toutes les entrees affichees
 void      apply_selection(Pane *p, int di, int ctrl, int shift); // selection (unique/plage/bascule)
 
+extern char g_rename_path[1024];        // chemin absolu de l'element renomme (identite)
+extern char g_rename_start_path[1024];  // demande de renommage differee, par chemin
+void start_rename_path(const char *abs_path);
 extern float g_sidebar_w;   // largeur LOGIQUE de la barre laterale (persistee)
 
 #endif // APP_H

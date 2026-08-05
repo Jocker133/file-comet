@@ -25,6 +25,8 @@ void tree_expand_auto(Pane *p, const char *path);
 int  tree_collapse_auto(Pane *p);
 void tree_collapse_path(Pane *p, const char *path); // replie -- commit differe de l'anim
 void tree_flatten(Pane *p);
+// Recharge un dossier deplie en place (renommage/creation dans une branche). Reconstruit disp.
+void tree_rescan_path(Pane *p, const char *path);
 // Compteurs "correspondances / total" sur l'arbre CONNU (racine + deplies). A utiliser plutot
 // que la liste filtree plate des que la vue arbre est active : elle ne connait que la racine.
 void tree_count_matches(Pane *p, int *nfold, int *nfil, int *sfold, int *sfil);                       // (re)construit p->disp depuis racine + deplies

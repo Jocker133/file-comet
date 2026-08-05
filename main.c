@@ -900,6 +900,12 @@ int  g_rename_active = 0;       // un champ d'edition est-il ouvert ?
 int  g_rename_creating = 0;     // 1 = ce renommage suit une CREATION -> les autres lignes sont grisees
 float g_colhead_y_active = 0;   // Y de l'en-tete de colonnes du panneau ACTIF (exemption du clic-en-tete pendant la creation)
 int  g_rename_index  = -1;      // entree (dans P->files) en cours de renommage
+// CHEMIN ABSOLU de l'element renomme. C'est lui l'identite, pas l'indice : en vue arbre une
+// entree profonde vit dans la liste de son propre TreeDir, ou un indice dans P->files n'a
+// aucun sens -- c'est ce qui limitait le renommage a la racine. Il porte AUSSI le dossier
+// parent, sans quoi la validation renommerait dans P->dir, donc a cote.
+char g_rename_path[1024] = "";
+char g_rename_start_path[1024] = "";   // demande differee (F2) : traitee en debut de frame
 char g_rename_buf[768]   = "";  // nom en cours d'edition (UTF-8)
 int  g_rename_caret  = 0;       // position du curseur (offset d'octet dans g_rename_buf)
 int  g_rename_sel    = 0;       // ancre de selection ; selection = [min,max] avec le curseur
@@ -3382,9 +3388,11 @@ void command_app_action(int what) {
         case CMDA_RENAME:   // renommer (racine seulement en mode arbre ; pas en recherche)
             if (!P->search_mode && P->selected >= 0) {
                 if (P->disp_active) {
+                    // Toute profondeur : on passe par le CHEMIN, seule identite valable ici.
                     int di = P->selected;
-                    if (di < P->disp_count && !P->disp[di].is_header && P->disp[di].depth == 0)
-                        g_rename_start = (int)(P->disp[di].e - P->files.entries);
+                    if (di < P->disp_count && !P->disp[di].is_header && P->disp[di].path)
+                        snprintf(g_rename_start_path, sizeof(g_rename_start_path), "%s",
+                                 P->disp[di].path);
                 } else if (P->selected < P->filtered_count) {
                     g_rename_start = P->filtered[P->selected];
                 }
@@ -4481,7 +4489,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         if (aP >= 0 && di > aP && di <= aP + aK) reveal_clip(row, apbot);   // sous-arbre : rogne au bas du parent
         int is_sel = e->selected;
         int is_renaming_row = active && !pane->search_mode && g_rename_active &&
-            (pane->disp_active ? (depth == 0 && (int)(e - pane->files.entries) == g_rename_index)
+            (pane->disp_active ? (g_rename_path[0] && r_path && strcmp(r_path, g_rename_path) == 0)
                                : (flt[di] == g_rename_index));
         // Renommage : PAS de fond plein sur la ligne (l'ancien accent bleu debordait sous les
         // colonnes, que le champ d'edition -- limite au nom -- ne recouvre pas). La ligne garde
@@ -5772,7 +5780,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             continue;
         }
         int row_rename = active && !pane->search_mode && g_rename_active &&
-            (pane->disp_active ? (depth == 0 && (int)(e - pane->files.entries) == g_rename_index)
+            (pane->disp_active ? (g_rename_path[0] && r_path && strcmp(r_path, g_rename_path) == 0)
                                : (ridx == g_rename_index));
         // Pendant une CREATION : toutes les AUTRES lignes sont grisees (voile en fin de bloc),
         // pour que le fichier neuf (en renommage) ressorte instantanement. Pas de survol dessus.
@@ -9448,6 +9456,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
     // --- Renommage : ouverture (F2/menu), puis clic ailleurs = valider ---
     if (g_rename_start >= 0) { start_rename(g_rename_start); g_rename_start = -1; }
+    if (g_rename_start_path[0]) { start_rename_path(g_rename_start_path); g_rename_start_path[0] = 0; }
     if (g_rename_active && (g_click || g_rclick || g_dblclick)) {
         // Pendant une CREATION, un clic sur l'EN-TETE de colonnes ne quitte PAS le mode (on peut
         // trier/redimensionner sans annuler le fichier en cours) ; tout autre clic valide. Hors
