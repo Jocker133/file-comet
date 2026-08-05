@@ -642,6 +642,11 @@ static float g_opt_open_t = 0.0f;
 static float g_opt_rx, g_opt_ry, g_opt_rw, g_opt_rh;
 static int   g_opt_drop = -1;              // ligne dont le DROPDOWN est ouvert (-1 = aucun)
 static float g_opt_dropx, g_opt_dropy, g_opt_dropw;   // ancre du dropdown (sous la pilule)
+// Filtre du popup Options. La liste passe 39 lignes : sans filtre, trouver un reglage demande
+// de la parcourir entiere. Meme geste que dans "Aller a" et la palette : on tape, ca reduit.
+static char  g_opt_search[96] = "";
+static int   g_opt_vis[96];                // lignes retenues (indices dans g_optrows)
+static int   g_opt_vn = 0;                 // combien -- g_opt_sel indexe CETTE liste, pas la table
 static float g_opt_scroll = 0.0f;          // defilement vertical de la liste d'options (longue)
 static int   g_opt_scroll_to_sel = 0;      // 1 = recaler le defilement sur la ligne selectionnee (nav clavier)
 static float g_opt_rows_y0, g_opt_rows_vh; // fenetre visible des lignes (calculee au rendu, lue par la molette)
@@ -2334,12 +2339,21 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // basculer, Echap = fermer.
             if (g_opt_open) {
                 switch (wparam) {
-                    case VK_ESCAPE: if (g_opt_drop >= 0) g_opt_drop = -1; else g_opt_open = 0; break;
+                    // Echap vide le filtre AVANT de fermer : refermer en perdant sa recherche
+                    // d'un seul coup obligerait a tout retrouver au retour.
+                    case VK_ESCAPE:
+                        if (g_opt_drop >= 0)        g_opt_drop = -1;
+                        else if (g_opt_search[0]) { g_opt_search[0] = 0; g_opt_sel = 0; g_opt_scroll = 0.0f; }
+                        else                        g_opt_open = 0;
+                        break;
                     case VK_UP:     if (g_opt_sel > 0) g_opt_sel--; g_opt_scroll_to_sel = 1; break;
                     case VK_DOWN:   g_opt_sel++; g_opt_scroll_to_sel = 1; break;   // borne par le draw (OPT_N pas visible ici)
-                    case VK_LEFT:   opt_activate(g_opt_sel, -1); break;
-                    case VK_RIGHT:  opt_activate(g_opt_sel, +1); break;
-                    case VK_RETURN: case VK_SPACE: opt_activate(g_opt_sel, +1); break;
+                    // g_opt_sel indexe la liste FILTREE : on repasse par g_opt_vis pour
+                    // retrouver la ligne reelle.
+                    case VK_LEFT:   if (g_opt_sel < g_opt_vn) opt_activate(g_opt_vis[g_opt_sel], -1); break;
+                    case VK_RIGHT:  if (g_opt_sel < g_opt_vn) opt_activate(g_opt_vis[g_opt_sel], +1); break;
+                    case VK_RETURN: case VK_SPACE:
+                                    if (g_opt_sel < g_opt_vn) opt_activate(g_opt_vis[g_opt_sel], +1); break;
                 }
                 g_dirty = 1;
                 if (g_ready) render_frame(hwnd);
@@ -2667,7 +2681,21 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // capturee ne doivent pas taper dans le filtre de la palette.
             if (g_rebind_cmd >= 0) return 0;
 
-            if (g_opt_open) return 0;   // popup Options modal : pas de saisie derriere
+            // Popup Options ouvert : la frappe alimente SON filtre (et ne passe jamais derriere).
+            if (g_opt_open) {
+                if (c == '\b') {
+                    if (g_opt_search[0]) {
+                        int p = utf8_prev(g_opt_search, (int)strlen(g_opt_search));
+                        g_opt_search[p] = 0; g_opt_sel = 0; g_opt_scroll = 0.0f;
+                    }
+                } else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF)) {
+                    utf8_insert_cp(g_opt_search, (int)sizeof(g_opt_search),
+                                   (int)strlen(g_opt_search), c);
+                    g_opt_sel = 0; g_opt_scroll = 0.0f;
+                }
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;   // rien ne passe derriere le popup modal
+            }
 
             // Saisie d'un emplacement reseau : capte tout le clavier tant qu'elle est ouverte.
             // Toute frappe efface le message d'erreur -- le laisser affiche pendant que
@@ -3405,6 +3433,7 @@ void command_app_action(int what) {
         case CMDA_OPEN_OPTIONS:
             g_hampop_open = 0;
             g_opt_open = 1; g_opt_sel = 0; g_opt_open_t = 0.0f; g_opt_drop = -1; g_opt_scroll = 0.0f;
+        g_opt_search[0] = 0;   // chaque ouverture repart d'une liste complete
             break;
         case CMDA_OPEN_PALETTE:
             g_hampop_open = 0;
@@ -7088,6 +7117,7 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
                 break;
             case HACT_OPTIONS:                                    // ouvre le popup Options
                 g_opt_open = 1; g_opt_sel = 0; g_opt_open_t = 0.0f; g_opt_drop = -1; g_opt_scroll = 0.0f;
+        g_opt_search[0] = 0;   // chaque ouverture repart d'une liste complete
                 break;
             // Setup : a cabler plus tard (le clic ferme le popup).
             default: break;
@@ -8414,13 +8444,31 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     if (!g_opt_open) return;
     Font *f = &g_menu_font;
     float dpi = g_dpi_scale, lh = f->line_height;
+    float fieldh = lh + 16.0f * dpi;   // champ de filtre, en tete de la carte
+
+    // Liste FILTREE, refaite a chaque frame : 39 comparaisons, c'est gratuit devant le rendu,
+    // et ca evite d'avoir a l'invalider a chaque cause possible (frappe, langue, ouverture).
+    // On teste le libelle ET la description : c'est ce qui permet de trouver "VSync" en tapant
+    // "tearing", ou les miniatures en tapant "apercu".
+    {
+        int fr = (i18n_get_lang() == LANG_FR);
+        g_opt_vn = 0;
+        for (int i = 0; i < OPT_N && g_opt_vn < (int)(sizeof(g_opt_vis) / sizeof(g_opt_vis[0])); i++) {
+            const OptRow *r = &g_optrows[i];
+            if (!g_opt_search[0]) { g_opt_vis[g_opt_vn++] = i; continue; }
+            const char *lab = r->le ? (fr ? r->lf : r->le) : tr(r->title);
+            const char *des = fr ? r->df : r->de;
+            if ((lab && smatch(lab, g_opt_search)) || (des && smatch(des, g_opt_search)))
+                g_opt_vis[g_opt_vn++] = i;
+        }
+    }
     if (g_opt_sel < 0) g_opt_sel = 0;
-    if (g_opt_sel >= OPT_N) g_opt_sel = OPT_N - 1;
+    if (g_opt_sel >= g_opt_vn) g_opt_sel = g_opt_vn > 0 ? g_opt_vn - 1 : 0;
 
     float rowh = 52.0f * dpi, pad = 10.0f * dpi, footh = lh + 14.0f * dpi;
     float pw = 640.0f * dpi; if (pw > (float)w - 80.0f) pw = (float)w - 80.0f;
-    float content_h = (float)OPT_N * rowh;                 // hauteur totale des lignes
-    float chrome    = pad + 6.0f * dpi + footh + pad;      // marges + separateur + pied
+    float content_h = (float)g_opt_vn * rowh;              // hauteur totale des lignes RETENUES
+    float chrome    = pad + fieldh + 8.0f * dpi + 6.0f * dpi + footh + pad;   // + champ de filtre
     float max_ph    = (float)h - 96.0f * dpi;              // la carte ne depasse pas l'ecran
     float ph = chrome + content_h;
     int   scrollable = 0;
@@ -8438,8 +8486,35 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     push_rect(&g_small_arena, px, py, pw, ph, COL(goa(brd, ao)), 6.0f, 0, 0, (float)w, (float)h);
     push_rect(&g_small_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f, COL(goa(th->menu_bg, ao)), 5.0f, 0, 0, (float)w, (float)h);
 
+    // --- Champ de filtre -----------------------------------------------------------------
+    {
+        float fx = px + pad, fy = py + pad, fw2 = pw - pad * 2.0f;
+        Color fb = th->text_faint; fb.a = 0.38f;
+        push_rect(&g_small_arena, fx, fy, fw2, fieldh, COL(goa(fb, ao)), 5.0f, 0, 0, (float)w, (float)h);
+        push_rect(&g_small_arena, fx + 1.0f, fy + 1.0f, fw2 - 2.0f, fieldh - 2.0f,
+                  COL(goa(th->panel, ao)), 4.0f, 0, 0, (float)w, (float)h);
+        float msz = 13.0f * dpi, mx = fx + 10.0f * dpi, fcy = fy + fieldh * 0.5f;
+        push_search_icon(&g_small_arena, mx, fcy - msz * 0.5f, msz, th->text_faint, th->panel,
+                         0, 0, (float)w, (float)h);
+        float qx = mx + msz + 8.0f * dpi, qy = fy + (fieldh - lh) * 0.5f;
+        if (g_opt_search[0]) {
+            font_emit_text(&g_small_arena, f, g_opt_search, qx, qy, COL(goa(th->text, ao)),
+                           0, 0, (float)w, (float)h);
+            // Curseur : le champ ne se navigue pas (pas de fleches -- elles pilotent la liste),
+            // il reste donc toujours en fin de saisie. Un trait suffit a montrer qu'on tape la.
+            Color cc = th->text; cc.a = 0.85f;
+            push_rect(&g_small_arena, qx + font_text_width(f, g_opt_search) + 1.0f,
+                      fy + 5.0f * dpi, 1.0f * dpi, fieldh - 10.0f * dpi,
+                      COL(goa(cc, ao)), 0.0f, 0, 0, (float)w, (float)h);
+        } else {
+            Color pc = th->text_faint; pc.a = 0.8f;
+            font_emit_text(&g_small_arena, f, tr(STR_OPT_SEARCH), qx, qy, COL(goa(pc, ao)),
+                           0, 0, (float)w, (float)h);
+        }
+    }
+
     // Fenetre VISIBLE des lignes (entre le haut et le pied) : les lignes defilent dedans, clippees.
-    float rows_y0 = py + pad;
+    float rows_y0 = py + pad + fieldh + 8.0f * dpi;   // sous le champ de filtre
     float rows_y1 = py + ph - footh - pad * 0.5f - 6.0f * dpi;
     float vh = rows_y1 - rows_y0;
     g_opt_rows_y0 = rows_y0; g_opt_rows_vh = vh;
@@ -8456,16 +8531,17 @@ static void draw_options_popup(const Theme *th, int w, int h) {
 
     int lang_fr = (i18n_get_lang() == LANG_FR);
     int   dis_tip = -1; float dis_tip_y = 0.0f;   // ligne inactive survolee (infobulle en fin de rendu)
-    for (int i = 0; i < OPT_N; i++) {
+    for (int k = 0; k < g_opt_vn; k++) {
+        int i = g_opt_vis[k];                                  // ligne REELLE dans la table
         const OptRow *r = &g_optrows[i];
-        float y = rows_y0 - g_opt_scroll + (float)i * rowh;
+        float y = rows_y0 - g_opt_scroll + (float)k * rowh;    // position dans la liste FILTREE
         if (y + rowh <= rows_y0 || y >= rows_y1) continue;   // ligne hors de la fenetre visible
         float cx = px, cyv = rows_y0, cw = pw, chv = vh;     // clip = fenetre des lignes
         int hov = g_opt_drop < 0 &&
                   g_mouse_x >= (int)px && g_mouse_x < (int)(px + pw - sbw) &&
                   g_mouse_y >= (int)y && g_mouse_y < (int)(y + rowh) &&
                   g_mouse_y >= (int)rows_y0 && g_mouse_y < (int)rows_y1;
-        int focused = (i == g_opt_sel);
+        int focused = (k == g_opt_sel);   // g_opt_sel suit la liste filtree
 
         // Survol : voile clair ; focus clavier : anneau accent (les controles restent lisibles).
         if (hov && !focused && !r->dis) {
@@ -11234,6 +11310,7 @@ static void render_frame(HWND hwnd) {
                 break;
             case ACT_PATH_OPTIONS:
                 g_opt_open = 1; g_opt_sel = 0; g_opt_open_t = 0.0f; g_opt_drop = -1; g_opt_scroll = 0.0f;
+        g_opt_search[0] = 0;   // chaque ouverture repart d'une liste complete
                 break;
             case ACT_PATH_EXPLORER: {   // ouvre CE dossier dans l'Explorateur de Windows
                 wchar_t wdir[1024];
