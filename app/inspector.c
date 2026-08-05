@@ -75,6 +75,12 @@ static int   g_view_rot  = 0;
 // Zone ou l'IMAGE est affichee, retenue pour le hit-test du clic droit. Largeur 0 = aucune
 // image a l'ecran (texte, PDF, ou rien) : le clic droit n'a alors pas de cible ici.
 static float g_img_ax, g_img_ay, g_img_aw, g_img_ah;
+// Portion VISIBLE de l'image dessinee (intersection avec la zone) : c'est sur elle que se
+// posent les boutons flottants, pas sur la zone entiere qui inclut le damier autour.
+static float g_shown_x, g_shown_y, g_shown_w, g_shown_h;
+// Luminance moyenne de l'image, 0 = noire, 1 = blanche. Mesuree UNE FOIS au chargement :
+// elle decide de la couleur de la pastille des boutons. Par frame elle scintillerait au zoom.
+static float g_img_luma = 0.5f;
 static int   g_checker   = 1;    // damier de transparence
 static int   g_dark_bg   = 0;    // fond sombre (quand le damier est coupe)
 
@@ -234,6 +240,19 @@ static void load_image(const wchar_t *wpath) {
     if (SUCCEEDED(WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, src, &conv)) && w > 0 && h > 0) {
         unsigned char *px = (unsigned char *)malloc((size_t)w * h * 4);
         if (px && SUCCEEDED(IWICBitmapSource_CopyPixels(conv, NULL, w * 4, w * h * 4, px))) {
+            // Luminance moyenne, echantillonnee : ~4000 points suffisent a trancher clair /
+            // sombre, et evitent de parcourir 12 megapixels pour une decision binaire.
+            {
+                size_t total = (size_t)w * (size_t)h, step = total / 4096;
+                if (step < 1) step = 1;
+                double sum = 0.0; size_t n = 0;
+                for (size_t i = 0; i < total; i += step) {
+                    const unsigned char *q = px + i * 4;   // BGRA
+                    sum += 0.114 * q[0] + 0.587 * q[1] + 0.299 * q[2];
+                    n++;
+                }
+                g_img_luma = n ? (float)(sum / (double)n / 255.0) : 0.5f;
+            }
             g_tex = renderer_texture_create((int)w, (int)h, RTEX_BGRA_MIPS);
             if (g_tex) {
                 renderer_texture_update(g_tex, 0, 0, (int)w, (int)h, px);
@@ -696,6 +715,22 @@ static int text_button(const Theme *th, float x, float y, float bw, float bh,
     return hov && (g_click || g_dblclick);
 }
 
+// Bouton FLOTTANT pose SUR l'image. Sa couleur est imposee par l'appelant, pas prise au theme :
+// une icone sombre disparait sur une photo sombre, et une claire sur une photo claire. Le survol
+// se contente d'un voile de la meme teinte, qui reste lisible dans les deux cas.
+static int float_button(float x, float y, float sz, unsigned int cp, Color ic,
+                        float clx, float cly, float clw, float clh, int *cnt) {
+    int hov = g_mouse_x >= x && g_mouse_x < x + sz && g_mouse_y >= y && g_mouse_y < y + sz;
+    if (hov) {
+        Color hv = ic; hv.a = 0.20f;
+        *cnt += push_rect(&g_frame_arena, x, y, sz, sz, COL(hv), 5.0f * g_dpi_scale,
+                          clx, cly, clw, clh);
+    }
+    *cnt += font_emit_icon_sized(&g_frame_arena, &g_font, cp, x, y, sz, sz, sz * 0.62f,
+                                 COL(ic), clx, cly, clw, clh);
+    return hov && (g_click || g_dblclick);
+}
+
 // Bouton ICONE avec etat actif (les toolbar_button de la barre d'outils n'en ont pas).
 // --- Bascules de fond (damier, fond sombre) : icones DESSINEES ---------------------------
 // Deux raisons de ne pas les rendre comme du texte. La taille d'abord :
@@ -893,6 +928,7 @@ int inspector_build_emit(const Theme *th, int w, int h) {
     float zoom_pct = 0.0f;
     g_tx_w = 0.0f;   // zone texte invalide par defaut (re-posee si on affiche du texte)
     g_img_aw = 0.0f; // idem pour la zone image
+    g_shown_w = 0.0f;
 
     if (g_tex && g_img_w > 0 && g_img_h > 0 && aw > 4 && ah > 4) {
         g_img_ax = ax; g_img_ay = ay; g_img_aw = aw; g_img_ah = ah;
@@ -945,6 +981,17 @@ int inspector_build_emit(const Theme *th, int w, int h) {
             iy2 = ay;                        // poussee vers le bas, dechiquetee en bas
         else
             iy2 = ay + (ah - dh2) * 0.5f;
+
+        {   // Zoomee, l'image deborde de sa zone : on intersecte pour ne garder que ce qui
+            // se voit reellement -- une barre centree sur la partie hors ecran serait absurde.
+            float sx0 = ix2 > ax ? ix2 : ax;
+            float sy0 = iy2 > ay ? iy2 : ay;
+            float sx1 = (ix2 + dw2 < ax + aw) ? (ix2 + dw2) : (ax + aw);
+            float sy1 = (iy2 + dh2 < ay + ah) ? (iy2 + dh2) : (ay + ah);
+            g_shown_x = sx0; g_shown_y = sy0;
+            g_shown_w = (sx1 > sx0) ? (sx1 - sx0) : 0.0f;
+            g_shown_h = (sy1 > sy0) ? (sy1 - sy0) : 0.0f;
+        }
 
         renderer_set_preview(g_tex);
         size_t save = g_frame_arena.pos;
@@ -1101,17 +1148,33 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         font_emit_text(&g_small_arena, &g_menu_font, z, zx + 7.0f, zy + 4.0f,
                        1.0f, 1.0f, 1.0f, 1.0f, clx, cly, clw, clh);   // bande small : pas compte
 
-        // Rotation de la VUE : deux boutons a gauche du badge, meme ecart de 6 px que celui
-        // qu'emploie deja le badge "Page x/N" ci-dessous. Images seulement -- pour un PDF, la
-        // place est prise par le numero de page, et les deux ne coexistent jamais.
-        if (g_tex && g_pdf_pages == 0) {
-            float rs = zh;                       // carres, a la hauteur du badge
-            float ry = zy;
-            float rxr = zx - rs - 6.0f;          // horaire, colle au badge
-            float rxl = rxr - rs - 2.0f;         // antihoraire, juste avant
-            if (toolbar_button(th, rxl, ry, rs, rs, ICON_I_ROT_L, 1, clx, cly, clw, clh, &cnt))
+        // Rotation de la VUE : barre flottante POSEE SUR L'IMAGE, centree horizontalement et
+        // proche de son bas. Dans le coin bas-droite elle se perdait dans le decor ; en plein
+        // centre elle masquerait le sujet, ce qu'on cherche justement a eviter.
+        //
+        // Le fond ne vient PAS du theme mais du CONTRASTE avec l'image : une pastille sombre
+        // s'evanouit sur une photo sombre, une claire sur une photo claire. On bascule selon la
+        // luminance moyenne mesuree au chargement -- pastille claire a icones sombres sur une
+        // image sombre, et l'inverse.
+        //
+        // Images seulement : pour un PDF la place est prise par le numero de page, et les deux
+        // ne coexistent jamais.
+        if (g_tex && g_pdf_pages == 0 && g_shown_w > 96.0f * dpi && g_shown_h > 64.0f * dpi) {
+            float bs = 30.0f * dpi, gp = 2.0f * dpi, pd = 5.0f * dpi;
+            float pw2 = bs * 2.0f + gp + pd * 2.0f;
+            float ph2 = bs + pd * 2.0f;
+            float pxp = (float)(int)(g_shown_x + (g_shown_w - pw2) * 0.5f + 0.5f);
+            float pyp = (float)(int)(g_shown_y + g_shown_h - ph2 - 14.0f * dpi + 0.5f);
+            int   dark = (g_img_luma < 0.5f);
+            Color pill = dark ? (Color){ 1.0f, 1.0f, 1.0f, 0.88f }
+                              : (Color){ 0.0f, 0.0f, 0.0f, 0.58f };
+            Color icc  = dark ? (Color){ 0.11f, 0.11f, 0.12f, 1.0f }
+                              : (Color){ 1.0f, 1.0f, 1.0f, 1.0f };
+            cnt += push_rect(&g_frame_arena, pxp, pyp, pw2, ph2, COL(pill), ph2 * 0.5f,
+                             clx, cly, clw, clh);
+            if (float_button(pxp + pd, pyp + pd, bs, ICON_I_ROT_L, icc, clx, cly, clw, clh, &cnt))
                 inspector_rotate(-1);
-            if (toolbar_button(th, rxr, ry, rs, rs, ICON_I_ROT_R, 1, clx, cly, clw, clh, &cnt))
+            if (float_button(pxp + pd + bs + gp, pyp + pd, bs, ICON_I_ROT_R, icc, clx, cly, clw, clh, &cnt))
                 inspector_rotate(+1);
         }
 
