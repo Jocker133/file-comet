@@ -647,6 +647,7 @@ static float g_opt_dropx, g_opt_dropy, g_opt_dropw;   // ancre du dropdown (sous
 static char  g_opt_search[96] = "";
 static int   g_opt_vis[96];                // lignes retenues (indices dans g_optrows)
 static int   g_opt_vn = 0;                 // combien -- g_opt_sel indexe CETTE liste, pas la table
+static int   g_opt_dense = 0;              // 1 = compact : la description est masquee
 static float g_opt_scroll = 0.0f;          // defilement vertical de la liste d'options (longue)
 static int   g_opt_scroll_to_sel = 0;      // 1 = recaler le defilement sur la ligne selectionnee (nav clavier)
 static float g_opt_rows_y0, g_opt_rows_vh; // fenetre visible des lignes (calculee au rendu, lue par la molette)
@@ -8444,7 +8445,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     if (!g_opt_open) return;
     Font *f = &g_menu_font;
     float dpi = g_dpi_scale, lh = f->line_height;
-    float fieldh = lh + 16.0f * dpi;   // champ de filtre, en tete de la carte
+    float fieldh = 32.0f * dpi;   // champ de filtre : meme hauteur que celui de la palette
 
     // Liste FILTREE, refaite a chaque frame : 39 comparaisons, c'est gratuit devant le rendu,
     // et ca evite d'avoir a l'invalider a chaque cause possible (frappe, langue, ouverture).
@@ -8465,10 +8466,12 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     if (g_opt_sel < 0) g_opt_sel = 0;
     if (g_opt_sel >= g_opt_vn) g_opt_sel = g_opt_vn > 0 ? g_opt_vn - 1 : 0;
 
-    float rowh = 52.0f * dpi, pad = 10.0f * dpi, footh = lh + 14.0f * dpi;
+    // Compact : plus de description, la ligne se resserre sur son seul libelle.
+    float rowh = g_opt_dense ? (lh + 20.0f * dpi) : 52.0f * dpi;
+    float pad = 10.0f * dpi, footh = lh + 14.0f * dpi;
     float pw = 640.0f * dpi; if (pw > (float)w - 80.0f) pw = (float)w - 80.0f;
     float content_h = (float)g_opt_vn * rowh;              // hauteur totale des lignes RETENUES
-    float chrome    = pad + fieldh + 8.0f * dpi + 6.0f * dpi + footh + pad;   // + champ de filtre
+    float chrome    = pad + fieldh + 1.0f + 6.0f * dpi + 6.0f * dpi + footh + pad;   // + champ + filet
     float max_ph    = (float)h - 96.0f * dpi;              // la carte ne depasse pas l'ecran
     float ph = chrome + content_h;
     int   scrollable = 0;
@@ -8486,35 +8489,65 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     push_rect(&g_small_arena, px, py, pw, ph, COL(goa(brd, ao)), 6.0f, 0, 0, (float)w, (float)h);
     push_rect(&g_small_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f, COL(goa(th->menu_bg, ao)), 5.0f, 0, 0, (float)w, (float)h);
 
-    // --- Champ de filtre -----------------------------------------------------------------
+    // --- Barre du haut : loupe + champ + boutons (densite, fermer) -------------------------
+    // Posee TEL QUEL sur le fond de la carte, sans encadre, comme la palette et "Aller a". Un
+    // champ dans sa propre boite ajoutait un objet de plus a une carte qui en compte deja
+    // beaucoup, et rompait la parente entre les trois popups.
     {
-        float fx = px + pad, fy = py + pad, fw2 = pw - pad * 2.0f;
-        Color fb = th->text_faint; fb.a = 0.38f;
-        push_rect(&g_small_arena, fx, fy, fw2, fieldh, COL(goa(fb, ao)), 5.0f, 0, 0, (float)w, (float)h);
-        push_rect(&g_small_arena, fx + 1.0f, fy + 1.0f, fw2 - 2.0f, fieldh - 2.0f,
-                  COL(goa(th->panel, ao)), 4.0f, 0, 0, (float)w, (float)h);
-        float msz = 13.0f * dpi, mx = fx + 10.0f * dpi, fcy = fy + fieldh * 0.5f;
-        push_search_icon(&g_small_arena, mx, fcy - msz * 0.5f, msz, th->text_faint, th->panel,
-                         0, 0, (float)w, (float)h);
-        float qx = mx + msz + 8.0f * dpi, qy = fy + (fieldh - lh) * 0.5f;
-        if (g_opt_search[0]) {
-            font_emit_text(&g_small_arena, f, g_opt_search, qx, qy, COL(goa(th->text, ao)),
-                           0, 0, (float)w, (float)h);
-            // Curseur : le champ ne se navigue pas (pas de fleches -- elles pilotent la liste),
-            // il reste donc toujours en fin de saisie. Un trait suffit a montrer qu'on tape la.
-            Color cc = th->text; cc.a = 0.85f;
-            push_rect(&g_small_arena, qx + font_text_width(f, g_opt_search) + 1.0f,
-                      fy + 5.0f * dpi, 1.0f * dpi, fieldh - 10.0f * dpi,
-                      COL(goa(cc, ao)), 0.0f, 0, 0, (float)w, (float)h);
-        } else {
-            Color pc = th->text_faint; pc.a = 0.8f;
-            font_emit_text(&g_small_arena, f, tr(STR_OPT_SEARCH), qx, qy, COL(goa(pc, ao)),
-                           0, 0, (float)w, (float)h);
+        float sx2 = px + pad, sy2 = py + pad, sw2 = pw - 2.0f * pad;
+        float btnw = 28.0f * dpi, clusterx = sx2 + sw2 - 2.0f * btnw;
+
+        // DENSITE : masque ou montre la ligne de description. Utile une fois qu'on connait les
+        // reglages -- la description aide a les decouvrir, pas a les retrouver.
+        {
+            float bx = clusterx;
+            int dhov = g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + btnw) &&
+                       g_mouse_y >= (int)sy2 && g_mouse_y < (int)(sy2 + fieldh);
+            if (dhov) push_rect(&g_small_arena, bx + 2.0f, sy2 + 4.0f, btnw - 4.0f, fieldh - 8.0f,
+                                COL(goa(th->hover, ao)), 5.0f, sx2, sy2, sw2, fieldh);
+            Color dc = dhov ? th->text : th->text_faint;
+            font_emit_icon_sized(&g_small_arena, f, g_opt_dense ? ICON_VIEWDET : ICON_VIEWLIST,
+                                 bx, sy2, btnw, fieldh, 14.0f * dpi, COL(goa(dc, ao)),
+                                 sx2, sy2, sw2, fieldh);
+            if (dhov && g_click) { g_opt_dense = !g_opt_dense; g_click = 0; g_dirty = 1; }
         }
+        // FERMER.
+        {
+            float bx = clusterx + btnw;
+            int bhov = g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + btnw) &&
+                       g_mouse_y >= (int)sy2 && g_mouse_y < (int)(sy2 + fieldh);
+            if (bhov) push_rect(&g_small_arena, bx + 2.0f, sy2 + 4.0f, btnw - 4.0f, fieldh - 8.0f,
+                                COL(goa((Color){ 0.85f, 0.30f, 0.25f, 0.85f }, ao)), 5.0f,
+                                sx2, sy2, sw2, fieldh);
+            Color gc = bhov ? (Color){ 1, 1, 1, 1 } : th->text_faint;
+            font_emit_icon_sized(&g_small_arena, f, ICON_WIN_CLOSE, bx, sy2, btnw, fieldh,
+                                 13.0f * dpi, COL(goa(gc, ao)), sx2, sy2, sw2, fieldh);
+            if (bhov && g_click) { g_opt_open = 0; g_click = 0; g_dirty = 1; }
+        }
+
+        float fldw = clusterx - sx2 - 6.0f * dpi;
+        font_emit_icon_sized(&g_small_arena, f, ICON_M_SEARCH, sx2 + 4.0f * dpi, sy2,
+                             24.0f * dpi, fieldh, 15.0f * dpi, COL(goa(th->text_dim, ao)),
+                             sx2, sy2, fldw, fieldh);
+        float tx2 = sx2 + 32.0f * dpi, tcy = sy2 + (fieldh - lh) * 0.5f;
+        if (g_opt_search[0])
+            font_emit_text(&g_small_arena, f, g_opt_search, tx2, tcy, COL(goa(th->text, ao)),
+                           sx2, sy2, fldw, fieldh);
+        else
+            font_emit_text(&g_small_arena, f, tr(STR_OPT_SEARCH), tx2, tcy,
+                           COL(goa(th->text_faint, ao)), sx2, sy2, fldw, fieldh);
+        // Curseur : le champ ne se navigue pas (les fleches pilotent la liste), il reste donc
+        // toujours en fin de saisie.
+        { float cw2 = font_text_width(f, g_opt_search);
+          push_rect(&g_small_arena, tx2 + cw2 + 1.0f, tcy, 1.5f, lh, COL(goa(th->text, ao)), 0,
+                    sx2, sy2, fldw, fieldh); }
+        { Color sl = th->text_faint; sl.a = 0.25f;
+          push_rect(&g_small_arena, sx2, sy2 + fieldh, sw2, 1.0f, COL(goa(sl, ao)), 0,
+                    px, py, pw, ph); }
     }
 
     // Fenetre VISIBLE des lignes (entre le haut et le pied) : les lignes defilent dedans, clippees.
-    float rows_y0 = py + pad + fieldh + 8.0f * dpi;   // sous le champ de filtre
+    float rows_y0 = py + pad + fieldh + 1.0f + 6.0f * dpi;   // sous le champ et son filet
     float rows_y1 = py + ph - footh - pad * 0.5f - 6.0f * dpi;
     float vh = rows_y1 - rows_y0;
     g_opt_rows_y0 = rows_y0; g_opt_rows_vh = vh;
@@ -8568,9 +8601,13 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         // meme facteur d'alpha -- l'oeil lit "indisponible" sans qu'aucune couleur ne change.
         float ra = ao * (r->dis ? 0.40f : 1.0f);
         float tx = px + 16.0f * dpi;
-        font_emit_text(&g_small_arena, f, label, tx, y + 8.0f * dpi, COL(goa(th->text, ra)), cx, cyv, cw, chv);
-        font_emit_text(&g_small_arena, f, lang_fr ? r->df : r->de, tx, y + 8.0f * dpi + lh + 1.0f,
-                       COL(goa(th->text_faint, ra)), cx, cyv, cw - 200.0f * dpi, chv);
+        // En compact, le libelle se centre dans sa ligne resserree ; sinon il coiffe sa
+        // description, comme avant.
+        float laby = g_opt_dense ? (y + (rowh - lh) * 0.5f) : (y + 8.0f * dpi);
+        font_emit_text(&g_small_arena, f, label, tx, laby, COL(goa(th->text, ra)), cx, cyv, cw, chv);
+        if (!g_opt_dense)
+            font_emit_text(&g_small_arena, f, lang_fr ? r->df : r->de, tx, y + 8.0f * dpi + lh + 1.0f,
+                           COL(goa(th->text_faint, ra)), cx, cyv, cw - 200.0f * dpi, chv);
 
         // --- Controle a droite ---
         float cxr = px + pw - 16.0f * dpi - sbw;   // bord droit des controles
