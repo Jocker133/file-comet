@@ -533,9 +533,15 @@ void shellnew_free(void) {
 // l'invocation du seul "Raccourci" (les fichiers modeles, eux, sont crees par shellnew_create).
 static ShellMenuItem g_nm_cache[SHELLNEW_CAP_LOCAL];
 static int           g_nm_cache_n = -1;   // -1 = pas encore construit
+static char          g_nm_cache_dir[1024] = "";   // dossier ayant produit cette liste
 
 static int shellnew_build_impl(const char *folder, ShellMenuItem *items, int cap) {
-    if (g_nm_cache_n >= 0) {   // deja construit : la liste ne change pas d'un dossier a l'autre
+    // Le cache est valable POUR CE DOSSIER, pas en general. Le gestionnaire "Nouveau" est
+    // initialise avec le PIDL d un dossier precis et adapte sa liste a lui : il retire les
+    // modeles la ou l on ne peut pas ecrire. La racine de C: en est un cas -- elle ne rend que
+    // "Dossier". Memoriser cette liste comme si elle etait globale la propageait partout des
+    // qu on y passait en premier.
+    if (g_nm_cache_n >= 0 && _stricmp(g_nm_cache_dir, folder) == 0) {
         int n = g_nm_cache_n < cap ? g_nm_cache_n : cap;
         memcpy(items, g_nm_cache, (size_t)n * sizeof(ShellMenuItem));
         return n;
@@ -581,6 +587,7 @@ static int shellnew_build_impl(const char *folder, ShellMenuItem *items, int cap
     int nc = n < SHELLNEW_CAP_LOCAL ? n : SHELLNEW_CAP_LOCAL;
     memcpy(g_nm_cache, items, (size_t)nc * sizeof(ShellMenuItem));
     g_nm_cache_n = nc;
+    snprintf(g_nm_cache_dir, sizeof(g_nm_cache_dir), "%s", folder);
     return n;
 }
 
