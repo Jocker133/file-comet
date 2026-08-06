@@ -13,6 +13,8 @@ unsigned consume_size_results(void);                       // (thread UI) fusion
 void size_cache_save(void);                                // persiste le cache (fichier separe)
 void size_cache_load(void);                                // recharge le cache au demarrage
 
+void sizes_forget_media(void);  // oublie le type de support sonde par lettre (lecteurs changes)
+
 void sizes_init(void);       // init la section critique du module (appele par main au demarrage)
 void sizes_shutdown(void);   // detruit la section critique (appele par main a la fermeture)
 

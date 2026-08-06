@@ -260,6 +260,13 @@ void size_cache_load(void) {
 // le refaire a chaque navigation.
 enum { MEDIA_UNKNOWN = 0, MEDIA_SSD, MEDIA_HDD, MEDIA_NET };
 
+// Cache par LETTRE, donc pas par support : une lettre liberee par une carte SD et reprise par
+// une cle USB garderait la classification de la carte pour toute la session. D'ou la remise a
+// zero publique, appelee quand l'ensemble des lecteurs change.
+static int g_media_cache[26];   // 0 = pas encore sonde
+
+void sizes_forget_media(void) { memset(g_media_cache, 0, sizeof(g_media_cache)); }
+
 static int media_probe(const char *dir) {
     if (!dir || !dir[0]) return MEDIA_UNKNOWN;
     if (dir[0] == '\\' && dir[1] == '\\') return MEDIA_NET;   // chemin UNC : \\serveur\partage
@@ -269,13 +276,12 @@ static int media_probe(const char *dir) {
     if (letter >= 'a' && letter <= 'z') letter -= 32;
     if (letter < 'A' || letter > 'Z')   return MEDIA_UNKNOWN;
 
-    static int cache[26];   // 0 = pas encore sonde
     int ci = letter - 'A';
-    if (cache[ci]) return cache[ci];
+    if (g_media_cache[ci]) return g_media_cache[ci];
 
     wchar_t root[8] = { (wchar_t)letter, L':', L'\\', 0 };
     UINT dt = GetDriveTypeW(root);
-    if (dt == DRIVE_REMOTE) { cache[ci] = MEDIA_NET; return MEDIA_NET; }
+    if (dt == DRIVE_REMOTE) { g_media_cache[ci] = MEDIA_NET; return MEDIA_NET; }
 
     int r = MEDIA_UNKNOWN;
     wchar_t vol[8] = { L'\\', L'\\', L'.', L'\\', (wchar_t)letter, L':', 0 };
@@ -297,7 +303,7 @@ static int media_probe(const char *dir) {
     // Support non identifie (cle USB, lecteur virtuel, pilote muet) : on le traite comme un
     // SSD, c'est-a-dire on calcule -- ne rien afficher serait plus surprenant que d'attendre.
     if (r == MEDIA_UNKNOWN) r = MEDIA_SSD;
-    cache[ci] = r;
+    g_media_cache[ci] = r;
     return r;
 }
 

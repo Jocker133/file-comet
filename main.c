@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>       // (le GPU est entierement derriere renderer.h desormais)
 #include <windowsx.h>      // GET_X_LPARAM / GET_Y_LPARAM (hit-test du frame custom)
+#include <dbt.h>           // DBT_DEVICEARRIVAL / DBT_DEVICEREMOVECOMPLETE (LEAN_AND_MEAN l'exclut)
 #include <dwmapi.h>        // DwmExtendFrameIntoClientArea (ombre du frame custom)
 #pragma comment(lib, "dwmapi.lib")
 #include "arena.h"
@@ -1055,6 +1056,17 @@ static void rename_insert_text(const char *s) {
 
 // (selection/curseur du champ de filtre : via le widget partage EditField, voir editfield.h)
 
+// Un volume est apparu ou a disparu : pose par WM_DEVICECHANGE (donc potentiellement hors
+// du fil de la frame), consomme par drives_pump. Definie ICI parce que window_proc, plus
+// haut dans le fichier que drives_pump, en est le producteur.
+volatile LONG g_devchange = 0;
+
+// Masque des lettres de lecteur presentes. Lu par un TIMER (detection) et par drives_pump
+// (reaction) : tous deux sur le thread UI, donc pas de synchronisation a prevoir.
+#define DRIVE_TIMER_ID 9
+static DWORD g_drive_mask = 0;
+static int   g_drive_seen = 0;
+
 // =============================== § WindowProc =================================
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     switch (msg) {
@@ -1071,6 +1083,18 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 if (g_ready) render_frame(hwnd);
             }
             return 0;
+
+        // Un volume est apparu ou a disparu (carte SD, cle USB, lettre reseau), ou le MEDIA a
+        // change dans un lecteur qui garde sa lettre. On ne fait que poser un drapeau : ce
+        // message arrive en pleine sequence de montage, ou le systeme de fichiers n'est pas
+        // encore pret -- reconstruire ici lirait un etat transitoire. drives_pump tranche en
+        // debut de frame, sur le masque relu a ce moment-la.
+        case WM_DEVICECHANGE:
+            if (wparam == DBT_DEVICEARRIVAL || wparam == DBT_DEVICEREMOVECOMPLETE) {
+                InterlockedExchange(&g_devchange, 1);
+                g_dirty = 1;
+            }
+            return TRUE;
 
         // La fenetre a change de DPI (deplacee sur un autre moniteur, ou reglage d'echelle
         // change). wparam = nouveau DPI ; lparam = rectangle suggere par Windows (la taille
@@ -2140,6 +2164,19 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (wparam == SBTIP_TIMER_ID) {   // idem, infobulle sidebar
                 KillTimer(hwnd, SBTIP_TIMER_ID); g_sbtip_timer = 0;
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
+            // Apparition / disparition d'une lettre de lecteur. Ce timer existe parce qu'une
+            // fenetre au repos ne produit AUCUNE frame : un sondage place dans la boucle de
+            // rendu dormirait avec elle, et le retrait d'une carte pouvait rester invisible
+            // une minute entiere (mesure). GetLogicalDrives est un appel noyau sans I/O ; on
+            // ne reveille le rendu que si le masque a REELLEMENT bouge, donc l'application
+            // reste vraiment au repos le reste du temps.
+            if (wparam == DRIVE_TIMER_ID) {
+                if (g_drive_seen && GetLogicalDrives() != g_drive_mask) {
+                    InterlockedExchange(&g_devchange, 1);
+                    g_dirty = 1; if (g_ready) render_frame(hwnd);
+                }
                 return 0;
             }
             break;
@@ -11093,6 +11130,65 @@ static void collect_watch_dirs(PaneNode *n, char dirs[][1024], int *cnt, int cap
     collect_watch_dirs(n->b, dirs, cnt, cap, background);
 }
 
+// --- Supports amovibles : suivre l'apparition et la disparition des lettres -----------------
+// Une carte SD ou une cle USB peut disparaitre a tout moment, y compris pendant qu'on la
+// parcourt. Sans surveillance on continue d'afficher son contenu, sa jauge d'espace libre et
+// son entree de barre laterale : une realite qui n'existe plus, et que rien ne signale.
+//
+// Deux sources, volontairement redondantes :
+//  - WM_DEVICECHANGE, le signal propre. Il previent AUSSI d'un simple changement de MEDIA a
+//    lettre constante -- une carte echangee dans un lecteur garde sa lettre, donc le masque
+//    ci-dessous ne bouge pas alors que le contenu, lui, a entierement change.
+//  - un sondage du masque des lettres, qui rattrape ce que l'evenement ne dit pas : un
+//    montage `subst`, une lettre reseau, ou un message manque parce qu'on etait occupe.
+//
+// Le sondage passe par GetLogicalDrives, un appel noyau SANS I/O. Interroger le disque ici
+// serait le contresens exact : on bloquerait le thread UI sur un support justement en train
+// de mourir, ce que tout ce module cherche a eviter.
+// Sort les panneaux poses sur une lettre absente -- y compris les onglets de FOND, dont personne
+// ne verrait le probleme avant d'y revenir. Y rester afficherait un listing fantome : les entrees
+// d'un support qu'on ne peut plus lire, avec des tailles et des dates que plus rien ne verifie.
+// kick_scan bascule proprement sur "Ce PC" (sauve l'etat de vue, libere l'arbre, invalide les
+// scans en vol) SANS empiler d'historique : l'utilisateur n'a pas navigue, il ne doit pas pouvoir
+// revenir en arriere vers un dossier qui n'existe plus.
+static void drives_evacuate(DWORD mask) {
+    for (int i = 0; i < MAX_TABS; i++) {
+        if (!g_tab_used[i]) continue;
+        Pane *tp = &g_tabs[i];
+        if (tp->is_thispc || !tp->dir[0] || tp->dir[1] != ':') continue;   // "Ce PC" ou chemin UNC
+        int bit = (tp->dir[0] | 32) - 'a';
+        if (bit < 0 || bit > 25 || (mask & (1u << bit))) continue;         // lettre toujours la
+        LOG("lecteurs: onglet %d evacue de \"%s\" (lettre absente)", i, tp->dir);
+        kick_scan(tp, i, THISPC_PATH);
+        g_dirty = 1;
+    }
+}
+
+static void drives_pump(void) {
+    if (!g_drive_seen) {
+        // Premier tour. On ne reconstruit PAS la barre laterale : places_init vient de tourner
+        // au demarrage et la refaire couterait ses ~90 ms d'extraction d'icones pour un resultat
+        // identique. En revanche on evacue : la disposition restauree peut poser un onglet sur
+        // une carte retiree depuis la derniere session.
+        g_drive_seen = 1;
+        g_drive_mask = GetLogicalDrives();
+        InterlockedExchange(&g_devchange, 0);   // rien a rattraper, on vient de tout relire
+        drives_evacuate(g_drive_mask);
+        return;
+    }
+    if (!InterlockedExchange(&g_devchange, 0)) return;
+
+    // Le masque est relu ICI, pas au moment du signal : WM_DEVICECHANGE arrive en pleine
+    // sequence de montage, ou le systeme de fichiers n'est pas encore pret. On veut l'etat
+    // au moment ou l'on agit.
+    g_drive_mask = GetLogicalDrives();
+    LOG("lecteurs: changement detecte (masque 0x%08X)", g_drive_mask);
+    sizes_forget_media();   // le type de support est cache PAR LETTRE : une lettre reutilisee ment
+    places_init();          // reconstruit lecteurs, libelles, icones et jauges d'espace libre
+    drives_evacuate(g_drive_mask);
+    g_dirty = 1;
+}
+
 // Si l'ensemble des dossiers visibles a change depuis la derniere frame, le transmet
 // au watcher (qui surveille TOUS les panneaux visibles, pas seulement le focus).
 static char g_watch_set[WATCH_MAX][1024];
@@ -11533,6 +11629,7 @@ static void render_frame(HWND hwnd) {
     // ont pu changer). Ne reveille le watcher que si l'ensemble a reellement change.
     double _t_f = now_ms();
     prof_add(PROF_ACTIONS, _t_f - _t_e);
+    drives_pump();          // avant le watcher : un panneau evacue change l'ensemble surveille
     update_watcher_set();
     double _t_g = now_ms();
     prof_add(PROF_WATCH, _t_g - _t_f);
@@ -11810,6 +11907,7 @@ int main(int argc, char **argv) {
     // lecteur, sur le thread d'interface. Une lettre reseau dont le serveur dort ou repond mal
     // bloque alors le delai SMB complet, et rien ne s'affiche pendant ce temps.
     places_init();   // raccourcis sidebar (apres icons_init : icones dans l'atlas, langue fixee)
+    SetTimer(hwnd, DRIVE_TIMER_ID, 1000, NULL);   // veille des lettres de lecteur (cf. drives_pump)
     BOOT_STEP("lecteurs (places)");
     g_frame_arena = arena_create(64 * 1024 * 1024);  // shapes de la frame (reserve, peu commite)
     g_small_arena = arena_create(32 * 1024 * 1024);  // shapes texte petite police (liste)

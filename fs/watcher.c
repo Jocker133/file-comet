@@ -56,6 +56,7 @@ static DWORD WINAPI watcher_proc(LPVOID arg) {
     (void)arg;
     WatchEntry ent[WATCH_MAX];
     int        nent = 0;
+    DWORD      retry = 1000;   // delai avant la prochaine tentative sur un dossier non arme
 
     for (;;) {
         if (g_stop) break;
@@ -109,15 +110,31 @@ static DWORD WINAPI watcher_proc(LPVOID arg) {
             if (ent[i].armed) { waits[k] = ent[i].io; map[k] = i; k++; }
         waits[k] = g_wake;
 
-        // Si des dossiers sont voulus mais qu'AUCUN n'est arme, c'est que leur ouverture vient
-        // d'echouer (partage reseau qui repond mal, dossier momentanement verrouille). Une
-        // attente infinie les condamnerait jusqu'au prochain reveil ; on repasse donc dans une
-        // seconde pour retenter. Cas normal (tout est arme) : attente infinie, 0% de CPU.
-        DWORD tmo = (k == 0 && wn > 0) ? 1000 : INFINITE;
+        // Si un dossier voulu n'est pas arme, c'est que son ouverture vient d'echouer (support
+        // amovible retire, partage reseau qui repond mal, dossier momentanement verrouille).
+        // Une attente infinie le condamnerait jusqu'au prochain reveil ; on repasse donc dans
+        // une seconde pour retenter. Cas normal (tout est arme) : attente infinie, 0% de CPU.
+        //
+        // La comparaison porte sur k < wn, et non sur k == 0 : avec plusieurs dossiers
+        // surveilles, il suffisait qu'UN SEUL soit vivant pour que l'attente redevienne
+        // infinie et que les morts ne soient plus jamais retentes. C'est exactement le cas de
+        // la carte SD retiree puis remise pendant qu'un autre onglet regarde le disque
+        // systeme : cet onglet-la cessait de se rafraichir tout seul pour le reste de la
+        // session, alors que le mecanisme de reprise existait juste a cote.
+        //
+        // Le delai s'allonge tant que ca echoue (1 s, 2, 4... plafonne a 30 s). Sans ce recul,
+        // un partage reseau tombe couterait une tentative d'ouverture PAR SECONDE, et chacune
+        // peut bloquer ce thread une vingtaine de secondes le temps d'expirer : les dossiers
+        // SAINS cesseraient d'etre surveilles pendant que le thread s'acharne sur le mort. Une
+        // carte SD, elle, repond tout de suite -- le recul ne se paie que la ou il est merite.
+        DWORD tmo;
+        if (k < wn) { tmo = retry; if (retry < 30000) retry *= 2; }
+        else        { tmo = INFINITE; retry = 1000; }
         DWORD r = WaitForMultipleObjects((DWORD)(k + 1), waits, FALSE, tmo);
         if (r == WAIT_TIMEOUT) continue;
         if (r == (DWORD)(WAIT_OBJECT_0 + k)) {
-            continue;   // reveil : reboucle pour resync (et test g_stop)
+            retry = 1000;   // l'ensemble voulu a change : un dossier NEUF ne doit pas heriter
+            continue;       // du recul accumule par un autre. Reboucle pour resync (et g_stop).
         }
         if (r >= WAIT_OBJECT_0 && r < (DWORD)(WAIT_OBJECT_0 + k)) {
             int i = map[r - WAIT_OBJECT_0];
