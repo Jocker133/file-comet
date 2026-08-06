@@ -160,8 +160,9 @@ static void append_network(void) {
         Place *p = add_entry(g_net[i].label, g_net[i].path);
         if (!p) break;
         p->is_share = 1;
-        // Icone SANS I/O : un partage injoignable ferait pendre le thread UI (cf. icons.h).
-        icons_get_folder(&p->u0, &p->v0, &p->u1, &p->v1);
+        // Icone d ECRAN, celle de "Ce PC" : ces entrees sont des MACHINES, pas des dossiers.
+        // Toujours sans I/O -- une machine injoignable ferait pendre le thread UI (cf. icons.h).
+        icons_get_thispc(&p->u0, &p->v0, &p->u1, &p->v1);
     }
     // Ligne d'ajout, TOUJOURS presente : sans elle, une machine sans aucun lecteur reseau
     // n'offrirait aucun moyen de saisir une adresse -- exactement le cas ou on en a besoin.

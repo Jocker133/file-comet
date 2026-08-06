@@ -11594,6 +11594,10 @@ static int any_pane_busy(void) {
         if (p->scanning) return 1;
         if (p->search_mode && p->searching && !p->search_done) return 1;
     }
+    // Parcours du voisinage reseau : le rouet de la section doit TOURNER pendant ce temps. Sans
+    // cette ligne, la boucle se rendormait entre deux messages et il se figeait par a-coups --
+    // il ne repartait qu au reveil suivant (un mouvement de souris, l arrivee d un resultat).
+    if (shares_pending()) return 1;
     return 0;
 }
 
