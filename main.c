@@ -10101,25 +10101,27 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     float dbx = tx + ic + 6.0f, dby = sy + row_h - 1.0f, dbh = 4.0f;
                     float dbw = (sx + sw - 10.0f) - dbx; if (dbw < 8.0f) dbw = 8.0f;
                     float fw = dbw * e->fill; if (fw < 4.0f && e->fill > 0.0f) fw = 4.0f;
-                    // Sur le fond ACCENT (survol ou selection), la jauge disparaissait : sa piste
-                    // est un gris tres clair et sa barre est justement de la couleur d'accent --
-                    // les deux se fondent dans le bleu. On repasse alors en BLANC : contour au
-                    // trait pour la piste, remplissage plein pour la part occupee. Le contour
-                    // suffit a montrer l'etendue totale sans ajouter de matiere.
-                    if (hov || selected) {
-                        count += push_ring4(&g_frame_arena, dbx + 0.5f, dby + 0.5f,
-                                            dbw - 1.0f, dbh - 1.0f, 1.0f, 1.0f, 1.0f, 0.90f,
-                                            dbh * 0.5f, dbh * 0.5f, dbh * 0.5f, dbh * 0.5f, 1.0f,
-                                            scx, scy, scw, sch);
-                        if (fw > 0.0f)
-                            count += push_rect(&g_frame_arena, dbx, dby, fw, dbh,
-                                               1.0f, 1.0f, 1.0f, 1.0f, dbh * 0.5f, scx, scy, scw, sch);
-                    } else {
-                        Color trk = th->text_faint; trk.a = 0.22f;
-                        count += push_rect(&g_frame_arena, dbx, dby, dbw, dbh, COL(trk), dbh * 0.5f, scx, scy, scw, sch);
-                        Color barc = (e->fill > 0.9f) ? (Color){ 0.85f, 0.30f, 0.25f, 1.0f } : th->accent;
-                        count += push_rect(&g_frame_arena, dbx, dby, fw, dbh, COL(barc), dbh * 0.5f, scx, scy, scw, sch);
-                    }
+                    // SURVOL : le fond passe au bleu FRANC. La barre remplie etant justement de
+                    // la couleur d'accent, elle s'y fond -- au point que seule la portion VIDE
+                    // restait visible, ce qui inversait la lecture. On glisse donc une capsule
+                    // BLANCHE dessous, debordant d'un pixel : la jauge garde ses couleurs et sa
+                    // geometrie, elle est simplement ceinturee de blanc. Un contour seul n'aurait
+                    // rien resolu -- le probleme n'est pas la limite, c'est le fond.
+                    // Debord de 2 px, pas 1 : mesure faite, un seul pixel de blanc de chaque
+                    // cote ne se voit pas a l'oeil sur un aplat aussi franc.
+                    if (hov)
+                        count += push_rect(&g_frame_arena, dbx - 2.0f, dby - 2.0f,
+                                           dbw + 4.0f, dbh + 4.0f, 1.0f, 1.0f, 1.0f, 0.95f,
+                                           (dbh + 4.0f) * 0.5f, scx, scy, scw, sch);
+
+                    // La jauge garde TOUJOURS ses couleurs : piste claire, barre d'accent -- et
+                    // rouge quand le disque est presque plein. C'est une information a part
+                    // entiere, qu'un passage au blanc effacerait.
+                    Color trk = th->text_faint; trk.a = 0.22f;
+                    count += push_rect(&g_frame_arena, dbx, dby, dbw, dbh, COL(trk), dbh * 0.5f, scx, scy, scw, sch);
+                    Color barc = (e->fill > 0.9f) ? (Color){ 0.85f, 0.30f, 0.25f, 1.0f } : th->accent;
+                    count += push_rect(&g_frame_arena, dbx, dby, fw, dbh, COL(barc), dbh * 0.5f, scx, scy, scw, sch);
+
                 }
                 sy += rh;
             }
