@@ -11234,7 +11234,12 @@ static void render_frame(HWND hwnd) {
             // de tete du serveur, qui n'apportent rien une fois sous l'en-tete "Reseau".
             const char *srv = sl[i].server;
             while (*srv == '\\') srv++;
-            snprintf(netlbl[i], sizeof(netlbl[0]), "%s (%s)", sl[i].name, srv);
+            // Une MACHINE (nom == serveur) se suffit a elle-meme ; repeter "PC (PC)" serait du
+            // bruit. La forme "partage (serveur)" ne sert qu'aux vrais partages.
+            if (_stricmp(sl[i].name, srv) == 0)
+                snprintf(netlbl[i], sizeof(netlbl[0]), "%s", sl[i].name);
+            else
+                snprintf(netlbl[i], sizeof(netlbl[0]), "%s (%s)", sl[i].name, srv);
             lbl[i] = netlbl[i];
             pth[i] = sl[i].unc;
         }

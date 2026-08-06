@@ -9,8 +9,13 @@
 #include <string.h>
 #include <stdlib.h>
 
+#include <shlobj.h>    // SHGetKnownFolderIDList, IShellFolder, IEnumIDList
+#include <shlwapi.h>   // StrRetToStrW
+
 #pragma comment(lib, "netapi32.lib")
-#pragma comment(lib, "mpr.lib")      // WNetOpenEnumW / WNetEnumResourceW (voisinage reseau)
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "ole32.lib")
 
 #define SERVER_MAX 32
 
@@ -135,37 +140,61 @@ static void browse_push(const wchar_t *wremote) {
     LeaveCriticalSection(&g_lock);
 }
 
-// Le voisinage est un ARBRE (fournisseur > domaine > machine) : on descend les conteneurs. La
-// profondeur est bornee -- un reseau mal configure peut presenter des niveaux en boucle, et on
-// n'a rien a gagner a descendre indefiniment.
-static void browse_walk(NETRESOURCEW *parent, int depth) {
-    if (depth > 3 || pool_aborting()) return;
-    HANDLE h = NULL;
-    if (WNetOpenEnumW(RESOURCE_GLOBALNET, RESOURCETYPE_DISK, 0, parent, &h) != NO_ERROR) return;
-    for (;;) {
-        DWORD cnt = (DWORD)-1, sz = 32 * 1024;
-        NETRESOURCEW *buf = (NETRESOURCEW *)malloc(sz);
-        if (!buf) break;
-        DWORD r = WNetEnumResourceW(h, &cnt, buf, &sz);
-        if (r == NO_ERROR) {
-            for (DWORD i = 0; i < cnt && !pool_aborting(); i++) {
-                NETRESOURCEW *nr = &buf[i];
-                if (nr->dwDisplayType == RESOURCEDISPLAYTYPE_SERVER)
-                    browse_push(nr->lpRemoteName);          // "\\MACHINE", tel quel
-                else if (nr->dwUsage & RESOURCEUSAGE_CONTAINER)
-                    browse_walk(nr, depth + 1);
-            }
-        }
-        free(buf);
-        if (r != NO_ERROR) break;   // ERROR_NO_MORE_ITEMS, ou echec
-    }
-    WNetCloseEnum(h);
-}
+// GUID definis localement, comme ailleurs dans le projet : evite de dependre de uuid.lib.
+static const GUID FOLDERID_NetworkFolder_local =
+    { 0xD20BEEC4, 0x5CA8, 0x4905, { 0xAE, 0x3B, 0xBF, 0x25, 0x1E, 0xA0, 0x9B, 0x53 } };
+static const GUID IID_IShellFolder_local =
+    { 0x000214E6, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
 
+// Le job interroge le dossier "Reseau" du SHELL -- exactement ce que montre l'Explorateur.
+//
+// Premiere tentative : WNetEnumResource. Elle ne ramenait rien, et ce n'etait pas un bug : cette
+// API s'appuie sur l'"Explorateur d'ordinateurs", service herite de SMB1 que Windows 10/11
+// desactive par defaut. L'Explorateur ne l'utilise plus depuis longtemps -- il passe par Function
+// Discovery / WSD, qui n'est expose QUE par l'espace de noms du shell. On interroge donc la meme
+// source que lui, plutot qu'une source parallele qui pourrait diverger.
 static VOID CALLBACK browse_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
     (void)inst; (void)ctx;
-    browse_walk(NULL, 0);
-    LOG("voisinage reseau : parcours termine");
+
+    // COM par THREAD : ce job tourne sur un worker du pool, pas sur le thread d'interface.
+    HRESULT hrco = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    int found = 0;
+
+    IShellFolder *desktop = NULL, *net = NULL;
+    LPITEMIDLIST  pidl = NULL;
+    IEnumIDList  *en = NULL;
+
+    if (SUCCEEDED(SHGetDesktopFolder(&desktop)) &&
+        SUCCEEDED(SHGetKnownFolderIDList(&FOLDERID_NetworkFolder_local, 0, NULL, &pidl)) &&
+        SUCCEEDED(desktop->lpVtbl->BindToObject(desktop, pidl, NULL,
+                                                &IID_IShellFolder_local, (void **)&net)) &&
+        SUCCEEDED(net->lpVtbl->EnumObjects(net, NULL, SHCONTF_FOLDERS, &en)) && en) {
+        LPITEMIDLIST child = NULL;
+        ULONG got = 0;
+        while (!pool_aborting() && en->lpVtbl->Next(en, 1, &child, &got) == S_OK && got == 1) {
+            STRRET sr;
+            memset(&sr, 0, sizeof(sr));
+            // FORPARSING : donne le chemin reel ("\\MACHINE"), pas le libelle affiche -- c'est
+            // lui qu'attend l'enumeration des partages.
+            if (SUCCEEDED(net->lpVtbl->GetDisplayNameOf(net, child, SHGDN_FORPARSING, &sr))) {
+                wchar_t *w = NULL;
+                if (SUCCEEDED(StrRetToStrW(&sr, child, &w)) && w) {
+                    if (w[0] == L'\\' && w[1] == L'\\') { browse_push(w); found++; }
+                    CoTaskMemFree(w);
+                }
+            }
+            CoTaskMemFree(child);
+            child = NULL;
+        }
+    }
+
+    if (en)      en->lpVtbl->Release(en);
+    if (net)     net->lpVtbl->Release(net);
+    if (pidl)    CoTaskMemFree(pidl);
+    if (desktop) desktop->lpVtbl->Release(desktop);
+    if (SUCCEEDED(hrco)) CoUninitialize();
+
+    LOG("voisinage reseau : %d machine(s)", found);
     InterlockedDecrement(&g_inflight);
     if (g_hwnd) PostMessageA(g_hwnd, WM_APP, 0, 0);   // reveille la boucle
     CloseThreadpoolWork(work);
@@ -220,17 +249,41 @@ static void shares_sort(void) {
 }
 
 int shares_consume(void) {
-    // Machines decouvertes par le parcours : c'est ICI qu'on les met en file, sur le thread
-    // d'interface. shares_scan_server ecrit g_servers sans verrou -- il lui appartient.
+    int changed = 0;
+
+    // --- Machines decouvertes par le parcours du voisinage ---
+    //
+    // On les publie TELLES QUELLES, sans leur demander leurs partages. C'est ce que montre le
+    // volet Reseau de l'Explorateur : des machines, pas des partages. Et c'est aussi ce que la
+    // realite impose -- NetShareEnum a repondu "acces refuse" sur un poste et "chemin reseau
+    // introuvable" sur une box : elle demande des droits sur la machine distante, et beaucoup
+    // d'equipements n'y repondent pas du tout. Lister ce qu'on ne peut pas ouvrir serait pire
+    // que de ne rien lister ; ouvrir la machine reste possible, c'est un chemin UNC valide.
     {
         char found[BROWSE_MAX][128];
         int  fn = 0;
         EnterCriticalSection(&g_lock);
         if (g_found_n > 0) { fn = g_found_n; memcpy(found, g_found, sizeof(found)); g_found_n = 0; }
         LeaveCriticalSection(&g_lock);
-        for (int i = 0; i < fn; i++) shares_scan_server(found[i]);
+
+        for (int i = 0; i < fn && g_share_n < SHARE_MAX; i++) {
+            int dup = 0;
+            for (int k = 0; k < g_share_n; k++)
+                if (_stricmp(g_shares[k].unc, found[i]) == 0) { dup = 1; break; }
+            if (dup) continue;
+            NetShare m;
+            memset(&m, 0, sizeof(m));
+            snprintf(m.server, sizeof(m.server), "%s", found[i]);
+            snprintf(m.unc,    sizeof(m.unc),    "%s", found[i]);
+            const char *bare = found[i];
+            while (*bare == '\\') bare++;
+            snprintf(m.name, sizeof(m.name), "%s", bare);
+            g_shares[g_share_n++] = m;
+            changed = 1;
+        }
     }
 
+    // --- Partages remontes par une enumeration qui a abouti (serveur explicitement scanne) ---
     NetShare batch[SHARE_MAX];
     int n = 0;
     EnterCriticalSection(&g_lock);
@@ -240,14 +293,14 @@ int shares_consume(void) {
         g_queue_n = 0;
     }
     LeaveCriticalSection(&g_lock);
-    if (n == 0) return 0;
 
     for (int i = 0; i < n && g_share_n < SHARE_MAX; i++) {
         int dup = 0;
         for (int k = 0; k < g_share_n; k++)
             if (_stricmp(g_shares[k].unc, batch[i].unc) == 0) { dup = 1; break; }
-        if (!dup) g_shares[g_share_n++] = batch[i];
+        if (!dup) { g_shares[g_share_n++] = batch[i]; changed = 1; }
     }
-    shares_sort();
-    return 1;
+
+    if (changed) shares_sort();
+    return changed;
 }
