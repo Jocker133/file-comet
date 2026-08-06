@@ -167,8 +167,9 @@ static void append_network(void) {
     // n'offrirait aucun moyen de saisir une adresse -- exactement le cas ou on en a besoin.
     // Chemin SENTINELLE parce que add_entry refuse une entree sans chemin, et que cette ligne
     // ne navigue nulle part : le rendu l'intercepte sur is_netadd.
-    Place *a = add_entry(tr(STR_NET_ADD), NETADD_PATH);
-    if (a) { a->is_share = 1; a->is_netadd = 1; a->u0 = a->v0 = a->u1 = a->v1 = 0.0f; }
+    // Plus de ligne d'ajout PERMANENTE ici : elle occupait une place fixe pour une action
+    // rare. L'ajout se fait desormais par clic droit sur "Ce PC", comme dans l'Explorateur --
+    // la ou on va deja quand on cherche a monter quelque chose.
 }
 
 void places_network_refresh(void) {

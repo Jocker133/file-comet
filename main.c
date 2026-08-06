@@ -825,7 +825,12 @@ static int g_grid_cols = 0;      // nb de colonnes de la grille du panneau ACTIF
 static float g_content_left = 0; // x du bord gauche de la zone des panneaux (= bord droit sidebar)
 static float g_content_right = 0; // x du bord DROIT des panneaux : au-dela commence la tranche de
                                   // l'inspecteur (= largeur fenetre s'il est ferme, ou place en bas)
-static int   g_sb_collapsed[8] = {0};  // sections repliees de la sidebar (par index d'en-tete)
+// Sections repliees de la barre laterale (par index d'en-tete). La section RESEAU part
+// repliee : son contenu se decouvre en interrogeant les serveurs, ce qui peut prendre du
+// temps ou ne jamais repondre. Le faire au demarrage, sans que personne l'ait demande, c'est
+// payer une attente pour une section qu'on ne regarde pas forcement.
+#define SB_SECT_NETWORK 1              // index d'en-tete de la section Reseau
+static int   g_sb_collapsed[8] = { 0, 1 };
 static int   g_thispc_collapsed = 0;   // "Ce PC" replie dans la sidebar -> masque les lecteurs
 char  g_sb_sel_path[1024] = ""; // entree de sidebar SELECTIONNEE (bleu) ; "" = aucune (l'emplacement courant reste grise)
 
@@ -10004,11 +10009,29 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 font_emit_text(&g_small_arena, &g_menu_font, e->label, sx + 6 + ic + 6,
                                sy + (hrh - g_menu_font.line_height) * 0.5f, COL(hcol), scx, scy, scw, sch);
                 // Chevron a droite : bas = deplie, droite = replie. Clic = bascule.
-                count += font_emit_icon_sized(&g_frame_arena, &g_font,
-                            collapsed ? ICON_CHEVRON_RIGHT : ICON_CHEVRON_DOWN,
-                            sx + sw - 22.0f * g_dpi_scale, sy, 18.0f * g_dpi_scale, hrh, 11.0f * g_dpi_scale, COL(hcol), scx, scy, scw, sch);
+                //
+                // RESEAU en cours d interrogation : le chevron cede la place a un rouet. Le garder
+                // pendant que les serveurs repondent ne dit pas si la liste est complete ou si elle
+                // va encore s allonger ; devant une section vide, on ne sait meme pas s il faut
+                // attendre. Le rouet tranche.
+                if (hdr_idx == SB_SECT_NETWORK && shares_pending()) {
+                    float cxs = sx + sw - 22.0f * g_dpi_scale + 9.0f * g_dpi_scale;
+                    count += push_spinner(&g_frame_arena, cxs, sy + hrh * 0.5f,
+                                          5.5f * g_dpi_scale, hcol,
+                                          (unsigned)GetTickCount64(), scx, scy, scw, sch);
+                    g_dirty = 1;   // le rouet tourne : il faut redessiner
+                } else {
+                    count += font_emit_icon_sized(&g_frame_arena, &g_font,
+                                collapsed ? ICON_CHEVRON_RIGHT : ICON_CHEVRON_DOWN,
+                                sx + sw - 22.0f * g_dpi_scale, sy, 18.0f * g_dpi_scale, hrh, 11.0f * g_dpi_scale, COL(hcol), scx, scy, scw, sch);
+                }
                 // On accepte AUSSI g_dblclick : sinon un 2e clic rapide (WM_LBUTTONDBLCLK) est ignore.
-                if (hhov && (g_click || g_dblclick) && hdr_idx < 8) g_sb_collapsed[hdr_idx] = !g_sb_collapsed[hdr_idx];
+                if (hhov && (g_click || g_dblclick) && hdr_idx < 8) {
+                    g_sb_collapsed[hdr_idx] = !g_sb_collapsed[hdr_idx];
+                    // On DEPLIE le reseau : c'est le moment d'aller voir ce qui existe. Le
+                    // repli ne relance rien -- refermer n'est pas une demande.
+                    if (hdr_idx == SB_SECT_NETWORK && !g_sb_collapsed[hdr_idx]) shares_rescan();
+                }
                 sy += hrh;
             } else {
                 if (hdr_idx >= 0 && hdr_idx < 8 && g_sb_collapsed[hdr_idx]) continue;  // section repliee
@@ -10060,12 +10083,6 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                                 nl_trx, sy, 18.0f, row_h, 13.0f, COL(tcol), scx, scy, scw, sch);
                 }
                 if (on_chevron && (g_click || g_dblclick)) { /* deja traite */ }
-                else if (hov && g_click && e->is_netadd) {
-                    // Ouverture de la saisie : champ VIDE et curseur remis a zero. Rouvrir sur
-                    // le reste d'une tentative precedente ferait croire a une entree deja la.
-                    g_netadd_open = 1; g_netadd_buf[0] = 0; g_netadd_err = 0;
-                    ef_reset(&g_netadd_ef);
-                }
                 else if (hov && g_click && on_nltrash) {
                     netloc_remove(e->netloc_idx);
                     places_network_refresh(); settings_mark_dirty();
