@@ -10,6 +10,7 @@
 #include <stdlib.h>
 
 #pragma comment(lib, "netapi32.lib")
+#pragma comment(lib, "mpr.lib")      // WNetOpenEnumW / WNetEnumResourceW (voisinage reseau)
 
 #define SERVER_MAX 32
 
@@ -109,6 +110,72 @@ static void CALLBACK share_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK 
     CloseThreadpoolWork(work);
 }
 
+
+// --- Voisinage reseau --------------------------------------------------------------------------
+// Les lettres montees ne disent QUE les serveurs dont on se sert deja. L'Explorateur, lui, montre
+// les machines VISIBLES sur le reseau, qu'on ait ou non un lecteur dessus -- et c'est bien ce
+// qu'on attend d'une section "Reseau". On interroge donc la meme source que lui : l'enumeration
+// reseau de Windows, qui descend fournisseurs -> domaines -> machines.
+//
+// En tache de fond obligatoirement : ce parcours interroge le reseau et peut pendre longtemps.
+#define BROWSE_MAX 32
+static char g_found[BROWSE_MAX][128];   // machines decouvertes, en attente de mise en file
+static int  g_found_n;                  // protege par g_lock
+
+static void browse_push(const wchar_t *wremote) {
+    if (!wremote || !wremote[0]) return;
+    char u[128];
+    if (WideCharToMultiByte(CP_UTF8, 0, wremote, -1, u, (int)sizeof(u), NULL, NULL) <= 0) return;
+    EnterCriticalSection(&g_lock);
+    if (g_found_n < BROWSE_MAX) {
+        int dup = 0;
+        for (int i = 0; i < g_found_n; i++) if (_stricmp(g_found[i], u) == 0) { dup = 1; break; }
+        if (!dup) snprintf(g_found[g_found_n++], sizeof(g_found[0]), "%s", u);
+    }
+    LeaveCriticalSection(&g_lock);
+}
+
+// Le voisinage est un ARBRE (fournisseur > domaine > machine) : on descend les conteneurs. La
+// profondeur est bornee -- un reseau mal configure peut presenter des niveaux en boucle, et on
+// n'a rien a gagner a descendre indefiniment.
+static void browse_walk(NETRESOURCEW *parent, int depth) {
+    if (depth > 3 || pool_aborting()) return;
+    HANDLE h = NULL;
+    if (WNetOpenEnumW(RESOURCE_GLOBALNET, RESOURCETYPE_DISK, 0, parent, &h) != NO_ERROR) return;
+    for (;;) {
+        DWORD cnt = (DWORD)-1, sz = 32 * 1024;
+        NETRESOURCEW *buf = (NETRESOURCEW *)malloc(sz);
+        if (!buf) break;
+        DWORD r = WNetEnumResourceW(h, &cnt, buf, &sz);
+        if (r == NO_ERROR) {
+            for (DWORD i = 0; i < cnt && !pool_aborting(); i++) {
+                NETRESOURCEW *nr = &buf[i];
+                if (nr->dwDisplayType == RESOURCEDISPLAYTYPE_SERVER)
+                    browse_push(nr->lpRemoteName);          // "\\MACHINE", tel quel
+                else if (nr->dwUsage & RESOURCEUSAGE_CONTAINER)
+                    browse_walk(nr, depth + 1);
+            }
+        }
+        free(buf);
+        if (r != NO_ERROR) break;   // ERROR_NO_MORE_ITEMS, ou echec
+    }
+    WNetCloseEnum(h);
+}
+
+static VOID CALLBACK browse_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
+    (void)inst; (void)ctx;
+    browse_walk(NULL, 0);
+    LOG("voisinage reseau : parcours termine");
+    InterlockedDecrement(&g_inflight);
+    if (g_hwnd) PostMessageA(g_hwnd, WM_APP, 0, 0);   // reveille la boucle
+    CloseThreadpoolWork(work);
+}
+
+void shares_browse(void) {
+    InterlockedIncrement(&g_inflight);
+    pool_submit(browse_work, NULL);
+}
+
 void shares_scan_server(const char *server) {
     if (!server || !server[0] || g_server_n >= SERVER_MAX) return;
     for (int i = 0; i < g_server_n; i++)                       // deja en file ?
@@ -124,15 +191,15 @@ void shares_scan_server(const char *server) {
 }
 
 void shares_rescan(void) {
-    char saved[SERVER_MAX][128];
-    int  n = g_server_n;
-    memcpy(saved, g_servers, sizeof(saved));
     g_server_n = 0;
     g_share_n  = 0;
     EnterCriticalSection(&g_lock);
     g_queue_n = 0;
+    g_found_n = 0;
     LeaveCriticalSection(&g_lock);
-    for (int i = 0; i < n; i++) shares_scan_server(saved[i]);
+    // On repart du VOISINAGE, pas de la liste precedente : rejouer les memes serveurs ne
+    // ferait jamais apparaitre une machine allumee depuis.
+    shares_browse();
 }
 
 // Tri : serveur puis nom, insensible a la casse. La liste est courte (quelques dizaines) et
@@ -153,6 +220,17 @@ static void shares_sort(void) {
 }
 
 int shares_consume(void) {
+    // Machines decouvertes par le parcours : c'est ICI qu'on les met en file, sur le thread
+    // d'interface. shares_scan_server ecrit g_servers sans verrou -- il lui appartient.
+    {
+        char found[BROWSE_MAX][128];
+        int  fn = 0;
+        EnterCriticalSection(&g_lock);
+        if (g_found_n > 0) { fn = g_found_n; memcpy(found, g_found, sizeof(found)); g_found_n = 0; }
+        LeaveCriticalSection(&g_lock);
+        for (int i = 0; i < fn; i++) shares_scan_server(found[i]);
+    }
+
     NetShare batch[SHARE_MAX];
     int n = 0;
     EnterCriticalSection(&g_lock);

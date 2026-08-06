@@ -50,6 +50,11 @@ void shares_shutdown(void);    // a n'appeler qu'apres pool_wait_idle
 // Met un serveur ("\\serveur") en file d'enumeration. Sans effet s'il est deja connu.
 void shares_scan_server(const char *server);
 // Oublie tout et relance une passe sur les serveurs deja vus (rafraichissement explicite).
+// Parcourt le VOISINAGE reseau (machines visibles), puis demande leurs partages. C'est la
+// source de l'Explorateur : les lettres montees ne disent que les serveurs qu'on utilise
+// deja, pas ceux qui existent.
+void shares_browse(void);
+
 void shares_rescan(void);
 
 // (thread UI) Integre les resultats prets. Renvoie 1 si la liste a change.

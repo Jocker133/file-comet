@@ -10014,7 +10014,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 // pendant que les serveurs repondent ne dit pas si la liste est complete ou si elle
                 // va encore s allonger ; devant une section vide, on ne sait meme pas s il faut
                 // attendre. Le rouet tranche.
-                if (hdr_idx == SB_SECT_NETWORK && shares_pending()) {
+                // Rouet seulement si la section est OUVERTE : sur une section repliee, le
+                // chevron doit dire qu'elle est repliee, pas qu'il se passe quelque chose
+                // qu'on ne verra pas.
+                if (hdr_idx == SB_SECT_NETWORK && !collapsed && shares_pending()) {
                     float cxs = sx + sw - 22.0f * g_dpi_scale + 9.0f * g_dpi_scale;
                     count += push_spinner(&g_frame_arena, cxs, sy + hrh * 0.5f,
                                           5.5f * g_dpi_scale, hcol,
@@ -11808,20 +11811,9 @@ int main(int argc, char **argv) {
     shares_init();
     treefind_init();
 
-    // Les lettres reseau montees nous donnent les SERVEURS ; on leur demande la liste complete
-    // de leurs partages, pour pouvoir proposer ceux que l'utilisateur n'a pas montes. Un job
-    // par serveur, en tache de fond : un serveur injoignable ferait autrement pendre le
-    // demarrage sur le delai SMB.
-    {
-        int np = 0;
-        const Place *pl = places_list(&np);
-        for (int i = 0; i < np; i++) {
-            if (!pl[i].is_remote || !pl[i].unc[0]) continue;
-            char server[128]; const char *share = "";
-            if (unc_split(pl[i].unc, server, sizeof(server), &share))
-                shares_scan_server(server);
-        }
-    }
+    // AUCUN parcours reseau au demarrage : il part quand on DEPLIE la section (cf. la barre
+    // laterale). Le lancer ici faisait tourner le rouet des l'ouverture de l'application, pour
+    // une section repliee que personne ne regardait.
 
     g_hwnd  = hwnd;   // doit etre defini AVANT tout scan (le worker poste a g_hwnd)
 
