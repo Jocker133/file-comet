@@ -10107,12 +10107,12 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     // BLANCHE dessous, debordant d'un pixel : la jauge garde ses couleurs et sa
                     // geometrie, elle est simplement ceinturee de blanc. Un contour seul n'aurait
                     // rien resolu -- le probleme n'est pas la limite, c'est le fond.
-                    // Debord de 2 px, pas 1 : mesure faite, un seul pixel de blanc de chaque
-                    // cote ne se voit pas a l'oeil sur un aplat aussi franc.
+                    // Debord d'UN pixel : la ceinture doit se lire sans peser. A 2 px elle
+                    // devenait un cadre, et c'est le cadre qu'on voyait au lieu de la jauge.
                     if (hov)
-                        count += push_rect(&g_frame_arena, dbx - 2.0f, dby - 2.0f,
-                                           dbw + 4.0f, dbh + 4.0f, 1.0f, 1.0f, 1.0f, 0.95f,
-                                           (dbh + 4.0f) * 0.5f, scx, scy, scw, sch);
+                        count += push_rect(&g_frame_arena, dbx - 1.0f, dby - 1.0f,
+                                           dbw + 2.0f, dbh + 2.0f, 1.0f, 1.0f, 1.0f, 0.95f,
+                                           (dbh + 2.0f) * 0.5f, scx, scy, scw, sch);
 
                     // La jauge garde TOUJOURS ses couleurs : piste claire, barre d'accent -- et
                     // rouge quand le disque est presque plein. C'est une information a part
