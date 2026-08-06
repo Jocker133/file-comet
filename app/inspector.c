@@ -190,27 +190,45 @@ static void load_image(const wchar_t *wpath) {
 
     UINT w = 0, h = 0;
     src = (IWICBitmapSource *)frame;
+    IWICBitmapSource_GetSize(src, &w, &h);
 
-    // Redressement EXIF EN TETE de chaine : tout ce qui suit (reduction, conversion, texture)
-    // voit alors les dimensions deja corrigees. C'est ce qui evite d'avoir a echanger largeur
-    // et hauteur a la main un peu partout -- pour un quart de tour, l'une devient l'autre.
+    // --- REDUCTION D'ABORD -----------------------------------------------------------------
+    // Tres grandes images : reduites a 4096 max (limite raisonnable de texture ET de RAM).
+    // 4096 x 4096 x 4 = 64 Mo : c'est le plafond de ce qu'un apercu peut couter, quelle que
+    // soit l'image. Le reducteur TIRE ses pixels du decodeur au fil de l'eau -- l'image
+    // complete n'existe jamais en memoire.
+    //
+    // Cette etape passe AVANT la rotation, et l'ordre n'est pas indifferent : la rotation
+    // materialise sa source (voir plus bas). La faire d'abord reviendrait a poser l'image
+    // ENTIERE en RAM avant de la reduire -- sur une image de 80 000 pixels de cote, plusieurs
+    // gigaoctets pour un apercu de 4096. Reduire d'abord borne ce tampon a 64 Mo.
+    if (w > 4096 || h > 4096) {
+        float sc = (w > h) ? 4096.0f / (float)w : 4096.0f / (float)h;
+        UINT nw = (UINT)((float)w * sc), nh = (UINT)((float)h * sc);
+        if (nw < 1) nw = 1;
+        if (nh < 1) nh = 1;
+        if (SUCCEEDED(IWICImagingFactory_CreateBitmapScaler(g_wic, &scal)) &&
+            SUCCEEDED(IWICBitmapScaler_Initialize(scal, src, nw, nh, WICBitmapInterpolationModeFant)))
+            src = (IWICBitmapSource *)scal;
+    }
+
+    // --- ROTATION ENSUITE ------------------------------------------------------------------
+    // Redressement EXIF, compose avec la rotation demandee par l'utilisateur. On enchaine deux
+    // rotateurs plutot que de fusionner les transformations : combiner un quart de tour avec un
+    // eventuel miroir demande une table de cas, alors que deux rotateurs successifs disent
+    // exactement ce qu'ils font.
     WICBitmapTransformOptions topt = exif_transform(frame);
-    // La rotation demandee par l'utilisateur se COMPOSE avec le redressement EXIF. On les
-    // enchaine plutot que de les fusionner : combiner un quart de tour avec un eventuel
-    // miroir demande une table de cas, alors que deux rotateurs successifs disent
-    // exactement ce qu'ils font. Le second lit le premier, deja en RAM : c'est immediat.
     WICBitmapTransformOptions uopt = (g_view_rot == 1) ? WICBitmapTransformRotate90
                                    : (g_view_rot == 2) ? WICBitmapTransformRotate180
                                    : (g_view_rot == 3) ? WICBitmapTransformRotate270
                                                        : WICBitmapTransformRotate0;
     if (topt != WICBitmapTransformRotate0 || uopt != WICBitmapTransformRotate0) {
-        // La frame est d'abord MATERIALISEE en memoire. Faire pivoter directement la sortie du
-        // decodeur est un piege : un JPEG se decode par bandes, de haut en bas, alors qu'une
-        // rotation d'un quart de tour lit la source EN COLONNES. Le decodeur se retrouve a
-        // reprendre l'image pour chaque colonne demandee -- sur une photo de 12 megapixels,
-        // l'apercu ne rendait plus la main (fenetre marquee "ne repond pas"). Decodee une fois
-        // en RAM, la source offre un acces aleatoire et la rotation devient immediate.
-        // On ne paie ce tampon QUE s'il y a vraiment une rotation a faire.
+        // La source est d'abord MATERIALISEE en memoire. Faire pivoter directement une source
+        // paresseuse est un piege : un JPEG se decode par bandes, de haut en bas, alors qu'une
+        // rotation d'un quart de tour lit EN COLONNES. Le decodeur reprend alors l'image pour
+        // chaque colonne demandee -- sur une photo de 12 megapixels, l'apercu ne rendait plus la
+        // main. Materialisee une fois, la source offre un acces aleatoire et la rotation devient
+        // immediate. Grace a la reduction faite AVANT, ce tampon ne depasse jamais 64 Mo.
         if (SUCCEEDED(IWICImagingFactory_CreateBitmapFromSource(g_wic, src, WICBitmapCacheOnLoad, &cache)))
             src = (IWICBitmapSource *)cache;
         if (topt != WICBitmapTransformRotate0 &&
@@ -223,18 +241,9 @@ static void load_image(const wchar_t *wpath) {
             src = (IWICBitmapSource *)rot2;
     }
 
+    // Dimensions FINALES, relues sur la chaine complete : un quart de tour a pu echanger
+    // largeur et hauteur, et la reduction les a changees toutes deux.
     IWICBitmapSource_GetSize(src, &w, &h);
-
-    // Tres grandes images : reduites a 4096 max (limite raisonnable de texture + de RAM).
-    if (w > 4096 || h > 4096) {
-        float s = (w > h) ? 4096.0f / (float)w : 4096.0f / (float)h;
-        UINT nw = (UINT)((float)w * s), nh = (UINT)((float)h * s);
-        if (SUCCEEDED(IWICImagingFactory_CreateBitmapScaler(g_wic, &scal)) &&
-            SUCCEEDED(IWICBitmapScaler_Initialize(scal, src, nw, nh, WICBitmapInterpolationModeFant))) {
-            src = (IWICBitmapSource *)scal;
-            w = nw; h = nh;
-        }
-    }
 
     // Conversion vers BGRA 8 bits (notre format de texture), quel que soit le format source.
     if (SUCCEEDED(WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, src, &conv)) && w > 0 && h > 0) {

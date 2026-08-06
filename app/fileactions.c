@@ -16,6 +16,7 @@
 #include "menu.h"       // ACT_*, g_menu_*, menu_action
 #include "i18n.h"       // tr, i18n_set_lang, Lang, STR_MENU_*
 #include "places.h"     // places_init
+#include "tree.h"       // tree_rescan_path (rechargement d'une branche apres renommage)
 #include "arena.h"
 
 void refresh_current_dir(void) {
