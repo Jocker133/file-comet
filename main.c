@@ -2014,7 +2014,29 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 // fenetre. Hit-test EN DIRECT sur le registre de zones (un flag pose au rendu
                 // serait en retard d'une frame : WM_SETCURSOR precede le WM_MOUSEMOVE qui re-rend).
                 if (g_colresize_on) { SetCursor(LoadCursor(NULL, IDC_SIZEWE)); return TRUE; }
-                if (g_sbdrag || sb_border_at(pt.x, pt.y)) {
+                if (g_sbdrag)       { SetCursor(LoadCursor(NULL, IDC_SIZEWE)); return TRUE; }
+
+                // Un popup MODAL est ouvert : aucune des zones testees ci-dessous n'est
+                // atteignable -- le clic y est consomme par le popup, ou le ferme. Y proposer un
+                // curseur de redimensionnement est donc toujours faux. C'est ce qui faisait
+                // apparaitre une double fleche quand un bouton du popup tombait au-dessus d'un
+                // separateur de colonnes.
+                //
+                // Le test porte sur l'OUVERTURE, pas sur la position du pointeur : les helpers
+                // mouse_over_* lisent g_mouse, qui a ici une frame de retard (WM_SETCURSOR precede
+                // le WM_MOUSEMOVE qui le met a jour, cf. plus haut). C'est exactement ce decalage
+                // qui rendait le defaut fugace -- la double fleche disparaissait au mouvement
+                // suivant, quand la position rattrapait la realite.
+                //
+                // Place APRES les glissements en cours : ceux-la gardent leur curseur, un drag
+                // demarre ne pouvant de toute facon pas coexister avec un popup modal.
+                if (g_cmd_open || g_opt_open || g_goto_open || g_menu_open ||
+                    g_bcpop_open || g_netadd_open) {
+                    SetCursor(LoadCursor(NULL, IDC_ARROW));
+                    return TRUE;
+                }
+
+                if (sb_border_at(pt.x, pt.y)) {
                     SetCursor(LoadCursor(NULL, IDC_SIZEWE));
                     return TRUE;
                 }
