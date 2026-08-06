@@ -899,6 +899,21 @@ static void test_zip_deflate_fixture(void) {
 // proprietes verifiees ici sont donc celles dont dependent les conclusions -- la moyenne porte
 // sur la bonne fenetre, le pic RETOMBE quand la lenteur en sort, et la somme des phases se
 // compare honnetement au total.
+// Un nom ABSENT ne doit pas faire tomber l'analyseur. FileEntry.name est un pointeur vers
+// l'arene : le contrat doit tenir meme s'il n'est pas pose.
+static void test_extension_nulle(void) {
+    CHECK(strcmp(files_extension(NULL), "") == 0);
+    CHECK(strcmp(files_extension(""), "") == 0);
+    CHECK(strcmp(files_extension("sans_point"), "") == 0);
+    CHECK(strcmp(files_extension(".gitignore"), "") == 0);   // point EN TETE : pas une extension
+    CHECK(strcmp(files_extension("a.tar.gz"), "gz") == 0);   // la DERNIERE compte
+
+    char p[8] = "";
+    files_path_up(NULL);        // ne doit pas tomber
+    files_path_up(p);           // chaine vide : sans separateur, rien a remonter
+    CHECK(p[0] == 0);
+}
+
 static void test_prof_frame(void) {
     prof_reset();
     CHECK(prof_frames() == 0);
@@ -1129,6 +1144,7 @@ int main(void) {
     RUN_TEST(test_netloc_valid);
     RUN_TEST(test_netloc_add);
 
+    RUN_TEST(test_extension_nulle);
     RUN_TEST(test_prof_frame);
     RUN_TEST(test_prof_window);
     RUN_TEST(test_prof_coverage);

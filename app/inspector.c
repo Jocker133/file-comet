@@ -386,6 +386,7 @@ static void wrap_rebuild(float width) {
 
 // Le nom a-t-il une extension de fichier TEXTE connue ?
 static int is_text_ext(const char *name) {
+    if (!name) return 0;   // strrchr(NULL) est indefini (cf. files_extension)
     const char *dot = strrchr(name, '.');
     if (!dot) return 0;
     static const char *exts[] = {

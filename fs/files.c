@@ -19,6 +19,12 @@ static int name_cmp(const char *a, const char *b) {
 }
 
 const char *files_extension(const char *name) {
+    // FileEntry.name est un POINTEUR vers l'arene de chaines, pas un tableau : rien ne
+    // garantit structurellement qu'il soit pose. Un analyseur de nom qui dereference sans
+    // verifier est la forme exacte d'un plantage observe ailleurs -- une comparaison sur le
+    // premier caractere d'une chaine nulle. La garde coute un test, et remplace un crash par
+    // un resultat vide.
+    if (!name) return "";
     const char *dot = NULL;
     for (const char *p = name; *p; p++) if (*p == '.') dot = p;
     if (!dot || dot == name) return "";   // aucune extension (ou nom commencant par '.')
@@ -282,6 +288,7 @@ void files_path_join(char *out, int out_size, const char *dir, const char *name)
 }
 
 void files_path_up(char *path) {
+    if (!path) return;   // meme raison que files_extension : strrchr(NULL) est indefini
     char *last = strrchr(path, '\\');
     if (!last) return;
     if (last == path + 2) last[1] = '\0';   // "C:\..." -> garde "C:\"
