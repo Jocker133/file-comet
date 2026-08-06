@@ -10,6 +10,7 @@
 #include <string.h>
 #include "thumbs.h"
 #include "renderer.h"
+#include "app.h"        // LOG : un abandon d'extraction doit laisser une trace
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
@@ -115,10 +116,149 @@ static void th_downscale(const unsigned char *src, int sw, int sh,
     }
 }
 
-// --- Worker : extrait les miniatures via le shell, publie des buffers BGRA ---
+// --- Extraction : shell -> HBITMAP -> BGRA serre -------------------------------------------
+// Rend un ThRes alloue (px == NULL = pas de miniature pour ce fichier), ou NULL si meme le
+// resultat n'a pas pu etre alloue. C'est le SEUL endroit du module qui peut bloquer sans borne :
+// tout ce qui suit `GetImage` appartient au shell et a d'eventuels fournisseurs tiers.
+static ThRes *th_extract_one(const ThReq *rq) {
+    HBITMAP hbm = NULL;
+    wchar_t w[1024];
+    if (MultiByteToWideChar(CP_UTF8, 0, rq->path, -1, w, 1024) > 0) {
+        IShellItem *si = NULL;
+        if (SUCCEEDED(SHCreateItemFromParsingName(w, NULL, &s_IID_IShellItem, (void **)&si)) && si) {
+            IShellItemImageFactory *fac = NULL;
+            if (SUCCEEDED(IShellItem_QueryInterface(si, &s_IID_IShellItemImageFactory, (void **)&fac)) && fac) {
+                SIZE sz = { TH_CELL, TH_CELL };
+                // THUMBNAILONLY : une vignette du CONTENU, sinon echec (on garde l'icone).
+                // BIGGERSIZEOK : le cache peut rendre plus grand, on reduira nous-memes. Le
+                // shell sert alors une taille STANDARD de son cache plutot que d'en fabriquer
+                // une sur mesure a nos dimensions.
+                if (FAILED(IShellItemImageFactory_GetImage(fac, sz,
+                               SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &hbm)))
+                    hbm = NULL;
+                IShellItemImageFactory_Release(fac);
+            }
+            IShellItem_Release(si);
+        }
+    }
+
+    ThRes *r = (ThRes *)calloc(1, sizeof(ThRes));
+    if (!r) { if (hbm) DeleteObject(hbm); return NULL; }
+    r->key = rq->key;
+
+    if (hbm) {
+        BITMAP bm;
+        if (GetObjectW(hbm, sizeof(bm), &bm) && bm.bmWidth > 0 && bm.bmHeight > 0) {
+            int sw = (int)bm.bmWidth, sh = (int)bm.bmHeight;
+            unsigned char *src = (unsigned char *)malloc((size_t)sw * sh * 4);
+            if (src) {
+                BITMAPINFO bi; memset(&bi, 0, sizeof(bi));
+                bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bi.bmiHeader.biWidth = sw; bi.bmiHeader.biHeight = -sh;   // top-down
+                bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+                HDC dc = CreateCompatibleDC(NULL);
+                int got = GetDIBits(dc, hbm, 0, (UINT)sh, src, &bi, DIB_RGB_COLORS);
+                DeleteDC(dc);
+                if (got) {
+                    // Certains handlers rendent un alpha a 0 partout -> forcer opaque.
+                    int has_a = 0;
+                    for (int i = 0; i < sw * sh && !has_a; i++) if (src[i * 4 + 3]) has_a = 1;
+                    if (!has_a) for (int i = 0; i < sw * sh; i++) src[i * 4 + 3] = 255;
+
+                    if (sw <= TH_CELL && sh <= TH_CELL) {
+                        r->px = src; r->w = sw; r->h = sh;
+                    } else {   // plus grand que la cellule : reduction, aspect garde
+                        int dw = (sw >= sh) ? TH_CELL : (int)((long long)sw * TH_CELL / sh);
+                        int dh = (sh >= sw) ? TH_CELL : (int)((long long)sh * TH_CELL / sw);
+                        if (dw < 1) dw = 1;
+                        if (dh < 1) dh = 1;
+                        unsigned char *dst = (unsigned char *)malloc((size_t)dw * dh * 4);
+                        if (dst) {
+                            th_downscale(src, sw, sh, dst, dw, dh);
+                            r->px = dst; r->w = dw; r->h = dh;
+                        }
+                        free(src);
+                    }
+                } else free(src);
+            }
+        }
+        DeleteObject(hbm);
+    }
+    return r;
+}
+
+// --- Chien de garde de l'extraction ---------------------------------------------------------
+// `IShellItemImageFactory::GetImage` n'est PAS annulable : une fois l'appel parti chez un
+// fournisseur de miniatures tiers, rien ne permet de le rappeler. Un fournisseur qui part en
+// vrille -- video corrompue, codec douteux, fichier sur un partage devenu injoignable -- fige
+// donc DEFINITIVEMENT le thread qui l'a appele. Avec un seul thread, c'est toute la
+// fonctionnalite qui s'eteint en silence pour le reste de la session, sans le moindre signe.
+//
+// D'ou la separation en deux roles : un REPARTITEUR, qui vide la file et garde la main coute
+// que coute, et un EXTRACTEUR, qui a le droit d'etre perdu. Passe le delai, le repartiteur
+// ABANDONNE l'extracteur et en repart un neuf.
+//
+// Abandonner, pas tuer : `TerminateThread` laisserait pris les verrous que le shell detient a
+// cet instant -- y compris des verrous PARTAGES avec les autres applications de la session.
+// On soigne une miniature manquante en cassant les miniatures de tout le monde. Le thread
+// abandonne est donc simplement oublie ; s'il finit par revenir, il se libere tout seul.
+//
+// Le cout n'est paye qu'a l'echec : en marche normale, le meme extracteur sert toutes les
+// requetes et le repartiteur ne fait qu'attendre son evenement.
+#define TH_TIMEOUT_MS   4000   // large : une vraie miniature de video sur disque lent tient dedans
+#define TH_ABANDON_MAX  8      // au-dela, la chaine de miniatures de la machine est malade
+
+typedef struct ExtCtx {
+    HANDLE        go;      // repartiteur -> extracteur : "voici du travail"
+    HANDLE        done;    // extracteur -> repartiteur : "resultat pose"
+    ThReq         req;     // ecrite AVANT SetEvent(go)
+    ThRes        *out;     // posee AVANT la bascule de `state`
+    volatile LONG state;   // 0 en cours | 1 l'extracteur a gagne | 2 le repartiteur a renonce
+} ExtCtx;
+
+static DWORD WINAPI th_extract_thread(LPVOID arg) {
+    ExtCtx *c = (ExtCtx *)arg;
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    for (;;) {
+        WaitForSingleObject(c->go, INFINITE);
+        c->out = th_extract_one(&c->req);
+        // Bascule ATOMIQUE : elle designe lequel des deux threads possede le resultat. Si le
+        // repartiteur a deja renonce (state == 2), plus personne ne viendra lire `out` -- c'est
+        // a nous de le jeter, et ce contexte ne resservira plus.
+        if (InterlockedCompareExchange(&c->state, 1, 0) != 0) {
+            if (c->out) { free(c->out->px); free(c->out); }
+            break;
+        }
+        SetEvent(c->done);
+    }
+    CoUninitialize();
+    CloseHandle(c->go);
+    CloseHandle(c->done);
+    free(c);
+    return 0;
+}
+
+static ExtCtx *th_ctx_new(void) {
+    ExtCtx *c = (ExtCtx *)calloc(1, sizeof(ExtCtx));
+    if (!c) return NULL;
+    c->go   = CreateEventW(NULL, FALSE, FALSE, NULL);   // auto-reset : un reveil = un travail
+    c->done = CreateEventW(NULL, FALSE, FALSE, NULL);
+    HANDLE t = (c->go && c->done) ? CreateThread(NULL, 0, th_extract_thread, c, 0, NULL) : NULL;
+    if (!t) {
+        if (c->go) CloseHandle(c->go);
+        if (c->done) CloseHandle(c->done);
+        free(c);
+        return NULL;
+    }
+    CloseHandle(t);
+    return c;
+}
+
+// --- Repartiteur : vide la file, surveille l'extracteur, publie les resultats ---------------
 static DWORD WINAPI th_worker(LPVOID arg) {
     (void)arg;
-    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    ExtCtx *ext = th_ctx_new();
+    int abandons = 0;
     for (;;) {
         AcquireSRWLockExclusive(&g_lock);
         while (g_req_head == g_req_tail)
@@ -127,66 +267,35 @@ static DWORD WINAPI th_worker(LPVOID arg) {
         g_req_head++;
         ReleaseSRWLockExclusive(&g_lock);
 
-        HBITMAP hbm = NULL;
-        wchar_t w[1024];
-        if (MultiByteToWideChar(CP_UTF8, 0, rq.path, -1, w, 1024) > 0) {
-            IShellItem *si = NULL;
-            if (SUCCEEDED(SHCreateItemFromParsingName(w, NULL, &s_IID_IShellItem, (void **)&si)) && si) {
-                IShellItemImageFactory *fac = NULL;
-                if (SUCCEEDED(IShellItem_QueryInterface(si, &s_IID_IShellItemImageFactory, (void **)&fac)) && fac) {
-                    SIZE sz = { TH_CELL, TH_CELL };
-                    // THUMBNAILONLY : une vignette du CONTENU, sinon echec (on garde l'icone).
-                    // BIGGERSIZEOK : le cache peut rendre plus grand, on reduira nous-memes.
-                    if (FAILED(IShellItemImageFactory_GetImage(fac, sz,
-                                   SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &hbm)))
-                        hbm = NULL;
-                    IShellItemImageFactory_Release(fac);
-                }
-                IShellItem_Release(si);
+        ThRes *r = NULL;
+        if (ext) {
+            ext->req   = rq;
+            ext->out   = NULL;
+            ext->state = 0;
+            SetEvent(ext->go);
+            if (WaitForSingleObject(ext->done, TH_TIMEOUT_MS) == WAIT_OBJECT_0) {
+                r = ext->out;
+            } else if (InterlockedCompareExchange(&ext->state, 2, 0) == 0) {
+                LOG("thumbs: extraction abandonnee apres %d ms -- \"%s\"", TH_TIMEOUT_MS, rq.path);
+                ext = NULL;
+                if (++abandons < TH_ABANDON_MAX) ext = th_ctx_new();
+                if (!ext) LOG("thumbs: extraction DESACTIVEE pour la session (%d abandon(s))", abandons);
+            } else {
+                // L'extracteur a fini pile pendant qu'on renoncait : il a gagne la bascule,
+                // donc il a signale (ou va signaler) `done`. Le resultat est bon a prendre.
+                WaitForSingleObject(ext->done, INFINITE);
+                r = ext->out;
             }
         }
 
-        ThRes *r = (ThRes *)calloc(1, sizeof(ThRes));
-        if (!r) { if (hbm) DeleteObject(hbm); continue; }
-        r->key = rq.key;
-
-        if (hbm) {
-            BITMAP bm;
-            if (GetObjectW(hbm, sizeof(bm), &bm) && bm.bmWidth > 0 && bm.bmHeight > 0) {
-                int sw = (int)bm.bmWidth, sh = (int)bm.bmHeight;
-                unsigned char *src = (unsigned char *)malloc((size_t)sw * sh * 4);
-                if (src) {
-                    BITMAPINFO bi; memset(&bi, 0, sizeof(bi));
-                    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-                    bi.bmiHeader.biWidth = sw; bi.bmiHeader.biHeight = -sh;   // top-down
-                    bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
-                    HDC dc = CreateCompatibleDC(NULL);
-                    int got = GetDIBits(dc, hbm, 0, (UINT)sh, src, &bi, DIB_RGB_COLORS);
-                    DeleteDC(dc);
-                    if (got) {
-                        // Certains handlers rendent un alpha a 0 partout -> forcer opaque.
-                        int has_a = 0;
-                        for (int i = 0; i < sw * sh && !has_a; i++) if (src[i * 4 + 3]) has_a = 1;
-                        if (!has_a) for (int i = 0; i < sw * sh; i++) src[i * 4 + 3] = 255;
-
-                        if (sw <= TH_CELL && sh <= TH_CELL) {
-                            r->px = src; r->w = sw; r->h = sh;
-                        } else {   // plus grand que la cellule : reduction, aspect garde
-                            int dw = (sw >= sh) ? TH_CELL : (int)((long long)sw * TH_CELL / sh);
-                            int dh = (sh >= sw) ? TH_CELL : (int)((long long)sh * TH_CELL / sw);
-                            if (dw < 1) dw = 1;
-                            if (dh < 1) dh = 1;
-                            unsigned char *dst = (unsigned char *)malloc((size_t)dw * dh * 4);
-                            if (dst) {
-                                th_downscale(src, sw, sh, dst, dw, dh);
-                                r->px = dst; r->w = dw; r->h = dh;
-                            }
-                            free(src);
-                        }
-                    } else free(src);
-                }
-            }
-            DeleteObject(hbm);
+        // Pas d'extracteur, abandon, ou allocation ratee : on repond quand meme, NEGATIVEMENT.
+        // Le silence serait pire -- l'entree resterait "extraction en cours" a jamais, la ligne
+        // ne retomberait jamais sur son icone generique et la vue redemanderait a chaque frame.
+        // Un fichier ainsi marque garde son icone jusqu'a ce que F5 invalide le dossier.
+        if (!r) {
+            r = (ThRes *)calloc(1, sizeof(ThRes));
+            if (!r) continue;
+            r->key = rq.key;
         }
 
         AcquireSRWLockExclusive(&g_lock);
