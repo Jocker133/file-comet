@@ -107,7 +107,14 @@ static void add_header(const char *label) {
     p->is_header = 1;
 }
 
-static Place *add_entry(const char *label, const char *path) {
+// want_icon = 0 : AUCUNE interrogation du shell pour l icone.
+//
+// icons_get_path passe par SHGetFileInfo, qui sur un chemin UNC part interroger la machine
+// distante. Sur le thread d interface, une machine qui dort y coute son delai reseau entier --
+// mesure : deux frames de 4,9 s et 3,4 s a l arrivee de machines du voisinage. Les appelants qui
+// posent leur propre icone (les entrees reseau prennent celle de "Ce PC") n ont aucune raison de
+// payer ce prix pour un resultat qu ils ecrasent aussitot.
+static Place *add_entry_ex(const char *label, const char *path, int want_icon) {
     if (g_count >= MAX_PLACES || !path || !path[0]) return NULL;
     Place *p = &g_places[g_count++];
     memset(p, 0, sizeof(*p));
@@ -116,10 +123,14 @@ static Place *add_entry(const char *label, const char *path) {
     p->is_header = 0;
     p->fill = -1.0f;
     { LARGE_INTEGER _a, _b, _f; QueryPerformanceFrequency(&_f); QueryPerformanceCounter(&_a);
-      icons_get_path(p->path, &p->u0, &p->v0, &p->u1, &p->v1);
+      if (want_icon) icons_get_path(p->path, &p->u0, &p->v0, &p->u1, &p->v1);
       QueryPerformanceCounter(&_b);
       g_pl_icon_ms += 1000.0 * (double)(_b.QuadPart - _a.QuadPart) / (double)_f.QuadPart; }
     return p;
+}
+
+static Place *add_entry(const char *label, const char *path) {
+    return add_entry_ex(label, path, 1);
 }
 
 // Racine UNC derriere une lettre montee ("Z:" -> "\\serveur\partage"), "" si ce n'est pas un
@@ -151,13 +162,13 @@ static void append_network(void) {
     add_header(tr(STR_SIDEBAR_NETWORK));
     // Les emplacements SAISIS passent devant : ce sont ceux que l'utilisateur a choisis.
     for (int i = 0; i < g_nl_n; i++) {
-        Place *p = add_entry(g_nl[i].label, g_nl[i].path);
+        Place *p = add_entry_ex(g_nl[i].label, g_nl[i].path, 0);
         if (!p) break;
         p->is_share = 1; p->is_netloc = 1; p->netloc_idx = i;
         icons_get_folder(&p->u0, &p->v0, &p->u1, &p->v1);
     }
     for (int i = 0; i < g_net_n; i++) {
-        Place *p = add_entry(g_net[i].label, g_net[i].path);
+        Place *p = add_entry_ex(g_net[i].label, g_net[i].path, 0);
         if (!p) break;
         p->is_share = 1;
         // Icone d ECRAN, celle de "Ce PC" : ces entrees sont des MACHINES, pas des dossiers.
