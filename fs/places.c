@@ -245,8 +245,12 @@ void places_init(void) {
         } else {
             snprintf(label, sizeof(label), "%s (%c:)", tr(STR_DRIVE_GENERIC), 'A' + i);
         }
-        Place *dp = add_entry(label, root);
+        // Lettre RESEAU : aucune interrogation du shell pour son icone. SHGetFileInfo irait
+        // questionner la machine distante, sur le thread d'interface, pendant places_init --
+        // c'est-a-dire au demarrage, fenetre vide. On pose l'icone standard a la place.
+        Place *dp = remote ? add_entry_ex(label, root, 0) : add_entry(label, root);
         if (dp) {
+            if (remote) icons_get_drivenet(&dp->u0, &dp->v0, &dp->u1, &dp->v1);
             dp->is_drive  = 1;
             dp->is_remote = remote;
             snprintf(dp->unc, sizeof(dp->unc), "%s", unc);

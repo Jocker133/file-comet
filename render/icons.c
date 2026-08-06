@@ -165,6 +165,29 @@ void icons_pump(void) {
     renderer_texture_gen_mips(g_tex);   // sans mips a jour, une grande cellule "s'efface" en petit
 }
 
+// Decode un HICON dans une petite cellule de l'atlas -> index, ou -1. Ne DETRUIT PAS l'icone :
+// l'appelant sait d'ou elle vient et si elle lui appartient.
+static int store_small_from_icon(HICON hic, int src) {
+    if (!hic || src <= 0) return -1;
+    int idx = -1;
+    unsigned char *buf = (unsigned char *)malloc((size_t)src * src * 4);
+    unsigned char *dst = (src == g_sm) ? buf
+                       : (unsigned char *)malloc((size_t)g_sm * g_sm * 4);
+    if (buf && dst) {
+        memset(buf, 0, (size_t)src * src * 4);
+        if (icon_to_bgra(hic, buf, src)) {
+            if (dst != buf) downscale_bgra(buf, src, dst, g_sm);
+            idx = g_next_sm++;
+            int cx = (idx % g_cols_sm) * g_sm;
+            int cy = g_lg_region_h + (idx / g_cols_sm) * g_sm;
+            if (cy + g_sm <= ATLAS_H) upload_cell(cx, cy, g_sm, dst); else idx = -1;
+        }
+    }
+    if (dst != buf) free(dst);
+    free(buf);
+    return idx;
+}
+
 // Petite icone d'un chemin (fictif ou reel) -> index de petite cellule, ou -1.
 //
 // La cellule fait g_sm de cote, qui suit le DPI. A 96 ppp elle vaut 16 et l'icone SMALL du shell
@@ -192,23 +215,7 @@ static int store_small(const wchar_t *path, DWORD attr, UINT flags) {
         if (src <= 0) src = (g_sm > 16) ? 32 : 16;
     }
 
-    int idx = 0;
-    unsigned char *buf = (unsigned char *)malloc((size_t)src * src * 4);
-    unsigned char *dst = (src == g_sm) ? buf
-                       : (unsigned char *)malloc((size_t)g_sm * g_sm * 4);
-    idx = -1;
-    if (buf && dst) {
-        memset(buf, 0, (size_t)src * src * 4);
-        if (icon_to_bgra(hic, buf, src)) {
-            if (dst != buf) downscale_bgra(buf, src, dst, g_sm);
-            idx = g_next_sm++;
-            int cx = (idx % g_cols_sm) * g_sm;
-            int cy = g_lg_region_h + (idx / g_cols_sm) * g_sm;
-            if (cy + g_sm <= ATLAS_H) upload_cell(cx, cy, g_sm, dst); else idx = -1;
-        }
-    }
-    if (dst != buf) free(dst);
-    free(buf);
+    int idx = store_small_from_icon(hic, src);
     DestroyIcon(hic);
     return idx;
 }
@@ -491,6 +498,32 @@ void icons_get_thispc(float *u0, float *v0, float *u1, float *v1) {
         }
     }
     if (g_thispc_idx >= 0) sm_uv(g_thispc_idx, u0, v0, u1, v1);
+}
+
+// Icone STANDARD du lecteur reseau, obtenue SANS aucune I/O : SHGetStockIconInfo lit une
+// ressource du systeme, il n'ouvre rien.
+//
+// C'est ce qui permet d'afficher une lettre reseau sans la sonder. Demander sa VRAIE icone
+// passe par SHGetFileInfo, qui part interroger la machine distante -- sur le thread
+// d'interface, une machine qui dort y coute son delai reseau entier, et le demarrage entier
+// attend avec elle. On perd la personnalisation eventuelle du serveur ; on gagne un demarrage
+// qui ne depend plus de l'etat du reseau.
+void icons_get_drivenet(float *u0, float *v0, float *u1, float *v1) {
+    *u0 = *v0 = *u1 = *v1 = 0.0f;
+    static int idx = -2;   // -2 = jamais tente ; -1 = tente et echoue
+    if (idx == -2) {
+        idx = -1;
+        SHSTOCKICONINFO sii;
+        memset(&sii, 0, sizeof(sii));
+        sii.cbSize = sizeof(sii);
+        if (SUCCEEDED(SHGetStockIconInfo(SIID_DRIVENET, SHGSI_ICON | SHGSI_SMALLICON, &sii))
+            && sii.hIcon) {
+            int sz = GetSystemMetrics(SM_CXSMICON); if (sz <= 0) sz = 16;
+            idx = store_small_from_icon(sii.hIcon, sz);
+            DestroyIcon(sii.hIcon);
+        }
+    }
+    if (idx >= 0) sm_uv(idx, u0, v0, u1, v1);
 }
 
 void icons_get_folder(float *u0, float *v0, float *u1, float *v1) {

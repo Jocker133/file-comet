@@ -63,5 +63,7 @@ int icons_add_hicon_keyed(const char *key, void *hicon, float *u0, float *v0, fl
 // shell sur le chemin REEL, ce qui sur un partage reseau qui ne repond plus bloque le thread
 // UI le temps du delai SMB. Ici on decrit juste "un dossier" et le shell rend son icone.
 void icons_get_folder(float *u0, float *v0, float *u1, float *v1);
+// Icone STANDARD du lecteur reseau, sans aucune I/O (cf. icons.c).
+void icons_get_drivenet(float *u0, float *v0, float *u1, float *v1);
 
 #endif // ICONS_H
