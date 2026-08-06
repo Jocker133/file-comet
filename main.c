@@ -9835,7 +9835,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         // les elements, eux, avancaient d'un 24 px fixe. Les deux coincidaient par accident a
         // 96 ppp avec la police par defaut -- au-dela, les en-tetes s'ecartaient pendant que les
         // elements restaient colles, jusqu'au chevauchement. Meme derivation pour les deux.
-        float row_h = g_font.line_height + 4.0f;
+        // Hauteur d'une ligne. Le +4 d'origine collait au texte : nos lignes etaient nettement
+        // plus basses que celles du volet de navigation de l'Explorateur, et une cible etroite
+        // se rate. On elargit la marge, qui reste derivee de la police -- donc juste a tout DPI.
+        float row_h = g_font.line_height + 12.0f * g_dpi_scale;
         float ic = (float)icons_size();
         float sb_indent = 32.0f;   // decalage des ELEMENTS sous leur menu (icone a ~46px du bord)
         Color white_t = { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -9852,6 +9855,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             int rchov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
                         g_mouse_y >= sy && g_mouse_y < sy + rhrh &&
                         !mouse_over_hampop() && !g_bcpop_open && !mouse_over_goto();
+            if (rchov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
             if (rchov) {
                 float t = 1.0f, rr = 6.0f;
                 count += push_rect(&g_frame_arena, sx, sy, sw, rhrh, COL(sb_edge), rr, scx, scy, scw, sch);
@@ -9877,6 +9881,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     int rhov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
                                g_mouse_y >= sy && g_mouse_y < sy + row_h &&
                                !mouse_over_hampop() && !g_bcpop_open && !mouse_over_goto();
+                    if (rhov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
                     if (rhov) {
                         float t = 1.0f, rr = 6.0f;
                         count += push_rect(&g_frame_arena, sx, sy, sw, row_h, COL(sb_edge), rr, scx, scy, scw, sch);
@@ -9910,6 +9915,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             int bmhov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
                         g_mouse_y >= sy && g_mouse_y < sy + bhrh &&
                         !mouse_over_hampop() && !g_bcpop_open && !mouse_over_goto();
+            if (bmhov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
             if (bmhov) {
                 float t = 1.0f, rr = 6.0f;
                 count += push_rect(&g_frame_arena, sx, sy, sw, bhrh, COL(sb_edge), rr, scx, scy, scw, sch);
@@ -9934,6 +9940,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     int rhov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
                                g_mouse_y >= sy && g_mouse_y < sy + row_h &&
                                !mouse_over_hampop() && !g_bcpop_open && !mouse_over_goto();
+                    if (rhov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
                     float trx = sx + sw - 22.0f;
                     int on_trash = rhov && g_mouse_x >= trx && g_mouse_x < trx + 18.0f * g_dpi_scale;
                     if (rhov) {
@@ -9982,6 +9989,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 int collapsed = (hdr_idx < 8) ? g_sb_collapsed[hdr_idx] : 0;
                 int hhov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
                            g_mouse_y >= sy && g_mouse_y < sy + hrh;
+                if (hhov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
                 // En-tete de section : simple bascule de pli -> curseur NORMAL (pas de main).
                 if (hhov) {                                 // meme look bleu qu'un element au survol
                     float t = 1.0f, rr = 6.0f;
@@ -10011,7 +10019,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 float rh = e->is_drive ? row_h + 10.0f : row_h;
                 int hov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
                           g_mouse_y >= sy && g_mouse_y < sy + rh && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
-                if (hov && !e->is_drive && !e->is_thispc) g_hover_link = 1;   // pas de curseur "main" sur Ce PC / lecteurs
+                if (hov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
                 int current  = (i == cur_idx);
                 int selected = (g_sb_sel_path[0] && _stricmp(g_sb_sel_path, e->path) == 0);   // clic sur l'entree -> bleu
                 // Priorite : SELECTIONNE (bleu) > survol (voile) > COURANT mais non selectionne (gris neutre).
@@ -10092,11 +10100,26 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 if (e->is_drive && e->fill >= 0.0f) {
                     float dbx = tx + ic + 6.0f, dby = sy + row_h - 1.0f, dbh = 4.0f;
                     float dbw = (sx + sw - 10.0f) - dbx; if (dbw < 8.0f) dbw = 8.0f;
-                    Color trk = th->text_faint; trk.a = 0.22f;
-                    count += push_rect(&g_frame_arena, dbx, dby, dbw, dbh, COL(trk), dbh * 0.5f, scx, scy, scw, sch);
                     float fw = dbw * e->fill; if (fw < 4.0f && e->fill > 0.0f) fw = 4.0f;
-                    Color barc = (e->fill > 0.9f) ? (Color){ 0.85f, 0.30f, 0.25f, 1.0f } : th->accent;
-                    count += push_rect(&g_frame_arena, dbx, dby, fw, dbh, COL(barc), dbh * 0.5f, scx, scy, scw, sch);
+                    // Sur le fond ACCENT (survol ou selection), la jauge disparaissait : sa piste
+                    // est un gris tres clair et sa barre est justement de la couleur d'accent --
+                    // les deux se fondent dans le bleu. On repasse alors en BLANC : contour au
+                    // trait pour la piste, remplissage plein pour la part occupee. Le contour
+                    // suffit a montrer l'etendue totale sans ajouter de matiere.
+                    if (hov || selected) {
+                        count += push_ring4(&g_frame_arena, dbx + 0.5f, dby + 0.5f,
+                                            dbw - 1.0f, dbh - 1.0f, 1.0f, 1.0f, 1.0f, 0.90f,
+                                            dbh * 0.5f, dbh * 0.5f, dbh * 0.5f, dbh * 0.5f, 1.0f,
+                                            scx, scy, scw, sch);
+                        if (fw > 0.0f)
+                            count += push_rect(&g_frame_arena, dbx, dby, fw, dbh,
+                                               1.0f, 1.0f, 1.0f, 1.0f, dbh * 0.5f, scx, scy, scw, sch);
+                    } else {
+                        Color trk = th->text_faint; trk.a = 0.22f;
+                        count += push_rect(&g_frame_arena, dbx, dby, dbw, dbh, COL(trk), dbh * 0.5f, scx, scy, scw, sch);
+                        Color barc = (e->fill > 0.9f) ? (Color){ 0.85f, 0.30f, 0.25f, 1.0f } : th->accent;
+                        count += push_rect(&g_frame_arena, dbx, dby, fw, dbh, COL(barc), dbh * 0.5f, scx, scy, scw, sch);
+                    }
                 }
                 sy += rh;
             }
