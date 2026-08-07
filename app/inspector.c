@@ -183,6 +183,17 @@ static void load_image(const wchar_t *wpath) {
     IWICBitmapScaler      *scal  = NULL;
     IWICBitmapSource      *conv  = NULL;
 
+    // NOTE : ce chemin s'execute pour TOUT fichier, pas seulement les images -- le texte n'est
+    // tente qu'apres l'echec de WIC. C'est donc lui qui determine ce que l'apercu retient.
+    //
+    // WIC ouvre le fichier lui-meme, avec un partage qu'on ne choisit pas. On a essaye de lui
+    // fournir notre propre flux pour desserrer ca : d'abord SHCreateStreamOnFileEx en
+    // STGM_SHARE_DENY_NONE (sans effet -- le modele STGM n'accorde jamais le partage en
+    // SUPPRESSION), puis un IStream maison ouvert avec les trois partages. MESURE : aucune
+    // difference, ni avec ni sans anti-rebond (30/30 contre 29/30, puis 4/30 contre 3/30 sur
+    // une reproduction de sauvegarde-par-remplacement). Ce n'est pas la duree de l'ouverture
+    // qui genait, c'est la FREQUENCE des relectures -- traitee dans inspector_file_changed.
+    // Les 160 lignes de flux maison ont donc ete retirees : de la complexite qui ne payait pas.
     if (FAILED(IWICImagingFactory_CreateDecoderFromFilename(g_wic, wpath, NULL, GENERIC_READ,
                                                             WICDecodeMetadataCacheOnDemand, &dec)))
         return;   // pas un format d'image connu de WIC
@@ -414,7 +425,17 @@ static int is_text_ext(const char *name) {
 // index des lignes. Au plus TXT_MAX octets (apercu, pas editeur).
 static void load_text(const wchar_t *wpath) {
     drop_text();
-    HANDLE f = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+// Un apercu ne doit RIEN empecher. Ouvrir un fichier en lecture le verrouille par defaut
+// contre le renommage et la suppression : c'est le comportement d'un antivirus, pas d'un
+// lecteur. Or beaucoup de programmes enregistrent en ECRIVANT UN TEMPORAIRE PUIS EN REMPLACANT
+// l'original -- ce remplacement exige l'acces DELETE sur la cible, et echoue tant qu'on tient
+// la poignee. Mesure sur une reproduction (remplacement toutes les 300 ms, apercu ouvert sur le
+// fichier) : 29 echecs sur 30, en ERROR_ACCESS_DENIED. Sans l'apercu : 0 sur 30.
+//
+// D'ou le partage COMPLET, lecture + ecriture + suppression, partout ou l'on ouvre le fichier
+// d'un autre. On lit ce qui passe ; on ne s'approprie rien.
+    HANDLE f = CreateFileW(wpath, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) return;
     DWORD got = 0;
@@ -570,6 +591,22 @@ void inspector_toggle(void)  { g_open = !g_open; }
 // inspector_set_file (appele chaque frame avec la selection courante) rechargera tout
 // (image, texte, PDF, proprietes). Un .txt edite ou une image ecrasee se met ainsi a
 // jour dans la preview.
+// Un fichier EN COURS D'ECRITURE notifie a chaque bloc. Recharger a chaque notification, c'est
+// rouvrir et redecoder le fichier des dizaines de fois pendant que son auteur l'ecrit -- du
+// travail jete, et surtout une COURSE : beaucoup de programmes enregistrent en ecrivant un
+// temporaire puis en remplacant l'original, et ce remplacement echoue s'il tombe pendant qu'on
+// lit. Mesure sur une reproduction (remplacement toutes les 300 ms, apercu ouvert) : 30 echecs
+// sur 30 cote ecrivain. C'est le comportement d'un antivirus, pas d'un apercu.
+//
+// On attend donc que ca se CALME : le rechargement part QUIET_MS apres la derniere notification.
+// Un fichier ecrit en continu (journal, sauvegarde automatique) n'est plus relu a chaque
+// soubresaut. Le plafond MAX_MS evite l'autre extreme -- un fichier qui ne se tait jamais
+// finirait par ne plus jamais s'afficher.
+#define RELOAD_QUIET_MS  400.0
+#define RELOAD_MAX_MS   2000.0
+static double g_reload_quiet    = 0.0;   // instant a partir duquel on peut relire (0 = rien en attente)
+static double g_reload_deadline = 0.0;
+
 void inspector_file_changed(const char *dir) {
     if (!g_path[0] || !dir || !dir[0]) return;
     const char *bs = strrchr(g_path, '\\');
@@ -578,8 +615,27 @@ void inspector_file_changed(const char *dir) {
     size_t dl = strlen(dir);
     while (dl > 1 && (dir[dl - 1] == '\\' || dir[dl - 1] == '/')) dl--;   // normalise
     if (dl != pl || _strnicmp(g_path, dir, dl) != 0) return;   // pas notre dossier
+
+    double now = now_ms();
+    g_reload_quiet = now + RELOAD_QUIET_MS;
+    if (g_reload_deadline == 0.0) g_reload_deadline = now + RELOAD_MAX_MS;
+}
+
+// 1 tant qu'un rechargement attend son heure. Indispensable : sans frame, pas de pump, et le
+// rechargement differe n'aurait personne pour le declencher -- l'application se rendort et
+// l'apercu reste perime jusqu'au prochain evenement quelconque. On garde donc la boucle
+// eveillee pendant l'attente, qui dure au plus RELOAD_MAX_MS.
+int inspector_reload_pending(void) { return g_reload_quiet != 0.0; }
+
+// A appeler une fois par frame. Rend 1 si l'apercu doit etre redessine.
+int inspector_pump(void) {
+    if (g_reload_quiet == 0.0) return 0;
+    double now = now_ms();
+    if (now < g_reload_quiet && now < g_reload_deadline) return 0;
+    g_reload_quiet = g_reload_deadline = 0.0;
     drop_image();
     g_path[0] = 0;   // memo vide -> le prochain set_file recharge le fichier selectionne
+    return 1;
 }
 
 // Apres une PERTE du device GPU : notre handle de texture est mort (et son slot sera

@@ -11677,6 +11677,7 @@ static void render_frame(HWND hwnd) {
     // ont pu changer). Ne reveille le watcher que si l'ensemble a reellement change.
     double _t_f = now_ms();
     prof_add(PROF_ACTIONS, _t_f - _t_e);
+    if (inspector_pump()) g_dirty = 1;   // apercu : recharger un fichier qui s'est calme
     fileops_pump();         // resultats des copies/suppressions terminees
     drives_pump();          // avant le watcher : un panneau evacue change l'ensemble surveille
     update_watcher_set();
@@ -11748,6 +11749,8 @@ static int any_pane_busy(void) {
     // la seule trace d'une operation longue serait la boite du shell -- que l'utilisateur peut
     // avoir masquee derriere la fenetre.
     if (fileops_busy()) return 1;
+    // Rechargement d'apercu en attente : cf. inspector_reload_pending.
+    if (inspector_reload_pending()) return 1;
     return 0;
 }
 
