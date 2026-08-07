@@ -11326,6 +11326,35 @@ static void draw_icon_grid(const Theme *th, int w, int h) {
 // On reaffirme donc le masque a chaque frame. On le LIT d'abord et on n'ecrit que s'il a bouge :
 // la lecture ne coute rien, l'ecriture vide le pipeline flottant. Et on le journalise -- si ca
 // arrive un jour chez un utilisateur, cette ligne dira ce qu'aucune pile d'appels ne dirait.
+// Attente PRECISE du reste d'une frame. Sleep() a la resolution par defaut du systeme
+// (~15,6 ms) DEBORDE : demander 5 ms en donne 15. La periode reelle valait donc le temps de
+// rendu PLUS un quantum entier -- on visait 60 images par seconde, on en delivrait 34, mesure
+// au compteur de frames. Un minuteur haute resolution tient le delai demande.
+// Repli sur Sleep si le systeme est anterieur a Windows 10 1803.
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+static void frame_wait(double ms) {
+    static HANDLE timer = NULL;
+    static int    tried = 0;
+    if (ms <= 0.0) return;
+    if (!tried) {
+        tried = 1;
+        timer = CreateWaitableTimerExW(NULL, NULL,
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    }
+    if (timer) {
+        LARGE_INTEGER due;
+        due.QuadPart = -(LONGLONG)(ms * 10000.0);   // relatif, en unites de 100 ns
+        if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
+            WaitForSingleObject(timer, INFINITE);
+            return;
+        }
+    }
+    Sleep((DWORD)ms + 1);
+}
+
 static void fp_guard(void) {
     unsigned cur = 0;
     if (_controlfp_s(&cur, 0, 0) != 0) return;
@@ -12147,7 +12176,7 @@ int main(int argc, char **argv) {
                 // -> la boucle tournait a vide (busy-spin) = gros CPU pour rien. Les
                 // mouvements souris s'accumulent pendant le Sleep et sont coalesces a la
                 // frame suivante (on rend la DERNIERE position).
-                Sleep((DWORD)(FRAME_MS - _since) + 1);
+                frame_wait(FRAME_MS - _since);
             }
         } else if (any_pane_busy()) {
             render_frame(hwnd);   // anime le spinner (phase basee sur le temps), ~33 fps
