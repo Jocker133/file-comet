@@ -130,7 +130,8 @@ void tabsw_draw(const Theme *th, int w, int h, float right_x) {
     { float caretx = qx + tx_prefix_width(f, g_tabsw_query, g_tabsw_ef.caret);
       push_rect(&g_small_arena, caretx + 1.0f, fcy - lh * 0.5f, 1.5f * dpi, lh, COL(th->text), 0, px, py, pw, ph); }
     // Trait separateur sous le champ (#D8).
-    { Color sep = { 0.847f, 0.847f, 0.851f, 1.0f };
+    // Etait un gris clair opaque (#D8D8D9), donc lumineux sur un fond sombre.
+    { Color sep = th->separator;
       push_rect(&g_small_arena, px + 1.0f, fy + fieldh, pw - 2.0f, 1.0f, COL(sep), 0, px, py, pw, ph); }
 
     // Liste des onglets.

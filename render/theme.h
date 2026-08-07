@@ -20,6 +20,14 @@ typedef struct Theme {
     Color hover;       // survol d'une ligne (alpha)
     Color stripe;      // ligne alternee (alpha)
     Color menu_bg;     // fond du menu contextuel
+    // Filets de separation (barres entre en-tetes de colonnes, contour de jauge, traits sous
+    // un champ). Une COULEUR PAR THEME, et non une teinte attenuee derivee du texte : notre
+    // melange est gamma-correct, donc un meme alpha ne produit pas le meme contraste sur fond
+    // clair et sur fond sombre. Mesure : text_faint a 45 % laissait le filet a 184 sur un fond
+    // a 24, soit aussi lumineux que le texte qu'il separe ; l'alpha qui aurait convenu au
+    // sombre (~10 %) rendait le filet invisible en clair. Un seul reglage ne peut pas servir
+    // les deux -- c'est exactement ce qu'un champ de theme est fait pour porter.
+    Color separator;
     Color text;        // texte clair (titre, en-tetes, champ, curseur, menu)
     Color text_dim;    // texte attenue (chemin, type, date)
     Color text_faint;  // texte tres attenue (taille)

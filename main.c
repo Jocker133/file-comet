@@ -5660,7 +5660,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // (meme extension verticale) recouvre les 2 barres de la colonne survolee -> elles
         // deviennent ses cotes G/D. Les autres restent grises.
         if (!pane->search_mode) {
-            Color csep = { 0.78f, 0.78f, 0.80f, 1.0f };   // gris clair NET (~#C7C7CC), opaque
+            // Etait un gris fixe (#C7C7CC opaque), pense pour le seul theme clair : sur un
+            // en-tete sombre il ressortait PLUS que le texte qu'il separe. Cf. th->separator.
+            Color csep = th->separator;
             // Une barre a gauche de chaque colonne visible SAUF "Fichiers" (Dossiers+Fichiers =
             // une seule colonne logique, pas de trait entre). Pilote par le modele (ordre reel).
             for (int j = 1; j < vncol; j++)   // j>=1 : la toute premiere colonne n'a pas de barre
@@ -5668,7 +5670,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                                    COL(csep), 0, v->list_x, colhead_y, v->row_w, ROW_H);
         } else {
             // Recherche : Nom | Emplacement | Modifie le | Taille (C2 : date triable).
-            Color csep = { 0.78f, 0.78f, 0.80f, 1.0f };
+            Color csep = th->separator;   // idem, en mode recherche
             float xs2[3] = { x_type, x_size - c_date_w, x_size };
             for (int s = 0; s < 3; s++)
                 count += push_rect(&g_frame_arena, xs2[s] - 6.0f, colhead_y + 3.0f, 1.0f * g_dpi_scale, ROW_H - 6.0f,
@@ -6226,7 +6228,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     float gx = cx + 2.0f, gw = cw - 14.0f, gh = 17.0f;
                     float gy = row->y + (row_h - gh) * 0.5f;
                     if (gw > 24.0f) {
-                        Color gbd = { 0.776f, 0.776f, 0.780f, 1.0f };   // #C6C6C7
+                        Color gbd = th->separator;   // etait #C6C6C7 en dur
                         count += push_rect(&g_frame_arena, gx, gy, gw, gh, COL(gbd), 3.0f, cx, cy, cw, ch);
                         count += push_rect(&g_frame_arena, gx + 1.0f, gy + 1.0f, gw - 2.0f, gh - 2.0f,
                                            COL(th->menu_bg), 2.0f, cx, cy, cw, ch);
