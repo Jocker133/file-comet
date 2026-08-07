@@ -6063,12 +6063,18 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     // Case VIDE au survol : contour au TRAIT seulement -> l'interieur laisse
                     // voir le voile de survol de la ligne (la case a donc exactement "la meme
                     // couleur que le hover"), cerne d'un fin trait sombre tres leger.
-                    // Trait NET : epaisseur 2px, ligne mediane sur une frontiere ENTIERE de
-                    // pixel -> 2 rangees de pixels entierement couvertes (mesure : a 1.6px sur
-                    // un demi-pixel, AUCUN pixel plein, que du degrade AA -> flou et clair).
+                    //
+                    // Trait NET d'UN pixel. La nettete ne vient pas de l'epaisseur mais de son
+                    // ACCORD avec la grille : la ligne mediane doit tomber au MILIEU d'un pixel
+                    // pour qu'il soit couvert en entier. D'ou le demi-pixel de decalage et la
+                    // taille reduite d'autant -- exactement la geometrie de la variante
+                    // selectionnee juste au-dessus. (Sans ce decalage, 1px a cheval sur une
+                    // frontiere donne deux demi-couvertures : un trait flou et delave, ce qui
+                    // avait fait choisir 2px auparavant.)
                     Color rk = th->text; rk.a = 0.66f;
-                    count += push_ring4(&g_frame_arena, cbx2, cby2, cbsz, cbsz,
-                                        rk.r, rk.g, rk.b, rk.a, 5.0f, 5.0f, 5.0f, 5.0f, 2.0f,
+                    count += push_ring4(&g_frame_arena, cbx2 + 0.5f, cby2 + 0.5f,
+                                        cbsz - 1.0f, cbsz - 1.0f,
+                                        rk.r, rk.g, rk.b, rk.a, 5.0f, 5.0f, 5.0f, 5.0f, 1.0f,
                                         x_name, cy, x_nameend - x_name - 6, ch);
                 }
             } else {
