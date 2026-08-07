@@ -178,11 +178,16 @@ int draw_context_menu(const Theme *th, int w, int h) {
 
     // En-tete de recherche (collant) : loupe + texte/placeholder + curseur + croix + separateur.
     if (sh > 0.0f) {
-        // Fond BLANC du champ de recherche (#FFFFFF contre #F8F8F8 des items),
-        // coins hauts arrondis pour epouser la carte, coins bas droits (le separateur suit).
+        // Fond du champ de recherche : th->base, que le theme documente comme "fond du champ
+        // d'edition". C'etait un BLANC EN DUR, pense pour le seul theme clair (#FFFFFF contre
+        // le #F8F8F8 des items) -- donc une bande blanche en haut d'un menu sombre.
+        // En clair, base vaut justement #F8F8F8 : le champ se fond dans la carte, comme il le
+        // fait deja dans la palette de commandes, "Aller a" et les options. En sombre, base est
+        // plus foncee que le fond du menu, ce qui donne un champ en creux.
+        // Coins hauts arrondis pour epouser la carte, coins bas droits (le separateur suit).
         float rtop = MENU_RADIUS - 1.0f;
         cnt += push_rect4(&g_frame_arena, mx + 1, my + 1, mwc - 2, sh - 1,
-                          1, 1, 1, 1, rtop, rtop, 0, 0, mx, my, mwc, sh);
+                          COL(th->base), rtop, rtop, 0, 0, mx, my, mwc, sh);
         float icx = mx + 12.0f;
         cnt += font_emit_icon_sized(&g_frame_arena, &g_menu_font, ICON_M_SEARCH,
                     icx, my, 16.0f, sh, 13.0f, COL(th->text_dim), mx, my, mwc, sh);
