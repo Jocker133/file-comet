@@ -190,6 +190,7 @@ extern int       g_font_delta;         // delta de taille de police UI en px (-3
 extern int       g_vsync_on;           // vsync ON/OFF (defini dans main.c ; persiste dans le JSON)
 extern int       g_recents_track;      // suivi des dossiers recents ON/OFF (persiste dans le JSON)
 extern int       g_thumbs_on;           // miniatures du contenu ON/OFF (persiste dans le JSON)
+extern int       g_fps_cap;             // plafond d'images/s ; 0 = Auto (suit la dalle)
 // Reglages d'interaction / d'affichage du popup Options (tous persistes dans le JSON).
 extern int       g_reverse_scroll;      // sens de la molette inverse
 extern int       g_alt_rows;            // fond alterne une ligne sur deux

@@ -226,6 +226,13 @@ int          g_font_delta   = 0;          // delta de taille de police UI (px), 
 int          g_vsync_on     = 1;          // vsync, persiste (settings.c) ; applique via renderer_set_vsync
 int          g_recents_track = 1;         // suivi des dossiers recents (Options ; persiste)
 int          g_thumbs_on     = 1;         // miniatures du contenu (Options ; persiste)
+
+// Plafond d'images par seconde. 0 = AUTO : suivre la dalle qui porte la fenetre (cf. le module
+// § Plafond d'images, plus bas, pour le pourquoi et les mesures).
+int          g_fps_cap       = 0;
+static const int g_fps_steps[] = { 0, 30, 60, 75, 90, 120, 144, 165, 240 };   // 0 en tete = Auto
+#define FPS_STEPS_N ((int)(sizeof(g_fps_steps) / sizeof(g_fps_steps[0])))
+static int   g_fps_screen    = 60;        // dernier taux detecte (montre dans les options)
 // --- Reglages d'interaction et d'affichage (popup Options ; tous persistes dans le JSON) ---
 int          g_reverse_scroll = 0;        // inverse le sens de la molette
 int          g_alt_rows       = 0;        // fond alterne une ligne sur deux (lisibilite)
@@ -8194,7 +8201,7 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
 // raccourcis : les indices de table sont une identite fragile.) A l'ajout d'un reglage :
 // une entree ici + une entree dans g_optrows + un case dans opt_activate/opt_toggle_state.
 enum {
-    OPT_THEME = 0, OPT_LANG, OPT_ANIM, OPT_FONTSIZE, OPT_VSYNC, OPT_RECENTS, OPT_THUMBS,
+    OPT_THEME = 0, OPT_LANG, OPT_ANIM, OPT_FONTSIZE, OPT_VSYNC, OPT_FPSCAP, OPT_RECENTS, OPT_THUMBS,
     // --- pas encore branches (affichage seul) ---
     OPT_FONT, OPT_SPACING, OPT_ROUNDCORNERS, OPT_SYSSCHEME, OPT_SCHEME_LIGHT, OPT_SCHEME_DARK,
     OPT_ALTROWS, OPT_INACTIVE_OPACITY, OPT_SHOW_EXT, OPT_LONGPATHS, OPT_COMPACT_PATHS,
@@ -8225,6 +8232,7 @@ static const OptRow g_optrows[] = {
     { OPT_ANIM, STR_OPT_ANIM,     0,0, "Animate popups, scrolling and cursors.",         "Anime les popups, le défilement et les curseurs.",   0, 1, 0,0,0 },
     { OPT_FONTSIZE, STR_OPT_FONTSIZE, 0,0, "Adjusts the size of all UI text.",               "Ajuste la taille de tout le texte de l'interface.",  2, 1, 0,0,0 },
     { OPT_VSYNC, STR_OPT_VSYNC,    0,0, "Sync rendering with the screen refresh rate.",   "Synchronise le rendu avec l'écran (anti-tearing).",  0, 1, 0,0,0 },
+    { OPT_FPSCAP, STR_OPT_FPSCAP,  0,0, "Maximum frames per second. Auto follows the screen.", "Images par seconde au maximum. Auto suit l'écran.", 2, 1, 0,0,0 },
     { OPT_RECENTS, STR_OPT_RECENTS,  0,0, "Remember recently visited folders (sidebar).",   "Mémorise les dossiers visités (section Récents).",   0, 1, 0,0,0 },
     { OPT_THUMBS, STR_OPT_THUMBS,   0,0, "Preview images, videos and PDFs in icon views.", "Aperçus image/vidéo/PDF dans les vues Icônes.",      0, 1, 0,0,0 },
 
@@ -8342,6 +8350,12 @@ static void opt_stepper_value(int id, char *out, int cap) {
         case OPT_FONTSIZE:         snprintf(out, (size_t)cap, "%d", FONT_MAIN_PX + g_font_delta); return;
         case OPT_SPACING:          snprintf(out, (size_t)cap, "%d", g_row_spacing);               return;
         case OPT_INACTIVE_OPACITY: snprintf(out, (size_t)cap, "%d%%", g_inactive_opacity);        return;
+        case OPT_FPSCAP:
+            // En Auto on montre AUSSI la valeur retenue : sans elle le reglage ne dirait pas ce
+            // qu'il fait, et sur un ecran 60 Hz on croirait le plafond debride.
+            if (g_fps_cap <= 0) snprintf(out, (size_t)cap, "Auto (%d)", g_fps_screen);
+            else                snprintf(out, (size_t)cap, "%d", g_fps_cap);
+            return;
     }
     if (cap > 0) out[0] = 0;
 }
@@ -8418,6 +8432,15 @@ static void opt_activate_id(int id, int dir) {
             renderer_set_vsync(g_vsync_on);
             settings_mark_dirty();
             break;
+        case OPT_FPSCAP: {   // plafond d'images : deplacement sur l'echelle, Auto en tete
+            int i = 0;
+            while (i < FPS_STEPS_N - 1 && g_fps_steps[i] != g_fps_cap) i++;
+            i += (dir >= 0 ? 1 : -1);
+            if (i < 0) i = 0;
+            if (i > FPS_STEPS_N - 1) i = FPS_STEPS_N - 1;
+            if (g_fps_steps[i] != g_fps_cap) { g_fps_cap = g_fps_steps[i]; settings_mark_dirty(); }
+            break;
+        }
         case OPT_RECENTS:   // suivi des recents
             g_recents_track = !g_recents_track;
             settings_mark_dirty();
@@ -11355,6 +11378,50 @@ static void frame_wait(double ms) {
     Sleep((DWORD)ms + 1);
 }
 
+// =============================== § Plafond d'images ==========================================
+// Le plafond de rendu existe pour ne pas tourner a vide : bouger la souris invalide a chaque
+// message, et sans frein la boucle rendait en continu. Mais 60 etait un choix arbitraire, et
+// sur une dalle a 165 Hz il laisse les deux tiers de la fluidite au vestiaire.
+//
+// AUTO = la dalle SOUS LA FENETRE, pas "l'ecran principal". C'est ce qui rend le multi-ecran
+// correct : trainer la fenetre d'un 165 Hz vers un 60 Hz abaisse le plafond, et le ramener le
+// releve. La detection ne coute que deux appels systeme, sans la moindre I/O, donc on peut se
+// permettre de la refaire a chaque frame plutot que de maintenir un cache a jour au fil des
+// deplacements de fenetre -- un cache qu'il faudrait invalider correctement, et qui se
+// tromperait le jour ou on oublierait un cas.
+//
+// Mesure (balayage souris continu a 500 Hz, indexation de fond retombee) : 60 images/s coutent
+// 6,3 % d'un coeur, 165 en coutent 16,1 %. Au repos les deux sont a 0 % -- on ne rend rien
+// quand rien ne change, et c'est ce qui rend un plafond haut acceptable.
+static int screen_hz(HWND hwnd) {
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFOEXW mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(mon, (MONITORINFO *)&mi)) return 60;
+    DEVMODEW dm;
+    memset(&dm, 0, sizeof(dm));
+    dm.dmSize = sizeof(dm);
+    if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) return 60;
+    int hz = (int)dm.dmDisplayFrequency;
+    if (hz < 30)  return 60;   // 0 ou 1 = "materiel par defaut" : aucune information utile
+    if (hz > 480) hz = 480;    // garde-fou : on ne suit pas un mode aberrant
+    return hz;
+}
+
+static double frame_period_ms(HWND hwnd) {
+    int hz = g_fps_cap;
+    if (hz <= 0) {
+        hz = screen_hz(hwnd);
+        if (hz != g_fps_screen) {
+            g_fps_screen = hz;
+            LOG("cadence: ecran a %d Hz (plafond automatique)", hz);
+        }
+    }
+    if (hz < 30) hz = 30;
+    return 1000.0 / (double)hz;
+}
+
 static void fp_guard(void) {
     unsigned cur = 0;
     if (_controlfp_s(&cur, 0, 0) != 0) return;
@@ -12154,7 +12221,7 @@ int main(int argc, char **argv) {
         // attend le reste de la frame (un evenement peut reveiller avant). La 1re
         // invalidation apres repos passe tout de suite -> reactivite preservee.
         static double _last_render = 0;
-        const double FRAME_MS = 1000.0 / 60.0;
+        const double FRAME_MS = frame_period_ms(hwnd);   // Auto = la dalle SOUS la fenetre
         double _loop_now = now_ms();
         if (g_minimized) {
             // Reduit : aucun rendu, on dort jusqu'au prochain message (restauration, etc.).

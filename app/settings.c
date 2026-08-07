@@ -301,6 +301,7 @@ void settings_load(void) {
         g_vsync_on     = json_get_int(g_sroot, "vsync", 1);         // vsync (defaut: ON)
         g_recents_track = json_get_int(g_sroot, "recents_track", 1); // suivi des recents (defaut: ON)
         g_thumbs_on     = json_get_int(g_sroot, "thumbs", 1);        // miniatures (defaut: ON)
+        g_fps_cap       = json_get_int(g_sroot, "fps_cap", 0);       // 0 = Auto (suit la dalle)
         // Reglages d'interaction / d'affichage. Les defauts reproduisent le comportement
         // d'avant leur existence : rien ne change pour un utilisateur qui n'y touche pas.
         g_reverse_scroll   = json_get_int(g_sroot, "reverse_scroll", 0);
@@ -503,6 +504,7 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "vsync", g_vsync_on);
     json_w_kv_int(&w, "recents_track", g_recents_track);
     json_w_kv_int(&w, "thumbs", g_thumbs_on);
+    json_w_kv_int(&w, "fps_cap", g_fps_cap);
     json_w_kv_int(&w, "reverse_scroll", g_reverse_scroll);
     json_w_kv_int(&w, "alt_rows", g_alt_rows);
     json_w_kv_int(&w, "hover_underline", g_hover_underline);

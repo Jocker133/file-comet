@@ -67,7 +67,7 @@ typedef enum {
     STR_TL_GROUPDATE, STR_TL_TODAY, STR_TL_YESTERDAY, STR_TL_THISWEEK, STR_TL_LASTWEEK,
     STR_TL_THISMONTH, STR_TL_LASTMONTH, STR_TL_EARLIER, STR_TREEMAP,
     // Popup Options (titres de lignes ; les descriptions sont inline bilingues, comme la palette)
-    STR_OPT_THEME, STR_OPT_LANG, STR_OPT_ANIM, STR_OPT_FONTSIZE, STR_OPT_VSYNC, STR_OPT_RECENTS, STR_OPT_THUMBS,
+    STR_OPT_THEME, STR_OPT_LANG, STR_OPT_ANIM, STR_OPT_FONTSIZE, STR_OPT_VSYNC, STR_OPT_FPSCAP, STR_OPT_RECENTS, STR_OPT_THUMBS,
     // Double panneau
     STR_CMD_COPYOTHER, STR_CMD_MOVEOTHER,
     // Menu du fond de dossier (structure : sous-menus par categorie)
