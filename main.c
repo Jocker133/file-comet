@@ -9566,11 +9566,20 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 int n2 = collect_selected_paths(&paths);
                 if (n2 <= 0) {
                     toast(fr3 ? "Aucune sélection" : "Nothing selected");
-                } else if (fileops_copy_move(paths, n2, dp->dir, mv, g_hwnd)) {
+                } else {
+                    // Le bandeau est prepare ICI mais affiche a la FIN de l'operation : le
+                    // promettre avant qu'elle ait lieu, alors qu'elle peut echouer ou etre
+                    // annulee, serait un mensonge.
                     char nm3[260];
                     dnd_disp_name(dp->dir, nm3, sizeof(nm3));
-                    if (mv) toast(fr3 ? "%d élément(s) déplacé(s) vers %s" : "%d item(s) moved to %s", n2, nm3);
-                    else    toast(fr3 ? "%d élément(s) copié(s) vers %s"  : "%d item(s) copied to %s", n2, nm3);
+                    FopCtx c = {0};
+                    c.pane = g_active;
+                    snprintf(c.dir, sizeof(c.dir), "%s", dp->dir);
+                    snprintf(c.toast, sizeof(c.toast),
+                             mv ? (fr3 ? "%d élément(s) déplacé(s) vers %s" : "%d item(s) moved to %s")
+                                : (fr3 ? "%d élément(s) copié(s) vers %s"  : "%d item(s) copied to %s"),
+                             n2, nm3);
+                    fileops_copy_move(paths, n2, dp->dir, mv, g_hwnd, &c);
                 }
                 // Les vues source/cible se rafraichissent via le watcher (dossiers visibles).
             }
@@ -11130,6 +11139,45 @@ static void collect_watch_dirs(PaneNode *n, char dirs[][1024], int *cnt, int cap
     collect_watch_dirs(n->b, dirs, cnt, cap, background);
 }
 
+// Resultats des operations de fichiers, produits par le worker de fs/fileops.c. Tout ce qui
+// suit une copie ou une suppression vit ICI plutot qu'au site d'appel : le site rend la main
+// avant que l'operation ait commence, il ne peut rien affirmer sur son issue.
+static void fileops_pump(void) {
+    FopDone d;
+    while (fileops_consume_done(&d)) {
+        if (d.ok) {
+            if (d.toast[0]) toast("%s", d.toast);
+
+            // Vue de RECHERCHE : rien ne la rafraichit tout seul (re-indexer coute une passe
+            // complete), on retire donc les lignes visees. Seulement si la recherche n'a pas
+            // ete relancee entre-temps -- sinon ces indices designeraient d'autres fichiers.
+            if (d.sel && d.sel_n > 0 && d.pane >= 0 && d.pane < MAX_TABS && g_tab_used[d.pane]) {
+                Pane *tp = &g_tabs[d.pane];
+                if (tp->search_mode && tp->search_gen == d.gen) {
+                    char *drop = (char *)calloc((size_t)tp->search_filtered_count + 1, 1);
+                    if (drop) {
+                        for (int i = 0; i < d.sel_n; i++)
+                            if (d.sel[i] >= 0 && d.sel[i] < tp->search_filtered_count)
+                                drop[d.sel[i]] = 1;
+                        int w = 0;
+                        for (int i = 0; i < tp->search_filtered_count; i++)
+                            if (!drop[i]) tp->search_filtered[w++] = tp->search_filtered[i];
+                        tp->search_filtered_count = w;
+                        tp->selected = -1; tp->anchor = -1;
+                        free(drop);
+                    }
+                }
+            }
+
+            // Le watcher rafraichit deja les dossiers VISIBLES ; ce re-scan couvre le cas ou il
+            // ne suffit pas (sortie de recherche, dossier tout juste redevenu affiche).
+            if (d.pane >= 0 && d.pane == g_active) refresh_current_dir();
+        }
+        free(d.sel);
+        g_dirty = 1;
+    }
+}
+
 // --- Supports amovibles : suivre l'apparition et la disparition des lettres -----------------
 // Une carte SD ou une cle USB peut disparaitre a tout moment, y compris pendant qu'on la
 // parcourt. Sans surveillance on continue d'afficher son contenu, sa jauge d'espace libre et
@@ -11629,6 +11677,7 @@ static void render_frame(HWND hwnd) {
     // ont pu changer). Ne reveille le watcher que si l'ensemble a reellement change.
     double _t_f = now_ms();
     prof_add(PROF_ACTIONS, _t_f - _t_e);
+    fileops_pump();         // resultats des copies/suppressions terminees
     drives_pump();          // avant le watcher : un panneau evacue change l'ensemble surveille
     update_watcher_set();
     double _t_g = now_ms();
@@ -11695,6 +11744,10 @@ static int any_pane_busy(void) {
     // cette ligne, la boucle se rendormait entre deux messages et il se figeait par a-coups --
     // il ne repartait qu au reveil suivant (un mouvement de souris, l arrivee d un resultat).
     if (shares_pending()) return 1;
+    // Copie / suppression en cours dans le worker : l'indicateur d'activite doit tourner, sinon
+    // la seule trace d'une operation longue serait la boite du shell -- que l'utilisateur peut
+    // avoir masquee derriere la fenetre.
+    if (fileops_busy()) return 1;
     return 0;
 }
 
@@ -11956,6 +12009,7 @@ int main(int argc, char **argv) {
     g_ready = 1;      // a partir d'ici, render_frame peut etre appele
 
     watcher_start(hwnd, WM_FSCHANGE);   // l'ensemble surveille est etabli a la 1re frame
+    fileops_start(hwnd);                // worker des operations longues (copie, suppression)
     BOOT_STEP("surveillance");
     LOG("boot: PRET en %.1f ms", now_ms() - _boot_t0);
                                         // (update_watcher_set, fin de render_frame)

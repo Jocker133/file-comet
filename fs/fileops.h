@@ -10,21 +10,62 @@
 // (terminateurs compris), ou 0 si ca ne tient pas / en cas d'erreur.
 int fileops_make_pathlist(const char *const *paths, int count, wchar_t *out, int out_cap);
 
-// Envoie `count` fichiers (chemins UTF-8) vers la corbeille (recuperable).
-// Affiche la confirmation Windows, modale sur `owner`. 1 si succes.
-int fileops_delete(const char *const *paths, int count, HWND owner);
+// === Operations LONGUES : soumises, jamais executees sur le thread UI =======================
+// Copier, deplacer, supprimer et coller partent dans un worker dedie, EN SERIE. Les fonctions
+// ci-dessous rendent la main tout de suite : elles ne disent pas si l'operation a reussi, elles
+// disent qu'elle est acceptee. Le resultat revient par fileops_consume_done, a interroger a
+// chaque frame (le worker poste WM_APP pour reveiller la boucle).
+//
+// `FopCtx` est un mot que l'appelant glisse dans le travail et retrouve tel quel dans le
+// resultat : de quoi savoir quoi rafraichir et quoi afficher, sans que ce module ait la moindre
+// notion de panneau ou de recherche.
+typedef struct {
+    int  pane;        // panneau a l'origine de la demande
+    int  gen;         // generation de recherche au moment de la demande (0 hors recherche)
+    char toast[192];  // message a afficher si l'operation reussit ("" = aucun)
+    char dir[1024];   // dossier concerne
+} FopCtx;
+
+typedef struct FopDone {
+    int  kind;        // 1 suppression | 2 copie | 3 deplacement | 4 collage-copie
+    int  ok;          // 0 = echec OU annulation par l'utilisateur
+    int  pane, gen, count;
+    char toast[192];
+    char dir[1024];
+    int *sel;         // indices de lignes de recherche a retirer -- A LIBERER par l'appelant
+    int  sel_n;
+    struct FopDone *next;   // usage interne
+} FopDone;
+
+// Cree le worker. A appeler une fois au demarrage, avec la fenetre a reveiller.
+void fileops_start(HWND wake);
+
+// Envoie `count` fichiers (chemins UTF-8) vers la corbeille (recuperable). `sel` (facultatif)
+// est recopie et rendu tel quel dans le resultat -- il sert a retirer les lignes correspondantes
+// d'une vue de recherche, que rien ne rafraichit toute seule.
+void fileops_delete(const char *const *paths, int count, HWND owner,
+                    const FopCtx *ctx, const int *sel, int sel_n);
+
+// 1 si un resultat attendait (il est retire de la file). Liberer `out->sel` apres usage.
+int fileops_consume_done(FopDone *out);
+
+// 1 si une operation est en cours ou en attente.
+int fileops_busy(void);
 
 // Place `count` fichiers (chemins UTF-8) dans le presse-papier (format CF_HDROP),
 // en mode copie (cut=0) ou deplacement (cut=1, comme Couper dans l'Explorateur).
 int fileops_clipboard_set(const char *const *paths, int count, int cut, HWND owner);
 
-// Colle le contenu du presse-papier (s'il contient des fichiers) dans `dest_dir`
-// (UTF-8). Respecte le mode copie/deplacement pose par Copier/Couper. 1 si succes.
-int fileops_paste(const char *dest_dir, HWND owner);
+// Colle le contenu du presse-papier (s'il contient des fichiers) dans `dest_dir` (UTF-8).
+// Respecte le mode copie/deplacement pose par Copier/Couper. Le presse-papier est lu TOUT DE
+// SUITE (le differer verrait ce que l'utilisateur aura copie entre-temps), l'operation part au
+// worker. 1 = accepte, 0 = rien a coller.
+int fileops_paste(const char *dest_dir, HWND owner, const FopCtx *ctx);
 
-// Copie (move=0) ou deplace (move=1) `count` fichiers/dossiers (chemins UTF-8) vers
-// `dest_dir`. Dialogue natif SHFileOperation (progression, conflits, annulation). 1 si succes.
-int fileops_copy_move(const char *const *paths, int count, const char *dest_dir, int move, HWND owner);
+// Copie (move=0) ou deplace (move=1) `count` fichiers/dossiers (chemins UTF-8) vers `dest_dir`.
+// Boite de progression native (debit, pause, annulation). Soumise, pas executee ici.
+void fileops_copy_move(const char *const *paths, int count, const char *dest_dir, int move,
+                       HWND owner, const FopCtx *ctx);
 
 // Renomme `old_path` en `new_path` (chemins UTF-8, meme dossier). 1 si succes.
 int fileops_rename(const char *old_path, const char *new_path, HWND owner);

@@ -59,6 +59,12 @@ static wchar_t *make_pathlist_alloc(const char *const *paths, int count) {
 // boite pour l'ensemble, la ou l'ancienne voie demandait une liste double-nul a plat.
 typedef enum { FOP_DELETE, FOP_COPY, FOP_MOVE, FOP_RENAME } FopKind;
 
+// La file de travaux vit en BAS du fichier (elle a besoin des helpers definis entre-temps),
+// mais fileops_paste, plus haut, soumet deja. D'ou ces deux declarations avancees.
+typedef enum { FOPJ_DELETE = 1, FOPJ_COPY, FOPJ_MOVE, FOPJ_PASTE_COPY } FopJobKind;
+static void fop_submit(FopJobKind kind, wchar_t **src, int count, const char *dest8,
+                       HWND owner, const FopCtx *ctx, int *sel, int sel_n);
+
 // Coeur, en chemins LARGES : c'est la forme naturelle du shell, et celle que le collage a
 // deja en main (le presse-papier rend de l'UTF-16). Les appelants UTF-8 passent par le
 // convertisseur juste en dessous.
@@ -151,14 +157,9 @@ static int shell_op(FopKind kind, const char *const *paths, int count,
     return ok;
 }
 
-int fileops_delete(const char *const *paths, int count, HWND owner) {
-    return shell_op(FOP_DELETE, paths, count, NULL, NULL, owner);
-}
-
-int fileops_copy_move(const char *const *paths, int count, const char *dest_dir, int move, HWND owner) {
-    if (!dest_dir || !dest_dir[0]) return 0;
-    return shell_op(move ? FOP_MOVE : FOP_COPY, paths, count, dest_dir, NULL, owner);
-}
+// fileops_delete / fileops_copy_move / fileops_paste sont DIFFERES : voir la file de travaux
+// en bas de ce fichier. Le renommage et les creations, eux, sont instantanes et restent
+// synchrones -- les differer n'apporterait rien et compliquerait leurs appelants.
 
 int fileops_clipboard_set(const char *const *paths, int count, int cut, HWND owner) {
     if (count <= 0) return 0;
@@ -223,7 +224,9 @@ static int copy_one(const wchar_t *src, const wchar_t *dst, HWND owner) {
     return shell_op_w(FOP_COPY, one, 1, folder, leaf, owner);
 }
 
-int fileops_paste(const char *dest_dir, HWND owner) {
+// Lit le presse-papier (obligatoirement MAINTENANT : une lecture differee verrait le contenu
+// que l'utilisateur aura copie entre-temps) et soumet l'operation au worker.
+int fileops_paste(const char *dest_dir, HWND owner, const FopCtx *ctx) {
     if (!OpenClipboard(owner)) return 0;
 
     HDROP drop = (HDROP)GetClipboardData(CF_HDROP);
@@ -251,67 +254,12 @@ int fileops_paste(const char *dest_dir, HWND owner) {
     }
     CloseClipboard();
 
-    size_t ddl = strlen(dest_dir);
-    int has_sep = ddl > 0 && (dest_dir[ddl - 1] == '\\' || dest_dir[ddl - 1] == '/');
-    int ok = 1;
-
-    if (is_move) {
-        // Deplacement : operation groupee vers le dossier destination.
-        int total = 0;
-        for (UINT i = 0; i < n; i++) if (srcs[i]) total += (int)wcslen(srcs[i]) + 1;
-        total += 1;
-        wchar_t *from = (wchar_t *)malloc((size_t)total * sizeof(wchar_t));
-        wchar_t  to[1024];
-        int tw = MultiByteToWideChar(CP_UTF8, 0, dest_dir, -1, to, 1023);
-        if (from && tw > 0) {
-            to[tw] = 0;   // double-null
-            int off = 0;
-            for (UINT i = 0; i < n; i++) {
-                if (!srcs[i]) continue;
-                int l = (int)wcslen(srcs[i]);
-                memcpy(from + off, srcs[i], (size_t)(l + 1) * sizeof(wchar_t));
-                off += l + 1;
-            }
-            from[off] = 0;
-            (void)from;   // la liste double-nul ne sert plus : IFileOperation prend un tableau
-            ok = shell_op_w(FOP_MOVE, (const wchar_t *const *)srcs, (int)n, to, NULL, owner);
-        } else {
-            ok = 0;
-        }
-        free(from);
-    } else {
-        // Copie : fichier par fichier, vers un nom unique calcule (style Explorateur).
-        for (UINT i = 0; i < n; i++) {
-            if (!srcs[i]) { ok = 0; continue; }
-            const wchar_t *bs = wcsrchr(srcs[i], L'\\');
-            const wchar_t *leafw = bs ? bs + 1 : srcs[i];
-
-            char leaf8[768];
-            if (WideCharToMultiByte(CP_UTF8, 0, leafw, -1, leaf8, sizeof(leaf8), NULL, NULL) <= 0)
-                { ok = 0; continue; }
-
-            // Premier essai : le nom tel quel ; s'il existe deja, on passe en "- Copie (k)".
-            char tgt8[1100];
-            snprintf(tgt8, sizeof(tgt8), has_sep ? "%s%s" : "%s\\%s", dest_dir, leaf8);
-            int k = 1;
-            while (fileops_exists(tgt8)) {
-                char cand[800];
-                fileops_copy_name(cand, sizeof(cand), leaf8, k++);
-                snprintf(tgt8, sizeof(tgt8), has_sep ? "%s%s" : "%s\\%s", dest_dir, cand);
-            }
-
-            wchar_t tgtw[1024];
-            int tl = MultiByteToWideChar(CP_UTF8, 0, tgt8, -1, tgtw, 1023);
-            if (tl <= 0) { ok = 0; continue; }
-            tgtw[tl] = 0;
-
-            if (!copy_one(srcs[i], tgtw, owner)) ok = 0;
-        }
-    }
-
-    for (UINT i = 0; i < n; i++) free(srcs[i]);
-    free(srcs);
-    return ok;
+    // A partir d'ici, plus rien ne touche au presse-papier : on possede les chemins.
+    // Le DEPLACEMENT est un lot unique ; la COPIE se fait fichier par fichier vers un nom
+    // unique calcule (style Explorateur), et ce calcul appartient au worker -- sur un gros
+    // collage il fait un GetFileAttributes par candidat, ce qui n'a rien a faire ici.
+    fop_submit(is_move ? FOPJ_MOVE : FOPJ_PASTE_COPY, srcs, (int)n, dest_dir, owner, ctx, NULL, 0);
+    return 1;   // ACCEPTEE, pas "reussie" : le resultat arrivera par fileops_consume_done
 }
 
 int fileops_rename(const char *old_path, const char *new_path, HWND owner) {
@@ -468,4 +416,251 @@ int fileops_paste_text(char *out, int cap) {
     }
     CloseClipboard();
     return ok;
+}
+
+
+// =============================== § File de travaux ==========================================
+// Les operations LONGUES (copier, deplacer, supprimer, coller) ne peuvent pas tourner sur le
+// thread UI. Mesure faite avant ce changement, sur une copie de 9 000 fichiers : la fenetre
+// n'etait pas "figee" au sens de Windows -- la boucle modale du shell pompe notre file de
+// messages, donc pas d'ecran grise -- mais NOTRE chaine d'actions et NOTRE rendu etaient a
+// l'arret pendant toute l'operation. Une touche envoyee en cours de copie ne prenait effet
+// qu'a la fin. C'est ce que decrivent les utilisateurs par "impossible d'interagir".
+//
+// L'autre danger etait plus sournois : cette boucle modale RE-ENTRE dans notre WndProc pendant
+// qu'une operation est en cours. On s'est deja fait avoir une fois (un choix de menu execute
+// deux fois). Sortir l'operation du thread UI supprime la classe entiere.
+//
+// Execution EN SERIE : une operation a la fois, une boite de progression a la fois. Deux copies
+// simultanees sur le meme disque ne vont pas plus vite, et empiler les boites du shell rendrait
+// les confirmations illisibles.
+
+typedef struct FopJob {
+    FopJobKind      kind;
+    wchar_t       **src;          // count pointeurs, chacun alloue
+    int             count;
+    wchar_t         wdest[1024];
+    char            dest8[1024];  // le calcul des noms uniques travaille en UTF-8
+    HWND            owner;
+    FopCtx          ctx;
+    int            *sel;          // indices de resultats de recherche a retirer (peut etre NULL)
+    int             sel_n;
+    struct FopJob  *next;
+} FopJob;
+
+static CRITICAL_SECTION   g_fop_lock;
+static CONDITION_VARIABLE g_fop_cv;
+static FopJob            *g_fop_head, *g_fop_tail;   // file FIFO des travaux
+static FopDone           *g_fop_done_head, *g_fop_done_tail;
+static int                g_fop_started;             // le worker a-t-il ete cree ?
+static int                g_fop_inflight;            // 1 pendant PerformOperations
+static HWND               g_fop_wake;                // fenetre a reveiller a la fin
+
+static void fop_job_free(FopJob *j) {
+    for (int i = 0; i < j->count; i++) free(j->src[i]);
+    free(j->src);
+    free(j->sel);
+    free(j);
+}
+
+// Copie vers un nom unique, fichier par fichier (semantique du collage dans un dossier qui
+// contient deja ces noms : "photo.png" -> "photo - Copie.png").
+static int fop_paste_copy(FopJob *j) {
+    size_t ddl = strlen(j->dest8);
+    int has_sep = ddl > 0 && (j->dest8[ddl - 1] == '\\' || j->dest8[ddl - 1] == '/');
+    int ok = 1;
+    for (int i = 0; i < j->count; i++) {
+        if (!j->src[i]) { ok = 0; continue; }
+        const wchar_t *bs = wcsrchr(j->src[i], L'\\');
+        const wchar_t *leafw = bs ? bs + 1 : j->src[i];
+
+        char leaf8[768];
+        if (WideCharToMultiByte(CP_UTF8, 0, leafw, -1, leaf8, sizeof(leaf8), NULL, NULL) <= 0)
+            { ok = 0; continue; }
+
+        // Premier essai : le nom tel quel ; s'il existe deja, on passe en "- Copie (k)".
+        char tgt8[1100];
+        snprintf(tgt8, sizeof(tgt8), has_sep ? "%s%s" : "%s\\%s", j->dest8, leaf8);
+        int k = 1;
+        while (fileops_exists(tgt8)) {
+            char cand[800];
+            fileops_copy_name(cand, sizeof(cand), leaf8, k++);
+            snprintf(tgt8, sizeof(tgt8), has_sep ? "%s%s" : "%s\\%s", j->dest8, cand);
+        }
+
+        wchar_t tgtw[1024];
+        int tl = MultiByteToWideChar(CP_UTF8, 0, tgt8, -1, tgtw, 1023);
+        if (tl <= 0) { ok = 0; continue; }
+        tgtw[tl] = 0;
+
+        if (!copy_one(j->src[i], tgtw, j->owner)) ok = 0;
+    }
+    return ok;
+}
+
+static DWORD WINAPI fop_worker(LPVOID arg) {
+    (void)arg;
+    // Appartement CLOISONNE : c'est celui qu'attendent les extensions du shell qui s'inserent
+    // dans les copies. Ce thread heberge des boites de dialogue, il doit donc aussi POMPER --
+    // sans quoi un appel entrant depuis un autre appartement se bloquerait sur nous.
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    for (;;) {
+        EnterCriticalSection(&g_fop_lock);
+        while (!g_fop_head)
+            SleepConditionVariableCS(&g_fop_cv, &g_fop_lock, INFINITE);
+        FopJob *j = g_fop_head;
+        g_fop_head = j->next;
+        if (!g_fop_head) g_fop_tail = NULL;
+        g_fop_inflight = 1;
+        LeaveCriticalSection(&g_fop_lock);
+
+        int ok = 0;
+        switch (j->kind) {
+            case FOPJ_DELETE:
+                ok = shell_op_w(FOP_DELETE, (const wchar_t *const *)j->src, j->count, NULL, NULL, j->owner);
+                break;
+            case FOPJ_COPY:
+                ok = shell_op_w(FOP_COPY, (const wchar_t *const *)j->src, j->count, j->wdest, NULL, j->owner);
+                break;
+            case FOPJ_MOVE:
+                ok = shell_op_w(FOP_MOVE, (const wchar_t *const *)j->src, j->count, j->wdest, NULL, j->owner);
+                break;
+            case FOPJ_PASTE_COPY:
+                ok = fop_paste_copy(j);
+                break;
+        }
+
+        FopDone *d = (FopDone *)calloc(1, sizeof(FopDone));
+        if (d) {
+            d->kind  = (int)j->kind;
+            d->ok    = ok;
+            d->count = j->count;
+            d->pane  = j->ctx.pane;
+            d->gen   = j->ctx.gen;
+            snprintf(d->toast, sizeof(d->toast), "%s", j->ctx.toast);
+            snprintf(d->dir,   sizeof(d->dir),   "%s", j->ctx.dir);
+            d->sel   = j->sel;  d->sel_n = j->sel_n;
+            j->sel   = NULL;    j->sel_n = 0;   // possession transferee au resultat
+        }
+
+        EnterCriticalSection(&g_fop_lock);
+        g_fop_inflight = 0;
+        if (d) {
+            if (g_fop_done_tail) g_fop_done_tail->next = d; else g_fop_done_head = d;
+            g_fop_done_tail = d;
+        }
+        LeaveCriticalSection(&g_fop_lock);
+
+        fop_job_free(j);
+        if (g_fop_wake) PostMessageA(g_fop_wake, WM_APP, 0, 0);
+    }
+}
+
+// Empile un travail. `src` : tableau de `count` chemins larges DEJA alloues -- la file en prend
+// possession, y compris le tableau lui-meme.
+static void fop_submit(FopJobKind kind, wchar_t **src, int count, const char *dest8,
+                       HWND owner, const FopCtx *ctx, int *sel, int sel_n) {
+    // Compactage : une allocation de chemin a pu echouer en amont, et shell_op_w
+    // dereferencerait le trou.
+    int w = 0;
+    for (int i = 0; i < count; i++) if (src && src[i]) src[w++] = src[i];
+    count = w;
+    if (count <= 0) { free(src); free(sel); return; }
+    FopJob *j = (FopJob *)calloc(1, sizeof(FopJob));
+    if (!j) {
+        for (int i = 0; i < count; i++) free(src[i]);
+        free(src); free(sel);
+        return;
+    }
+    j->kind  = kind;
+    j->src   = src;
+    j->count = count;
+    j->owner = owner;
+    j->sel   = sel;
+    j->sel_n = sel_n;
+    if (ctx) j->ctx = *ctx;
+    if (dest8 && dest8[0]) {
+        snprintf(j->dest8, sizeof(j->dest8), "%s", dest8);
+        MultiByteToWideChar(CP_UTF8, 0, dest8, -1, j->wdest, 1024);
+    }
+    if (owner) g_fop_wake = owner;
+
+    EnterCriticalSection(&g_fop_lock);
+    if (g_fop_tail) g_fop_tail->next = j; else g_fop_head = j;
+    g_fop_tail = j;
+    LeaveCriticalSection(&g_fop_lock);
+    WakeConditionVariable(&g_fop_cv);
+}
+
+// Convertit des chemins UTF-8 en tableau large alloue (une allocation par chemin : la file les
+// garde bien apres le retour, et les appelants passent des pointeurs vers l'arene de frame, qui
+// est recyclee des la frame suivante).
+static wchar_t **fop_widen(const char *const *paths, int count, int *out_n) {
+    wchar_t **w = (wchar_t **)calloc((size_t)count, sizeof(wchar_t *));
+    if (!w) { *out_n = 0; return NULL; }
+    int n = 0;
+    for (int i = 0; i < count; i++) {
+        int need = MultiByteToWideChar(CP_UTF8, 0, paths[i], -1, NULL, 0);
+        if (need <= 0) continue;
+        w[n] = (wchar_t *)malloc((size_t)need * sizeof(wchar_t));
+        if (!w[n]) break;
+        MultiByteToWideChar(CP_UTF8, 0, paths[i], -1, w[n], need);
+        n++;
+    }
+    *out_n = n;
+    return w;
+}
+
+void fileops_start(HWND wake) {
+    if (g_fop_started) return;
+    g_fop_started = 1;
+    g_fop_wake = wake;
+    InitializeCriticalSection(&g_fop_lock);
+    InitializeConditionVariable(&g_fop_cv);
+    HANDLE t = CreateThread(NULL, 0, fop_worker, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+}
+
+void fileops_delete(const char *const *paths, int count, HWND owner,
+                    const FopCtx *ctx, const int *sel, int sel_n) {
+    int n = 0;
+    wchar_t **w = fop_widen(paths, count, &n);
+    int *s2 = NULL;
+    if (sel && sel_n > 0) {
+        s2 = (int *)malloc(sizeof(int) * (size_t)sel_n);
+        if (s2) memcpy(s2, sel, sizeof(int) * (size_t)sel_n); else sel_n = 0;
+    }
+    fop_submit(FOPJ_DELETE, w, n, NULL, owner, ctx, s2, s2 ? sel_n : 0);
+}
+
+void fileops_copy_move(const char *const *paths, int count, const char *dest_dir, int move,
+                       HWND owner, const FopCtx *ctx) {
+    if (!dest_dir || !dest_dir[0]) return;
+    int n = 0;
+    wchar_t **w = fop_widen(paths, count, &n);
+    fop_submit(move ? FOPJ_MOVE : FOPJ_COPY, w, n, dest_dir, owner, ctx, NULL, 0);
+}
+
+int fileops_consume_done(FopDone *out) {
+    if (!g_fop_started) return 0;
+    EnterCriticalSection(&g_fop_lock);
+    FopDone *d = g_fop_done_head;
+    if (d) {
+        g_fop_done_head = d->next;
+        if (!g_fop_done_head) g_fop_done_tail = NULL;
+    }
+    LeaveCriticalSection(&g_fop_lock);
+    if (!d) return 0;
+    *out = *d;
+    out->next = NULL;
+    free(d);
+    return 1;
+}
+
+int fileops_busy(void) {
+    if (!g_fop_started) return 0;
+    EnterCriticalSection(&g_fop_lock);
+    int busy = (g_fop_head != NULL) || g_fop_inflight;
+    LeaveCriticalSection(&g_fop_lock);
+    return busy;
 }

@@ -246,32 +246,45 @@ void menu_action(int action) {
             n = collect_selected_paths(&paths);
             if (n > 0) fileops_clipboard_set(paths, n, 1, g_hwnd);
             break;
-        case ACT_PASTE:
-            if (fileops_paste(P->dir, g_hwnd)) {
+        case ACT_PASTE: {
+            FopCtx c = {0};
+            c.pane = g_active;
+            snprintf(c.dir, sizeof(c.dir), "%s", P->dir);
+            if (fileops_paste(P->dir, g_hwnd, &c)) {
                 if (P->search_mode) {
                     // Le fichier est colle dans le dossier de depart de la recherche
                     // (search_root = P->dir), INVISIBLE dans la vue resultats. On QUITTE donc
-                    // la recherche et on rafraichit ce dossier pour que le user voie le collage.
+                    // la recherche pour que le user voie le collage. Cette sortie est
+                    // IMMEDIATE : elle repond a l'intention de l'utilisateur, pas au resultat
+                    // de l'operation. Le rafraichissement, lui, attend la fin (fileops_pump).
                     cancel_search(P, g_active);
                     P->search_mode = 0;
                 }
-                refresh_current_dir();
             }
             break;
+        }
         case ACT_DELETE:
             n = collect_selected_paths(&paths);
-            if (n > 0 && fileops_delete(paths, n, g_hwnd)) {
+            if (n > 0) {
+                FopCtx c = {0};
+                c.pane = g_active;
+                c.gen  = P->search_mode ? P->search_gen : 0;
+                snprintf(c.dir, sizeof(c.dir), "%s", P->dir);
+                // En recherche, rien ne rafraichit la vue toute seule (re-indexer coute une
+                // passe complete). On capture donc MAINTENANT les lignes visees, et on les
+                // retirera a l'arrivee du resultat -- pas "celles qui seront selectionnees a
+                // ce moment-la", qui peuvent etre tout autre chose : l'interface reste vivante
+                // pendant l'operation, l'utilisateur peut selectionner ailleurs entre-temps.
+                int *sel = NULL, sel_n = 0;
                 if (P->search_mode) {
-                    // Retire les resultats supprimes de la liste affichee EN PLACE (instant,
-                    // pas de re-index). Les entrees restent en memoire mais hors `filtered`.
-                    int *flt = P->search_filtered, fc = P->search_filtered_count, w2 = 0;
-                    for (int i = 0; i < fc; i++)
-                        if (!P->search_files.entries[flt[i]].selected) flt[w2++] = flt[i];
-                    P->search_filtered_count = w2;
-                    P->selected = -1; P->anchor = -1;
-                } else {
-                    refresh_current_dir();
+                    sel = (int *)malloc(sizeof(int) * (size_t)P->search_filtered_count);
+                    if (sel)
+                        for (int i = 0; i < P->search_filtered_count; i++)
+                            if (P->search_files.entries[P->search_filtered[i]].selected)
+                                sel[sel_n++] = i;
                 }
+                fileops_delete(paths, n, g_hwnd, &c, sel, sel_n);
+                free(sel);
             }
             break;
         case ACT_RENAME:

@@ -112,7 +112,10 @@ void dnd_rdrop_finish(int action) {
             }
         }
         if (!skip) {
-            fileops_copy_move((const char *const *)paths, n, dest, action == 2, g_dt.hwnd);
+            FopCtx c = {0};
+            c.pane = -1;   // le depot ne vise pas un panneau precis : le watcher rafraichit
+            snprintf(c.dir, sizeof(c.dir), "%s", dest);
+            fileops_copy_move((const char *const *)paths, n, dest, action == 2, g_dt.hwnd, &c);
             dnd_after_drop(dest);
         }
     }
@@ -300,8 +303,11 @@ static HRESULT STDMETHODCALLTYPE dt_Drop(IDropTarget *self, IDataObject *dobj, D
                     *eff = DROPEFFECT_COPY;   // jamais MOVE ici : la source ne doit rien supprimer
                     paths = NULL;             // possession transferee a l'attente
                 } else {
+                    FopCtx c = {0};
+                    c.pane = -1;
+                    snprintf(c.dir, sizeof(c.dir), "%s", dest);
                     fileops_copy_move((const char *const *)paths, (int)ok, dest,
-                                      *eff == DROPEFFECT_MOVE, dt->hwnd);
+                                      *eff == DROPEFFECT_MOVE, dt->hwnd, &c);
                 }
             }
             if (paths) {
