@@ -18,7 +18,14 @@ typedef struct Theme {
     Color accent;      // ligne focus/renommee + surlignage de selection texte + survol menu
     Color accent_dim;  // ligne selectionnee (sans focus)
     Color hover;       // survol d'une ligne (alpha)
-    Color stripe;      // ligne alternee (alpha)
+    // Voiles poses sur les lignes de la liste. Chacun porte SON alpha, et les sites de dessin
+    // ne le surchargent plus : notre melange est gamma-correct, donc un meme alpha ne donne
+    // pas du tout le meme contraste selon le fond. Mesure a 4,5 % : +5 niveaux sur le blanc du
+    // theme clair, +38 sur le fond a 28 d'un theme sombre. Sept fois plus fort la ou il faut
+    // etre discret -- le zebrage y sautait aux yeux au lieu d'aider a suivre une ligne.
+    Color stripe;        // fond d'une ligne sur deux (option "Lignes alternees")
+    Color row_rule;      // filet d'un pixel entre deux lignes (dessine PAR-DESSUS la selection)
+    Color scroll_track;  // piste de la barre de defilement de la liste
     Color menu_bg;     // fond du menu contextuel
     // Filets de separation (barres entre en-tetes de colonnes, contour de jauge, traits sous
     // un champ). Une COULEUR PAR THEME, et non une teinte attenuee derivee du texte : notre

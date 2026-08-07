@@ -12,13 +12,19 @@ const Theme g_themes[] = {
         .accent     = { 0.0f, 0.678f, 0.933f, 1.0f },    // accent = #00ADEE (cyan-bleu)
         .accent_dim = { 0.82f, 0.94f, 0.99f, 1.0f },     // teinte douce (survol/courant)
         .hover      = { 0.0f, 0.678f, 0.933f, 0.10f },   // voile accent au survol
-        .stripe     = { 0.00f, 0.00f, 0.00f, 0.0f },     // pas de zebrures (lignes toutes blanches)
+        .stripe       = { 0.00f, 0.00f, 0.00f, 0.045f },  // voile NOIR : sur blanc, 255 -> 250
+        .row_rule     = { 0.00f, 0.00f, 0.00f, 0.07f },   // 255 -> 247
+        .scroll_track = { 0.00f, 0.00f, 0.00f, 0.0f },    // piste invisible en clair
         .menu_bg    = { 0.973f, 0.973f, 0.973f, 1.0f },  // menus/popups = #F8F8F8
         .separator  = { 0.78f, 0.78f, 0.80f, 1.0f },     // #C7C7CC -- valeur historique
         .text       = { 0.13f, 0.13f, 0.14f, 1.0f },     // quasi noir neutre
         .text_dim   = { 0.40f, 0.40f, 0.42f, 1.0f },
         .text_faint = { 0.58f, 0.58f, 0.60f, 1.0f },
-        .dir        = { 0.13f, 0.13f, 0.14f, 1.0f },     // noms en noir (l'icone donne la couleur)
+        // dir/file valent text dans TOUS les themes : un nom de dossier reste un nom, l'icone
+        // seule porte la couleur. Les themes sombres teintaient les noms (or, cyan, menthe) --
+        // le meme dossier changeait de couleur en changeant de palette, alors que la lisibilite
+        // demande l'inverse : clair sur sombre, sombre sur clair, et rien de plus.
+        .dir        = { 0.13f, 0.13f, 0.14f, 1.0f },
         .file       = { 0.13f, 0.13f, 0.14f, 1.0f },
     },
     {
@@ -29,14 +35,16 @@ const Theme g_themes[] = {
         .accent     = { 0.26f, 0.42f, 0.66f, 1.0f },
         .accent_dim = { 0.20f, 0.34f, 0.55f, 1.0f },
         .hover      = { 1.0f, 1.0f, 1.0f, 0.08f },
-        .stripe     = { 1.0f, 1.0f, 1.0f, 0.03f },
+        .stripe       = { 1.0f, 1.0f, 1.0f, 0.0044f },   // voile BLANC : sur 28, +6 niveaux
+        .row_rule     = { 1.0f, 1.0f, 1.0f, 0.008f },    // +8 niveaux (etait 0,07 -> +53)
+        .scroll_track = { 1.0f, 1.0f, 1.0f, 0.03f },     // la piste, elle, doit se voir
         .menu_bg    = { 0.18f, 0.19f, 0.23f, 1.0f },
         .separator  = { 0.30f, 0.32f, 0.38f, 1.0f },     // bien SOUS text_dim (0.70)
         .text       = { 0.90f, 0.90f, 0.95f, 1.0f },
         .text_dim   = { 0.70f, 0.72f, 0.78f, 1.0f },
         .text_faint = { 0.58f, 0.60f, 0.66f, 1.0f },
-        .dir        = { 0.95f, 0.80f, 0.45f, 1.0f },
-        .file       = { 0.82f, 0.84f, 0.88f, 1.0f },
+        .dir        = { 0.90f, 0.90f, 0.95f, 1.0f },
+        .file       = { 0.90f, 0.90f, 0.95f, 1.0f },
     },
     {
         .name = "Sirius",                         // bleu froid, accent vif
@@ -46,14 +54,16 @@ const Theme g_themes[] = {
         .accent     = { 0.18f, 0.50f, 0.80f, 1.0f },
         .accent_dim = { 0.14f, 0.36f, 0.58f, 1.0f },
         .hover      = { 1.0f, 1.0f, 1.0f, 0.08f },
-        .stripe     = { 1.0f, 1.0f, 1.0f, 0.03f },
+        .stripe       = { 1.0f, 1.0f, 1.0f, 0.0044f },   // voile BLANC : sur 28, +6 niveaux
+        .row_rule     = { 1.0f, 1.0f, 1.0f, 0.008f },    // +8 niveaux (etait 0,07 -> +53)
+        .scroll_track = { 1.0f, 1.0f, 1.0f, 0.03f },     // la piste, elle, doit se voir
         .menu_bg    = { 0.12f, 0.16f, 0.22f, 1.0f },
         .separator  = { 0.24f, 0.30f, 0.38f, 1.0f },
         .text       = { 0.88f, 0.92f, 0.97f, 1.0f },
         .text_dim   = { 0.66f, 0.72f, 0.80f, 1.0f },
         .text_faint = { 0.52f, 0.58f, 0.68f, 1.0f },
-        .dir        = { 0.55f, 0.80f, 0.95f, 1.0f },
-        .file       = { 0.82f, 0.86f, 0.92f, 1.0f },
+        .dir        = { 0.88f, 0.92f, 0.97f, 1.0f },
+        .file       = { 0.88f, 0.92f, 0.97f, 1.0f },
     },
     {
         .name = "Pollux",                         // gris chaud, accent ambre
@@ -63,14 +73,16 @@ const Theme g_themes[] = {
         .accent     = { 0.72f, 0.48f, 0.18f, 1.0f },
         .accent_dim = { 0.48f, 0.32f, 0.14f, 1.0f },
         .hover      = { 1.0f, 1.0f, 1.0f, 0.07f },
-        .stripe     = { 1.0f, 1.0f, 1.0f, 0.03f },
+        .stripe       = { 1.0f, 1.0f, 1.0f, 0.0044f },   // voile BLANC : sur 28, +6 niveaux
+        .row_rule     = { 1.0f, 1.0f, 1.0f, 0.008f },    // +8 niveaux (etait 0,07 -> +53)
+        .scroll_track = { 1.0f, 1.0f, 1.0f, 0.03f },     // la piste, elle, doit se voir
         .menu_bg    = { 0.22f, 0.20f, 0.16f, 1.0f },
         .separator  = { 0.34f, 0.31f, 0.26f, 1.0f },
         .text       = { 0.95f, 0.93f, 0.88f, 1.0f },
         .text_dim   = { 0.80f, 0.76f, 0.68f, 1.0f },
         .text_faint = { 0.66f, 0.62f, 0.54f, 1.0f },
-        .dir        = { 0.95f, 0.82f, 0.50f, 1.0f },
-        .file       = { 0.90f, 0.87f, 0.80f, 1.0f },
+        .dir        = { 0.95f, 0.93f, 0.88f, 1.0f },
+        .file       = { 0.95f, 0.93f, 0.88f, 1.0f },
     },
     {
         .name = "Eridanus",                       // vert-sarcelle
@@ -80,14 +92,16 @@ const Theme g_themes[] = {
         .accent     = { 0.16f, 0.55f, 0.50f, 1.0f },
         .accent_dim = { 0.12f, 0.38f, 0.35f, 1.0f },
         .hover      = { 1.0f, 1.0f, 1.0f, 0.08f },
-        .stripe     = { 1.0f, 1.0f, 1.0f, 0.03f },
+        .stripe       = { 1.0f, 1.0f, 1.0f, 0.0044f },   // voile BLANC : sur 28, +6 niveaux
+        .row_rule     = { 1.0f, 1.0f, 1.0f, 0.008f },    // +8 niveaux (etait 0,07 -> +53)
+        .scroll_track = { 1.0f, 1.0f, 1.0f, 0.03f },     // la piste, elle, doit se voir
         .menu_bg    = { 0.13f, 0.20f, 0.20f, 1.0f },
         .separator  = { 0.24f, 0.33f, 0.32f, 1.0f },
         .text       = { 0.88f, 0.95f, 0.93f, 1.0f },
         .text_dim   = { 0.66f, 0.78f, 0.75f, 1.0f },
         .text_faint = { 0.52f, 0.64f, 0.62f, 1.0f },
-        .dir        = { 0.60f, 0.90f, 0.78f, 1.0f },
-        .file       = { 0.84f, 0.90f, 0.88f, 1.0f },
+        .dir        = { 0.88f, 0.95f, 0.93f, 1.0f },
+        .file       = { 0.88f, 0.95f, 0.93f, 1.0f },
     },
 };
 

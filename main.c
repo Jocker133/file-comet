@@ -5574,7 +5574,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                       !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
             // Modes compacts : fin separateur horizontal entre elements (facon Details).
             if (v->cell_style == 1) {
-                Color sline = th->stripe; sline.a = 0.07f;   // 0.07 lineaire ~ #F7F7F7 en sRGB
+                Color sline = th->row_rule;
                 count += push_rect(&g_frame_arena, cx, cyc + chh - 1.0f, cw, 1.0f, COL(sline), 0, clx, cly, clw, clh);
             }
             // Carte de surbrillance : meme marges qu'en Details pour les compacts (zone identique),
@@ -5950,10 +5950,11 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // selection/survol (pousse en premier). L'indice de parite est celui de la ligne dans la
         // liste, pas dans la fenetre visible -- sinon le zebrage glisserait pendant le defilement.
         if (g_alt_rows && ((first + k) & 1)) {
-            // th->stripe est une TEINTE dont l'alpha se surcharge bas : noire en theme clair
-            // (elle assombrit), blanche en theme sombre (elle eclaircit) -- le zebrage part donc
-            // dans le bon sens sans test de theme. 0.045 : lisible en diagonale, invisible de face.
-            Color zb = th->stripe; zb.a = 0.045f;
+            // th->stripe est une teinte AVEC son alpha : noire en theme clair (elle assombrit),
+            // blanche en theme sombre (elle eclaircit) -- le zebrage part donc dans le bon sens
+            // sans test de theme. L'alpha etait impose ICI, le meme pour tous : il rendait le
+            // zebrage sept fois plus marque en sombre qu'en clair (cf. theme.h).
+            Color zb = th->stripe;
             count += push_rect(&g_frame_arena, v->list_x, row->y,
                                v->inner_w - (v->has_bar ? SBAR_W : 0.0f), row_h - 1.0f,
                                COL(zb), 0.0f, row->clip_x, row->clip_y, row->clip_w, row->clip_h);
@@ -6017,9 +6018,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // Fine ligne de separation en bas de chaque ligne, dessinee PAR-DESSUS les cartes de
         // surlignage : la frontiere entre deux lignes garde TOUJOURS son trait, que la
         // voisine soit survolee ou non -> le contour de la selection ne "bouge" plus avec le hover.
-        // (Alpha 0.07 : a peine perceptible sur le bleu, discret sur le blanc.)
+        // (A peine perceptible sur le bleu, discret sur le fond : cf. th->row_rule.)
         {
-            Color line = th->stripe; line.a = 0.07f;   // 0.07 lineaire ~ #F7F7F7 en sRGB
+            Color line = th->row_rule;
             count += push_rect(&g_frame_arena, v->list_x, row->y + row_h - 1.0f,
                                v->inner_w - (v->has_bar ? SBAR_W : 0.0f), 1.0f,
                                COL(line), 0, row->clip_x, cy, row->clip_w, ch);
@@ -6286,7 +6287,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
     // Barre de scroll a droite de la liste (piste + curseur).
     if (v->has_bar) {
         float bx = v->bar_x, by = v->list_y, bh = v->list_h;
-        count += push_rect(&g_frame_arena, bx, by, SBAR_W, bh, COL(th->stripe), SBAR_W * 0.5f, bx, by, SBAR_W, bh);
+        count += push_rect(&g_frame_arena, bx, by, SBAR_W, bh, COL(th->scroll_track), SBAR_W * 0.5f, bx, by, SBAR_W, bh);
         int thumb_hov = (g_mouse_x >= bx && g_mouse_x < bx + SBAR_W &&
                          g_mouse_y >= v->thumb_y && g_mouse_y < v->thumb_y + v->thumb_h);
         Color tc = (g_sbar_drag == pane || thumb_hov) ? th->text_dim : th->text_faint;
