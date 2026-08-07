@@ -65,6 +65,13 @@ static char  g_modified[64] = "";
 // Image decodee (0 si le fichier n'est pas une image decodable).
 static unsigned int g_tex = 0;
 static int   g_img_w = 0, g_img_h = 0;
+// Rapport entre la texture qu'on affiche et l'image du FICHIER. Vaut 1 presque toujours ; il
+// descend quand le plafond de 4096 a reduit la source (une image de 10000 de large donne 0,41).
+// Sans lui, tout ce qu'on annonce a l'utilisateur porte sur une image qui n'existe que chez
+// nous : le badge affichait « 14 % » la ou le rapport reel etait 5,7 %, et « 1:1 » ne montrait
+// pas le pixel du fichier. Rotation comprise : le reducteur garde les proportions, donc le
+// rapport est le meme sur les deux axes et survit a un quart de tour.
+static float g_img_scale = 1.0f;
 static int   g_zoom_mode = 0;    // 0 = ajuste (jamais agrandi), 1 = 1:1, 2 = etendre (taille figee)
 static float g_ext_scale = 0.0f; // mode "etendre" : echelle FIGEE (= "ajuste" au moment du clic)
 static int   g_ext_capture = 0;  // 1 = re-capturer g_ext_scale a la prochaine frame
@@ -128,6 +135,7 @@ static IWICImagingFactory *g_wic = NULL;
 static void drop_image(void) {
     if (g_tex) { renderer_texture_destroy(g_tex); renderer_set_preview(0); g_tex = 0; }
     g_img_w = g_img_h = 0;
+    g_img_scale = 1.0f;
 }
 
 // Decode `wpath` via WIC -> texture GPU BGRA mipmappee. Echec silencieux (pas une image).
@@ -213,9 +221,11 @@ static void load_image(const wchar_t *wpath) {
     // materialise sa source (voir plus bas). La faire d'abord reviendrait a poser l'image
     // ENTIERE en RAM avant de la reduire -- sur une image de 80 000 pixels de cote, plusieurs
     // gigaoctets pour un apercu de 4096. Reduire d'abord borne ce tampon a 64 Mo.
+    g_img_scale = 1.0f;
     if (w > 4096 || h > 4096) {
         float sc = (w > h) ? 4096.0f / (float)w : 4096.0f / (float)h;
         UINT nw = (UINT)((float)w * sc), nh = (UINT)((float)h * sc);
+        g_img_scale = sc;   // ce qu'on montrera n'est plus l'image : le dire (cf. g_img_scale)
         if (nw < 1) nw = 1;
         if (nh < 1) nh = 1;
         if (SUCCEEDED(IWICImagingFactory_CreateBitmapScaler(g_wic, &scal)) &&
@@ -513,6 +523,7 @@ static void load_text(const wchar_t *wpath) {
 
 // Installe des pixels BGRA comme image de preview (mutualise images WIC et pages PDF).
 static void set_preview_pixels(const unsigned char *px, int w, int h) {
+    g_img_scale = 1.0f;   // page PDF : rendue directement a la taille voulue, rien de reduit
     g_tex = renderer_texture_create(w, h, RTEX_BGRA_MIPS);
     if (g_tex) {
         renderer_texture_update(g_tex, 0, 0, w, h, px);
@@ -1018,7 +1029,11 @@ int inspector_build_emit(const Theme *th, int w, int h) {
 
         // Echelle selon le mode :
         //   ajuste (0)  : contenir, jamais agrandir -- l'image rapetisse avec la zone ;
-        //   1:1 (1)     : taille native (centree) ;
+        //   1:1 (1)     : un pixel du FICHIER pour un pixel d'ecran (centre). Sur une image
+  //                 qu'on a reduite, cela demande d'agrandir la texture : l'image est donc
+  //                 molle a ce zoom-la, mais elle est a la bonne echelle. La rendre nette
+  //                 demande de decoder la region visible en resolution native -- autre
+  //                 chantier ; mentir sur l'echelle en attendant serait pire ;
         //   etendre (2) : l'echelle est FIGEE a la valeur "ajuste" du moment du clic ->
         //                 cliquer ne change RIEN visuellement. Mais retrecir la zone ne
         //                 rapetisse plus l'image : le separateur la POUSSE devant lui, et
@@ -1027,15 +1042,21 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         //                 La minimap voile la partie avalee.
         float fit = aw / (float)g_img_w;
         if (ah / (float)g_img_h < fit) fit = ah / (float)g_img_h;
-        if (fit > 1.0f) fit = 1.0f;          // jamais d'agrandissement
+        // Plafond exprime en pixels de TEXTURE, volontairement : « ajuster » ne doit jamais
+        // agrandir ce qu'on a sous la main. Sur une image reduite, la borne tombe donc avant
+        // les 100 % du fichier -- le badge le dira, et l'image reste nette.
+        if (fit > 1.0f) fit = 1.0f;
         if (g_zoom_mode == 2 && (g_ext_capture || g_ext_scale <= 0.0f)) {
             g_ext_scale = fit;               // fige la taille "ajuste" courante
             g_ext_capture = 0;
         }
-        float scale = (g_zoom_mode == 1) ? 1.0f
+        // `scale` est en pixels d'ecran par pixel de TEXTURE ; `g_img_scale` fait le pont vers
+        // le fichier. Le mode 1:1 vise donc 1/g_img_scale, et le badge multiplie par g_img_scale.
+        float one_to_one = (g_img_scale > 0.0f) ? 1.0f / g_img_scale : 1.0f;
+        float scale = (g_zoom_mode == 1) ? one_to_one
                     : (g_zoom_mode == 2) ? g_ext_scale
                     : fit;
-        zoom_pct = scale * 100.0f;
+        zoom_pct = scale * g_img_scale * 100.0f;
 
         float dw2 = (float)g_img_w * scale, dh2 = (float)g_img_h * scale;
         float ix2, iy2;
