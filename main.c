@@ -338,6 +338,16 @@ static int       g_hsort_pane   = -1;
 // WM_SETCURSOR les hit-teste EN DIRECT : un flag pose au rendu serait en retard d'une frame
 // (WM_SETCURSOR arrive AVANT le WM_MOUSEMOVE qui re-rend) -> curseur <-> qui colle apres avoir
 // quitte la zone. Meme approche que divider_at pour les separateurs de panneaux.
+// Rectangle du champ de saisie du popup MODAL ouvert -- re-declare a chaque frame par le
+// popup concerne, hit-teste EN DIRECT par WM_SETCURSOR (comme les barres ci-dessus : g_mouse
+// y a une frame de retard). Sans lui, la fleche imposee aux popups modaux effacerait aussi
+// l'I-beam de LEUR propre champ de recherche.
+static float g_modalfld_x = 0.0f, g_modalfld_y = 0.0f, g_modalfld_w = 0.0f, g_modalfld_h = 0.0f;
+static int   g_modalfld_on = 0;
+void ui_modal_field(float x, float y, float wd, float ht) {
+    g_modalfld_x = x; g_modalfld_y = y; g_modalfld_w = wd; g_modalfld_h = ht; g_modalfld_on = 1;
+}
+
 #define COLBAR_MAX (COL_COUNT * 16)
 static int       g_colbar_n = 0;
 static float     g_colbar_x[COLBAR_MAX], g_colbar_y0[COLBAR_MAX], g_colbar_y1[COLBAR_MAX];
@@ -2093,6 +2103,16 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 // demarre ne pouvant de toute facon pas coexister avec un popup modal.
                 if (g_cmd_open || g_opt_open || g_goto_open || g_menu_open ||
                     g_bcpop_open || g_netadd_open) {
+                    // Une exception : le CHAMP DE SAISIE du popup lui-meme. Il se saisit au
+                    // clavier et se clique comme n'importe quel champ, il doit donc avoir son
+                    // I-beam -- le tout-fleche ci-dessous le lui retirait. On hit-teste `pt`
+                    // (position REELLE, lue plus haut) et non g_mouse, en retard d'une frame.
+                    if (g_modalfld_on &&
+                        (float)pt.x >= g_modalfld_x && (float)pt.x < g_modalfld_x + g_modalfld_w &&
+                        (float)pt.y >= g_modalfld_y && (float)pt.y < g_modalfld_y + g_modalfld_h) {
+                        SetCursor(LoadCursor(NULL, IDC_IBEAM));
+                        return TRUE;
+                    }
                     SetCursor(LoadCursor(NULL, IDC_ARROW));
                     return TRUE;
                 }
@@ -6907,6 +6927,7 @@ static void draw_bcpop(const Theme *th, int w, int h) {
         g_hover_link = 0;
         g_hover_text = ((float)g_mouse_y >= fy && (float)g_mouse_y < fy + fieldh && !clrhov) ? 1 : 0;
     }
+    ui_modal_field(px, fy, g_bcpop_clrx0 - px, fieldh);   // -> I-beam au survol (hors croix/boutons)
     if (g_bcpop_path_mode) {
         // Cluster back / forward / up | close (meme famille que le Go To).
         unsigned gly[4] = { ICON_BACK, ICON_FORWARD, ICON_UP, ICON_WIN_CLOSE };
@@ -7491,6 +7512,7 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
     // Champ de recherche : loupe (glyphe vectoriel net) + texte (ou placeholder) + curseur. Le
     // texte est clippe a gauche du cluster de boutons.
     float fldw = clusterx - sx - 6.0f * dpi;    // largeur utile du champ (avant les boutons)
+    ui_modal_field(sx, sy, fldw, searchh);      // -> I-beam au survol
     cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, ICON_M_SEARCH, sx + 4.0f * dpi, sy, 24.0f * dpi, searchh,
                                 13.0f * dpi, COL(goa(th->text_faint, ao)), sx, sy, fldw, searchh);
     float tx = sx + 32.0f * dpi, tcy = sy + (searchh - lh) * 0.5f;
@@ -7971,6 +7993,7 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
         if (bhov && g_click) { g_cmd_open = 0; g_dirty = 1; }
     }
     float fldw = clusterx - sx - 6.0f * dpi;
+    ui_modal_field(sx, sy, fldw, searchh);      // -> I-beam au survol
     cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, ICON_M_SEARCH, sx + 4.0f * dpi, sy, 24.0f * dpi, searchh, 15.0f * dpi, COL(goa(th->text_dim, ao)), sx, sy, fldw, searchh);
     float tx = sx + 32.0f * dpi, tcy = sy + (searchh - lh) * 0.5f;
     if (g_cmd_query[0]) cnt += font_emit_text(&g_small_arena, &g_menu_font, g_cmd_query, tx, tcy, COL(goa(th->text, ao)), sx, sy, fldw, searchh);
@@ -8652,6 +8675,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         }
 
         float fldw = clusterx - sx2 - 6.0f * dpi;
+        ui_modal_field(sx2, sy2, fldw, fieldh);   // -> I-beam au survol
         font_emit_icon_sized(&g_small_arena, f, ICON_M_SEARCH, sx2 + 4.0f * dpi, sy2,
                              24.0f * dpi, fieldh, 15.0f * dpi, COL(goa(th->text_dim, ao)),
                              sx2, sy2, fldw, fieldh);
@@ -9570,6 +9594,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     g_sbtip_cand = NULL;           // candidat d'infobulle sidebar : repose a chaque frame
     g_hover_text = 0;             // idem (survol d'un champ texte -> curseur I-beam)
     g_colbar_n = 0;               // zones des barres d'en-tete : re-enregistrees par CETTE frame
+    g_modalfld_on = 0;            // idem : le champ du popup modal se re-declare a chaque frame
 
     // Animation de deplacement de colonnes : les offsets glissent vers 0. UNE avance par frame
     // (les offsets sont globaux : avancer par-panneau doublerait la vitesse en vue scindee).
@@ -10550,6 +10575,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         count += push_rect(&g_frame_arena, tx, ty, fw, fh, COL(fbrd), 5.0f, px, py, pw, ph);
         count += push_rect(&g_frame_arena, tx + 1.0f, ty + 1.0f, fw - 2.0f, fh - 2.0f,
                            COL(th->panel), 4.0f, px, py, pw, ph);
+        ui_modal_field(tx, ty, fw, fh);   // -> I-beam au survol
         float qx = tx + 8.0f * g_dpi_scale;
         float qy = ty + (fh - nlh) * 0.5f;
         if (ef_has_sel(&g_netadd_ef)) {   // selection DERRIERE le texte

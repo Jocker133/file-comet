@@ -22,6 +22,11 @@ extern int g_click, g_dblclick, g_rclick;   // clic gauche / double-clic / clic 
 extern int g_click_ctrl, g_click_shift;     // modificateurs enfonces lors du clic
 extern int g_hover_link;                    // survol d'un element cliquable -> curseur "main"
 extern int g_hover_text;                    // survol d'un champ texte -> curseur I-beam
+// Champ de saisie du popup MODAL ouvert (recherche de "Aller a", palette de commandes,
+// options, fil d'Ariane, menu contextuel...). A declarer CHAQUE frame par le popup qui en
+// possede un : tant qu'un modal est ouvert, WM_SETCURSOR impose la fleche a tout le reste de
+// la fenetre, et sans ce rectangle le champ du popup n'aurait jamais son I-beam.
+void ui_modal_field(float x, float y, float w, float h);
 
 // --- Rendu (immediate-mode : on accumule des Shapes puis on les envoie au GPU par bandes) ---
 extern Arena g_frame_arena;    // shapes de la frame (reconstruites a chaque frame)

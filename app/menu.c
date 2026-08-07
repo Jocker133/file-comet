@@ -198,6 +198,7 @@ int draw_context_menu(const Theme *th, int w, int h) {
         // et elle reprend sa position. (Elle est dans l'en-tete, au-dessus de la zone barre, donc
         // pas de conflit avec la barre elle-meme.)
         float xbtn = mx + mwc - MENU_X_X;
+        ui_modal_field(mx + 1, my + 1, xbtn - 12.0f - mx, sh - 1);   // -> I-beam au survol
         float crx;
         if (g_menu_search[0]) {
             cnt += font_emit_text(&g_frame_arena, &g_menu_font, g_menu_search, tx, tcy,
