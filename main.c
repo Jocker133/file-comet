@@ -67,6 +67,7 @@
 #include <intrin.h>   // _BitScanForward64 (scan rapide du bitmap de buckets actifs)
 #include <stdint.h>   // uint64_t
 #include <math.h>     // sqrtf (icone comete generee en code)
+#include <float.h>    // _controlfp_s (masque des exceptions flottantes -- cf. fp_guard)
 
 // =============================================================================
 //  main.c — SOMMAIRE.  Cherche le token "§ <Nom>" pour sauter a une section.
@@ -11288,8 +11289,31 @@ static void draw_icon_grid(const Theme *th, int w, int h) {
     font_emit_text(&g_small_arena, f, ftr, pad, (float)h - 18.0f, COL(th->text), 0, 0, (float)w, (float)h);
 }
 
+// Le masque des exceptions flottantes est un etat PAR THREAD, et il ne nous appartient pas
+// vraiment : n'importe quelle DLL chargee dans notre processus peut le changer. Or on en charge
+// beaucoup, et pas des notres -- verbes du menu contextuel, fournisseurs de miniatures,
+// gestionnaires de proprietes, crochets de copie. Certaines runtimes DEMASQUENT la division par
+// zero en s'initialisant.
+//
+// Consequence : nos divisions flottantes, jusque-la parfaitement benignes (une largeur nulle
+// donne l'infini, que le clamp suivant absorbe), se mettent a LEVER. Le plantage arrive alors
+// dans NOTRE code, longtemps apres le coupable et sans aucun rapport visible avec lui.
+//
+// On reaffirme donc le masque a chaque frame. On le LIT d'abord et on n'ecrit que s'il a bouge :
+// la lecture ne coute rien, l'ecriture vide le pipeline flottant. Et on le journalise -- si ca
+// arrive un jour chez un utilisateur, cette ligne dira ce qu'aucune pile d'appels ne dirait.
+static void fp_guard(void) {
+    unsigned cur = 0;
+    if (_controlfp_s(&cur, 0, 0) != 0) return;
+    if ((cur & _MCW_EM) == _MCW_EM) return;   // tout masque : rien a faire
+    unsigned dummy = 0;
+    _controlfp_s(&dummy, _MCW_EM, _MCW_EM);
+    LOG("flottant: masque d'exceptions restaure (etait 0x%08X) -- une DLL tierce l'avait ouvert", cur);
+}
+
 static void render_frame(HWND hwnd) {
     if (g_minimized) return;   // fenetre reduite : rien a presenter (et Present invisible = device perdu)
+    fp_guard();
     double _t_frame = now_ms();
     { static double _aprev = 0.0;   // delta-temps des animations (clamp apres une pause -> pas de saut)
       g_anim_dt = (_aprev > 0.0) ? (float)((_t_frame - _aprev) / 1000.0) : 0.0f;
