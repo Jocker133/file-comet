@@ -57,6 +57,12 @@ void inspector_divider_move(int mx, int my);
 // --- Apercu TEXTE : selection a la souris (pour copier, pas pour editer) ---
 int  inspector_text_at(int mx, int my);    // (mx,my) est-il sur la zone de texte ?
 int  inspector_image_at(int mx, int my);   // souris sur l'image affichee (clic droit)
+
+// Deplacement dans l'image quand elle deborde de sa zone (zoom 1:1 sur une grande image).
+int  inspector_pan_at(int mx, int my);     // deplacable sous ce point ?
+void inspector_pan_down(int mx, int my);   // prise
+void inspector_pan_move(int mx, int my);   // glissement
+void inspector_pan_up(void);               // lacher
 void inspector_text_down(int mx, int my);  // pose l'ancre de selection (debut du drag)
 void inspector_text_move(int mx, int my);  // etend la selection (pendant le drag)
 int  inspector_has_selection(void);        // 1 si une selection de texte existe

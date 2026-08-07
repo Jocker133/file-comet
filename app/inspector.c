@@ -72,6 +72,19 @@ static int   g_img_w = 0, g_img_h = 0;
 // pas le pixel du fichier. Rotation comprise : le reducteur garde les proportions, donc le
 // rapport est le meme sur les deux axes et survit a un quart de tour.
 static float g_img_scale = 1.0f;
+
+// Deplacement dans l'image, en pixels ECRAN, 0 = centree. N'a de sens que lorsque l'image
+// depasse sa zone -- ce qui n'arrivait jamais avant que 1:1 vise le pixel du fichier : on
+// affichait alors le centre, et rien d'autre n'etait atteignable.
+static float g_pan_x = 0.0f, g_pan_y = 0.0f;
+static int   g_pan_drag = 0;
+static float g_pan_grab_x = 0.0f, g_pan_grab_y = 0.0f;   // souris et pan au moment de la prise
+static float g_pan_from_x = 0.0f, g_pan_from_y = 0.0f;
+// Amplitude autorisee, recalculee a chaque frame par la mise en page (l'image, la zone et le
+// zoom bougent) : le bornage doit se faire la ou les trois sont connus.
+static float g_pan_max_x = 0.0f, g_pan_max_y = 0.0f;
+
+static void pan_reset(void) { g_pan_x = g_pan_y = 0.0f; g_pan_drag = 0; }
 static int   g_zoom_mode = 0;    // 0 = ajuste (jamais agrandi), 1 = 1:1, 2 = etendre (taille figee)
 static float g_ext_scale = 0.0f; // mode "etendre" : echelle FIGEE (= "ajuste" au moment du clic)
 static int   g_ext_capture = 0;  // 1 = re-capturer g_ext_scale a la prochaine frame
@@ -136,6 +149,7 @@ static void drop_image(void) {
     if (g_tex) { renderer_texture_destroy(g_tex); renderer_set_preview(0); g_tex = 0; }
     g_img_w = g_img_h = 0;
     g_img_scale = 1.0f;
+    pan_reset();
 }
 
 // Decode `wpath` via WIC -> texture GPU BGRA mipmappee. Echec silencieux (pas une image).
@@ -317,7 +331,33 @@ static void reload_image(void) {
 }
 
 // Quart de tour de la VUE. `dir` > 0 : horaire ; sinon antihoraire.
+// L'image est-elle deplacable sous ce point ? Vrai seulement si elle deborde vraiment : sinon
+// le curseur promettrait un mouvement qui n'arriverait pas.
+int inspector_pan_at(int mx, int my) {
+    if (!g_open || !g_tex) return 0;
+    if (g_pan_max_x <= 0.5f && g_pan_max_y <= 0.5f) return 0;
+    return inspector_image_at(mx, my);
+}
+
+void inspector_pan_down(int mx, int my) {
+    g_pan_drag = 1;
+    g_pan_grab_x = (float)mx; g_pan_grab_y = (float)my;
+    g_pan_from_x = g_pan_x;   g_pan_from_y = g_pan_y;
+}
+
+// L'image SUIT la souris (on deplace l'image, pas une fenetre sur l'image) : c'est le sens que
+// tout le monde attend d'une prise directe. Le bornage se fait dans la mise en page, qui seule
+// connait la taille reelle a cette frame.
+void inspector_pan_move(int mx, int my) {
+    if (!g_pan_drag) return;
+    g_pan_x = g_pan_from_x + ((float)mx - g_pan_grab_x);
+    g_pan_y = g_pan_from_y + ((float)my - g_pan_grab_y);
+}
+
+void inspector_pan_up(void) { g_pan_drag = 0; }
+
 void inspector_rotate(int dir) {
+    pan_reset();
     if (!g_tex) return;                       // rien a faire hors image decodee
     g_view_rot = (g_view_rot + (dir > 0 ? 1 : 3)) & 3;
     reload_image();
@@ -981,13 +1021,13 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         float gw = bcw * 3 + 8.0f;
         group_frame(th, x - 4.0f, bar_y - 2.0f, gw, bsz + 4.0f, clx, cly, clw, clh, &cnt);
         if (icon_button(th, x, bar_y, bcw, bsz, ICON_I_FIT, g_zoom_mode == 0, clx, cly, clw, clh, &cnt))
-            { g_zoom_mode = 0; g_dirty = 1; }
+            { g_zoom_mode = 0; pan_reset(); g_dirty = 1; }
         x += bcw;
         if (text_button(th, x, bar_y, bcw, bsz, "1:1", g_zoom_mode == 1, &g_menu_font, clx, cly, clw, clh, &cnt))
-            { g_zoom_mode = 1; g_dirty = 1; }
+            { g_zoom_mode = 1; pan_reset(); g_dirty = 1; }
         x += bcw;
         if (icon_button(th, x, bar_y, bcw, bsz, ICON_I_FILL, g_zoom_mode == 2, clx, cly, clw, clh, &cnt))
-            { g_zoom_mode = 2; g_ext_capture = 1; g_dirty = 1; }   // fige la taille "ajuste" courante
+            { g_zoom_mode = 2; g_ext_capture = 1; pan_reset(); g_dirty = 1; }   // fige la taille "ajuste" courante
         x += bcw + 16.0f * dpi;
 
         if (toggle_button(th, x, bar_y, bsz, bsz, 0, g_checker, clx, cly, clw, clh, &cnt))
@@ -1059,15 +1099,26 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         zoom_pct = scale * g_img_scale * 100.0f;
 
         float dw2 = (float)g_img_w * scale, dh2 = (float)g_img_h * scale;
+
+        // Amplitude du deplacement : la moitie du debordement de chaque cote. Une image qui
+        // tient dans sa zone n'est pas deplacable -- la recentrer serait le seul mouvement
+        // possible, autant l'y laisser.
+        g_pan_max_x = (dw2 > aw) ? (dw2 - aw) * 0.5f : 0.0f;
+        g_pan_max_y = (dh2 > ah) ? (dh2 - ah) * 0.5f : 0.0f;
+        if (g_pan_x >  g_pan_max_x) g_pan_x =  g_pan_max_x;
+        if (g_pan_x < -g_pan_max_x) g_pan_x = -g_pan_max_x;
+        if (g_pan_y >  g_pan_max_y) g_pan_y =  g_pan_max_y;
+        if (g_pan_y < -g_pan_max_y) g_pan_y = -g_pan_max_y;
+
         float ix2, iy2;
         if (g_zoom_mode == 2 && g_side_right && dw2 > aw)
             ix2 = ax;                        // POUSSEE par le separateur : colle a lui,
         else                                 // dechiquetee au bord DROIT de la fenetre
-            ix2 = ax + (aw - dw2) * 0.5f;
+            ix2 = ax + (aw - dw2) * 0.5f + g_pan_x;
         if (g_zoom_mode == 2 && !g_side_right && dh2 > ah)
             iy2 = ay;                        // poussee vers le bas, dechiquetee en bas
         else
-            iy2 = ay + (ah - dh2) * 0.5f;
+            iy2 = ay + (ah - dh2) * 0.5f + g_pan_y;
 
         {   // Zoomee, l'image deborde de sa zone : on intersecte pour ne garder que ce qui
             // se voit reellement -- une barre centree sur la partie hors ecran serait absurde.

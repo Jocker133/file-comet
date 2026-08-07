@@ -316,6 +316,7 @@ static int       g_hdrag_pane  = -1;   // onglet concerne
 static float     g_hdrag_pressx = 0;   // x du press (pour le seuil d'activation)
 static float     g_hdrag_grab   = 0;   // x du press - x de la colonne (accroche DANS le titre)
 static int       g_hdrag_sort   = -1;  // SortCol a appliquer au relachement (-1 = non triable)
+static int       g_insp_pan_drag = 0;  // glissement DANS l'image de l'apercu (zoom 1:1)
 static int       g_hsort_req    = -1;  // demande de tri differee (posee par WM_LBUTTONUP)
 static int       g_hsort_pane   = -1;
 // REDIMENSIONNEMENT de colonnes a la souris : saisir la BARRE entre deux titres et la glisser.
@@ -1268,6 +1269,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 if (g_ready) render_frame(hwnd);
                 return 0;
             }
+            if (g_insp_pan_drag) {   // deplacement dans l'image de l'inspector
+                inspector_pan_move(g_mouse_x, g_mouse_y);
+                g_dirty = 1;
+                if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             if (g_insp_txt_drag) {   // selection de texte dans l'inspector
                 inspector_text_move(g_mouse_x, g_mouse_y);
                 g_dirty = 1;
@@ -1693,7 +1700,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (inspector_divider_at(g_mouse_x, g_mouse_y)) {
                 g_insp_drag = 1; SetCapture(hwnd); return 0;
             }
-            // 0bis) Zone de TEXTE de l'inspector : demarrer une selection (copie, pas edition).
+            // 0bis) IMAGE de l'inspector, quand elle deborde : la deplacer. Avant la zone de
+            //       texte, qui ne se recouvrent pas mais dont l'ordre fixe la priorite.
+            if (inspector_pan_at(g_mouse_x, g_mouse_y)) {
+                inspector_pan_down(g_mouse_x, g_mouse_y);
+                g_insp_pan_drag = 1; SetCapture(hwnd);
+                return 0;
+            }
+            // 0ter) Zone de TEXTE de l'inspector : demarrer une selection (copie, pas edition).
             if (inspector_text_at(g_mouse_x, g_mouse_y)) {
                 inspector_text_down(g_mouse_x, g_mouse_y);
                 g_insp_txt_drag = 1; SetCapture(hwnd);
@@ -1858,6 +1872,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
+            if (g_insp_pan_drag) {   // fin du deplacement dans l'image de l'inspector
+                inspector_pan_up(); g_insp_pan_drag = 0; ReleaseCapture();
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             if (g_insp_txt_drag) {   // fin de la selection de texte dans l'inspector
                 g_insp_txt_drag = 0; ReleaseCapture();
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
@@ -1955,6 +1974,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             g_sbdrag       = 0;      // frontiere de la barre laterale
             g_insp_drag    = 0;      // separateur de l'inspector
             g_insp_txt_drag = 0;     // selection de texte dans l'inspector
+            inspector_pan_up(); g_insp_pan_drag = 0;   // deplacement dans l'image
             g_drag_armed   = 0;      // onglet arme
             g_drag_tab     = -1;     // onglet en glissement
             g_pdrag_armed  = 0;      // panneau arme
@@ -2039,12 +2059,16 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 // Drag d'un titre de colonne en cours : quadruple fleche (le curseur "deplacement"
                 // classique), du DEMARRAGE du drag au relachement -- pas au simple press.
                 if (g_hdrag_on) { SetCursor(LoadCursor(NULL, IDC_SIZEALL)); return TRUE; }
+                // Deplacement DANS l'image de l'apercu : quadruple fleche, du survol au
+                // lacher. Sans elle, rien ne dit qu'une image trop grande peut se deplacer.
+                if (g_insp_pan_drag) { SetCursor(LoadCursor(NULL, IDC_SIZEALL)); return TRUE; }
                 POINT pt; GetCursorPos(&pt); ScreenToClient(hwnd, &pt);
                 // Barre de separation d'en-tete (survol ou glissement) : <->, comme un bord de
                 // fenetre. Hit-test EN DIRECT sur le registre de zones (un flag pose au rendu
                 // serait en retard d'une frame : WM_SETCURSOR precede le WM_MOUSEMOVE qui re-rend).
                 if (g_colresize_on) { SetCursor(LoadCursor(NULL, IDC_SIZEWE)); return TRUE; }
                 if (g_sbdrag)       { SetCursor(LoadCursor(NULL, IDC_SIZEWE)); return TRUE; }
+                if (inspector_pan_at((int)pt.x, (int)pt.y)) { SetCursor(LoadCursor(NULL, IDC_SIZEALL)); return TRUE; }
 
                 // Un popup MODAL est ouvert : aucune des zones testees ci-dessous n'est
                 // atteignable -- le clic y est consomme par le popup, ou le ferme. Y proposer un
