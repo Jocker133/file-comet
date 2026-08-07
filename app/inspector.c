@@ -845,30 +845,35 @@ static unsigned char   *g_tile_px = NULL;
 static int              g_tile_px_w, g_tile_px_h;
 static float            g_tile_px_fx, g_tile_px_fy, g_tile_px_fw, g_tile_px_fh;
 
-// Une rotation d'un quart de tour echange les axes ; un MIROIR, lui, demanderait une inversion
-// de plus a chaque etape. Les miroirs EXIF (orientations 2, 4, 5, 7) sont rares : on renonce
-// simplement a la tuile dans ce cas, l'image reduite reste affichee et rien ne casse.
-static int tile_quarter_turns(WICBitmapTransformOptions t, int *ok) {
-    *ok = 1;
-    switch (t) {
-        case WICBitmapTransformRotate0:   return 0;
-        case WICBitmapTransformRotate90:  return 1;
-        case WICBitmapTransformRotate180: return 2;
-        case WICBitmapTransformRotate270: return 3;
-        default: *ok = 0; return 0;   // miroir : non gere
-    }
+// Region AFFICHEE -> region SOURCE. C'est le seul endroit du module ou l'on raisonne dans deux
+// reperes a la fois, et le seul ou une erreur ne se verrait pas : on afficherait nettement le
+// mauvais morceau d'image.
+//
+// Plutot que de composer analytiquement les transformations -- ou chaque miroir change le SENS
+// des rotations qui le suivent, et ou une erreur de signe ne se voit qu'a l'ecran -- on defait
+// une etape a la fois, dans l'ordre inverse exact de celui que suit l'affichage. Chaque
+// primitive ci-dessous n'a donc qu'un seul cas a connaitre.
+
+typedef struct TileRect { int x, y, w, h; } TileRect;
+
+// Defait un miroir. Il n'echange pas les axes : seule l'origine se replie.
+static TileRect tile_unflip(TileRect r, int W, int H, int fliph, int flipv) {
+    if (fliph) r.x = W - r.x - r.w;
+    if (flipv) r.y = H - r.y - r.h;
+    return r;
 }
 
-// Region AFFICHEE -> region SOURCE (image non pivotee). L'inverse d'un quart de tour, ecrit
-// une fois plutot que dispersé : c'est le seul endroit ou l'on raisonne dans les deux reperes.
-static void tile_map_rect(int turns, int Wn, int Hn, int fx, int fy, int fw, int fh,
-                          int *sx, int *sy, int *sw, int *sh) {
-    switch (turns & 3) {
-        case 1:  *sx = fy;             *sy = Hn - fx - fw;  *sw = fh; *sh = fw; break;
-        case 2:  *sx = Wn - fx - fw;   *sy = Hn - fy - fh;  *sw = fw; *sh = fh; break;
-        case 3:  *sx = Wn - fy - fh;   *sy = fx;            *sw = fh; *sh = fw; break;
-        default: *sx = fx;             *sy = fy;            *sw = fw; *sh = fh; break;
+// Defait `k` quarts de tour horaires. (W, H) sont les dimensions AVANT rotation, donc celles du
+// repere qu'on veut retrouver ; un quart de tour impair echange largeur et hauteur.
+static TileRect tile_unrotate(TileRect r, int W, int H, int k) {
+    TileRect o = r;
+    switch (k & 3) {
+        case 1:  o.x = r.y;             o.y = H - r.x - r.w;  o.w = r.h; o.h = r.w; break;
+        case 2:  o.x = W - r.x - r.w;   o.y = H - r.y - r.h;  o.w = r.w; o.h = r.h; break;
+        case 3:  o.x = W - r.y - r.h;   o.y = r.x;            o.w = r.h; o.h = r.w; break;
+        default: break;
     }
+    return o;
 }
 
 static void CALLBACK tile_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
@@ -882,6 +887,7 @@ static void CALLBACK tile_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK w
     IWICBitmapSource      *conv = NULL;
     IWICBitmap            *tmp  = NULL;
     IWICBitmapFlipRotator *rot  = NULL;
+    IWICBitmapFlipRotator *rot2 = NULL;   // second etage : la rotation demandee
     unsigned char *buf = NULL, *out = NULL;
 
     if (InterlockedCompareExchange(&g_tile_gen, 0, 0) != rq->gen) goto done;   // deja depasse
@@ -894,17 +900,28 @@ static void CALLBACK tile_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK w
     UINT Wn = 0, Hn = 0;
     IWICBitmapFrameDecode_GetSize(frm, &Wn, &Hn);
 
-    // Transformation composee, exactement celle qu'applique l'affichage.
+    // Les deux transformations que l'affichage applique, dans son ordre : d'abord le
+    // redressement EXIF (qui peut contenir un miroir), puis la rotation demandee (jamais).
     WICBitmapTransformOptions topt = exif_transform(frm);
-    int ok1 = 0, ok2 = 0;
-    int turns = tile_quarter_turns(topt, &ok1)
-              + ((rq->rot == 1) ? 1 : (rq->rot == 2) ? 2 : (rq->rot == 3) ? 3 : 0);
-    ok2 = 1;
-    if (!ok1) goto done;   // miroir : on renonce (cf. tile_quarter_turns)
-    (void)ok2;
+    WICBitmapTransformOptions uopt = (rq->rot == 1) ? WICBitmapTransformRotate90
+                                   : (rq->rot == 2) ? WICBitmapTransformRotate180
+                                   : (rq->rot == 3) ? WICBitmapTransformRotate270
+                                                    : WICBitmapTransformRotate0;
+    int kt = (int)(topt & 3), ku = (int)(uopt & 3);
+    int fh_t = (topt & WICBitmapTransformFlipHorizontal) ? 1 : 0;
+    int fv_t = (topt & WICBitmapTransformFlipVertical)   ? 1 : 0;
 
-    int sx, sy, sw, sh;
-    tile_map_rect(turns, (int)Wn, (int)Hn, rq->fx, rq->fy, rq->fw, rq->fh, &sx, &sy, &sw, &sh);
+    // Dimensions apres le seul redressement EXIF (un miroir ne les change pas).
+    int W1 = (kt & 1) ? (int)Hn : (int)Wn;
+    int H1 = (kt & 1) ? (int)Wn : (int)Hn;
+
+    // L'affichage fait : source --(rotation kt)--> --(miroir)--> --(rotation ku)--> affiche.
+    // On remonte donc dans l'autre sens, une etape a la fois.
+    TileRect rr = { rq->fx, rq->fy, rq->fw, rq->fh };
+    rr = tile_unrotate(rr, W1, H1, ku);          // 3) la rotation demandee
+    rr = tile_unflip(rr, W1, H1, fh_t, fv_t);    // 2) le miroir EXIF
+    rr = tile_unrotate(rr, (int)Wn, (int)Hn, kt);// 1) la rotation EXIF
+    int sx = rr.x, sy = rr.y, sw = rr.w, sh = rr.h;
     if (sx < 0) { sw += sx; sx = 0; }
     if (sy < 0) { sh += sy; sy = 0; }
     if (sx + sw > (int)Wn) sw = (int)Wn - sx;
@@ -926,26 +943,34 @@ static void CALLBACK tile_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK w
     if (InterlockedCompareExchange(&g_tile_gen, 0, 0) != rq->gen) goto done;   // depassee entre-temps
 
     int ow = sw, oh = sh;
-    if ((turns & 3) != 0) {
-        // Rotation appliquee a la TUILE, pas a l'image : quelques megaoctets, pas des giga.
-        // On repasse par WIC plutot que d'ecrire un rotateur : quatre cas a la main, c'est
-        // quatre occasions d'inverser un axe.
+    if (topt != WICBitmapTransformRotate0 || uopt != WICBitmapTransformRotate0) {
+        // La tuile subit EXACTEMENT les memes transformations que l'image, dans le meme ordre,
+        // et par le meme moyen : deux rotateurs enchaines. C'est ce qui garantit qu'elle
+        // s'accorde a ce qu'elle remplace, sans qu'on ait a savoir comment WIC compose un
+        // miroir avec une rotation. Et cela ne coute que quelques megaoctets : on transforme
+        // la TUILE, jamais l'image.
         if (FAILED(IWICImagingFactory_CreateBitmapFromMemory(fac, (UINT)sw, (UINT)sh,
                         &GUID_WICPixelFormat32bppPBGRA, (UINT)stride,
                         (UINT)(stride * (size_t)sh), buf, &tmp)) || !tmp) goto done;
-        WICBitmapTransformOptions t = ((turns & 3) == 1) ? WICBitmapTransformRotate90
-                                    : ((turns & 3) == 2) ? WICBitmapTransformRotate180
-                                                         : WICBitmapTransformRotate270;
-        if (FAILED(IWICImagingFactory_CreateBitmapFlipRotator(fac, &rot)) ||
-            FAILED(IWICBitmapFlipRotator_Initialize(rot, (IWICBitmapSource *)tmp, t))) goto done;
+        IWICBitmapSource *cur = (IWICBitmapSource *)tmp;
+        if (topt != WICBitmapTransformRotate0) {
+            if (FAILED(IWICImagingFactory_CreateBitmapFlipRotator(fac, &rot)) ||
+                FAILED(IWICBitmapFlipRotator_Initialize(rot, cur, topt))) goto done;
+            cur = (IWICBitmapSource *)rot;
+        }
+        if (uopt != WICBitmapTransformRotate0) {
+            if (FAILED(IWICImagingFactory_CreateBitmapFlipRotator(fac, &rot2)) ||
+                FAILED(IWICBitmapFlipRotator_Initialize(rot2, cur, uopt))) goto done;
+            cur = (IWICBitmapSource *)rot2;
+        }
         UINT rw = 0, rh = 0;
-        IWICBitmapFlipRotator_GetSize(rot, &rw, &rh);
+        IWICBitmapSource_GetSize(cur, &rw, &rh);
         ow = (int)rw; oh = (int)rh;
         size_t ostride = (size_t)ow * 4;
         out = (unsigned char *)malloc(ostride * (size_t)oh);
         if (!out) goto done;
-        if (FAILED(IWICBitmapFlipRotator_CopyPixels(rot, NULL, (UINT)ostride,
-                                                    (UINT)(ostride * (size_t)oh), out))) goto done;
+        if (FAILED(IWICBitmapSource_CopyPixels(cur, NULL, (UINT)ostride,
+                                               (UINT)(ostride * (size_t)oh), out))) goto done;
     } else {
         out = buf; buf = NULL;
     }
@@ -963,6 +988,7 @@ static void CALLBACK tile_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK w
 
 done:
     free(buf); free(out);
+    if (rot2) IWICBitmapFlipRotator_Release(rot2);
     if (rot)  IWICBitmapFlipRotator_Release(rot);
     if (tmp)  IWICBitmap_Release(tmp);
     if (conv) IWICBitmapSource_Release(conv);
