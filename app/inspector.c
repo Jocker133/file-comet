@@ -23,6 +23,7 @@
 #include "widgets.h"      // toolbar_button
 #include "font.h"
 #include "theme.h"
+#include "pool.h"        // decodage de region : threadpool partage
 #include "glyphs.h"       // ICON_CLOSE, ICON_I_*, ICON_CHEVRON_*
 #include "icons.h"        // icons_get_file (grande icone pour les non-images)
 #include "files.h"        // files_format_size / files_format_time
@@ -85,6 +86,12 @@ static float g_pan_from_x = 0.0f, g_pan_from_y = 0.0f;
 static float g_pan_max_x = 0.0f, g_pan_max_y = 0.0f;
 
 static void pan_reset(void) { g_pan_x = g_pan_y = 0.0f; g_pan_drag = 0; }
+
+// Tuile de detail (§ plus bas) : son module a besoin de exif_transform, donc il vit apres
+// ses appelants. Trois declarations avancees valent mieux qu'un deplacement de code.
+static void tile_drop(void);
+static void tile_pump(void);
+static void tile_request(float fx, float fy, float fw, float fh);
 static int   g_zoom_mode = 0;    // 0 = ajuste (jamais agrandi), 1 = 1:1, 2 = etendre (taille figee)
 static float g_ext_scale = 0.0f; // mode "etendre" : echelle FIGEE (= "ajuste" au moment du clic)
 static int   g_ext_capture = 0;  // 1 = re-capturer g_ext_scale a la prochaine frame
@@ -150,6 +157,7 @@ static void drop_image(void) {
     g_img_w = g_img_h = 0;
     g_img_scale = 1.0f;
     pan_reset();
+    tile_drop();   // la tuile decrivait l'image precedente
 }
 
 // Decode `wpath` via WIC -> texture GPU BGRA mipmappee. Echec silencieux (pas une image).
@@ -358,6 +366,7 @@ void inspector_pan_up(void) { g_pan_drag = 0; }
 
 void inspector_rotate(int dir) {
     pan_reset();
+    tile_drop();
     if (!g_tex) return;                       // rien a faire hors image decodee
     g_view_rot = (g_view_rot + (dir > 0 ? 1 : 3)) & 3;
     reload_image();
@@ -680,6 +689,7 @@ int inspector_reload_pending(void) { return g_reload_quiet != 0.0; }
 
 // A appeler une fois par frame. Rend 1 si l'apercu doit etre redessine.
 int inspector_pump(void) {
+    tile_pump();   // une tuile prete monte en texture (independant du rechargement)
     if (g_reload_quiet == 0.0) return 0;
     double now = now_ms();
     if (now < g_reload_quiet && now < g_reload_deadline) return 0;
@@ -793,6 +803,242 @@ void inspector_divider_move(int mx, int my) {
 }
 
 // ============================== Dessin + interactions ==============================
+
+
+// =============================== § Tuile de detail ==========================================
+// Le plafond de 4096 borne ce qu'un apercu peut couter, mais il coute aussi la finesse : a 1:1
+// sur une grande image, on agrandit une texture reduite, donc c'est mou. Relever le plafond
+// serait reprendre le bug qu'il corrige (une image de 80 000 pixels de cote, c'est 25 Go, et
+// avant meme la memoire c'est un depassement d'entier dans le calcul de taille).
+//
+// On decode donc la REGION VISIBLE, a la resolution du fichier, dans une tuile a part. Son cout
+// ne depend plus de l'image mais de la FENETRE : quelques megaoctets, quelle que soit la taille
+// du fichier. Quand elle est prete et qu'elle couvre ce qu'on regarde, on l'affiche a la place
+// de la texture reduite -- jamais les deux, elles occupent le meme emplacement de rendu.
+//
+// Le decodage part au threadpool : sur une image en bandes, extraire une region oblige le codec
+// a relire depuis le debut, ce qui peut durer. Pendant ce temps l'image reduite reste affichee.
+// Une demande depassee par un deplacement est jetee a l'arrivee (generation), sinon un
+// glissement rapide ferait defiler des tuiles perimees.
+
+#define TILE_MAX 4096   // borne de sécurité : la fenetre ne devrait jamais s'en approcher
+
+typedef struct TileReq {
+    wchar_t       path[1024];
+    int           fx, fy, fw, fh;   // region voulue, en pixels de FICHIER, espace AFFICHE
+    int           rot;              // g_view_rot au moment de la demande
+    LONG          gen;
+} TileReq;
+
+static unsigned int g_tile_tex = 0;
+static int          g_tile_tw = 0, g_tile_th = 0;                 // taille de la texture posee
+static float        g_tile_fx, g_tile_fy, g_tile_fw, g_tile_fh;   // ce qu'elle couvre (affiche)
+static int          g_tile_ok = 0;                                // une tuile est-elle posee ?
+static volatile LONG g_tile_gen = 0;      // demande courante ; toute reponse plus ancienne est jetee
+static int          g_tile_asked_gen = -1;
+static int          g_tile_ax, g_tile_ay, g_tile_aw, g_tile_ah;   // derniere region DEMANDEE
+
+// Resultat en attente (worker -> UI).
+static CRITICAL_SECTION g_tile_lock;
+static int              g_tile_lock_ready = 0;
+static unsigned char   *g_tile_px = NULL;
+static int              g_tile_px_w, g_tile_px_h;
+static float            g_tile_px_fx, g_tile_px_fy, g_tile_px_fw, g_tile_px_fh;
+
+// Une rotation d'un quart de tour echange les axes ; un MIROIR, lui, demanderait une inversion
+// de plus a chaque etape. Les miroirs EXIF (orientations 2, 4, 5, 7) sont rares : on renonce
+// simplement a la tuile dans ce cas, l'image reduite reste affichee et rien ne casse.
+static int tile_quarter_turns(WICBitmapTransformOptions t, int *ok) {
+    *ok = 1;
+    switch (t) {
+        case WICBitmapTransformRotate0:   return 0;
+        case WICBitmapTransformRotate90:  return 1;
+        case WICBitmapTransformRotate180: return 2;
+        case WICBitmapTransformRotate270: return 3;
+        default: *ok = 0; return 0;   // miroir : non gere
+    }
+}
+
+// Region AFFICHEE -> region SOURCE (image non pivotee). L'inverse d'un quart de tour, ecrit
+// une fois plutot que dispersé : c'est le seul endroit ou l'on raisonne dans les deux reperes.
+static void tile_map_rect(int turns, int Wn, int Hn, int fx, int fy, int fw, int fh,
+                          int *sx, int *sy, int *sw, int *sh) {
+    switch (turns & 3) {
+        case 1:  *sx = fy;             *sy = Hn - fx - fw;  *sw = fh; *sh = fw; break;
+        case 2:  *sx = Wn - fx - fw;   *sy = Hn - fy - fh;  *sw = fw; *sh = fh; break;
+        case 3:  *sx = Wn - fy - fh;   *sy = fx;            *sw = fh; *sh = fw; break;
+        default: *sx = fx;             *sy = fy;            *sw = fw; *sh = fh; break;
+    }
+}
+
+static void CALLBACK tile_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
+    (void)inst;
+    TileReq *rq = (TileReq *)ctx;
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+
+    IWICImagingFactory    *fac  = NULL;
+    IWICBitmapDecoder     *dec  = NULL;
+    IWICBitmapFrameDecode *frm  = NULL;
+    IWICBitmapSource      *conv = NULL;
+    IWICBitmap            *tmp  = NULL;
+    IWICBitmapFlipRotator *rot  = NULL;
+    unsigned char *buf = NULL, *out = NULL;
+
+    if (InterlockedCompareExchange(&g_tile_gen, 0, 0) != rq->gen) goto done;   // deja depasse
+    if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+                                &IID_IWICImagingFactory, (void **)&fac)) || !fac) goto done;
+    if (FAILED(IWICImagingFactory_CreateDecoderFromFilename(fac, rq->path, NULL, GENERIC_READ,
+                                                            WICDecodeMetadataCacheOnDemand, &dec))) goto done;
+    if (FAILED(IWICBitmapDecoder_GetFrame(dec, 0, &frm))) goto done;
+
+    UINT Wn = 0, Hn = 0;
+    IWICBitmapFrameDecode_GetSize(frm, &Wn, &Hn);
+
+    // Transformation composee, exactement celle qu'applique l'affichage.
+    WICBitmapTransformOptions topt = exif_transform(frm);
+    int ok1 = 0, ok2 = 0;
+    int turns = tile_quarter_turns(topt, &ok1)
+              + ((rq->rot == 1) ? 1 : (rq->rot == 2) ? 2 : (rq->rot == 3) ? 3 : 0);
+    ok2 = 1;
+    if (!ok1) goto done;   // miroir : on renonce (cf. tile_quarter_turns)
+    (void)ok2;
+
+    int sx, sy, sw, sh;
+    tile_map_rect(turns, (int)Wn, (int)Hn, rq->fx, rq->fy, rq->fw, rq->fh, &sx, &sy, &sw, &sh);
+    if (sx < 0) { sw += sx; sx = 0; }
+    if (sy < 0) { sh += sy; sy = 0; }
+    if (sx + sw > (int)Wn) sw = (int)Wn - sx;
+    if (sy + sh > (int)Hn) sh = (int)Hn - sy;
+    if (sw <= 0 || sh <= 0) goto done;
+
+    // Format connu : CopyPixels exige une largeur de ligne, donc un format fixe.
+    if (FAILED(WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA,
+                                      (IWICBitmapSource *)frm, &conv)) || !conv) goto done;
+
+    size_t stride = (size_t)sw * 4;
+    buf = (unsigned char *)malloc(stride * (size_t)sh);
+    if (!buf) goto done;
+    {   // C'est ICI que tout se joue : on ne demande que le rectangle, jamais l'image.
+        WICRect r; r.X = sx; r.Y = sy; r.Width = sw; r.Height = sh;
+        if (FAILED(IWICBitmapSource_CopyPixels(conv, &r, (UINT)stride,
+                                               (UINT)(stride * (size_t)sh), buf))) goto done;
+    }
+    if (InterlockedCompareExchange(&g_tile_gen, 0, 0) != rq->gen) goto done;   // depassee entre-temps
+
+    int ow = sw, oh = sh;
+    if ((turns & 3) != 0) {
+        // Rotation appliquee a la TUILE, pas a l'image : quelques megaoctets, pas des giga.
+        // On repasse par WIC plutot que d'ecrire un rotateur : quatre cas a la main, c'est
+        // quatre occasions d'inverser un axe.
+        if (FAILED(IWICImagingFactory_CreateBitmapFromMemory(fac, (UINT)sw, (UINT)sh,
+                        &GUID_WICPixelFormat32bppPBGRA, (UINT)stride,
+                        (UINT)(stride * (size_t)sh), buf, &tmp)) || !tmp) goto done;
+        WICBitmapTransformOptions t = ((turns & 3) == 1) ? WICBitmapTransformRotate90
+                                    : ((turns & 3) == 2) ? WICBitmapTransformRotate180
+                                                         : WICBitmapTransformRotate270;
+        if (FAILED(IWICImagingFactory_CreateBitmapFlipRotator(fac, &rot)) ||
+            FAILED(IWICBitmapFlipRotator_Initialize(rot, (IWICBitmapSource *)tmp, t))) goto done;
+        UINT rw = 0, rh = 0;
+        IWICBitmapFlipRotator_GetSize(rot, &rw, &rh);
+        ow = (int)rw; oh = (int)rh;
+        size_t ostride = (size_t)ow * 4;
+        out = (unsigned char *)malloc(ostride * (size_t)oh);
+        if (!out) goto done;
+        if (FAILED(IWICBitmapFlipRotator_CopyPixels(rot, NULL, (UINT)ostride,
+                                                    (UINT)(ostride * (size_t)oh), out))) goto done;
+    } else {
+        out = buf; buf = NULL;
+    }
+
+    EnterCriticalSection(&g_tile_lock);
+    if (InterlockedCompareExchange(&g_tile_gen, 0, 0) == rq->gen) {
+        free(g_tile_px);                       // une reponse plus fraiche remplace la precedente
+        g_tile_px    = out; out = NULL;
+        g_tile_px_w  = ow;  g_tile_px_h = oh;
+        g_tile_px_fx = (float)rq->fx; g_tile_px_fy = (float)rq->fy;
+        g_tile_px_fw = (float)rq->fw; g_tile_px_fh = (float)rq->fh;
+    }
+    LeaveCriticalSection(&g_tile_lock);
+    if (g_hwnd) PostMessageA(g_hwnd, WM_APP, 0, 0);
+
+done:
+    free(buf); free(out);
+    if (rot)  IWICBitmapFlipRotator_Release(rot);
+    if (tmp)  IWICBitmap_Release(tmp);
+    if (conv) IWICBitmapSource_Release(conv);
+    if (frm)  IWICBitmapFrameDecode_Release(frm);
+    if (dec)  IWICBitmapDecoder_Release(dec);
+    if (fac)  IWICImagingFactory_Release(fac);
+    CoUninitialize();
+    free(rq);
+    CloseThreadpoolWork(work);
+}
+
+// Toute tuile devient caduque : changement d'image, de rotation, de zoom. Incrementer la
+// generation suffit -- les demandes en vol se jetteront d'elles-memes.
+static void tile_drop(void) {
+    InterlockedIncrement(&g_tile_gen);
+    g_tile_ok = 0;
+    g_tile_asked_gen = -1;
+    g_tile_aw = g_tile_ah = 0;
+}
+
+// (thread UI) Monte une tuile prete en texture.
+static void tile_pump(void) {
+    if (!g_tile_lock_ready) return;   // rien n'a encore ete demande
+    unsigned char *px = NULL; int pw = 0, ph = 0;
+    float fx = 0, fy = 0, fw = 0, fh = 0;
+    EnterCriticalSection(&g_tile_lock);
+    if (g_tile_px) {
+        px = g_tile_px; pw = g_tile_px_w; ph = g_tile_px_h;
+        fx = g_tile_px_fx; fy = g_tile_px_fy; fw = g_tile_px_fw; fh = g_tile_px_fh;
+        g_tile_px = NULL;
+    }
+    LeaveCriticalSection(&g_tile_lock);
+    if (!px) return;
+
+    if (g_tile_tex && (g_tile_tw != pw || g_tile_th != ph)) {
+        renderer_texture_destroy(g_tile_tex); g_tile_tex = 0;
+    }
+    if (!g_tile_tex) {
+        g_tile_tex = renderer_texture_create(pw, ph, RTEX_BGRA_MIPS);
+        g_tile_tw = pw; g_tile_th = ph;
+    }
+    if (g_tile_tex) {
+        renderer_texture_update(g_tile_tex, 0, 0, pw, ph, px);
+        g_tile_fx = fx; g_tile_fy = fy; g_tile_fw = fw; g_tile_fh = fh;
+        g_tile_ok = 1;
+        g_dirty = 1;
+    }
+    free(px);
+}
+
+// (thread UI, pendant la mise en page) Demande la region visible si elle a bouge.
+static void tile_request(float fx, float fy, float fw, float fh) {
+    // Init paresseuse : la section critique n'existe que si une tuile est un jour demandee
+    // (thread UI uniquement, donc pas de course a la creation).
+    if (!g_tile_lock_ready) { InitializeCriticalSection(&g_tile_lock); g_tile_lock_ready = 1; }
+    int ix = (int)fx, iy = (int)fy;
+    int iw = (int)(fw + 0.999f), ih = (int)(fh + 0.999f);
+    if (iw < 1 || ih < 1) return;
+    if (iw > TILE_MAX) iw = TILE_MAX;
+    if (ih > TILE_MAX) ih = TILE_MAX;
+    // Meme region que la derniere demande : ne rien relancer (sinon un simple redessin
+    // relancerait un decodage a chaque frame).
+    if (g_tile_asked_gen >= 0 && ix == g_tile_ax && iy == g_tile_ay &&
+        iw == g_tile_aw && ih == g_tile_ah) return;
+
+    TileReq *rq = (TileReq *)calloc(1, sizeof(TileReq));
+    if (!rq) return;
+    if (MultiByteToWideChar(CP_UTF8, 0, g_path, -1, rq->path, 1024) <= 0) { free(rq); return; }
+    rq->fx = ix; rq->fy = iy; rq->fw = iw; rq->fh = ih;
+    rq->rot = g_view_rot;
+    rq->gen = InterlockedIncrement(&g_tile_gen);
+
+    g_tile_ax = ix; g_tile_ay = iy; g_tile_aw = iw; g_tile_ah = ih;
+    g_tile_asked_gen = (int)rq->gen;
+    pool_submit(tile_work, rq);
+}
 
 // Petit bouton TEXTE ("1:1", "#"...) : fond au survol, accent leger si actif. 1 si clique.
 // ⚠️ REGLE DES BANDES : seules les shapes poussees dans g_frame_arena comptent dans *cnt
@@ -1131,11 +1377,44 @@ int inspector_build_emit(const Theme *th, int w, int h) {
             g_shown_h = (sy1 > sy0) ? (sy1 - sy0) : 0.0f;
         }
 
-        renderer_set_preview(g_tex);
+        // --- Tuile de detail ---------------------------------------------------------------
+        // On ne la demande QUE si l'on agrandirait la texture reduite (scale > 1) : en dessous,
+        // celle-ci a plus de pixels que l'ecran n'en montre, decoder plus serait du gaspillage.
+        // spf = pixels d'ecran par pixel de FICHIER ; a 1:1 il vaut 1, et la tuile fait donc
+        // exactement la taille de la zone visible.
+        float spf = scale * g_img_scale;
+        int   want_tile = (g_tex && scale > 1.001f && spf > 0.0f &&
+                           g_shown_w > 1.0f && g_shown_h > 1.0f);
+        float tfx = 0, tfy = 0, tfw = 0, tfh = 0;
+        if (want_tile) {
+            tfx = (g_shown_x - ix2) / spf;
+            tfy = (g_shown_y - iy2) / spf;
+            tfw = g_shown_w / spf;
+            tfh = g_shown_h / spf;
+            tile_request(tfx, tfy, tfw, tfh);
+        } else {
+            tile_drop();
+        }
+        // La tuile ne sert que si elle couvre VRAIMENT ce qu'on regarde : pendant un
+        // deplacement, celle d'avant decrit une autre region -- l'image reduite reprend la
+        // main le temps que la nouvelle arrive. Mieux vaut un instant de flou qu'un instant
+        // de mauvais cadrage.
+        int use_tile = (want_tile && g_tile_ok && g_tile_tex &&
+                        tfx >= g_tile_fx - 0.5f && tfy >= g_tile_fy - 0.5f &&
+                        tfx + tfw <= g_tile_fx + g_tile_fw + 0.5f &&
+                        tfy + tfh <= g_tile_fy + g_tile_fh + 0.5f);
+
+        renderer_set_preview(use_tile ? g_tile_tex : g_tex);
         size_t save = g_frame_arena.pos;
         Shape *s = arena_push_struct(&g_frame_arena, Shape);
         memset(s, 0, sizeof(*s));
-        s->x = ix2; s->y = iy2; s->w = dw2; s->h = dh2;
+        if (use_tile) {
+            // Posee exactement sur la region qu'elle decrit, a l'echelle 1 pixel pour 1 pixel.
+            s->x = ix2 + g_tile_fx * spf; s->y = iy2 + g_tile_fy * spf;
+            s->w = g_tile_fw * spf;       s->h = g_tile_fh * spf;
+        } else {
+            s->x = ix2; s->y = iy2; s->w = dw2; s->h = dh2;
+        }
         s->r = 1.0f; s->g = 1.0f; s->b = 1.0f; s->a = 1.0f;
         s->clip_x = ax; s->clip_y = ay; s->clip_w = aw; s->clip_h = ah;   // clippe a la zone
         s->tex_u0 = 0.0f; s->tex_v0 = 0.0f; s->tex_u1 = 1.0f; s->tex_v1 = 1.0f;
