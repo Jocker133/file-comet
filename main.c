@@ -7590,11 +7590,11 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
             if (iu1 > iu0) cnt += push_icon(&g_small_arena, ix, iy, ic, iu0, iv0, iu1, iv1, px, ry, pw, rowclip);
         }
         float nx = ix + ic + 8.0f * dpi;
+        float nw = font_text_width(&g_menu_font, r->label);
         Color hlc = goa(focused ? theme_hover_fill(th) : th->accent, ao);   // lettres tapees en bleu
         emit_text_hl(&g_menu_font, r->label, nx, ry + (rowh - lh) * 0.5f, nc, hlc, g_goto_query, px, ry, pw, rowclip);
         // Chevron + chemin (a droite du nom) -- SAUF pour les vues virtuelles (Ce PC).
         if (strcmp(r->path, THISPC_PATH) != 0) {
-            float nw = font_text_width(&g_menu_font, r->label);
             float chx = nx + nw + 10.0f * dpi;
             cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, ICON_CHEVRON_RIGHT, chx, ry, 14.0f * dpi, rowh, 11.0f * dpi,
                                         COL(pc), px, ry, pw, rowclip);
@@ -7602,7 +7602,13 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
                          chx + 18.0f * dpi, ry, bx0 + bw0 - (chx + 18.0f * dpi), rowclip);
         }
         if (r->is_drive) {   // barre de remplissage sous le nom : piste + jauge accent/rouge
-            float bx = nx, bw = 150.0f * dpi, by = ry + rowh - 5.0f * dpi, bh = 3.0f * dpi;
+            // Elle SOULIGNE le nom : elle s'arrete donc avec lui. Sa largeur etait fixe (150 px)
+            // sans jamais regarder le nom -- sur un intitule plus court, elle passait sous le
+            // chevron puis sous le chemin, et se lisait comme un soulignement de la ligne entiere
+            // plutot que comme une jauge attachee au lecteur. Les 150 px restent un PLAFOND, pour
+            // qu'un nom tres long ne fasse pas courir la barre sur toute la largeur du popup.
+            float bw = 150.0f * dpi; if (bw > nw) bw = nw;
+            float bx = nx, by = ry + rowh - 5.0f * dpi, bh = 3.0f * dpi;
             Color trk = focused ? (Color){ 1, 1, 1, 0.35f } : (Color){ th->text_faint.r, th->text_faint.g, th->text_faint.b, 0.22f };
             cnt += push_rect(&g_small_arena, bx, by, bw, bh, COL(goa(trk, ao)), bh * 0.5f, px, ry, pw, rowclip);
             if (r->fill >= 0.0f) {
