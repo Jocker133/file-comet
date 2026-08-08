@@ -46,6 +46,16 @@ void selection_clear(Pane *p) {
 // Photographie l'etat de selection de toutes les lignes affichees, une valeur par ligne.
 // Retourne le nombre de lignes ecrites (borne par `cap`). Sert au balayage a la case a cocher :
 // reculer doit DEFAIRE, et defaire suppose de savoir ce qu'il y avait avant.
+// Nombre d'elements selectionnes VISIBLES. Un filtre (texte ou type) masque des lignes sans
+// toucher a leur etat de selection : une entree selectionnee puis masquee reste selectionnee.
+// Elle ne doit ni etre comptee, ni subir une action -- sinon l'application agit sur ce qui
+// n'est pas a l'ecran. Tout ce qui compte ou collecte la selection passe par cette regle.
+int selection_count_visible(Pane *p) {
+    int n = pane_disp_count(p), c = 0;
+    for (int i = 0; i < n; i++) { FileEntry *e = pane_disp_entry(p, i); if (e && e->selected) c++; }
+    return c;
+}
+
 // Selectionne (on = 1) ou deselectionne (on = 0) TOUTES les lignes affichees.
 void selection_all(Pane *p, int on) {
     g_sel_gen++;

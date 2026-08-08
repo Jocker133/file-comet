@@ -46,14 +46,24 @@ int collect_selected_paths(const char ***out) {
         return count;
     }
 
-    FileList *fl = pane_list(P);   // listing normal OU resultats de recherche selon le mode
+    // Vues PLATES (icones, liste, colonnes) et recherche. On parcourt les lignes VISIBLES,
+    // via l'index de filtrage, et non toutes les entrees du listing : un filtre masque des
+    // lignes sans les deselectionner, et copier/couper/supprimer emportait alors des fichiers
+    // absents de l'ecran. Mesure avant correction : 5 lignes affichees, 10 chemins collectes.
+    // La branche arbre ci-dessus suivait deja cette regle -- les deux ne s'accordaient pas.
+    FileList *fl  = pane_list(P);   // listing normal OU resultats de recherche selon le mode
+    int      *flt = pane_filt(P);
+    int       fc  = pane_fcount(P);
     int count = 0;
-    for (int i = 0; i < fl->count; i++) if (fl->entries[i].selected) count++;
+    for (int k = 0; k < fc; k++) if (fl->entries[flt[k]].selected) count++;
     if (count == 0) { *out = NULL; return 0; }
 
     const char **arr = arena_push_array(&g_frame_arena, const char *, count);
     int w = 0;
-    for (int i = 0; i < fl->count; i++) {
+    for (int k = 0; k < fc; k++) {
+        // `i` reste l'index d'ENTREE : search_reldir est indexe comme le listing, pas comme
+        // l'affichage filtre.
+        int i = flt[k];
         if (!fl->entries[i].selected) continue;
         char *p = arena_push_array(&g_frame_arena, char, 1024);
         if (P->search_mode) {

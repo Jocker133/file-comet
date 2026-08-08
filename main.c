@@ -10442,11 +10442,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         }
     }
 
-    int sel_count = 0;
-    {
-        FileList *afl = pane_list(P);
-        for (int i = 0; i < afl->count; i++) if (afl->entries[i].selected) sel_count++;
-    }
+    // Selectionnes VISIBLES : le compte doit dire ce que les actions vont traiter. Il portait
+    // sur toutes les entrees du listing et annoncait donc "10 selectionnes" quand un filtre
+    // n'en laissait que 5 a l'ecran -- l'ecart etait le seul indice d'un probleme reel.
+    int sel_count = selection_count_visible(P);
 
     // Barre d'onglets AU-DESSUS de la sidebar : fond gris + ligne du bas, sur la zone a gauche
     // du panneau (au-dessus de la sidebar). Dessinee AVANT les panneaux pour que le flare gauche

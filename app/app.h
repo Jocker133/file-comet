@@ -253,6 +253,7 @@ FileEntry *pane_disp_entry(Pane *p, int di);// entree a la ligne d'affichage `di
 extern unsigned g_sel_gen;                  // version de la selection (cf. app/pane.c)
 void      selection_clear(Pane *p);         // deselectionne toutes les entrees affichees
 void      selection_all(Pane *p, int on);   // (de)selectionne toutes les entrees affichees
+int       selection_count_visible(Pane *p); // selectionnes VISIBLES (les masques ne comptent pas)
 void      apply_selection(Pane *p, int di, int ctrl, int shift); // selection (unique/plage/bascule)
 void      selection_paint(Pane *p, int lo, int hi, int on, int focus);  // etat IMPOSE a un intervalle
 int       selection_snapshot(Pane *p, unsigned char *out, int cap);     // photo de la selection
