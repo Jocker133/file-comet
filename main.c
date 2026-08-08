@@ -404,13 +404,31 @@ static int   g_drag_arm_tab = -1;  // onglet (index pool) potentiellement glisse
 static int   g_drag_x0 = 0, g_drag_y0 = 0;
 static int   g_drag_tab     = -1;  // onglet (index pool) en cours de glissement (-1 = aucun)
 // --- Balayage de selection a la case a cocher ---------------------------------------------
-// Presser la case d'une ligne PUIS glisser etend la selection a toutes les lignes survolees.
-// L'etat obtenu sur la ligne pressee (cochee ou decochee) pilote tout le geste : on peint,
-// on ne bascule pas -- une bascule par ligne ferait clignoter la selection au va-et-vient.
+// Presser la case d'une ligne PUIS glisser etend la selection aux lignes survolees. Le geste
+// definit une BANDE, toujours ancree sur la ligne pressee : l'autre extremite suit le
+// pointeur, dans un sens comme dans l'autre. Reculer retire donc les lignes qu'on avait
+// depassees -- se tromper d'une ligne ne coute plus le geste entier.
+//
+// Deux consequences sur l'etat garde ici :
+//  - l'etat obtenu sur la ligne pressee (cochee ou decochee) pilote tout le geste : on IMPOSE
+//    cet etat a la bande, on ne bascule pas ligne par ligne (sinon le moindre va-et-vient du
+//    pointeur ferait clignoter la selection) ;
+//  - une ligne qui SORT de la bande doit retrouver ce qu'elle etait AVANT le geste, et non
+//    l'inverse de l'etat peint. D'ou la photo : une ligne deja selectionnee, survolee puis
+//    quittee, reste selectionnee.
 static int   g_cbsweep_on    = 0;   // balayage en cours (bouton tenu)
 static int   g_cbsweep_pane  = -1;  // panneau ou il a demarre (les autres l'ignorent)
 static int   g_cbsweep_state = 1;   // etat a peindre : 1 = selectionner, 0 = deselectionner
-static int   g_cbsweep_last  = -1;  // derniere ligne peinte (borne de l'intervalle a combler)
+static int   g_cbsweep_from  = -1;  // ligne pressee : la bande part TOUJOURS d'elle
+static int   g_cbsweep_to    = -1;  // autre extremite, celle qui suit le pointeur
+static unsigned char *g_cbsweep_snap = NULL;   // selection AVANT le geste, une valeur par ligne
+static int   g_cbsweep_snap_n = 0;
+
+// Fin du geste : la selection posee reste telle quelle, seule la photo est rendue.
+static void cbsweep_end(void) {
+    free(g_cbsweep_snap); g_cbsweep_snap = NULL; g_cbsweep_snap_n = 0;
+    g_cbsweep_on = 0; g_cbsweep_pane = -1; g_cbsweep_from = -1; g_cbsweep_to = -1;
+}
 static int   g_drop_tab     = -1;  // depot a appliquer (differe)
 static int   g_drop_x = 0, g_drop_y = 0;
 int          g_hover_link   = 0;   // survol cliquable (curseur main) -- extern dans ui_state.h
@@ -1180,9 +1198,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // Balayage de selection : si le bouton n'est plus tenu (capture perdue, relachement
             // avale par une autre fenetre), le geste s'arrete ici -- sans ce filet il
             // continuerait a peindre au simple survol.
-            if (g_cbsweep_on && !(wparam & MK_LBUTTON)) {
-                g_cbsweep_on = 0; g_cbsweep_pane = -1; g_cbsweep_last = -1;
-            }
+            if (g_cbsweep_on && !(wparam & MK_LBUTTON)) cbsweep_end();
             if (g_fdrag_arm) {   // drag SORTANT arme sur une ligne : demarre apres ~5px
                 if (!(wparam & MK_LBUTTON)) g_fdrag_arm = 0;
                 else if (abs(g_mouse_x - g_fdrag_x0) > 5 || abs(g_mouse_y - g_fdrag_y0) > 5) {
@@ -1818,7 +1834,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         case WM_LBUTTONUP:
             g_fdrag_arm = 0;   // press sur une ligne relache sans mouvement : simple clic
             if (g_cbsweep_on) {   // fin du balayage de selection (la selection est deja posee)
-                g_cbsweep_on = 0; g_cbsweep_pane = -1; g_cbsweep_last = -1;
+                cbsweep_end();
                 ReleaseCapture();
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
@@ -4574,16 +4590,25 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
 
         int hovered = mouse_in_list && g_mouse_x < list_x + row_w &&
                       g_mouse_y >= ry && g_mouse_y < ry + row_h;
-        // Balayage en cours : cette ligne prend l'etat du geste, et avec elle TOUT
-        // l'intervalle depuis la derniere ligne peinte -- a la souris rapide, plusieurs
-        // lignes passent entre deux frames et seraient sautees. Peu importe la colonne
-        // survolee : le geste porte sur la ligne entiere.
+        // Balayage en cours : la bande va de la ligne PRESSEE a celle-ci. On la recalcule en
+        // entier plutot que d'ajouter la seule ligne survolee -- c'est ce qui permet de
+        // RECULER (les lignes depassees sortent de la bande) et, accessoirement, de ne rien
+        // sauter quand la souris va vite et que plusieurs lignes passent entre deux frames.
+        // Peu importe la colonne survolee : le geste porte sur la ligne entiere.
         if (g_cbsweep_on && hovered && g_cbsweep_pane == (int)(pane - g_tabs) &&
-            di != g_cbsweep_last) {
-            int lo = g_cbsweep_last < di ? g_cbsweep_last : di;
-            int hi = g_cbsweep_last < di ? di : g_cbsweep_last;
-            selection_paint(pane, lo, hi, g_cbsweep_state, di);
-            g_cbsweep_last = di;
+            di != g_cbsweep_to) {
+            int olo = g_cbsweep_from < g_cbsweep_to ? g_cbsweep_from : g_cbsweep_to;
+            int ohi = g_cbsweep_from < g_cbsweep_to ? g_cbsweep_to : g_cbsweep_from;
+            int nlo = g_cbsweep_from < di ? g_cbsweep_from : di;
+            int nhi = g_cbsweep_from < di ? di : g_cbsweep_from;
+            // Ce qui SORT de la bande retrouve son etat d'avant le geste. Les deux bandes
+            // partagent la ligne pressee, donc la difference est au plus un bout de chaque cote.
+            if (g_cbsweep_snap) {
+                if (nlo > olo) selection_restore(pane, olo, nlo - 1, g_cbsweep_snap, g_cbsweep_snap_n);
+                if (nhi < ohi) selection_restore(pane, nhi + 1, ohi, g_cbsweep_snap, g_cbsweep_snap_n);
+            }
+            selection_paint(pane, nlo, nhi, g_cbsweep_state, di);
+            g_cbsweep_to = di;
             g_dirty = 1;
         }
         if (hovered) {
@@ -4610,18 +4635,28 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
             float icx_cb = x_name + (pane->disp_active ? indent + TREE_CHEV_W : 0.0f);
             if ((g_click || g_dblclick) && !on_chevron &&
                 g_mouse_x >= icx_cb - 2.0f * g_dpi_scale && g_mouse_x < icx_cb + 18.0f * g_dpi_scale) {
+                // La photo se prend AVANT la bascule : c'est l'etat d'avant le geste qu'il
+                // faudra rendre aux lignes qu'on quittera.
+                if (g_click) {
+                    cbsweep_end();   // un geste precedent mal termine ne doit rien laisser
+                    int nrows_ = pane_disp_count(pane);
+                    if (nrows_ > 0) g_cbsweep_snap = (unsigned char *)malloc((size_t)nrows_);
+                    if (g_cbsweep_snap)
+                        g_cbsweep_snap_n = selection_snapshot(pane, g_cbsweep_snap, nrows_);
+                }
                 apply_selection(pane, di, 1, 0);
                 click_on_row = 1;
                 if (g_click) {
-                    // ...et le press ARME un balayage : tant que le bouton reste enfonce, les
-                    // lignes survolees prennent l'etat que vient de recevoir celle-ci. Le drag
-                    // SORTANT n'est donc plus arme ici -- les deux gestes partiraient du meme
-                    // bouton au meme pixel, et il faudrait trancher apres coup. Il reste
+                    // ...et le press ARME un balayage : tant que le bouton reste enfonce, la
+                    // bande s'etire de cette ligne jusqu'a celle que survole le pointeur. Le
+                    // drag SORTANT n'est donc plus arme ici -- les deux gestes partiraient du
+                    // meme bouton au meme pixel, et il faudrait trancher apres coup. Il reste
                     // disponible partout ailleurs sur la ligne (nom, colonnes).
                     g_cbsweep_on    = 1;
                     g_cbsweep_pane  = (int)(pane - g_tabs);
                     g_cbsweep_state = e->selected;
-                    g_cbsweep_last  = di;
+                    g_cbsweep_from  = di;
+                    g_cbsweep_to    = di;
                 }
                 g_click = 0; g_dblclick = 0;
             }

@@ -32,6 +32,27 @@ void selection_clear(Pane *p) {
     for (int i = 0; i < n; i++) { FileEntry *e = pane_disp_entry(p, i); if (e) e->selected = 0; }
 }
 
+// Photographie l'etat de selection de toutes les lignes affichees, une valeur par ligne.
+// Retourne le nombre de lignes ecrites (borne par `cap`). Sert au balayage a la case a cocher :
+// reculer doit DEFAIRE, et defaire suppose de savoir ce qu'il y avait avant.
+int selection_snapshot(Pane *p, unsigned char *out, int cap) {
+    int n = pane_disp_count(p);
+    if (n > cap) n = cap;
+    for (int i = 0; i < n; i++) { FileEntry *x = pane_disp_entry(p, i); out[i] = (unsigned char)(x && x->selected); }
+    return n;
+}
+
+// Rend a un intervalle l'etat qu'il avait au moment de la photo. Ce n'est PAS l'inverse de
+// l'etat peint : une ligne deja selectionnee avant le geste, survolee puis quittee, doit
+// rester selectionnee.
+void selection_restore(Pane *p, int lo, int hi, const unsigned char *snap, int snap_n) {
+    int n = pane_disp_count(p);
+    if (lo < 0) lo = 0;
+    if (hi > n - 1)      hi = n - 1;
+    if (hi > snap_n - 1) hi = snap_n - 1;
+    for (int i = lo; i <= hi; i++) { FileEntry *x = pane_disp_entry(p, i); if (x) x->selected = snap[i]; }
+}
+
 // Force un INTERVALLE de lignes affichees a l'etat `on`, sans toucher au reste de la selection,
 // et pose le focus sur `focus`. Sert au balayage a la case a cocher : la ligne pressee decide
 // de l'etat, toutes celles que la souris survole ensuite le RECOIVENT. Un etat impose, et non
