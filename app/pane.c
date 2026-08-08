@@ -32,6 +32,20 @@ void selection_clear(Pane *p) {
     for (int i = 0; i < n; i++) { FileEntry *e = pane_disp_entry(p, i); if (e) e->selected = 0; }
 }
 
+// Force un INTERVALLE de lignes affichees a l'etat `on`, sans toucher au reste de la selection,
+// et pose le focus sur `focus`. Sert au balayage a la case a cocher : la ligne pressee decide
+// de l'etat, toutes celles que la souris survole ensuite le RECOIVENT. Un etat impose, et non
+// une bascule par ligne : sinon le moindre va-et-vient du pointeur ferait clignoter la
+// selection au lieu de l'etendre.
+void selection_paint(Pane *p, int lo, int hi, int on, int focus) {
+    int n = pane_disp_count(p);
+    if (lo < 0) lo = 0;
+    if (hi > n - 1) hi = n - 1;
+    for (int i = lo; i <= hi; i++) { FileEntry *x = pane_disp_entry(p, i); if (x) x->selected = on; }
+    if (focus >= 0 && focus < n) { p->selected = focus; p->anchor = focus; }
+    g_sb_sel_path[0] = 0;   // comme apply_selection : la sidebar perd son entree courante
+}
+
 // Applique une selection a l'index d'affichage `di` d'un panneau, selon les modificateurs :
 // Maj = plage depuis l'ancre, Ctrl = bascule, sinon = unique. (L'entree reelle est resolue
 // via pane_disp_entry : marche aussi bien pour la liste plate que pour l'arbre.)

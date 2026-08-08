@@ -403,6 +403,14 @@ static int   g_drag_armed   = 0;   // bouton enfonce sur un onglet (pas encore u
 static int   g_drag_arm_tab = -1;  // onglet (index pool) potentiellement glisse
 static int   g_drag_x0 = 0, g_drag_y0 = 0;
 static int   g_drag_tab     = -1;  // onglet (index pool) en cours de glissement (-1 = aucun)
+// --- Balayage de selection a la case a cocher ---------------------------------------------
+// Presser la case d'une ligne PUIS glisser etend la selection a toutes les lignes survolees.
+// L'etat obtenu sur la ligne pressee (cochee ou decochee) pilote tout le geste : on peint,
+// on ne bascule pas -- une bascule par ligne ferait clignoter la selection au va-et-vient.
+static int   g_cbsweep_on    = 0;   // balayage en cours (bouton tenu)
+static int   g_cbsweep_pane  = -1;  // panneau ou il a demarre (les autres l'ignorent)
+static int   g_cbsweep_state = 1;   // etat a peindre : 1 = selectionner, 0 = deselectionner
+static int   g_cbsweep_last  = -1;  // derniere ligne peinte (borne de l'intervalle a combler)
 static int   g_drop_tab     = -1;  // depot a appliquer (differe)
 static int   g_drop_x = 0, g_drop_y = 0;
 int          g_hover_link   = 0;   // survol cliquable (curseur main) -- extern dans ui_state.h
@@ -1169,6 +1177,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // n'envoie PAS WM_SETCURSOR a une fenetre qui tient la capture.
             if (g_hdrag_on) SetCursor(LoadCursor(NULL, IDC_SIZEALL));
             if (g_colresize_on) SetCursor(LoadCursor(NULL, IDC_SIZEWE));   // idem (capture tenue)
+            // Balayage de selection : si le bouton n'est plus tenu (capture perdue, relachement
+            // avale par une autre fenetre), le geste s'arrete ici -- sans ce filet il
+            // continuerait a peindre au simple survol.
+            if (g_cbsweep_on && !(wparam & MK_LBUTTON)) {
+                g_cbsweep_on = 0; g_cbsweep_pane = -1; g_cbsweep_last = -1;
+            }
             if (g_fdrag_arm) {   // drag SORTANT arme sur une ligne : demarre apres ~5px
                 if (!(wparam & MK_LBUTTON)) g_fdrag_arm = 0;
                 else if (abs(g_mouse_x - g_fdrag_x0) > 5 || abs(g_mouse_y - g_fdrag_y0) > 5) {
@@ -1794,12 +1808,21 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
             g_dirty = 1;
             if (g_ready) render_frame(hwnd);   // traite le clic immediatement
-            if (g_filter_ef.drag || g_sbar_drag || g_tfpop_ef.drag || g_vslider_drag) SetCapture(hwnd);   // glissement (champ / popup / scroll / slider)
+            // Glissements qui doivent recevoir leur relachement meme si la souris sort de la
+            // fenetre (champ / popup / scroll / slider / balayage de selection).
+            if (g_filter_ef.drag || g_sbar_drag || g_tfpop_ef.drag || g_vslider_drag ||
+                g_cbsweep_on) SetCapture(hwnd);
             return 0;
         }
 
         case WM_LBUTTONUP:
             g_fdrag_arm = 0;   // press sur une ligne relache sans mouvement : simple clic
+            if (g_cbsweep_on) {   // fin du balayage de selection (la selection est deja posee)
+                g_cbsweep_on = 0; g_cbsweep_pane = -1; g_cbsweep_last = -1;
+                ReleaseCapture();
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             if (g_colresize_on) {   // fin du redimensionnement de colonne
                 g_colresize_on = 0;
                 ReleaseCapture();
@@ -4465,6 +4488,22 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         }
     }
 
+    // Balayage de selection arrive pres d'un bord : la liste defile TOUTE SEULE, sinon le
+    // geste buterait sur la derniere ligne visible. Cadence bornee par une horloge et non par
+    // la frame : la souris peut rester immobile au bord, alors que le rendu, lui, tourne a la
+    // frequence de l'ecran -- sans cette borne la vitesse dependrait du plafond d'images.
+    if (g_cbsweep_on && g_cbsweep_pane == (int)(pane - g_tabs) &&
+        g_mouse_x >= list_x && g_mouse_x < list_x + inner_w) {
+        static unsigned long long s_sweep_t = 0;   // instant absolu : u64 ms (JAMAIS float)
+        unsigned long long now = GetTickCount64();
+        float band = 24.0f * g_dpi_scale, d = 0.0f;
+        if      ((float)g_mouse_y <  list_y + band && pane->scroll_y > 0.0f) d = -row_h * 0.5f;
+        else if ((float)g_mouse_y >= list_y + list_h - band)                 d =  row_h * 0.5f;
+        if (d != 0.0f) {
+            if (now - s_sweep_t >= 16) { pane->scroll_y += d; s_sweep_t = now; }
+            g_dirty = 1;   // garder la boucle eveillee : la souris, elle, ne bouge plus
+        }
+    }
     pane->scroll_y = ui_clamp_scroll(pane->scroll_y, eff_content_h, list_h);
     int first = 0, vis = 0;
     ui_visible_range(pane->scroll_y, list_h, row_h, n, &first, &vis);
@@ -4535,6 +4574,18 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
 
         int hovered = mouse_in_list && g_mouse_x < list_x + row_w &&
                       g_mouse_y >= ry && g_mouse_y < ry + row_h;
+        // Balayage en cours : cette ligne prend l'etat du geste, et avec elle TOUT
+        // l'intervalle depuis la derniere ligne peinte -- a la souris rapide, plusieurs
+        // lignes passent entre deux frames et seraient sautees. Peu importe la colonne
+        // survolee : le geste porte sur la ligne entiere.
+        if (g_cbsweep_on && hovered && g_cbsweep_pane == (int)(pane - g_tabs) &&
+            di != g_cbsweep_last) {
+            int lo = g_cbsweep_last < di ? g_cbsweep_last : di;
+            int hi = g_cbsweep_last < di ? di : g_cbsweep_last;
+            selection_paint(pane, lo, hi, g_cbsweep_state, di);
+            g_cbsweep_last = di;
+            g_dirty = 1;
+        }
         if (hovered) {
             // Recherche : clic sur la colonne EMPLACEMENT = quitter la recherche, aller a ce
             // dossier et y SELECTIONNER le fichier (navigation differee via g_locnav_*).
@@ -4561,7 +4612,17 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
                 g_mouse_x >= icx_cb - 2.0f * g_dpi_scale && g_mouse_x < icx_cb + 18.0f * g_dpi_scale) {
                 apply_selection(pane, di, 1, 0);
                 click_on_row = 1;
-                if (g_click) { g_fdrag_arm = 1; g_fdrag_x0 = g_mouse_x; g_fdrag_y0 = g_mouse_y; }
+                if (g_click) {
+                    // ...et le press ARME un balayage : tant que le bouton reste enfonce, les
+                    // lignes survolees prennent l'etat que vient de recevoir celle-ci. Le drag
+                    // SORTANT n'est donc plus arme ici -- les deux gestes partiraient du meme
+                    // bouton au meme pixel, et il faudrait trancher apres coup. Il reste
+                    // disponible partout ailleurs sur la ligne (nom, colonnes).
+                    g_cbsweep_on    = 1;
+                    g_cbsweep_pane  = (int)(pane - g_tabs);
+                    g_cbsweep_state = e->selected;
+                    g_cbsweep_last  = di;
+                }
                 g_click = 0; g_dblclick = 0;
             }
             if (g_click) {
@@ -4577,7 +4638,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
             // Uniquement sur le panneau ACTIF et hors selection multiple en cours -- sinon
             // promener la souris apres un Ctrl+clic detruirait ce qu'on vient de construire.
             if (g_hover_select && active && !g_click && !g_rclick &&
-                pane->selected != di && !g_fdrag_arm && !g_rdrag_arm) {
+                pane->selected != di && !g_fdrag_arm && !g_rdrag_arm && !g_cbsweep_on) {
                 apply_selection(pane, di, 0, 0);
             }
             if (gesture_opens(r_is_dir)) {

@@ -252,6 +252,7 @@ int       pane_disp_count(Pane *p);         // nombre de lignes affichees (liste
 FileEntry *pane_disp_entry(Pane *p, int di);// entree a la ligne d'affichage `di` (NULL si hors bornes)
 void      selection_clear(Pane *p);         // deselectionne toutes les entrees affichees
 void      apply_selection(Pane *p, int di, int ctrl, int shift); // selection (unique/plage/bascule)
+void      selection_paint(Pane *p, int lo, int hi, int on, int focus);  // etat IMPOSE a un intervalle
 
 extern char g_rename_path[1024];        // chemin absolu de l'element renomme (identite)
 extern char g_rename_start_path[1024];  // demande de renommage differee, par chemin
