@@ -12,6 +12,7 @@
 #include "settings.h"
 #include "commands.h"   // g_commands (persistance des raccourcis remappes)
 #include "app.h"
+#include "inspector.h"    // inspector_sel_sort / _set_sel_sort (critere de tri)
 #include "theme.h"
 #include "font.h"      // FONT_FAMILY_MAX (famille de police persistee)
 #include "i18n.h"
@@ -328,6 +329,7 @@ void settings_load(void) {
         g_single_click      = json_get_int(g_sroot, "single_click", 0);
         g_single_click_dirs = json_get_int(g_sroot, "single_click_dirs", 0);
         g_hover_select      = json_get_int(g_sroot, "hover_select", 0);
+        inspector_set_sel_sort(json_get_int(g_sroot, "insp_sel_sort", 0));
         g_inspector_layout  = json_get_int(g_sroot, "inspector_layout", 0);
         if (g_inspector_layout < 0 || g_inspector_layout > 2) g_inspector_layout = 0;
         g_newtab_show       = json_get_int(g_sroot, "newtab_show", 0);
@@ -526,6 +528,7 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "single_click_dirs", g_single_click_dirs);
     json_w_kv_int(&w, "hover_select", g_hover_select);
     json_w_kv_int(&w, "inspector_layout", g_inspector_layout);
+    json_w_kv_int(&w, "insp_sel_sort", inspector_sel_sort());
     json_w_kv_int(&w, "newtab_show", g_newtab_show);
     json_w_kv_int(&w, "breadcrumbs", g_breadcrumbs);
     json_w_kv_str(&w, "font_name", g_font_name);

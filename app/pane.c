@@ -26,8 +26,19 @@ FileEntry *pane_disp_entry(Pane *p, int di) {
     return &pane_list(p)->entries[pane_filt(p)[di]];
 }
 
+// Version de la SELECTION : incrementee par TOUT ce qui la modifie. Elle sert a ne recalculer
+// un agregat (le recapitulatif multi-selection de l'inspecteur) que s'il a change -- comparer
+// les NOMBRES d'elements ne suffirait pas, deux selections de meme taille pouvant porter sur
+// des fichiers differents.
+//
+// INVARIANT : toute ecriture de FileEntry.selected passe par une fonction d'ici, ou incremente
+// ce compteur elle-meme. L'oublier ne casse rien de visible sur le coup -- le recapitulatif
+// reste simplement perime, ce qui est ensuite difficile a relier a sa cause.
+unsigned g_sel_gen = 0;
+
 // Vide la selection de toutes les entrees affichees d'un panneau.
 void selection_clear(Pane *p) {
+    g_sel_gen++;
     int n = pane_disp_count(p);
     for (int i = 0; i < n; i++) { FileEntry *e = pane_disp_entry(p, i); if (e) e->selected = 0; }
 }
@@ -35,6 +46,13 @@ void selection_clear(Pane *p) {
 // Photographie l'etat de selection de toutes les lignes affichees, une valeur par ligne.
 // Retourne le nombre de lignes ecrites (borne par `cap`). Sert au balayage a la case a cocher :
 // reculer doit DEFAIRE, et defaire suppose de savoir ce qu'il y avait avant.
+// Selectionne (on = 1) ou deselectionne (on = 0) TOUTES les lignes affichees.
+void selection_all(Pane *p, int on) {
+    g_sel_gen++;
+    int n = pane_disp_count(p);
+    for (int i = 0; i < n; i++) { FileEntry *e = pane_disp_entry(p, i); if (e) e->selected = on; }
+}
+
 int selection_snapshot(Pane *p, unsigned char *out, int cap) {
     int n = pane_disp_count(p);
     if (n > cap) n = cap;
@@ -46,6 +64,7 @@ int selection_snapshot(Pane *p, unsigned char *out, int cap) {
 // l'etat peint : une ligne deja selectionnee avant le geste, survolee puis quittee, doit
 // rester selectionnee.
 void selection_restore(Pane *p, int lo, int hi, const unsigned char *snap, int snap_n) {
+    g_sel_gen++;
     int n = pane_disp_count(p);
     if (lo < 0) lo = 0;
     if (hi > n - 1)      hi = n - 1;
@@ -59,6 +78,7 @@ void selection_restore(Pane *p, int lo, int hi, const unsigned char *snap, int s
 // une bascule par ligne : sinon le moindre va-et-vient du pointeur ferait clignoter la
 // selection au lieu de l'etendre.
 void selection_paint(Pane *p, int lo, int hi, int on, int focus) {
+    g_sel_gen++;
     int n = pane_disp_count(p);
     if (lo < 0) lo = 0;
     if (hi > n - 1) hi = n - 1;
@@ -71,6 +91,7 @@ void selection_paint(Pane *p, int lo, int hi, int on, int focus) {
 // Maj = plage depuis l'ancre, Ctrl = bascule, sinon = unique. (L'entree reelle est resolue
 // via pane_disp_entry : marche aussi bien pour la liste plate que pour l'arbre.)
 void apply_selection(Pane *p, int di, int ctrl, int shift) {
+    g_sel_gen++;
     g_sb_sel_path[0] = 0;   // selectionner dans la liste defocalise la sidebar (l'entree courante repasse en gris)
     int n = pane_disp_count(p);
     if (di < 0 || di >= n) return;

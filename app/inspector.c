@@ -27,6 +27,8 @@
 #include "glyphs.h"       // ICON_CLOSE, ICON_I_*, ICON_CHEVRON_*
 #include "icons.h"        // icons_get_file (grande icone pour les non-images)
 #include "files.h"        // files_format_size / files_format_time
+#include "i18n.h"         // tr(STR_SEL_*) : libelles du recapitulatif de selection
+#include "settings.h"     // settings_mark_dirty (critere de tri du recapitulatif)
 #include "fileops.h"      // fileops_copy_text (copie de la selection texte)
 #include "utf8.h"         // utf8_next (hit-test du caret dans le texte)
 #include "renderer.h"     // renderer_texture_*, renderer_set_preview
@@ -134,6 +136,14 @@ typedef struct WrapLine { int a, b; } WrapLine;   // segment [a, b) dans g_txt
 static WrapLine *g_wraps = NULL;
 static int       g_nwraps = 0;
 static float     g_wrap_w = -1.0f;   // largeur pour laquelle g_wraps est valide
+
+// --- Recapitulatif de selection multiple (rempli par main.c, cf. inspector.h) ---
+static InspSelType g_sel[INSP_SEL_TYPES_MAX];
+static int  g_sel_ntypes = 0;
+static int  g_sel_n = 0, g_sel_dirs = 0, g_sel_files = 0;
+static unsigned long long g_sel_total = 0;
+static int  g_sel_total_known = 1;
+static int  g_sel_sort = 0;   // 0 = par nombre, 1 = par taille
 
 // Carte d'infos : 0 = fermee, 1 = basique (chemin/type/taille/dates), 2 = complete (shell).
 static int   g_info = 0;
@@ -643,6 +653,39 @@ static void load_props(const wchar_t *wpath) {
 
 // ============================== API ==============================
 
+void inspector_set_selection(int nsel, int ndirs, int nfiles,
+                             unsigned long long total, int total_known,
+                             const InspSelType *types, int ntypes) {
+    if (ntypes < 0) ntypes = 0;
+    if (ntypes > INSP_SEL_TYPES_MAX) ntypes = INSP_SEL_TYPES_MAX;
+    // Rien de neuf : ne pas salir la frame. Le recapitulatif est recalcule par main.c des que
+    // la selection change, mais il repasse aussi ici quand une taille de dossier arrive.
+    int same = (nsel == g_sel_n && ntypes == g_sel_ntypes && total == g_sel_total &&
+                total_known == g_sel_total_known);
+    if (same)
+        for (int i = 0; i < ntypes; i++)
+            if (types[i].count != g_sel[i].count || types[i].size != g_sel[i].size ||
+                strcmp(types[i].label, g_sel[i].label) != 0) { same = 0; break; }
+    if (same) return;
+    g_sel_n = nsel; g_sel_dirs = ndirs; g_sel_files = nfiles;
+    g_sel_total = total; g_sel_total_known = total_known;
+    g_sel_ntypes = ntypes;
+    for (int i = 0; i < ntypes; i++) g_sel[i] = types[i];
+    g_dirty = 1;
+}
+
+void inspector_clear_selection(void) {
+    if (g_sel_n == 0 && g_sel_ntypes == 0) return;
+    g_sel_n = g_sel_dirs = g_sel_files = 0;
+    g_sel_ntypes = 0; g_sel_total = 0; g_sel_total_known = 1;
+    g_dirty = 1;
+}
+
+int  inspector_sel_multi(void)     { return g_sel_n > 1; }
+int  inspector_sel_sort(void)      { return g_sel_sort; }
+void inspector_set_sel_sort(int m) { g_sel_sort = (m == 1) ? 1 : 0; }
+
+
 int  inspector_is_open(void) { return g_open; }
 void inspector_close(void)   { g_open = 0; }
 void inspector_toggle(void)  { g_open = !g_open; }
@@ -1121,6 +1164,122 @@ static int float_button(float x, float y, float sz, unsigned int cp, Color ic,
 }
 
 // Bouton ICONE avec etat actif (les toolbar_button de la barre d'outils n'en ont pas).
+// --- Recapitulatif d'une selection multiple ------------------------------------------------
+// Bloc centre : le compte, sa ventilation dossiers/fichiers, le poids total, puis une ligne par
+// type. Le tri se fait ICI, a l'affichage, et non a la construction : changer de critere ne doit
+// pas obliger main.c a reparcourir la selection.
+static int draw_selection_summary(const Theme *th, float ax, float ay, float aw, float ah,
+                                  float clx, float cly, float clw, float clh) {
+    int cnt = 0;
+    float dpi = g_dpi_scale;
+    float lh  = g_menu_font.line_height;
+
+    // Ordre d'affichage : on trie des INDEX, la table reste telle que main.c l'a donnee.
+    int ord[INSP_SEL_TYPES_MAX];
+    for (int i = 0; i < g_sel_ntypes; i++) ord[i] = i;
+    for (int i = 1; i < g_sel_ntypes; i++) {          // tri par insertion : 32 elements au plus
+        int v = ord[i], j = i - 1;
+        while (j >= 0) {
+            const InspSelType *a = &g_sel[ord[j]], *b = &g_sel[v];
+            // Critere principal, puis l'autre en departage : deux types de meme compte se
+            // rangent par poids, et inversement. Sans ce second critere l'ordre dependrait de
+            // l'ordre de decouverte, donc du tri de la liste -- il changerait sans raison.
+            int swap = (g_sel_sort == 0)
+                     ? (a->count <  b->count || (a->count == b->count && a->size < b->size))
+                     : (a->size  <  b->size  || (a->size  == b->size  && a->count < b->count));
+            if (!swap) break;
+            ord[j + 1] = ord[j]; j--;
+        }
+        ord[j + 1] = v;
+    }
+
+    // --- Mesures : la hauteur du bloc decide de son centrage vertical ---
+    float rowh  = 26.0f * dpi;
+    float headh = g_font.line_height + 4.0f * dpi + lh + 10.0f * dpi + lh + 14.0f * dpi;
+    int   shown = g_sel_ntypes;
+    float availh = ah - headh - 8.0f * dpi;
+    int   fits = (int)(availh / rowh);
+    if (fits < 1) fits = 1;
+    int   hidden = 0;
+    if (shown > fits) { shown = fits - 1; hidden = g_sel_ntypes - shown; if (shown < 0) shown = 0; }
+    float blockh = headh + (float)(shown + (hidden ? 1 : 0)) * rowh;
+    float y = ay + (ah - blockh) * 0.5f;
+    if (y < ay) y = ay;
+
+    // Largeur du tableau : bornee, mais jamais plus large que la zone.
+    float tw = 340.0f * dpi; if (tw > aw - 16.0f * dpi) tw = aw - 16.0f * dpi;
+    float tx = ax + (aw - tw) * 0.5f;
+
+    // --- En-tete : "12 elements selectionnes" ---
+    char buf[160];
+    snprintf(buf, sizeof(buf), "%d %s", g_sel_n, tr(STR_SEL_ITEMS));
+    float w = font_text_width(&g_font, buf);
+    cnt += font_emit_text(&g_frame_arena, &g_font, buf, ax + (aw - w) * 0.5f, y,
+                          COL(th->text), clx, cly, clw, clh);
+    y += g_font.line_height + 4.0f * dpi;
+
+    // Ventilation dossiers / fichiers : seulement si les deux existent, sinon elle repete
+    // l'evidence ("9 elements selectionnes / 9 fichiers").
+    if (g_sel_dirs > 0 && g_sel_files > 0) {
+        snprintf(buf, sizeof(buf), "%d %s \xC2\xB7 %d %s",
+                 g_sel_dirs, tr(STR_SEL_FOLDERS), g_sel_files, tr(STR_SEL_FILES));
+        w = font_text_width(&g_menu_font, buf);
+        font_emit_text(&g_small_arena, &g_menu_font, buf, ax + (aw - w) * 0.5f, y,
+                       COL(th->text_dim), clx, cly, clw, clh);
+    }
+    y += lh + 10.0f * dpi;
+
+    // Poids total. Une taille de dossier n'est connue qu'apres parcours recursif : tant qu'il en
+    // manque une, on le DIT au lieu d'afficher un total silencieusement faux.
+    char szb[32];
+    files_format_size(g_sel_total, szb, sizeof(szb));
+    snprintf(buf, sizeof(buf), g_sel_total_known ? "%s" : "%s +\xE2\x80\xA6", szb);
+    w = font_text_width(&g_menu_font, buf);
+    font_emit_text(&g_small_arena, &g_menu_font, buf, ax + (aw - w) * 0.5f, y,
+                   COL(th->text_faint), clx, cly, clw, clh);
+    y += lh + 14.0f * dpi;
+
+    // --- Une ligne par type : icone, libelle, compte, poids ---
+    float isz = (float)icons_size();
+    float cntw = 46.0f * dpi;                     // colonne "compte", alignee a droite
+    float szw  = 86.0f * dpi;                     // colonne "poids",  alignee a droite
+    for (int k = 0; k < shown; k++) {
+        const InspSelType *t = &g_sel[ord[k]];
+        float ry = y + (float)k * rowh;
+        float u0, v0, u1, v1;
+        icons_get_file(t->repr, t->label, t->is_dir, 0, &u0, &v0, &u1, &v1);
+        if (u1 > u0)
+            cnt += push_icon(&g_frame_arena, tx, (float)(int)(ry + (rowh - isz) * 0.5f + 0.5f), isz,
+                             u0, v0, u1, v1, clx, cly, clw, clh);
+        float lx = tx + isz + 8.0f * dpi;
+        float lw = tw - (isz + 8.0f * dpi) - cntw - szw;
+        font_emit_text(&g_small_arena, &g_menu_font, t->label, lx, ry + (rowh - lh) * 0.5f,
+                       COL(th->text), lx, ry, lw, rowh);
+
+        snprintf(buf, sizeof(buf), "%d", t->count);
+        w = font_text_width(&g_menu_font, buf);
+        font_emit_text(&g_small_arena, &g_menu_font, buf, tx + tw - szw - w, ry + (rowh - lh) * 0.5f,
+                       COL(th->text_dim), clx, cly, clw, clh);
+
+        // Un dossier dont la taille n'est pas encore connue affiche un tiret cadratin, pas 0.
+        if (t->size_known) files_format_size(t->size, szb, sizeof(szb));
+        else               snprintf(szb, sizeof(szb), "\xE2\x80\x94");
+        w = font_text_width(&g_menu_font, szb);
+        font_emit_text(&g_small_arena, &g_menu_font, szb, tx + tw - w, ry + (rowh - lh) * 0.5f,
+                       COL(th->text_faint), clx, cly, clw, clh);
+    }
+
+    // Ce qui ne tient pas est ANNONCE : une liste tronquee en silence se lit comme une liste
+    // complete.
+    if (hidden > 0) {
+        snprintf(buf, sizeof(buf), "+ %d %s", hidden, tr(STR_SEL_MORE));
+        float ry = y + (float)shown * rowh;
+        font_emit_text(&g_small_arena, &g_menu_font, buf, tx + isz + 8.0f * dpi,
+                       ry + (rowh - lh) * 0.5f, COL(th->text_faint), clx, cly, clw, clh);
+    }
+    return cnt;
+}
+
 // --- Bascules de fond (damier, fond sombre) : icones DESSINEES ---------------------------
 // Deux raisons de ne pas les rendre comme du texte. La taille d'abord :
 // font_emit_icon_sized ne sait que REDUIRE un glyphe, jamais l'agrandir, donc un caractere
@@ -1289,6 +1448,22 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         x += bcw + 16.0f * dpi;
     }
 
+    if (g_sel_n > 1) {
+        // Critere de tri du recapitulatif. Deux cellules EXCLUSIVES plutot qu'un bouton dont
+        // le libelle bascule : un tel bouton ne dit jamais s'il annonce l'etat courant ou
+        // l'action a venir. Meme forme que les groupes placement et zoom de cette rangee.
+        const char *l0 = tr(STR_SEL_SORT_COUNT), *l1 = tr(STR_SEL_SORT_SIZE);
+        float w0 = font_text_width(&g_menu_font, l0) + 18.0f * dpi;
+        float w1 = font_text_width(&g_menu_font, l1) + 18.0f * dpi;
+        group_frame(th, x - 4.0f, bar_y - 2.0f, w0 + w1 + 8.0f, bsz + 4.0f, clx, cly, clw, clh, &cnt);
+        if (text_button(th, x, bar_y, w0, bsz, l0, g_sel_sort == 0, &g_menu_font, clx, cly, clw, clh, &cnt))
+            { g_sel_sort = 0; settings_mark_dirty(); g_dirty = 1; }
+        x += w0;
+        if (text_button(th, x, bar_y, w1, bsz, l1, g_sel_sort == 1, &g_menu_font, clx, cly, clw, clh, &cnt))
+            { g_sel_sort = 1; settings_mark_dirty(); g_dirty = 1; }
+        x += w1 + 16.0f * dpi;
+    }
+
     if (g_tex) {   // groupe zoom + habillage : seulement pour les images decodees
         float gw = bcw * 3 + 8.0f;
         group_frame(th, x - 4.0f, bar_y - 2.0f, gw, bsz + 4.0f, clx, cly, clw, clh, &cnt);
@@ -1319,7 +1494,9 @@ int inspector_build_emit(const Theme *th, int w, int h) {
     g_img_aw = 0.0f; // idem pour la zone image
     g_shown_w = 0.0f;
 
-    if (g_tex && g_img_w > 0 && g_img_h > 0 && aw > 4 && ah > 4) {
+    if (g_sel_n > 1) {
+        cnt += draw_selection_summary(th, ax, ay, aw, ah, clx, cly, clw, clh);
+    } else if (g_tex && g_img_w > 0 && g_img_h > 0 && aw > 4 && ah > 4) {
         g_img_ax = ax; g_img_ay = ay; g_img_aw = aw; g_img_ah = ah;
         // Habillage : damier de transparence (mode 5), ou fond uni clair/sombre.
         if (g_checker) {
@@ -1648,7 +1825,10 @@ int inspector_build_emit(const Theme *th, int w, int h) {
     // ⚠️ TOUT (fonds compris) est dessine dans la bande SMALL : le texte d'apercu .txt vit
     // dans cette bande, emis AVANT -- c'est le seul moyen de passer dessus avec un fond
     // OPAQUE (un fond de la bande principale serait recouvert par le texte d'apercu).
-    if (g_info == 0) {
+    if (g_sel_n > 1) {
+        // Ni nom ni carte d'infos : les deux parlent d'UN fichier, et il n'y en a pas un.
+        // Le compte est deja en tete du recapitulatif, inutile de le repeter ici.
+    } else if (g_info == 0) {
         float chx = g_ix + g_iw - bsz - 6.0f;
         float max_nw = g_iw * 0.45f;
         char nm[768];

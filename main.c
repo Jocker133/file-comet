@@ -3106,7 +3106,7 @@ static void typeahead_char(unsigned int cp) {
             P->selected = di;
             P->anchor   = di;
             selection_clear(P);
-            fl->entries[flt[di]].selected = 1;
+            fl->entries[flt[di]].selected = 1; g_sel_gen++;   // ecriture directe : cf. l'invariant
             g_scroll_to_sel = 1;
             return;
         }
@@ -3181,6 +3181,7 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
         pane->data_arena = na;
         pane->str_arena  = na_s;
         pane->files = nl;
+        g_sel_gen++;            // listing NEUF = plus rien de selectionne : cf. l'invariant
         pane->disp_count = 0;   // les lignes aplaties (disp) pointent dans l'ANCIENNE arene :
                                 // invalides jusqu'au prochain tree_flatten (dans pane_build).
                                 // Sans ca, un lecteur d'AVANT-build (bloc Inspector de
@@ -3233,6 +3234,7 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
     pane->data_arena = na;
     pane->str_arena  = na_s;
     pane->files = nl;
+    g_sel_gen++;            // idem : la selection est refaite par nom juste en dessous
     pane->disp_count = 0;   // idem branche navigation : disp pointe dans l'ancienne arene
                             // (detruite ci-dessous) -> invalide jusqu'au prochain flatten.
                             // C'est CE chemin (refresh watcher) qui crashait : editer un
@@ -3252,6 +3254,7 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
     files_sort_indices(&pane->files, pane->filtered, pane->filtered_count, pane->sort_col, pane->sort_desc);
 
     // Restaurer la selection par NOM (les entrees ont change d'adresse/d'index).
+    g_sel_gen++;   // ecriture directe sur une liste neuve : cf. l'invariant de g_sel_gen
     for (int i = 0; i < nl.count; i++) nl.entries[i].selected = 0;
     for (int oi = 0; oi < old.count; oi++) {
         if (!old.entries[oi].selected) continue;
@@ -3561,11 +3564,7 @@ void command_app_action(int what) {
                 inspector_file_changed(P->dir);       // rechargement de la preview
             }
             break;
-        case CMDA_SELECT_ALL: {
-            int n2 = pane_disp_count(P);
-            for (int i = 0; i < n2; i++) { FileEntry *e = pane_disp_entry(P, i); if (e) e->selected = 1; }
-            break;
-        }
+        case CMDA_SELECT_ALL: selection_all(P, 1); break;
         case CMDA_NEW_FOLDER:
             if (!P->search_mode) g_new_request = 1;
             break;
@@ -4384,6 +4383,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         FileList *cfl = pane_list(pane); int cfc = pane_fcount(pane);
         int allsel = (cfc > 0);                              // tout est-il deja selectionne ?
         for (int i = 0; i < cfc; i++) if (!cfl->entries[flt[i]].selected) { allsel = 0; break; }
+        g_sel_gen++;   // ecriture directe : cf. l'invariant de g_sel_gen
         for (int i = 0; i < cfc; i++) cfl->entries[flt[i]].selected = allsel ? 0 : 1;   // bascule
         g_click = 0; g_dblclick = 0;                         // ne pas trier/naviguer derriere
     } else if (colhead_hit && (g_click || g_dblclick) && fn_hit) {
@@ -7968,11 +7968,7 @@ static int cmd_run(int action, HWND hwnd) {
         case CA_COPYOTHER: command_app_action(CMDA_COPY_OTHER); break;
         case CA_MOVEOTHER: command_app_action(CMDA_MOVE_OTHER); break;
         case CA_NEWDIR:  g_new_request = 1; break;
-        case CA_SELECTALL: {
-            int n = pane_disp_count(P);
-            for (int i = 0; i < n; i++) { FileEntry *e = pane_disp_entry(P, i); if (e) e->selected = 1; }
-            break;
-        }
+        case CA_SELECTALL: selection_all(P, 1); break;
         case CA_RENAME:
             if (!P->search_mode && P->selected >= 0) {
                 if (P->disp_active) { int di = P->selected; if (di < P->disp_count && P->disp[di].depth == 0) g_rename_start = (int)(P->disp[di].e - P->files.entries); }
@@ -9681,6 +9677,46 @@ void dnd_after_drop(const char *dest) {
     (void)dest;
     g_refresh_pending = 1;   // re-scan de la vue courante a la prochaine frame
     dnd_repaint();
+}
+
+// --- Recapitulatif de la selection pour l'inspecteur ----------------------------------------
+// Parcourt la selection du panneau et la resume par LIBELLE DE TYPE -- le meme libelle que la
+// colonne Type et que le popup de types (cf. inspector.h). La table est statique : 32 entrees a
+// un chemin chacune font ~34 Ko, de quoi malmener une pile.
+static void inspector_feed_selection(Pane *P) {
+    static InspSelType t[INSP_SEL_TYPES_MAX];
+    int nt = 0, nsel = 0, ndirs = 0, nfiles = 0, total_known = 1;
+    unsigned long long total = 0;
+    int n = pane_disp_count(P);
+    for (int i = 0; i < n; i++) {
+        FileEntry *e = pane_disp_entry(P, i);
+        if (!e || !e->selected) continue;
+        nsel++;
+        if (e->is_dir) ndirs++; else nfiles++;
+        // La taille d'un dossier n'existe qu'apres parcours recursif (size_ready).
+        int known = e->is_dir ? e->size_ready : 1;
+        if (known) total += e->size; else total_known = 0;
+
+        char lbl[48];
+        files_type_label(e, lbl, sizeof(lbl));
+        int k = -1;
+        for (int j = 0; j < nt; j++) if (strcmp(t[j].label, lbl) == 0) { k = j; break; }
+        if (k < 0) {
+            if (nt >= INSP_SEL_TYPES_MAX) continue;   // au-dela on ne detaille plus, mais on compte
+            k = nt++;
+            snprintf(t[k].label, sizeof(t[k].label), "%s", lbl);
+            t[k].count = 0; t[k].is_dir = e->is_dir; t[k].size = 0; t[k].size_known = 1;
+            t[k].repr[0] = 0;
+            // Un representant du type, pour que la ligne porte la vraie icone (un .exe ou un
+            // .lnk a la sienne, elle ne se deduit pas de l'extension).
+            if (P->disp_active) snprintf(t[k].repr, sizeof(t[k].repr), "%s", P->disp[i].path);
+            else                entry_abs_path(P, pane_filt(P)[i], t[k].repr, sizeof(t[k].repr));
+        }
+        t[k].count++;
+        if (known) t[k].size += e->size; else t[k].size_known = 0;
+    }
+    if (nsel > 1) inspector_set_selection(nsel, ndirs, nfiles, total, total_known, t, nt);
+    else          inspector_clear_selection();
 }
 
 static Shape *build_frame_ui(int w, int h, int *out_count) {
@@ -11725,6 +11761,32 @@ static void render_frame(HWND hwnd) {
     double _t_d = now_ms();
     prof_add(PROF_FILTER, _t_d - _t_b);
 
+    // Recapitulatif MULTI-SELECTION : recalcule seulement quand la selection a CHANGE, ou
+    // qu'on a change de panneau. Sans cette garde on reparcourrait toute la liste a chaque
+    // image -- apres un Ctrl+A sur cent mille fichiers, a 165 images par seconde, c'est
+    // intenable. Exception : tant qu'une taille de dossier manque, on repasse a intervalle
+    // borne, le temps que le parcours recursif la fournisse (la selection, elle, n'a pas
+    // bouge : rien d'autre ne reveillerait le calcul).
+    if (inspector_is_open()) {
+        static unsigned          s_gen  = 0xFFFFFFFFu;
+        static int               s_pane = -1, s_search = -1, s_rows = -1;
+        static unsigned long long s_wait = 0;   // instant absolu : u64 ms (JAMAIS float)
+        int pidx = (int)(P - g_tabs);
+        unsigned long long now = GetTickCount64();
+        // Basculer en recherche, ou deplier un dossier, change la SOURCE affichee sans
+        // toucher a une seule case `selected` : le compteur de selection ne bougerait pas et
+        // le recapitulatif resterait celui d'avant. Deux valeurs O(1) suffisent a le voir.
+        int rows = pane_disp_count(P);
+        int due = (s_gen != g_sel_gen || s_pane != pidx ||
+                   s_search != P->search_mode || s_rows != rows);
+        if (!due && inspector_sel_multi() && now - s_wait >= 500) due = 1;
+        if (due) {
+            s_gen = g_sel_gen; s_pane = pidx; s_wait = now;
+            s_search = P->search_mode; s_rows = rows;
+            inspector_feed_selection(P);
+        }
+    }
+
     // L'inspector suit la SELECTION du panneau actif (ne recharge que si le chemin change).
     if (inspector_is_open() && P->selected >= 0) {
         FileEntry *e = pane_disp_entry(P, P->selected);
@@ -11890,6 +11952,7 @@ static void render_frame(HWND hwnd) {
         if (strcmp(d2, P->dir) == 0 && !P->scanning) {
             // Cible == dossier courant (racine de la recherche, .lnk local...) : navigate_to
             // est revenu SANS scan -> selection directe dans le listing courant.
+            g_sel_gen++;   // ecriture directe : cf. l'invariant de g_sel_gen
             for (int i2 = 0; i2 < P->files.count; i2++) P->files.entries[i2].selected = 0;
             P->selected = -1; P->anchor = -1;
             for (int i2 = 0; i2 < P->filtered_count; i2++) {

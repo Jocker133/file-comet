@@ -27,6 +27,35 @@ void inspector_close(void);
 void inspector_rotate(int dir);        // croix / Echap
 int  inspector_is_open(void);
 
+// --- Recapitulatif d'une selection MULTIPLE -------------------------------------------------
+// A partir de DEUX elements selectionnes, l'apercu perd son sens : previsualiser l'un des dix
+// fichiers repond a une question que personne n'a posee -- c'est la ligne focus, designee par
+// le hasard du dernier clic. La zone d'affichage montre alors ce qu'on a reellement sous la
+// main : combien d'elements, de quels types, pour quel poids.
+//
+// Le regroupement se fait par LIBELLE DE TYPE -- le meme que la colonne Type et que le popup
+// de types. Deux notions de "type" dans la meme application se paieraient cher le jour ou
+// l'on voudra restreindre une selection a un type : les deux doivent designer le meme ensemble.
+#define INSP_SEL_TYPES_MAX 32
+typedef struct {
+    char label[48];            // libelle de type ("Image PNG", "Dossier de fichiers"...)
+    char repr[1024];           // chemin d'un representant : sert a en prendre l'icone
+    int  count;
+    int  is_dir;
+    unsigned long long size;   // somme des tailles CONNUES de ce type
+    int  size_known;           // 0 = une taille au moins manque (dossier pas encore parcouru)
+} InspSelType;
+
+// main.c calcule, l'inspecteur affiche. Le panneau reste un observateur de la selection et
+// jamais l'inverse : c'est ce qui lui evite de devenir un deuxieme point de commande.
+void inspector_set_selection(int nsel, int ndirs, int nfiles,
+                             unsigned long long total, int total_known,
+                             const InspSelType *types, int ntypes);
+void inspector_clear_selection(void);   // retour a un seul element (ou aucun)
+int  inspector_sel_multi(void);         // 1 si le recapitulatif est affiche
+int  inspector_sel_sort(void);          // 0 = par nombre, 1 = par taille (persiste)
+void inspector_set_sel_sort(int mode);
+
 // La selection a (peut-etre) change : charge `abs_path` si different du fichier courant.
 // `name` = nom seul (icone), `type_label` = libelle de type (carte d'infos), `is_dir`.
 void inspector_set_file(const char *abs_path, const char *name,

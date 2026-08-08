@@ -250,7 +250,9 @@ int      *pane_filt(Pane *p);               // indices filtres actifs
 int       pane_fcount(Pane *p);             // nombre d'indices filtres actifs
 int       pane_disp_count(Pane *p);         // nombre de lignes affichees (liste plate ou arbre aplati)
 FileEntry *pane_disp_entry(Pane *p, int di);// entree a la ligne d'affichage `di` (NULL si hors bornes)
+extern unsigned g_sel_gen;                  // version de la selection (cf. app/pane.c)
 void      selection_clear(Pane *p);         // deselectionne toutes les entrees affichees
+void      selection_all(Pane *p, int on);   // (de)selectionne toutes les entrees affichees
 void      apply_selection(Pane *p, int di, int ctrl, int shift); // selection (unique/plage/bascule)
 void      selection_paint(Pane *p, int lo, int hi, int on, int focus);  // etat IMPOSE a un intervalle
 int       selection_snapshot(Pane *p, unsigned char *out, int cap);     // photo de la selection
