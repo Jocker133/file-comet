@@ -40,6 +40,11 @@ typedef struct {
     int           scur;                      // bloc de noms courant (-1 = aucun)
     unsigned      spos;                      // position d'ecriture dans le bloc courant
     volatile LONG count;                     // entrees PUBLIEES (seules lisibles par l'UI)
+    // Table d'internement des noms. ECRIVAIN UNIQUEMENT : aucun lecteur ne la touche, et
+    // elle est liberee des que la generation est close (cf. idx_ntab_free).
+    unsigned     *ntab;                      // offsets de noms deja au pool ; ~0u = creneau vide
+    unsigned      ntab_mask;                 // taille - 1 (puissance de deux)
+    unsigned      ntab_used;
 } IdxGen;
 
 static IdxGen        g_gens[2];
@@ -50,10 +55,84 @@ static LONG          g_started = 0;
 static const IdxEntry *idx_get(const IdxGen *g, int i) { return &g->eblk[i >> EBLOCK_SHIFT][i & EBLOCK_MASK]; }
 static const char     *idx_name(const IdxGen *g, unsigned o) { return g->sblk[o >> SBLOCK_SHIFT] + (o & SBLOCK_MASK); }
 
-// Ajoute un nom (UTF-8) au pool de `g` ; renvoie son offset encode, ~0u si plein.
+// --- Internement des noms (CONSTRUCTION uniquement) ------------------------------------------
+// Deux tiers des noms d'un disque sont des doublons : sur cette machine, `index.js` revient
+// 22 308 fois, `package.json` 19 972, `LICENSE` 13 522 -- 2,33 M d'entrees pour seulement 781 k
+// noms distincts. Une entree ne stockant qu'un OFFSET dans le pool, deux entrees peuvent
+// partager le meme nom sans rien changer au chemin de LECTURE : le pool reste append-only,
+// aucun octet ne bouge, et un lecteur sans verrou ne voit aucune difference.
+//
+// La table ne sert qu'a ECRIRE et disparait des que la generation est close. Elle coute ~8 Mo
+// le temps du scan pour en economiser ~30 par generation.
+//
+// Pourquoi ca compte au-dela de l'empreinte : une recherche est LINEAIRE, elle touche donc tout
+// le pool. Mesure, apres eviction complete de l'ensemble de travail, une seule recherche faisait
+// revenir 87 Mo et 22 000 defauts de page. Retrecir le pool retrecit ce prix-la, a chaque
+// recherche -- pas seulement le nombre affiche par le gestionnaire des taches.
+//
+// Case SIGNIFICATIVE : `README.md` et `Readme.md` restent deux noms. On compare les octets, pas
+// les lettres -- l'index doit restituer le nom tel qu'il est sur le disque.
+#define NTAB_MIN 16u                          // 65536 creneaux au depart (256 Ko)
+
+static unsigned idx_hash(const char *s) {
+    unsigned h = 2166136261u;                 // FNV-1a
+    for (; *s; s++) { h ^= (unsigned char)*s; h *= 16777619u; }
+    return h;
+}
+
+// Creneaux VIDES = ~0u, qui est deja la valeur d'echec d'un offset : aucun offset legitime ne
+// peut la prendre. (Un simple zero ne conviendrait pas : l'offset 0 est valide, c'est le tout
+// premier nom du pool.)
+static unsigned *idx_ntab_alloc(unsigned cap) {
+    unsigned *t = (unsigned *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)cap * sizeof(unsigned));
+    if (t) memset(t, 0xFF, (size_t)cap * sizeof(unsigned));
+    return t;
+}
+
+// Double la table et redistribue. Si l'agrandissement echoue on continue avec l'ancienne : une
+// table saturee degrade la deduplication, elle ne compromet jamais la correction.
+static void idx_ntab_grow(IdxGen *g) {
+    unsigned ncap = (g->ntab_mask + 1) * 2;
+    unsigned *nt = idx_ntab_alloc(ncap);
+    if (!nt) return;
+    unsigned nmask = ncap - 1;
+    for (unsigned i = 0; i <= g->ntab_mask; i++) {
+        unsigned v = g->ntab[i];
+        if (v == ~0u) continue;
+        unsigned h = idx_hash(idx_name(g, v)) & nmask;
+        while (nt[h] != ~0u) h = (h + 1) & nmask;
+        nt[h] = v;
+    }
+    HeapFree(GetProcessHeap(), 0, g->ntab);
+    g->ntab = nt; g->ntab_mask = nmask;
+}
+
+// Generation close : la table d'internement n'a plus d'utilite (le pool, lui, reste).
+static void idx_ntab_free(IdxGen *g) {
+    if (g->ntab) HeapFree(GetProcessHeap(), 0, g->ntab);
+    g->ntab = NULL; g->ntab_mask = 0; g->ntab_used = 0;
+}
+
+// Ajoute un nom (UTF-8) au pool de `g`, ou REND l'offset d'un nom identique deja present ;
+// ~0u si plein.
 static unsigned idx_addname(IdxGen *g, const char *s) {
     unsigned len = (unsigned)strlen(s) + 1;
     if (len > SBLOCK_SIZE) return ~0u;
+
+    // Deja au pool ? On rend son offset et on n'ecrit rien.
+    unsigned slot = 0;
+    if (!g->ntab) {                          // premiere utilisation de cette generation
+        g->ntab = idx_ntab_alloc(1u << NTAB_MIN);
+        g->ntab_mask = g->ntab ? (1u << NTAB_MIN) - 1 : 0;
+        g->ntab_used = 0;
+    }
+    if (g->ntab) {
+        slot = idx_hash(s) & g->ntab_mask;
+        while (g->ntab[slot] != ~0u) {
+            if (strcmp(idx_name(g, g->ntab[slot]), s) == 0) return g->ntab[slot];
+            slot = (slot + 1) & g->ntab_mask;
+        }
+    }
     if (g->scur < 0 || g->spos + len > SBLOCK_SIZE) {
         if (g->scur + 1 >= SBLOCK_MAX) return ~0u;
         if (!g->sblk[g->scur + 1]) {         // (reutilise le bloc s'il existe deja)
@@ -66,6 +145,12 @@ static unsigned idx_addname(IdxGen *g, const char *s) {
     memcpy(g->sblk[g->scur] + g->spos, s, len);
     unsigned off = ((unsigned)g->scur << SBLOCK_SHIFT) | g->spos;
     g->spos += len;
+    if (g->ntab && off != ~0u) {
+        // `slot` a ete positionne par la sonde ci-dessus, sur le premier creneau libre de la
+        // sequence -- rien n'a pu s'y glisser entre-temps, un seul thread ecrit.
+        g->ntab[slot] = off;
+        if (++g->ntab_used * 10u >= (g->ntab_mask + 1u) * 7u) idx_ntab_grow(g);
+    }
     return off;
 }
 
@@ -209,10 +294,13 @@ static DWORD WINAPI idx_thread(void *arg) {
     // 1) Cache disque -> gen 0 : resultats INSTANTANES des le lancement (publication au fil
     //    de l'eau, g_active vaut deja 0).
     int cached = idx_load(&g_gens[0]);
+    // Gen 0 close des lors que le re-scan ira dans la gen 1 : sa table ne sert plus a rien.
+    if (cached) idx_ntab_free(&g_gens[0]);
     // 2) Re-scan COMPLET : dans la gen 1 en silence si le cache a fourni la gen 0, sinon
     //    directement dans la gen 0 (les resultats poussent en direct, premier lancement).
     IdxGen *fresh = cached ? &g_gens[1] : &g_gens[0];
     idx_scan_drives(fresh);
+    idx_ntab_free(fresh);                    // generation complete : plus rien a interner
     if (cached && fresh->count > 0)
         InterlockedExchange(&g_active, 1);   // bascule vers l'index FRAIS (gen 0 reste allouee :
                                              // un lecteur en plein balayage ne crashe jamais)
