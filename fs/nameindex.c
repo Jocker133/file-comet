@@ -32,6 +32,8 @@ typedef struct {
     int parent;             // index de l'entree parente ; -1 = racine de lecteur
     unsigned char isdir;
     unsigned char depth;    // profondeur (racine = 0), CACHEE ici : le score n'a plus a remonter
+    unsigned short mask;    // lettres presentes dans le nom (cf. idx_mask) -- LOGE DANS LE
+                            // REMPLISSAGE : l'entree faisait deja 12 octets pour 10 utiles.
 } IdxEntry;
 
 typedef struct {
@@ -54,6 +56,53 @@ static LONG          g_started = 0;
 
 static const IdxEntry *idx_get(const IdxGen *g, int i) { return &g->eblk[i >> EBLOCK_SHIFT][i & EBLOCK_MASK]; }
 static const char     *idx_name(const IdxGen *g, unsigned o) { return g->sblk[o >> SBLOCK_SHIFT] + (o & SBLOCK_MASK); }
+
+// --- Masque des lettres d'un nom -------------------------------------------------------------
+// Un bit par lettre presente. Il tient dans le REMPLISSAGE que la structure d'entree avait deja
+// (10 octets utiles alignes sur 12) : l'entree reste a 12 octets, le masque ne coute rien.
+//
+// L'alphabet est replie sur 16 cases, donc `a` et `q` partagent un bit, `b` et `r`, etc. Cela
+// n'ajoute que des faux positifs -- des noms qu'on inspectera pour rien -- jamais de faux
+// negatif. Un masque de 26 bits demanderait 4 octets de plus par entree, soit +9 Mo par
+// generation ; le repli est gratuit.
+//
+// Les caracteres qui ne sont pas des lettres ASCII (chiffres, points, accents) n'allument rien,
+// des deux cotes. Ils ne filtrent donc pas, mais ils ne peuvent pas non plus faire rejeter a
+// tort : le test ne porte que sur les lettres, et il reste vrai quoi qu'il y ait entre elles.
+static unsigned short idx_mask(const char *s) {
+    unsigned short m = 0;
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+        if (c >= 'a' && c <= 'z') m |= (unsigned short)(1u << ((c - 'a') & 15));
+    }
+    return m;
+}
+
+// --- Retrecissement incremental de la recherche ----------------------------------------------
+// Taper une lettre de plus ne peut que RETRECIR l'ensemble des noms qui conviennent : un nom qui
+// contient "test" contient forcement "tes". Quand la nouvelle requete PROLONGE la precedente --
+// c'est ce qui se passe quand on tape -- il suffit donc de rebalayer les survivants au lieu des
+// millions d'entrees. Taper "test" coute alors UN balayage complet et trois passes courtes, au
+// lieu de quatre balayages complets.
+//
+// Trois situations annulent le raccourci, et il faut les tester toutes :
+//   - la requete ne prolonge pas la precedente (retour arriere, collage, edition au milieu) ;
+//   - l'index a grossi depuis (le scan de fond publie encore) : les entrees neuves n'ont jamais
+//     ete examinees, elles manqueraient a la liste ;
+//   - la generation a bascule : les identifiants ne designent plus les memes entrees.
+//
+// La liste retient TOUS les candidats, et non les 300 affiches : un nom classe 301e pour "tes"
+// peut tres bien entrer dans les 300 premiers pour "test". La rogner perdrait des resultats.
+// Au-dela du plafond on renonce a la liste (la frappe suivante rebalaiera tout) plutot que d'en
+// garder une partie, qui serait fausse.
+#define CAND_MAX 200000                       // 800 Ko ; une requete d'une lettre peut deborder
+static int  *g_cand      = NULL;              // entrees encore en lice pour g_candq
+static int   g_cand_n    = 0;
+static int   g_cand_ok   = 0;                 // 0 = liste inutilisable
+static char  g_candq[128] = "";               // requete (minuscules) a laquelle la liste repond
+static int   g_cand_gen  = -1;
+static int   g_cand_total = -1;
 
 // --- Internement des noms (CONSTRUCTION uniquement) ------------------------------------------
 // Deux tiers des noms d'un disque sont des doublons : sur cette machine, `index.js` revient
@@ -167,6 +216,7 @@ static int idx_add(IdxGen *g, const char *name_utf8, int parent, int isdir) {
     if (off == ~0u) return -1;
     IdxEntry *e = &g->eblk[i >> EBLOCK_SHIFT][i & EBLOCK_MASK];
     e->name = off; e->parent = parent; e->isdir = (unsigned char)isdir;
+    e->mask = idx_mask(name_utf8);
     e->depth = (parent >= 0) ? (unsigned char)(idx_get(g, parent)->depth + (idx_get(g, parent)->depth < 255)) : 0;
     InterlockedIncrement(&g->count);         // l'entree devient visible ICI
     return i;
@@ -378,12 +428,30 @@ int nameindex_search(const char *needle, NameHit *out, int cap) {
     int gen = (int)g_active;                  // SNAPSHOT : hits et chemins sur la meme generation
     const IdxGen *g = &g_gens[gen];
     int total = (int)g->count;                // borne publiee (barriere via Interlocked cote ecrivain)
+    unsigned short qm = idx_mask(low);        // lettres exigees par la requete
+
+    // Repartir des survivants de la frappe precedente, si les trois conditions tiennent.
+    size_t ql = strlen(g_candq);
+    int use_cand = (g_cand_ok && g_cand != NULL && g_cand_gen == gen && g_cand_total == total &&
+                    ql > 0 && strncmp(low, g_candq, ql) == 0);
+    if (!g_cand) g_cand = (int *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)CAND_MAX * sizeof(int));
+
+    int scan_n = use_cand ? g_cand_n : total;
+    int nn = 0;                               // nouvelle liste de candidats
     int hn = 0;
-    for (int i = 0; i < total; i++) {
+    for (int k = 0; k < scan_n; k++) {
+        // En mode retreci on lit g_cand[k] et on reecrit la liste EN PLACE : on n'ecrit qu'a
+        // l'indice nn <= k, donc toujours sur une case deja lue. Filtrage en place classique.
+        int i = use_cand ? g_cand[k] : k;
         const IdxEntry *e = idx_get(g, i);
+        // Rejet SANS toucher au nom : une lettre de la requete manque a ce nom, il ne peut
+        // pas la contenir. C'est ce test qui evite le saut de pointeur vers le pool.
+        if ((e->mask & qm) != qm) continue;
         const char *nm = idx_name(g, e->name);
         int lo;
         if (!idx_ci_find(nm, low, &lo)) continue;
+        if (g_cand && nn < CAND_MAX) g_cand[nn++] = i;
+        else if (g_cand)             nn = CAND_MAX + 1;   // debordement : liste abandonnee
         int sc = idx_score(e, nm, lo);
         if (hn < K) {
             hp[hn].id = i; hp[hn].score = sc; hn++;
@@ -394,6 +462,15 @@ int nameindex_search(const char *needle, NameHit *out, int cap) {
             idx_heap_down(hp, K, 0);
         }
     }
+    // La liste ne vaut que si elle est COMPLETE : partielle, elle ferait perdre des resultats
+    // a la frappe suivante.
+    if (g_cand && nn <= CAND_MAX) {
+        g_cand_n = nn; g_cand_ok = 1; g_cand_gen = gen; g_cand_total = total;
+        snprintf(g_candq, sizeof(g_candq), "%s", low);
+    } else {
+        g_cand_ok = 0;
+    }
+
     qsort(hp, (size_t)hn, sizeof(IdxCand), idx_cand_cmp);
     int n = hn < cap ? hn : cap;
     for (int k = 0; k < n; k++) {
