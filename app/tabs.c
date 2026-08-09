@@ -147,8 +147,22 @@ PaneNode *divider_at(PaneNode *n, int mx, int my) {
 }
 
 // Donne le focus a une feuille : P pointe sur son onglet actif.
+// --- Panneau encore vivant ? ---------------------------------------------------------------
+// Les noeuds viennent d'un POOL FIXE : node_free ne rend rien au systeme, il se contente
+// d'eteindre `used`. Un pointeur vers un panneau ferme reste donc LISIBLE, avec ses anciennes
+// valeurs -- ntabs, kind, parent pointent encore quelque part. Les gardes du genre
+// `pos < leaf->ntabs` passent donc allegrement sur un panneau deja ferme, et l'operation
+// s'applique a des indices d'onglets qui ont pu etre reattribues entre-temps.
+//
+// Or une douzaine de globales gardent un PaneNode* d'une frame a l'autre (fermeture d'onglet,
+// duplication, menu d'onglets, glissement de separateur, spring du glisser-deposer...). Il
+// suffit que deux demandes tombent dans la meme frame et que la premiere ferme le panneau que
+// la seconde vise. Le garde etait pose sur UN seul site d'appel ; il l'est desormais dans les
+// primitives, donc pour tout appelant present et a venir.
+static int leaf_alive(const PaneNode *n) { return n && n->used; }
+
 void focus_leaf_set(PaneNode *leaf) {
-    if (!leaf || leaf->kind != NODE_LEAF || leaf->ntabs == 0) return;
+    if (!leaf_alive(leaf) || leaf->kind != NODE_LEAF || leaf->ntabs == 0) return;
     if (g_focus_leaf && g_focus_leaf != leaf) g_prev_leaf = g_focus_leaf;   // cible "autre panneau"
     if (leaf->active < 0 || leaf->active >= leaf->ntabs) leaf->active = 0;
     g_focus_leaf = leaf;
@@ -162,7 +176,7 @@ void focus_leaf_set(PaneNode *leaf) {
 // leaf, l'autre `fresh` ne contient que `one_tab`. `new_first` place fresh en a.
 // Renvoie la nouvelle feuille `fresh` (ou NULL si plus de noeuds).
 PaneNode *leaf_split_into(PaneNode *leaf, SplitDir dir, int new_first, int one_tab) {
-    if (!leaf || leaf->kind != NODE_LEAF) return NULL;
+    if (!leaf_alive(leaf) || leaf->kind != NODE_LEAF) return NULL;
     PaneNode *keep  = node_alloc();
     PaneNode *fresh = node_alloc();
     if (!keep || !fresh) { node_free(keep); node_free(fresh); return NULL; }
@@ -181,7 +195,7 @@ PaneNode *leaf_split_into(PaneNode *leaf, SplitDir dir, int new_first, int one_t
 // Ferme un panneau : son frere prend la place du parent. TOUS ses onglets sont
 // liberes. Ne fait rien si c'est l'unique panneau.
 void leaf_close(PaneNode *leaf) {
-    if (!leaf || leaf->kind != NODE_LEAF) return;
+    if (!leaf_alive(leaf) || leaf->kind != NODE_LEAF) return;
     PaneNode *parent = leaf->parent;
     if (!parent) return;                       // racine = seul panneau : on ne ferme pas
     for (int i = 0; i < leaf->ntabs; i++) tab_free(leaf->tabs[i]);
@@ -215,7 +229,7 @@ void detach_leaf_keep(PaneNode *leaf) {
 // Retire l'onglet (index pool) de `leaf` SANS le liberer (deplacement). Si la feuille
 // devient vide, on la ferme (ses onglets restants etant nuls, rien n'est libere).
 void leaf_detach_tab(PaneNode *leaf, int tab) {
-    if (!leaf) return;
+    if (!leaf_alive(leaf)) return;
     int pos = -1;
     for (int i = 0; i < leaf->ntabs; i++) if (leaf->tabs[i] == tab) { pos = i; break; }
     if (pos < 0) return;
@@ -257,7 +271,7 @@ void newtab_start_dir(const char *current, char *out, int cap) {
 }
 
 void leaf_new_tab(PaneNode *leaf) {
-    if (!leaf || leaf->kind != NODE_LEAF || leaf->ntabs >= MAX_TABS) return;
+    if (!leaf_alive(leaf) || leaf->kind != NODE_LEAF || leaf->ntabs >= MAX_TABS) return;
     char start[1024];
     newtab_start_dir(g_tabs[leaf->tabs[leaf->active]].dir, start, (int)sizeof(start));
     int nt = tab_alloc(start);
@@ -269,7 +283,7 @@ void leaf_new_tab(PaneNode *leaf) {
 
 // Active l'onglet en position `pos` du panneau `leaf` (et lui donne le focus).
 void leaf_activate_tab(PaneNode *leaf, int pos) {
-    if (!leaf || pos < 0 || pos >= leaf->ntabs) return;
+    if (!leaf_alive(leaf) || pos < 0 || pos >= leaf->ntabs) return;
     leaf->active = pos;
     focus_leaf_set(leaf);
 }
@@ -277,7 +291,7 @@ void leaf_activate_tab(PaneNode *leaf, int pos) {
 // Ferme l'onglet en position `pos` du panneau `leaf`. Si c'etait son dernier onglet,
 // on ferme le panneau (sauf si c'est l'unique panneau : on le garde alors).
 void leaf_close_tab(PaneNode *leaf, int pos) {
-    if (!leaf || pos < 0 || pos >= leaf->ntabs) return;
+    if (!leaf_alive(leaf) || pos < 0 || pos >= leaf->ntabs) return;
     if (leaf->ntabs == 1) {
         if (leaf->parent) leaf_close(leaf);                 // dernier onglet d'un panneau non-unique
         else PostMessageA(g_hwnd, WM_CLOSE, 0, 0);          // dernier onglet du dernier panneau -> quitter
