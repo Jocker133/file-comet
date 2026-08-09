@@ -360,6 +360,162 @@ static void idx_scan_drives(IdxGen *g) {
     HeapFree(GetProcessHeap(), 0, wpath);
 }
 
+// ============================== Synchronisation (surveillance) ==============================
+// L'index etait un INSTANTANE : un fichier cree apres le scan restait introuvable jusqu'au
+// prochain lancement (verifie -- creer un fichier puis le chercher ne donnait rien). L'UI
+// surveille deja les dossiers de ses onglets ; on branche l'index dessus.
+//
+// Toute ecriture reste faite par le THREAD D'INDEX, qui ne meurt plus a la fin du scan mais
+// attend des demandes. C'est ce qui preserve la regle fondatrice -- un seul ecrivain, des
+// lecteurs sans verrou -- sans y ajouter le moindre verrou.
+//
+// Une entree ne peut pas etre RETIREE : le stockage est append-only, c'est precisement ce qui
+// permet aux lecteurs de balayer sans se synchroniser. Une disparition se marque donc par un
+// bit, que les lecteurs sautent.
+#define IDX_DEAD 0x80u        // bit de poids fort de `depth` ; le scan ne depasse jamais 96
+#define SYNC_MAX 64           // demandes en attente ; au-dela on jette (le dossier restera
+                              // simplement perime jusqu'au changement suivant)
+#define SYNC_KIDS 8192        // enfants pris en compte pour la detection des disparitions
+
+static char             g_syncq[SYNC_MAX][1024];
+static int              g_sync_n = 0, g_sync_rd = 0;
+static CRITICAL_SECTION g_sync_cs;
+static HANDLE           g_sync_ev = NULL;
+
+// Petit cache chemin -> identifiant : les evenements se repetent sur les memes dossiers, et une
+// resolution coute un balayage de l'index par segment de chemin.
+#define RESOLVE_CACHE 16
+static char g_rc_path[RESOLVE_CACHE][1024];
+static int  g_rc_id[RESOLVE_CACHE];
+static int  g_rc_n = 0;
+
+// Enfant direct de `parent` portant ce nom (casse ignoree), ou -1. Les enfants ont toujours un
+// identifiant SUPERIEUR a leur parent : le balayage peut demarrer juste apres.
+static int idx_child(const IdxGen *g, int parent, const char *name) {
+    int total = (int)g->count;
+    for (int i = (parent < 0 ? 0 : parent + 1); i < total; i++) {
+        const IdxEntry *e = idx_get(g, i);
+        if (e->parent != parent) continue;
+        if (_stricmp(idx_name(g, e->name), name) == 0) return i;
+    }
+    return -1;
+}
+
+// Chemin absolu ("C:\a\b") -> identifiant, ou -1. Segment par segment depuis la racine.
+static int idx_resolve(const IdxGen *g, const char *path) {
+    for (int i = 0; i < g_rc_n; i++)
+        if (_stricmp(g_rc_path[i], path) == 0) return g_rc_id[i];
+
+    char seg[1024];
+    int id = -1, pos = 0;
+    for (const char *p = path;; p++) {
+        if (*p && *p != '\\') { if (pos < 1022) seg[pos++] = *p; continue; }
+        seg[pos] = 0;
+        if (pos > 0) {                        // "C:\" produit un segment vide en fin : on l'ignore
+            id = idx_child(g, id, seg);
+            if (id < 0) return -1;
+        }
+        pos = 0;
+        if (!*p) break;
+    }
+    if (id >= 0) {                            // memorise, en anneau
+        int k = g_rc_n < RESOLVE_CACHE ? g_rc_n++ : (id & (RESOLVE_CACHE - 1));
+        snprintf(g_rc_path[k], sizeof(g_rc_path[k]), "%s", path);
+        g_rc_id[k] = id;
+    }
+    return id;
+}
+
+// Un dossier vient de disparaitre : tout son sous-arbre disparait avec lui. Un seul passage
+// AVANT en arriere suffit -- un enfant a toujours un identifiant superieur a son parent, donc
+// en avancant, un parent est toujours deja marque quand on atteint ses enfants.
+static void idx_kill_subtree(IdxGen *g, int root) {
+    int total = (int)g->count;
+    for (int i = root + 1; i < total; i++) {
+        IdxEntry *e = &g->eblk[i >> EBLOCK_SHIFT][i & EBLOCK_MASK];
+        if (e->parent < 0) continue;
+        const IdxEntry *p = idx_get(g, e->parent);
+        if (p->depth & IDX_DEAD) e->depth |= (unsigned char)IDX_DEAD;
+    }
+}
+
+// Reconcilie UN dossier avec le disque : ce qui est apparu est ajoute, ce qui a disparu est
+// marque mort. Tourne sur le thread d'index.
+static void idx_sync_dir(IdxGen *g, const char *dir) {
+    int did = idx_resolve(g, dir);
+    if (did < 0) return;                      // dossier inconnu de l'index (cree depuis le scan)
+
+    // Enfants connus de l'index, morts compris : un fichier recree doit RESSUSCITER son entree
+    // plutot que d'en ajouter une seconde, sinon un cycle creer/supprimer fait enfler l'index.
+    static int  kid[SYNC_KIDS];
+    static char seen[SYNC_KIDS];
+    int nk = 0, total = (int)g->count;
+    for (int i = did + 1; i < total && nk < SYNC_KIDS; i++)
+        if (idx_get(g, i)->parent == did) { kid[nk] = i; seen[nk] = 0; nk++; }
+
+    wchar_t wpat[1100];
+    {   wchar_t wdir[1024];
+        if (MultiByteToWideChar(CP_UTF8, 0, dir, -1, wdir, 1024) <= 0) return;
+        _snwprintf(wpat, 1100, L"\\\\?\\%s\\*", wdir);
+    }
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileExW(wpat, FindExInfoBasic, &fd, FindExSearchNameMatch,
+                                NULL, FIND_FIRST_EX_LARGE_FETCH);
+    if (h == INVALID_HANDLE_VALUE) return;    // dossier devenu illisible : on ne conclut rien
+    do {
+        if (fd.cFileName[0] == L'.' && (fd.cFileName[1] == 0 ||
+            (fd.cFileName[1] == L'.' && fd.cFileName[2] == 0))) continue;
+        char name[520];
+        if (WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, name, sizeof(name), NULL, NULL) <= 0)
+            continue;
+        int isdir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+        int found = -1;
+        for (int k = 0; k < nk; k++)
+            if (_stricmp(idx_name(g, idx_get(g, kid[k])->name), name) == 0) { found = k; break; }
+        if (found >= 0) {                     // deja connu : vivant, et on le note vu
+            seen[found] = 1;
+            IdxEntry *e = &g->eblk[kid[found] >> EBLOCK_SHIFT][kid[found] & EBLOCK_MASK];
+            e->depth = (unsigned char)(e->depth & ~IDX_DEAD);
+        } else {
+            idx_add(g, name, did, isdir);     // apparu depuis le scan
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+
+    for (int k = 0; k < nk; k++) {            // connus de l'index mais absents du disque
+        if (seen[k]) continue;
+        IdxEntry *e = &g->eblk[kid[k] >> EBLOCK_SHIFT][kid[k] & EBLOCK_MASK];
+        if (e->depth & IDX_DEAD) continue;
+        e->depth |= (unsigned char)IDX_DEAD;
+        if (e->isdir) idx_kill_subtree(g, kid[k]);
+    }
+}
+
+void nameindex_notify_dir(const char *dir) {
+    if (!g_sync_ev || !dir || !dir[0]) return;
+    EnterCriticalSection(&g_sync_cs);
+    if (g_sync_n < SYNC_MAX) {
+        int w = (g_sync_rd + g_sync_n) % SYNC_MAX;
+        snprintf(g_syncq[w], sizeof(g_syncq[w]), "%s", dir);
+        g_sync_n++;
+    }
+    LeaveCriticalSection(&g_sync_cs);
+    SetEvent(g_sync_ev);
+}
+
+static int sync_pop(char *out, int cap) {
+    int got = 0;
+    EnterCriticalSection(&g_sync_cs);
+    if (g_sync_n > 0) {
+        snprintf(out, (size_t)cap, "%s", g_syncq[g_sync_rd]);
+        g_sync_rd = (g_sync_rd + 1) % SYNC_MAX;
+        g_sync_n--;
+        got = 1;
+    }
+    LeaveCriticalSection(&g_sync_cs);
+    return got;
+}
+
 static DWORD WINAPI idx_thread(void *arg) {
     (void)arg;
     // Priorite FOND (CPU + E/S) : le scan ne doit affamer ni l'UI ni le disque pour l'app.
@@ -379,12 +535,22 @@ static DWORD WINAPI idx_thread(void *arg) {
                                              // un lecteur en plein balayage ne crashe jamais)
     if (fresh->count > 0) idx_save(fresh);   // nouveau cache pour le prochain lancement
     InterlockedExchange(&g_busy, 0);
-    return 0;
+
+    // 3) Le thread NE MEURT PAS : il devient le service de synchronisation. C'est ce qui
+    //    garde la regle d'un ecrivain unique -- l'UI ne fait que deposer un chemin.
+    IdxGen *live = &g_gens[g_active];
+    for (;;) {
+        WaitForSingleObject(g_sync_ev, INFINITE);
+        char dir[1024];
+        while (sync_pop(dir, sizeof(dir))) idx_sync_dir(live, dir);
+    }
 }
 
 void nameindex_start(void) {
     if (InterlockedCompareExchange(&g_started, 1, 0) != 0) return;
     for (int i = 0; i < 2; i++) { g_gens[i].scur = -1; g_gens[i].spos = SBLOCK_SIZE; }
+    InitializeCriticalSection(&g_sync_cs);
+    g_sync_ev = CreateEventW(NULL, FALSE, FALSE, NULL);   // auto-reset
     InterlockedExchange(&g_busy, 1);
     // Pile de 4 Mo : la recursion peut descendre a ~96 niveaux avec des buffers locaux.
     HANDLE h = CreateThread(NULL, 4u * 1024 * 1024, idx_thread, NULL, 0, NULL);
@@ -417,7 +583,7 @@ static int idx_ci_find(const char *hay, const char *needle, int *lo) {
 // puis un chemin PEU PROFOND bat un chemin profond, puis un nom COURT bat un nom long.
 static int idx_score(const IdxEntry *e, const char *nm, int lo) {
     int pen = (lo == 0) ? 0 : 256 + (lo > 15 ? 15 : lo) * 8;   // penalite de position du match
-    return pen + (int)e->depth * 8 + (int)strlen(nm);
+    return pen + (int)(e->depth & ~IDX_DEAD) * 8 + (int)strlen(nm);
 }
 
 typedef struct { int id; int score; } IdxCand;
@@ -438,6 +604,7 @@ static void idx_heap_down(IdxCand *h, int n, int i) {   // tas MAX sur score (pi
 static int idx_try(const IdxGen *g, int i, const char *low, unsigned short qm,
                    IdxCand *hp, int K, int *hn) {
     const IdxEntry *e = idx_get(g, i);
+    if (e->depth & IDX_DEAD) return 0;     // disparue du disque depuis le scan
     // Rejet SANS toucher au nom : une lettre de la requete manque a ce nom, il ne peut donc pas
     // la contenir. C'est ce test qui evite le saut de pointeur vers le pool.
     if ((e->mask & qm) != qm) return 0;

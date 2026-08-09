@@ -11662,6 +11662,7 @@ static void render_frame(HWND hwnd) {
             icons_invalidate_dir(changed[c]);   // exe/lnk/ico ecrases : re-interroger leur icone
             thumbs_invalidate_dir(changed[c]);  // miniatures perimees : re-extraire
             inspector_file_changed(changed[c]); // preview du fichier affiche perimee : recharger
+            nameindex_notify_dir(changed[c]);   // index global : reconcilier ce dossier
             for (int i = 0; i < MAX_TABS; i++)
                 if (g_tab_used[i] && strcmp(g_tabs[i].dir, changed[c]) == 0) refresh_pane(i);
         }

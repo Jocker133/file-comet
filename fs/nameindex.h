@@ -17,6 +17,11 @@ typedef struct {
     int gen;            // generation d'index du hit (a repasser a nameindex_path)
 } NameHit;
 
+// Un dossier surveille a change : l'index le reconcilie avec le disque (ajouts et
+// disparitions). Depose une demande et rend la main aussitot -- tout le travail a lieu sur le
+// thread d'index, qui reste l'unique ecrivain. Appelable depuis le thread UI.
+void nameindex_notify_dir(const char *dir);
+
 void nameindex_start(void);    // lance chargement du cache + re-scan en arriere-plan (idempotent)
 int  nameindex_count(void);    // nb d'entrees VISIBLES (cache ou scan en cours)
 int  nameindex_busy(void);     // 1 = scan/rafraichissement encore en cours
