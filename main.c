@@ -4245,8 +4245,23 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     // Barre d'en-tete des colonnes (cliquable pour trier CE panneau).
     float colhead_y = content->y + 44.0f;
     if (active) g_colhead_y_active = colhead_y;   // pour l'exemption du clic-en-tete pendant la creation
+    // Un overlay ouvert PAR-DESSUS la bande des titres doit avaler le clic. Sans ce test, le
+    // champ de saisie de « Aller a » -- qui commence a 80 px du haut, donc pile sur cette bande --
+    // laissait passer le clic jusqu'au titre situe derriere : cliquer dans le champ TRIAIT la
+    // colonne Nom. Le hit-test etant purement geometrique, il ne pouvait pas le savoir.
+    //
+    // Pose ICI et pas sur chacun des six usages (survol, tri, clic droit, case a cocher,
+    // entonnoir, redimensionnement) : ils derivent tous de colhead_hit, une seule garde les
+    // couvre donc tous, et aucun futur usage ne pourra l'oublier.
+    //
+    // Test GEOMETRIQUE pour les popups ancres (ils peuvent tomber ailleurs que sur l'en-tete),
+    // test d'OUVERTURE pour les modaux. Les autres modaux (palette, options, fil d'Ariane) sont
+    // deja couverts : pendant leur affichage, g_mouse est envoye hors champ pour tout le reste
+    // de l'interface, donc colhead_hit est faux de lui-meme.
     int colhead_hit = (g_mouse_x >= list_x && g_mouse_x < list_x + row_w &&
-                       g_mouse_y >= colhead_y && g_mouse_y < colhead_y + ROW_H);
+                       g_mouse_y >= colhead_y && g_mouse_y < colhead_y + ROW_H &&
+                       !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() &&
+                       !mouse_over_hampop() && !g_bcpop_open && !g_goto_open);
 
     // Zones des barres de separation, pour le curseur <-> (WM_SETCURSOR) : k>=1, la premiere
     // colonne n'a pas de barre. Enregistrees CHAQUE frame (positions finales).
