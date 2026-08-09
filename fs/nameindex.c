@@ -16,6 +16,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <intrin.h>   // _BitScanForward : parcours du bitmap de survivants
 #include "nameindex.h"
 
 #define EBLOCK_SHIFT 16                      // 65536 entrees par bloc
@@ -79,30 +80,52 @@ static unsigned short idx_mask(const char *s) {
     return m;
 }
 
-// --- Retrecissement incremental de la recherche ----------------------------------------------
-// Taper une lettre de plus ne peut que RETRECIR l'ensemble des noms qui conviennent : un nom qui
-// contient "test" contient forcement "tes". Quand la nouvelle requete PROLONGE la precedente --
-// c'est ce qui se passe quand on tape -- il suffit donc de rebalayer les survivants au lieu des
-// millions d'entrees. Taper "test" coute alors UN balayage complet et trois passes courtes, au
-// lieu de quatre balayages complets.
+// --- Retrecissement incremental : bitmap de survivants ---------------------------------------
+// Un nom qui contient "test" contient forcement "tes" : les survivants d'une requete plus longue
+// sont toujours un sous-ensemble de ceux de la precedente. D'ou l'invariant vise -- pendant une
+// frappe continue, chaque entree de l'index n'est examinee QU'UNE FOIS. La premiere lettre
+// balaie tout, chaque lettre suivante ne regarde que les survivants de la precedente, quel
+// qu'en soit le nombre.
 //
-// Trois situations annulent le raccourci, et il faut les tester toutes :
-//   - la requete ne prolonge pas la precedente (retour arriere, collage, edition au milieu) ;
-//   - l'index a grossi depuis (le scan de fond publie encore) : les entrees neuves n'ont jamais
-//     ete examinees, elles manqueraient a la liste ;
+// C'est ce "quel qu'en soit le nombre" qui impose un BITMAP -- un bit par entree -- plutot
+// qu'une liste d'identifiants. Une liste coute 4 octets par survivant : sa taille depend de la
+// requete, il faut donc la plafonner, donc rebalayer tout l'index des que la requete est large.
+// C'est precisement ce qu'on cherche a eviter, et le plafond ne pourrait qu'etre arbitraire :
+// le regler sur une machine ne le regle sur aucune autre. Le bitmap coute total/8 octets QUOI
+// QU'IL ARRIVE -- 291 ko pour 2,33 M d'entrees, que la requete en retienne trois ou 1,26
+// million -- et il suit la machine tout seul : 25 ko sur un disque de 200 000 fichiers.
+//
+// Ce qui force malgre tout un balayage complet :
+//   - la requete ne PROLONGE pas la precedente (retour arriere, collage, edition au milieu) ;
 //   - la generation a bascule : les identifiants ne designent plus les memes entrees.
+// L'index qui GROSSIT, lui, ne force rien : les entrees deja examinees gardent leur bit, seules
+// les nouvelles sont balayees. L'invariant tient donc aussi pendant le scan de fond.
 //
-// La liste retient TOUS les candidats, et non les 300 affiches : un nom classe 301e pour "tes"
-// peut tres bien entrer dans les 300 premiers pour "test". La rogner perdrait des resultats.
-// Au-dela du plafond on renonce a la liste (la frappe suivante rebalaiera tout) plutot que d'en
-// garder une partie, qui serait fausse.
-#define CAND_MAX 200000                       // 800 Ko ; une requete d'une lettre peut deborder
-static int  *g_cand      = NULL;              // entrees encore en lice pour g_candq
-static int   g_cand_n    = 0;
-static int   g_cand_ok   = 0;                 // 0 = liste inutilisable
-static char  g_candq[128] = "";               // requete (minuscules) a laquelle la liste repond
-static int   g_cand_gen  = -1;
-static int   g_cand_total = -1;
+// Contrepartie, assumee : quand les survivants sont rares, retrouver 1 183 entrees demande de
+// parcourir 72 778 mots de 32 bits au lieu de lire 1 183 identifiants. Cela represente ~291 ko
+// de lecture sequentielle -- quelques dizaines de microsecondes, et les mots vides se sautent
+// d'un coup. Negligeable devant les millisecondes d'une recherche.
+static unsigned *g_bm      = NULL;            // 1 bit par entree ; 1 = encore en lice
+static size_t    g_bm_cap  = 0;               // capacite, en mots de 32 bits
+static int       g_bm_upto = 0;               // nombre d'entrees couvertes par le bitmap
+static int       g_bm_gen  = -1;
+static int       g_bm_ok   = 0;
+static char      g_bmq[128] = "";             // requete (minuscules) a laquelle il repond
+
+// Capacite pour `n` entrees. HEAP_ZERO_MEMORY ne met a zero que l'EXTENSION lors d'un
+// reagrandissement : les bits deja calcules sont conserves, ce qui est exactement voulu.
+static int bm_reserve(int n) {
+    size_t need = ((size_t)n + 31) / 32;
+    if (need <= g_bm_cap) return 1;
+    size_t ncap = g_bm_cap ? g_bm_cap : 4096;
+    while (ncap < need) ncap *= 2;
+    unsigned *nb = g_bm
+        ? (unsigned *)HeapReAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, g_bm, ncap * sizeof(unsigned))
+        : (unsigned *)HeapAlloc  (GetProcessHeap(), HEAP_ZERO_MEMORY,       ncap * sizeof(unsigned));
+    if (!nb) return 0;
+    g_bm = nb; g_bm_cap = ncap;
+    return 1;
+}
 
 // --- Internement des noms (CONSTRUCTION uniquement) ------------------------------------------
 // Deux tiers des noms d'un disque sont des doublons : sur cette machine, `index.js` revient
@@ -410,6 +433,29 @@ static void idx_heap_down(IdxCand *h, int n, int i) {   // tas MAX sur score (pi
     }
 }
 
+// Examine l'entree `i` et, si son nom contient la requete, la classe dans le top-K.
+// Renvoie 1 si elle correspond. Utilisee par les trois parcours (retreci, extension, complet).
+static int idx_try(const IdxGen *g, int i, const char *low, unsigned short qm,
+                   IdxCand *hp, int K, int *hn) {
+    const IdxEntry *e = idx_get(g, i);
+    // Rejet SANS toucher au nom : une lettre de la requete manque a ce nom, il ne peut donc pas
+    // la contenir. C'est ce test qui evite le saut de pointeur vers le pool.
+    if ((e->mask & qm) != qm) return 0;
+    const char *nm = idx_name(g, e->name);
+    int lo;
+    if (!idx_ci_find(nm, low, &lo)) return 0;
+    int sc = idx_score(e, nm, lo);
+    if (*hn < K) {
+        hp[*hn].id = i; hp[*hn].score = sc; (*hn)++;
+        if (*hn == K)                          // tas complet : on l'ordonne une fois
+            for (int j = K / 2 - 1; j >= 0; j--) idx_heap_down(hp, K, j);
+    } else if (sc < hp[0].score) {             // meilleur que le PIRE retenu : remplace
+        hp[0].id = i; hp[0].score = sc;
+        idx_heap_down(hp, K, 0);
+    }
+    return 1;
+}
+
 static int idx_cand_cmp(const void *a, const void *b) {
     const IdxCand *x = (const IdxCand *)a, *y = (const IdxCand *)b;
     if (x->score != y->score) return x->score - y->score;
@@ -430,45 +476,39 @@ int nameindex_search(const char *needle, NameHit *out, int cap) {
     int total = (int)g->count;                // borne publiee (barriere via Interlocked cote ecrivain)
     unsigned short qm = idx_mask(low);        // lettres exigees par la requete
 
-    // Repartir des survivants de la frappe precedente, si les trois conditions tiennent.
-    size_t ql = strlen(g_candq);
-    int use_cand = (g_cand_ok && g_cand != NULL && g_cand_gen == gen && g_cand_total == total &&
-                    ql > 0 && strncmp(low, g_candq, ql) == 0);
-    if (!g_cand) g_cand = (int *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)CAND_MAX * sizeof(int));
+    // La frappe PROLONGE-t-elle la precedente ? Alors les survivants connus suffisent.
+    size_t ql = strlen(g_bmq);
+    int narrow = (g_bm_ok && g_bm != NULL && g_bm_gen == gen &&
+                  ql > 0 && strncmp(low, g_bmq, ql) == 0);
+    if (!bm_reserve(total)) narrow = 0;        // pas de memoire : on balaie, sans garder d'etat
 
-    int scan_n = use_cand ? g_cand_n : total;
-    int nn = 0;                               // nouvelle liste de candidats
     int hn = 0;
-    for (int k = 0; k < scan_n; k++) {
-        // En mode retreci on lit g_cand[k] et on reecrit la liste EN PLACE : on n'ecrit qu'a
-        // l'indice nn <= k, donc toujours sur une case deja lue. Filtrage en place classique.
-        int i = use_cand ? g_cand[k] : k;
-        const IdxEntry *e = idx_get(g, i);
-        // Rejet SANS toucher au nom : une lettre de la requete manque a ce nom, il ne peut
-        // pas la contenir. C'est ce test qui evite le saut de pointeur vers le pool.
-        if ((e->mask & qm) != qm) continue;
-        const char *nm = idx_name(g, e->name);
-        int lo;
-        if (!idx_ci_find(nm, low, &lo)) continue;
-        if (g_cand && nn < CAND_MAX) g_cand[nn++] = i;
-        else if (g_cand)             nn = CAND_MAX + 1;   // debordement : liste abandonnee
-        int sc = idx_score(e, nm, lo);
-        if (hn < K) {
-            hp[hn].id = i; hp[hn].score = sc; hn++;
-            if (hn == K)                       // tas complet : on l'ordonne une fois
-                for (int j = K / 2 - 1; j >= 0; j--) idx_heap_down(hp, K, j);
-        } else if (sc < hp[0].score) {         // meilleur que le PIRE retenu : remplace
-            hp[0].id = i; hp[0].score = sc;
-            idx_heap_down(hp, K, 0);
+    if (narrow) {
+        // 1) Retrecir les survivants connus, EN PLACE : on ne fait qu'eteindre des bits.
+        int wlast = (g_bm_upto > 0) ? (g_bm_upto - 1) >> 5 : -1;
+        for (int w = 0; w <= wlast; w++) {
+            unsigned bits = g_bm[w], keep = g_bm[w];
+            while (bits) {
+                unsigned long b;
+                _BitScanForward(&b, bits);
+                bits &= bits - 1;              // eteint le bit de poids faible deja traite
+                int i = (w << 5) + (int)b;
+                if (i >= g_bm_upto) break;
+                if (!idx_try(g, i, low, qm, hp, K, &hn)) keep &= ~(1u << b);
+            }
+            g_bm[w] = keep;
         }
-    }
-    // La liste ne vaut que si elle est COMPLETE : partielle, elle ferait perdre des resultats
-    // a la frappe suivante.
-    if (g_cand && nn <= CAND_MAX) {
-        g_cand_n = nn; g_cand_ok = 1; g_cand_gen = gen; g_cand_total = total;
-        snprintf(g_candq, sizeof(g_candq), "%s", low);
+        // 2) Entrees publiees DEPUIS la derniere frappe : jamais examinees, on les balaie.
+        for (int i = g_bm_upto; i < total; i++)
+            if (idx_try(g, i, low, qm, hp, K, &hn)) g_bm[i >> 5] |= (1u << (i & 31));
     } else {
-        g_cand_ok = 0;
+        if (g_bm) memset(g_bm, 0, ((size_t)total + 31) / 32 * sizeof(unsigned));
+        for (int i = 0; i < total; i++)
+            if (idx_try(g, i, low, qm, hp, K, &hn) && g_bm) g_bm[i >> 5] |= (1u << (i & 31));
+    }
+    if (g_bm) {
+        g_bm_upto = total; g_bm_gen = gen; g_bm_ok = 1;
+        snprintf(g_bmq, sizeof(g_bmq), "%s", low);
     }
 
     qsort(hp, (size_t)hn, sizeof(IdxCand), idx_cand_cmp);
