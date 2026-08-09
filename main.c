@@ -777,6 +777,24 @@ static void toast(const char *fmt, ...) {
     g_dirty = 1;
 }
 
+// Ouvre un fichier et, en cas d'echec, DIT pourquoi. Un double-clic sans effet ni message ne
+// permet pas de distinguer un fichier abime d'une application qui ne demarre pas -- c'est le
+// defaut rapporte. Tous les sites d'ouverture passent par ici.
+static void open_file_reported(const char *path) {
+    if (fileops_open(path)) return;
+    int e = fileops_open_last_error();
+    const char *why =
+        (e == SE_ERR_FNF || e == ERROR_FILE_NOT_FOUND ||
+         e == SE_ERR_PNF || e == ERROR_PATH_NOT_FOUND) ? tr(STR_OPEN_NOTFOUND) :
+        (e == SE_ERR_ACCESSDENIED)                     ? tr(STR_OPEN_DENIED)   :
+        (e == SE_ERR_SHARE)                            ? tr(STR_OPEN_INUSE)    :
+                                                         tr(STR_OPEN_BADFILE);
+    const char *nm = strrchr(path, '\\');
+    nm = nm ? nm + 1 : path;
+    toast("%s \xC2\xAB\xC2\xA0%s\xC2\xA0\xC2\xBB : %s", tr(STR_OPEN_FAIL), nm, why);
+    LOG("ouverture refusee : \"%s\" (code ShellExecute %d)", path, e);
+}
+
 void locnav_request(const char *dir, const char *name) {
     snprintf(g_locnav_dir,  sizeof(g_locnav_dir),  "%s", dir  ? dir  : "");
     snprintf(g_locnav_name, sizeof(g_locnav_name), "%s", name ? name : "");
@@ -1552,7 +1570,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                                 if (gr->is_header) {
                                     if (gr->sec >= 0 && gr->sec < GS_COUNT) g_goto_collapsed[gr->sec] = !g_goto_collapsed[gr->sec];
                                 } else if (gr->is_file) {   // fichier indexe : OUVRIR (pas naviguer)
-                                    fileops_open(gr->path);
+                                    open_file_reported(gr->path);
                                     g_bcpop_open = 0;
                                 } else {
                                     if (wparam & MK_CONTROL) snprintf(g_goto_newtab, sizeof(g_goto_newtab), "%s", gr->path);
@@ -2369,7 +2387,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                                 if (gr->is_header) {
                                     if (gr->sec >= 0 && gr->sec < GS_COUNT) g_goto_collapsed[gr->sec] = !g_goto_collapsed[gr->sec];
                                 } else if (gr->is_file) {   // fichier indexe : OUVRIR (pas naviguer)
-                                    fileops_open(gr->path);
+                                    open_file_reported(gr->path);
                                     g_bcpop_open = 0;
                                 } else {
                                     if (bctrl) snprintf(g_goto_newtab, sizeof(g_goto_newtab), "%s", gr->path);
@@ -2551,7 +2569,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                             if (sec >= 0 && sec < GS_COUNT) g_goto_collapsed[sec] = !g_goto_collapsed[sec];
                         } else if (g_goto_sel_path[0]) {    // item : ouvrir + fermer le popup
                             if (g_goto_sel_isfile)                  // FICHIER indexe : OUVRIR (pas naviguer)
-                                fileops_open(g_goto_sel_path);
+                                open_file_reported(g_goto_sel_path);
                             else if (GetKeyState(VK_CONTROL) & 0x8000)   // Ctrl+Entree : ouvrir dans un NOUVEL onglet
                                 snprintf(g_goto_newtab, sizeof(g_goto_newtab), "%s", g_goto_sel_path);
                             else                                    // Entree : ouvrir dans l'onglet courant
@@ -3365,7 +3383,7 @@ static void do_navigate_into(int index) {
             cancel_search(P, g_active);
             navigate_to(path);
         }
-        else          fileops_open(path);                                  // fichier : on l'ouvre
+        else          open_file_reported(path);                                  // fichier : on l'ouvre
         return;
     }
     if (index < 0 || index >= P->files.count) return;
@@ -3374,7 +3392,7 @@ static void do_navigate_into(int index) {
     char path[1024];
     files_path_join(path, sizeof(path), P->dir, e.name);
     if (e.is_dir || zip_is_archive_name(e.name)) navigate_to(path);   // dossier OU archive .zip : on y entre
-    else          fileops_open(path);  // fichier : on l'ouvre avec l'appli par defaut
+    else          open_file_reported(path);  // fichier : on l'ouvre avec l'appli par defaut
 }
 
 static void do_navigate_up(void) {
@@ -4898,7 +4916,7 @@ static void bcpop_activate(int idx) {   // idx = index BRUT dans g_bcpop_names
     char path[1300];
     bcpop_entry_path(idx, path, sizeof(path));
     if (g_bcpop_isdir[idx]) snprintf(g_nav_path, sizeof(g_nav_path), "%.1023s", path);
-    else                    fileops_open(path);
+    else                    open_file_reported(path);
     g_bcpop_open = 0; g_dirty = 1;
 }
 
@@ -7753,7 +7771,7 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
             }
         }
         if (hov && g_click) {                       // clic : ouvrir + fermer (Ctrl+clic -> nouvel onglet)
-            if (r->is_file)        fileops_open(r->path);   // FICHIER indexe : OUVRIR
+            if (r->is_file)        open_file_reported(r->path);   // FICHIER indexe : OUVRIR
             else if (g_click_ctrl) snprintf(g_goto_newtab, sizeof(g_goto_newtab), "%s", r->path);
             else                   snprintf(g_nav_path,    sizeof(g_nav_path),    "%s", r->path);
             g_goto_open = 0; g_dirty = 1;
@@ -12014,7 +12032,7 @@ static void render_frame(HWND hwnd) {
         int is_dir = g_tree_open_is_dir;
         g_tree_open_path[0] = 0;
         if (is_dir || zip_is_archive_name(p)) navigate_to(p);   // archive .zip : on y entre
-        else        fileops_open(p);
+        else        open_file_reported(p);
         g_dirty = 1;
     }
 

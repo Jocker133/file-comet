@@ -72,7 +72,13 @@ int fileops_rename(const char *old_path, const char *new_path, HWND owner);
 
 // Ouvre `path` (UTF-8) avec l'application par defaut (comme un double-clic dans
 // l'Explorateur) via ShellExecuteW. 1 si succes.
+// Sans association connue, bascule sur la boite "Ouvrir avec" de Windows plutot que d'echouer.
 int fileops_open(const char *path);
+
+// Cause du dernier echec de fileops_open : code SE_ERR_* / ERROR_* rendu par ShellExecuteW,
+// -1 si le chemin n'a pas pu etre converti, 0 si le dernier appel a reussi. A lire
+// IMMEDIATEMENT apres un fileops_open qui a renvoye 0.
+int fileops_open_last_error(void);
 
 // Place le texte UTF-8 `text` dans le presse-papier (CF_UNICODETEXT). 1 si succes.
 // Sert au "Copier en tant que chemin d'acces".

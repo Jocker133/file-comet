@@ -291,13 +291,31 @@ static int fileops_open_zip_entry(const char *path) {
     return 1;
 }
 
+// Cause du dernier echec de fileops_open, pour que l'appelant puisse la DIRE. Un utilisateur
+// a rapporte un double-clic sans effet ni message : le fichier etait abime, mais rien a
+// l'ecran ne le distinguait d'une application qui ne repond pas.
+static int g_open_err = 0;
+int fileops_open_last_error(void) { return g_open_err; }
+
 int fileops_open(const char *path) {
+    g_open_err = 0;
     if (fileops_open_zip_entry(path)) return 1;   // fichier DANS une archive : extrait + ouvre
     wchar_t w[1024];
-    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) <= 0) return 0;
-    // ShellExecuteW renvoie une "pseudo-HINSTANCE" > 32 en cas de succes.
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) <= 0) { g_open_err = -1; return 0; }
+    // ShellExecuteW renvoie une "pseudo-HINSTANCE" > 32 en cas de succes ; en dessous, la
+    // valeur EST le code d'erreur (SE_ERR_*, qui recouvre ERROR_FILE_NOT_FOUND et consorts).
     HINSTANCE r = ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL);
-    return (INT_PTR)r > 32;
+    if ((INT_PTR)r > 32) return 1;
+    g_open_err = (int)(INT_PTR)r;
+
+    // Aucune application associee : Windows sait quoi faire, il ouvre "Ouvrir avec". C'est
+    // ce que fait l'Explorateur, et c'est plus utile qu'un message d'erreur -- l'utilisateur
+    // voulait ouvrir le fichier, pas apprendre qu'il n'a pas d'association.
+    if (g_open_err == SE_ERR_NOASSOC || g_open_err == SE_ERR_ASSOCINCOMPLETE) {
+        HINSTANCE oa = ShellExecuteW(NULL, L"openas", w, NULL, NULL, SW_SHOWNORMAL);
+        if ((INT_PTR)oa > 32) { g_open_err = 0; return 1; }
+    }
+    return 0;
 }
 
 int fileops_copy_text(const char *text, HWND owner) {
