@@ -7570,6 +7570,24 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
         g_goto_sel = (s < nrows) ? s : 0;
     }
 
+    // Cible d'Entree : resolue ICI, depuis la liste COMPLETE.
+    //
+    // Elle etait posee pendant le DESSIN, donc seulement pour les lignes visibles. Defiler a
+    // la molette sort la ligne selectionnee de l'ecran sans deplacer la selection (c'est
+    // voulu, cf. le recadrage plus bas qui ne joue que si la SELECTION bouge) -- et Entree
+    // n'avait alors plus rien sur quoi agir : le popup se fermait sans rien faire. Constate,
+    // puis reproduit : requete large, quinze crans de molette, Entree, aucune navigation.
+    //
+    // La selection est un etat a part entiere, pas un effet de bord du rendu : elle ne depend
+    // pas de ce qui est a l'ecran. Un en-tete de section n'est pas une cible (Entree le plie).
+    g_goto_sel_path[0] = 0;
+    g_goto_sel_isfile  = 0;
+    if (g_goto_sel >= 0 && g_goto_sel < nrows && !rows[g_goto_sel].is_header &&
+        rows[g_goto_sel].path) {
+        snprintf(g_goto_sel_path, sizeof(g_goto_sel_path), "%s", rows[g_goto_sel].path);
+        g_goto_sel_isfile = rows[g_goto_sel].is_file;
+    }
+
     // Hauteur CIBLE = contenu exact, bornee a l'ecran. La hauteur reelle GLISSE vers la cible
     // (animation de fermeture/ouverture du bas du popup).
     float contentH = searchh + listgap + (float)nrows * rowh + 6.0f * dpi + footh;
@@ -7680,8 +7698,6 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
     float hicx = px + 14.0f * dpi;             // x de l'icone d'en-tete
     float iticx = px + 24.0f * dpi;            // x de l'icone d'item (legerement indente)
 
-    g_goto_sel_path[0] = 0;
-    g_goto_sel_isfile = 0;
     int first = (int)(g_goto_scroll / rowh);
     for (int k = first; k < first + nvis + 1 && k < nrows; k++) {
         GotoRow *r = &rows[k];
@@ -7723,11 +7739,8 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
         }
 
         // === Item : bande BLEUE pleine si focalise, sinon fond transparent. ===
-        if (focused) {
-            snprintf(g_goto_sel_path, sizeof(g_goto_sel_path), "%s", r->path);
-            g_goto_sel_isfile = r->is_file;
+        if (focused)   // (le chemin de la cible est resolu plus haut, hors du dessin)
             cnt += push_rect(&g_small_arena, bx0, ry + 1.0f, bw0, rowh - 2.0f, COL(goa(th->accent, ao)), brnd, px, listy, pw, listh);
-        }
         Color nc = goa(focused ? (Color){ 1, 1, 1, 1 } : th->text, ao);
         Color pc = goa(focused ? (Color){ 1, 1, 1, 0.85f } : th->text_faint, ao);
         float ix = iticx, iy = ry + (rowh - ic) * 0.5f;
