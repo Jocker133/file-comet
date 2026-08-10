@@ -24,6 +24,13 @@ void watcher_set_dirs(const char *const *dirs, int n);
 // Copie jusqu'a `max` chemins dans `out` ; renvoie le nombre copie.
 int  watcher_take_changes(char (*out)[1024], int max);
 
+// Idem pour les dossiers surveilles qui ont DISPARU (supprimes ou renommes), par opposition a
+// ceux qui sont seulement injoignables (support retire, partage tombe). La distinction compte :
+// l'indisponibilite se resout souvent toute seule -- et la reprise automatique est deja la pour
+// ca -- alors qu'une suppression, jamais. Chaque dossier n'est signale QU'UNE FOIS tant que
+// l'ensemble surveille ne change pas : sans ca, les retentatives republieraient sans fin.
+int  watcher_take_gone(char (*out)[1024], int max);
+
 // Arrete le thread et le joint.
 void watcher_stop(void);
 

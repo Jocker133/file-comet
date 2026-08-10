@@ -72,6 +72,10 @@ typedef struct Pane {
     int      locked;              // cadenas de la barre d'outils (toggle visuel)
     char     crumb[1024];         // fil d'Ariane PERSISTANT : chemin le plus profond affiche (,
                                   // remonter grise les segments au lieu de les retirer)
+    char     crumb_dead[1024];    // segment du trail dont on sait qu'il a DISPARU. La coupe est
+                                  // DIFFEREE : tant que le panneau se tient dedans, le fil doit
+                                  // continuer de le montrer, sinon il afficherait un chemin
+                                  // different de celui du listing. Applique des qu'on en sort.
     ViewState viewcache[VIEWCACHE_CAP];   // etat de vue par dossier ; ring buffer
     int       viewcache_n;
     // Affichage aplati (tree view, mode Details hors recherche). Reconstruit chaque frame.

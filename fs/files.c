@@ -363,6 +363,36 @@ static int files_ancestor_alive(const char *dir_path) {
     return 0;
 }
 
+int files_path_gone(const char *dir_path) {
+    if (files_dir_exists(dir_path)) return 0;
+    return files_ancestor_alive(dir_path);
+}
+
+int files_path_within(const char *sub, const char *path) {
+    if (!sub || !path || !path[0]) return 0;
+    size_t pl = strlen(path);
+    while (pl > 3 && path[pl - 1] == '\\') pl--;   // "C:\a\" et "C:\a" designent le meme dossier
+    if (_strnicmp(sub, path, pl) != 0) return 0;
+    char nxt = sub[pl];
+    // Frontiere : fin de chaine, separateur, ou `path` est une racine qui porte deja le sien.
+    return nxt == 0 || nxt == '\\' || path[pl - 1] == '\\';
+}
+
+int files_crumb_cut(const char *crumb, const char *dead, const char *dir) {
+    if (!crumb || !crumb[0] || !dead || !dead[0]) return -1;
+    if (!files_path_within(crumb, dead)) return -1;   // ce fil ne passe pas par le mort
+    if (dir && files_path_within(dir, dead)) return -1;   // on s'y tient encore : on le montre
+
+    size_t dl = strlen(dead);
+    while (dl > 3 && dead[dl - 1] == '\\') dl--;
+    while (dl > 0 && dead[dl - 1] != '\\') dl--;      // remonte jusqu'au separateur
+    if (dl > 3) dl--;                                 // ote le '\' de jonction (sauf a la racine)
+    size_t cur = dir ? strlen(dir) : 0;
+    if (dl < cur) dl = cur;                           // jamais plus court que le dossier courant
+    if (dl >= strlen(crumb)) return -1;               // il n'en resterait rien a retirer
+    return (int)dl;
+}
+
 // Pourquoi l'enumeration a echoue.
 //
 // Le premier test n'est pas une precaution mais une correction : la RACINE d'un volume vide n'a

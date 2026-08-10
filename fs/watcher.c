@@ -1,4 +1,5 @@
 #include "watcher.h"
+#include "files.h"    // files_path_gone : supprime ou seulement injoignable ?
 #include <stdio.h>    // snprintf
 #include <string.h>   // strcmp / memcpy
 
@@ -24,6 +25,14 @@ static char g_want[WATCH_MAX][1024];   // ensemble voulu (ecrit par l'UI)
 static int  g_want_n;
 static char g_changed[WATCH_MAX][1024];// dossiers ayant change (lus par l'UI)
 static int  g_changed_n;
+static char g_gone[WATCH_MAX][1024];   // dossiers DISPARUS (lus par l'UI)
+static int  g_gone_n;
+// Deja signales comme disparus. Le tableau des entrees ne peut pas porter ce drapeau : une
+// entree dont la poignee est morte est JETEE puis rouverte a chaque tour, elle repartirait
+// donc vierge et republierait a chaque retentative. L'oubli se fait sur changement de
+// l'ensemble voulu -- quitter le dossier puis y revenir redemande legitimement un verdict.
+static char g_gone_sent[WATCH_MAX][1024];
+static int  g_gone_sent_n;
 
 #define WATCH_FLAGS (FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |   \
                      FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE |      \
@@ -50,6 +59,19 @@ static void entry_close(WatchEntry *e) {
     }
     if (e->io) { CloseHandle(e->io); e->io = NULL; }
     e->armed = 0;
+}
+
+// Signale une disparition a l'UI, une seule fois par dossier.
+static void gone_report(const char *dir) {
+    EnterCriticalSection(&g_lock);
+    int dup = 0;
+    for (int i = 0; i < g_gone_sent_n; i++) if (strcmp(g_gone_sent[i], dir) == 0) { dup = 1; break; }
+    if (!dup) {
+        if (g_gone_sent_n < WATCH_MAX) snprintf(g_gone_sent[g_gone_sent_n++], 1024, "%s", dir);
+        if (g_gone_n      < WATCH_MAX) snprintf(g_gone[g_gone_n++],           1024, "%s", dir);
+    }
+    LeaveCriticalSection(&g_lock);
+    if (!dup) PostMessageW(g_hwnd, g_msg, 0, 0);
 }
 
 static DWORD WINAPI watcher_proc(LPVOID arg) {
@@ -86,7 +108,19 @@ static DWORD WINAPI watcher_proc(LPVOID arg) {
         for (int j = 0; j < wn; j++) {             // ouvrir ce qui manque
             int present = 0;
             for (int i = 0; i < nent; i++) if (strcmp(ent[i].dir, want[j]) == 0) { present = 1; break; }
-            if (!present && nent < WATCH_MAX) entry_open(&ent[nent++], want[j]);
+            if (!present && nent < WATCH_MAX) {
+                WatchEntry *e = &ent[nent++];
+                entry_open(e, want[j]);
+                // Ouverture ratee : SUPPRESSION ou simple indisponibilite ? Le recul
+                // exponentiel plus bas est fait pour la seconde (carte retiree, partage qui
+                // tousse) et reste inchange -- elle se resout souvent d'elle-meme. La premiere,
+                // elle, ne se resoudra jamais : sans ce signal, le panneau resterait
+                // indefiniment dans un dossier qui n'existe plus, en le montrant vide.
+                // Le cout (quelques GetFileAttributes) ne se paie que sur un echec, sur un
+                // thread qui vient deja de bloquer sur CreateFileW.
+                if (e->handle == INVALID_HANDLE_VALUE && files_path_gone(e->dir))
+                    gone_report(e->dir);
+            }
         }
 
         // 2) Armer une lecture sur chaque entree ouverte non encore armee.
@@ -172,6 +206,7 @@ void watcher_set_dirs(const char *const *dirs, int n) {
     EnterCriticalSection(&g_lock);
     g_want_n = n;
     for (int i = 0; i < n; i++) snprintf(g_want[i], 1024, "%s", dirs[i]);
+    g_gone_sent_n = 0;   // l'ensemble change : chaque dossier a droit a un verdict neuf
     LeaveCriticalSection(&g_lock);
     SetEvent(g_wake);   // reveille le thread pour resync
 }
@@ -181,6 +216,15 @@ int watcher_take_changes(char (*out)[1024], int max) {
     int n = g_changed_n < max ? g_changed_n : max;
     for (int i = 0; i < n; i++) snprintf(out[i], 1024, "%s", g_changed[i]);
     g_changed_n = 0;
+    LeaveCriticalSection(&g_lock);
+    return n;
+}
+
+int watcher_take_gone(char (*out)[1024], int max) {
+    EnterCriticalSection(&g_lock);
+    int n = g_gone_n < max ? g_gone_n : max;
+    for (int i = 0; i < n; i++) snprintf(out[i], 1024, "%s", g_gone[i]);
+    g_gone_n = 0;
     LeaveCriticalSection(&g_lock);
     return n;
 }

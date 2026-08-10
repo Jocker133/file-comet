@@ -1155,6 +1155,40 @@ static void test_scan_status(void) {
     RemoveDirectoryA(plein);
 }
 
+// Fil d'Ariane : retirer un segment qui a disparu. Le piege est la comparaison de prefixe --
+// "C:\testX" n'est PAS dans "C:\test" -- et le refus de couper tant qu'on se tient dans le mort.
+static void test_crumb_cut(void) {
+    // Frontiere de segment : un prefixe commun ne suffit pas.
+    CHECK(files_path_within("C:\\test\\a", "C:\\test"));
+    CHECK(files_path_within("C:\\test",    "C:\\test"));
+    CHECK(files_path_within("C:\\test",    "C:\\test\\"));    // separateur final indifferent
+    CHECK(files_path_within("c:\\TEST\\a", "C:\\test"));      // casse ignoree
+    CHECK(files_path_within("C:\\test",    "C:\\"));          // racine
+    CHECK(!files_path_within("C:\\testX",  "C:\\test"));      // LE piege
+    CHECK(!files_path_within("C:\\tes",    "C:\\test"));
+    CHECK(!files_path_within("C:\\autre",  "C:\\test"));
+
+    // Le dossier mort quitte le fil, avec tout ce qui etait en dessous.
+    CHECK_EQ(files_crumb_cut("C:\\test\\mort",       "C:\\test\\mort", "C:\\test"), 7);
+    CHECK_EQ(files_crumb_cut("C:\\test\\mort\\sous", "C:\\test\\mort", "C:\\test"), 7);
+    CHECK_EQ(files_crumb_cut("C:\\a\\b",             "C:\\a\\b",       "C:\\a"),    4);
+
+    // On s'y tient encore : le fil doit continuer de le montrer, il decrit ou on EST.
+    CHECK_EQ(files_crumb_cut("C:\\test\\mort", "C:\\test\\mort", "C:\\test\\mort"), -1);
+    CHECK_EQ(files_crumb_cut("C:\\test\\mort\\sous", "C:\\test\\mort", "C:\\test\\mort\\sous"), -1);
+
+    // Fils qui ne passent pas par le mort.
+    CHECK_EQ(files_crumb_cut("C:\\testX\\a", "C:\\test",       "C:\\"), -1);
+    CHECK_EQ(files_crumb_cut("C:\\autre",    "C:\\test",       "C:\\"), -1);
+    CHECK_EQ(files_crumb_cut("C:\\a",        "C:\\a\\b",       "C:\\"), -1);   // mort plus profond
+    CHECK_EQ(files_crumb_cut("",             "C:\\test",       "C:\\"), -1);
+    CHECK_EQ(files_crumb_cut("C:\\test\\a",  "",               "C:\\"), -1);
+
+    // Jamais plus court que le dossier courant, meme si le mort est plus haut : le fil doit
+    // au minimum decrire le listing affiche.
+    CHECK_EQ(files_crumb_cut("C:\\a\\b\\c", "C:\\a\\b", "C:\\a\\b\\c"), -1);
+}
+
 int main(void) {
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
@@ -1217,6 +1251,7 @@ int main(void) {
     RUN_TEST(test_netloc_add);
 
     RUN_TEST(test_scan_status);
+    RUN_TEST(test_crumb_cut);
 
     RUN_TEST(test_extension_nulle);
     RUN_TEST(test_prof_frame);

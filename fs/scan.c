@@ -25,6 +25,24 @@
 CRITICAL_SECTION g_mailbox_lock;
 ScanSlot g_mailbox[MAX_TABS];
 
+void crumb_apply_dead(Pane *pane) {
+    if (!pane->crumb_dead[0]) return;
+    int cut = files_crumb_cut(pane->crumb, pane->crumb_dead, pane->dir);
+    if (cut < 0) return;               // pas encore : on s'y tient toujours (ou rien a retirer)
+    pane->crumb[cut]    = 0;
+    pane->crumb_dead[0] = 0;
+}
+
+void crumb_note_dead(Pane *pane, const char *dead) {
+    if (!dead || !dead[0] || !pane->crumb[0]) return;
+    if (!files_path_within(pane->crumb, dead)) return;   // ce fil-la ne passe pas par le mort
+    // On retient le mort le MOINS profond : couper la efface aussi tout ce qui est en dessous,
+    // et un sous-dossier d'un dossier supprime a disparu avec lui.
+    if (!pane->crumb_dead[0] || strlen(dead) < strlen(pane->crumb_dead))
+        snprintf(pane->crumb_dead, sizeof(pane->crumb_dead), "%s", dead);
+    crumb_apply_dead(pane);
+}
+
 void sort_current_view(Pane *pane) {
     files_set_dir_order(pane->dir_order);
     if (pane->search_mode) {
@@ -181,6 +199,9 @@ void kick_scan(Pane *pane, int idx, const char *path) {
         if (!keep) snprintf(pane->crumb, sizeof(pane->crumb), "%s", path);
     }
     snprintf(pane->dir, sizeof(pane->dir), "%s", path);
+    // Le trail garde les sous-dossiers visites -- mais pas ceux qui ont disparu pendant qu'on
+    // y etait. On quitte peut-etre a l'instant le dossier mort : c'est le moment de couper.
+    crumb_apply_dead(pane);
     pane->scan_gen++;
     pane->scanning = 1;
 

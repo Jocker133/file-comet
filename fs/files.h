@@ -59,6 +59,25 @@ typedef enum SortCol {
 // distinctes pour que les entrees restent contigues pendant qu'on empaquette les noms.
 FileList files_scan(Arena *entries_arena, Arena *str_arena, const char *dir_path);
 
+// Ce dossier a-t-il ete SUPPRIME (1), ou est-il seulement injoignable (0) ? Le code d'erreur
+// de Windows ne les separe pas : un dossier efface sur le disque systeme et une cle USB retiree
+// echouent tous deux en ERROR_PATH_NOT_FOUND. La reponse vient de la structure du chemin --
+// absent alors qu'un ANCETRE repond encore = supprime ; plus rien jusqu'en haut = support parti.
+// Un dossier qui existe repond 0. Partage avec la surveillance, qui pose la meme question.
+int files_path_gone(const char *dir_path);
+
+// `sub` est-il `path` lui-meme ou un descendant ? Comparaison sur FRONTIERE de segment : sans
+// elle, "C:\testX" passerait pour un descendant de "C:\test". Casse ignoree. Pur.
+int files_path_within(const char *sub, const char *path);
+
+// Longueur a CONSERVER du fil d'Ariane `crumb` quand le dossier `dead` a disparu, le dossier
+// courant etant `dir` ; -1 si rien n'est a couper. Pur (aucun acces disque).
+// Deux refus qui ne sont pas des cas limites mais la regle :
+//   - le fil ne passe pas par le mort -> il n'est pas concerne ;
+//   - `dir` est DANS le mort -> le panneau s'y tient encore, le fil doit continuer de le
+//     montrer, sinon il afficherait un chemin different de celui du listing.
+int files_crumb_cut(const char *crumb, const char *dead, const char *dir);
+
 // Trie un tableau d'INDICES (vers list->entries) : dossiers d'abord, puis selon
 // `col` ; `desc` inverse l'ordre a l'interieur. N'ordonne PAS list lui-meme.
 void files_sort_indices(const FileList *list, int *indices, int count, SortCol col, int desc);

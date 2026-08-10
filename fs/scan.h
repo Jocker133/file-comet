@@ -21,6 +21,13 @@ typedef struct ScanSlot { int full; int gen; Arena arena; Arena arena_s; FileLis
 extern CRITICAL_SECTION g_mailbox_lock;
 extern ScanSlot g_mailbox[MAX_TABS];
 
+// Fil d'Ariane persistant : un segment qui a DISPARU n'a plus lieu d'y figurer -- il n'existe
+// que pour etre clique. La coupe est differee tant que le panneau se tient dans le dossier mort
+// (le fil doit alors continuer de le montrer : il decrit ou on EST). crumb_note_dead enregistre
+// la mort et tente la coupe ; crumb_apply_dead la retente, appele a chaque navigation.
+void       crumb_note_dead(Pane *pane, const char *dead);
+void       crumb_apply_dead(Pane *pane);
+
 void       sort_current_view(Pane *pane);          // (re)trie la vue active selon sort_col/desc
 void       reset_view_to_all(Pane *pane);          // filtre vide : liste filtree = tout
 void       viewstate_save(Pane *pane);             // memorise scroll+selection du dossier courant

@@ -1,4 +1,4 @@
-#include <stdio.h>
+﻿#include <stdio.h>
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>       // (le GPU est entierement derriere renderer.h desormais)
@@ -5202,9 +5202,15 @@ static EmptyKind empty_kind_of(Pane *pane) {
 // Le message, CENTRE dans la zone de liste. L'en-tete de colonnes reste en place au-dessus :
 // on est dans un listing qui n'a rien a montrer, pas sur une page d'erreur -- le tri et le menu
 // de colonnes restent utilisables.
-static int emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
+//
+// VOLONTAIREMENT sans valeur de retour. Le compteur que pane_emit fait remonter ne decrit QUE
+// g_frame_arena : c'est le nombre de formes que la passe principale ira lire. Tout ce qui est
+// pousse dans g_small_arena (les textes, ici tout le contenu) appartient a une autre passe et
+// ne doit jamais l'alimenter -- l'y ajouter fait lire la passe principale au-dela de ses
+// donnees. Rendre la fonction muette supprime la tentation plutot que de la commenter.
+static void emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
     EmptyKind k = empty_kind_of(pane);
-    if (k == EMPTY_NONE) return 0;
+    if (k == EMPTY_NONE) return;
 
     char msg[512], act[256];
     unsigned int icon;
@@ -5268,16 +5274,15 @@ static int emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
     float total = need_txt + (show_icon ? isz + gap : 0.0f);
     float y  = cly + (clh - total) * 0.5f;
     float cx = clx + clw * 0.5f;
-    int   count = 0;
 
     if (show_icon) {
-        count += font_emit_icon_sized(&g_small_arena, f, icon, cx - isz * 0.5f, y, isz, isz,
-                                      isz * 0.75f, COL(th->text_faint), clx, cly, clw, clh);
+        font_emit_icon_sized(&g_small_arena, f, icon, cx - isz * 0.5f, y, isz, isz,
+                             isz * 0.75f, COL(th->text_faint), clx, cly, clw, clh);
         y += isz + gap;
     }
     float mw = font_text_width(f, msgs);
-    count += font_emit_text(&g_small_arena, f, msgs, cx - mw * 0.5f, y,
-                            COL(th->text_faint), clx, cly, clw, clh);
+    font_emit_text(&g_small_arena, f, msgs, cx - mw * 0.5f, y,
+                   COL(th->text_faint), clx, cly, clw, clh);
     y += lh;
 
     if (acts[0]) {
@@ -5287,10 +5292,10 @@ static int emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
         int hov = g_mouse_x >= ax && g_mouse_x < ax + aw && g_mouse_y >= y && g_mouse_y < y + lh &&
                   !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() &&
                   !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
-        count += font_emit_text(&g_small_arena, f, acts, ax, y, COL(th->accent), clx, cly, clw, clh);
+        font_emit_text(&g_small_arena, f, acts, ax, y, COL(th->accent), clx, cly, clw, clh);
         if (hov)   // un lien doit se signaler AVANT le clic : soulignement au survol
-            count += push_rect(&g_small_arena, ax, y + lh - 1.0f * g_dpi_scale, aw,
-                               1.0f * g_dpi_scale, COL(th->accent), 0, clx, cly, clw, clh);
+            push_rect(&g_small_arena, ax, y + lh - 1.0f * g_dpi_scale, aw,
+                      1.0f * g_dpi_scale, COL(th->accent), 0, clx, cly, clw, clh);
         if (g_click && hov) {
             int idx = (int)(pane - g_tabs);
             switch (k) {
@@ -5319,7 +5324,6 @@ static int emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
             g_dirty = 1;
         }
     }
-    return count;
 }
 
 static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
@@ -5831,7 +5835,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
 
     // ===== DESSIN GRILLE D'ICONES (icone centree + nom dessous) =====
     if (v->is_grid) {
-        count += emit_empty_state(th, pane, v);   // rien a montrer : dire POURQUOI
+        emit_empty_state(th, pane, v);   // rien a montrer : dire POURQUOI
         float clx = v->list_x, cly = v->list_y, clw = v->inner_w, clh = v->list_h;
         float gicon = v->icon_w, cw = v->cell_w, chh = v->cell_h;
         int   cols = v->grid_cols, gn = pane_fcount(pane);
@@ -6162,8 +6166,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
     float ty_soff = (row_h - g_menu_font.line_height) * 0.5f;   // centrage vertical pour la petite police
     // Selection MULTIPLE ? (la coche remplace alors l'icone sur TOUTES les lignes cochees ;
     // une selection SIMPLE garde son icone, la case n'apparait qu'au survol -- demande user).
-    count += emit_empty_state(th, pane, v);   // rien a montrer : dire POURQUOI (sous l'en-tete,
-                                              // qui reste dessine juste au-dessus)
+    emit_empty_state(th, pane, v);   // rien a montrer : dire POURQUOI (l'en-tete de colonnes
+                                     // reste dessine juste au-dessus)
     int sel_multi = 0;
     {
         int nd = pane_disp_count(pane), cnt = 0;
@@ -11849,6 +11853,25 @@ static void render_frame(HWND hwnd) {
             nameindex_notify_dir(changed[c]);   // index global : reconcilier ce dossier
             for (int i = 0; i < MAX_TABS; i++)
                 if (g_tab_used[i] && strcmp(g_tabs[i].dir, changed[c]) == 0) refresh_pane(i);
+        }
+        // Dossiers DISPARUS. Le veilleur les separe des simplement injoignables, qu'il continue
+        // de retenter en silence. Un dossier supprime, lui, ne reviendra pas tout seul : on
+        // re-scanne le panneau (le scan rapportera l'etat, qui devient le message affiche) et
+        // on retire le segment mort du fil d'Ariane -- il n'existait que pour etre clique.
+        // static : 32 Ko de plus dans le cadre de cette fonction suffisaient a faire deborder
+        // la pile (le tampon `changed` juste au-dessus en occupe deja autant). Un seul lecteur,
+        // le thread UI, donc rien a partager.
+        static char gone[WATCH_MAX][1024];
+        int ng = watcher_take_gone(gone, WATCH_MAX);
+        for (int c = 0; c < ng; c++) {
+            LOG("watcher: \"%s\" a disparu", gone[c]);
+            nameindex_notify_dir(gone[c]);
+            for (int i = 0; i < MAX_TABS; i++) {
+                if (!g_tab_used[i]) continue;
+                crumb_note_dead(&g_tabs[i], gone[c]);   // tous les panneaux : le fil d'un autre
+                                                        // onglet peut passer par le meme dossier
+                if (strcmp(g_tabs[i].dir, gone[c]) == 0) refresh_pane(i);
+            }
         }
     }
 
