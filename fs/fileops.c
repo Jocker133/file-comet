@@ -71,9 +71,12 @@ static void fop_submit(FopJobKind kind, wchar_t **src, int count, const char *de
 // `wnames` (facultatif) donne un nom de destination PAR element -- c'est ce qui permet a un
 // collage de renommer chaque fichier ("photo - Copie.png") sans sortir du lot. Quand il est nul,
 // `wname` s'applique a l'element unique, comme avant.
+// `extra_flags` s'ajoute aux drapeaux de base. Il n'existe que pour FOF_RENAMEONCOLLISION, et
+// UNIQUEMENT sur le collage par copie : voir fop_paste_copy. Ailleurs il doit rester nul --
+// deplacer ou renommer sur un nom deja pris doit POSER LA QUESTION, pas renommer en silence.
 static int shell_op_w(FopKind kind, const wchar_t *const *wpaths, int count,
                       const wchar_t *wdest, const wchar_t *wname,
-                      const wchar_t *const *wnames, HWND owner) {
+                      const wchar_t *const *wnames, DWORD extra_flags, HWND owner) {
     if (count <= 0) return 0;
 
     // Le thread UI est deja en appartement cloisonne, mais on ne le suppose pas : S_FALSE
@@ -94,7 +97,7 @@ static int shell_op_w(FopKind kind, const wchar_t *const *wpaths, int count,
     // FOF_ALLOWUNDO : suppression vers la corbeille et operations annulables (Ctrl+Z de
     // l'Explorateur). On NE MET PAS FOF_NOCONFIRMATION : les confirmations de Windows restent,
     // c'est le comportement qu'on avait et celui que l'utilisateur attend.
-    op->lpVtbl->SetOperationFlags(op, FOF_ALLOWUNDO);
+    op->lpVtbl->SetOperationFlags(op, FOF_ALLOWUNDO | extra_flags);
 
     IShellItem *dest = NULL;
     if (wdest && wdest[0] &&
@@ -157,7 +160,7 @@ static int shell_op(FopKind kind, const char *const *paths, int count,
     if (name && name[0]) MultiByteToWideChar(CP_UTF8, 0, name, -1, wname, 520);
 
     int ok = shell_op_w(kind, (const wchar_t *const *)wp, n,
-                        wdest[0] ? wdest : NULL, wname[0] ? wname : NULL, NULL, owner);
+                        wdest[0] ? wdest : NULL, wname[0] ? wname : NULL, NULL, 0, owner);
     free(flat); free(wp);
     return ok;
 }
@@ -545,8 +548,18 @@ static int fop_paste_copy(FopJob *j) {
     }
 
     // 2) Un seul lot pour tout le monde : une boite de progression, un Ctrl+Z.
+    //
+    // FOF_RENAMEONCOLLISION est un FILET, pas la regle : les noms ci-dessus sont deja uniques
+    // au moment ou on les calcule. Il ne peut donc se declencher que si un AUTRE programme
+    // cree le fichier entre notre sondage et la copie. Cette course existe -- elle est juste
+    // etroite -- et sans le drapeau elle ferait surgir une boite de conflit au milieu d'un
+    // collage de mille fichiers, sur un thread de travail, pour une raison incomprehensible
+    // vue de l'utilisateur. Le shell choisit alors un nom lui-meme et l'operation continue.
+    // Il ne change RIEN au nommage courant : c'est le notre qui s'applique, il n'a pas
+    // l'occasion de s'exprimer. Reserve a CE chemin -- deplacer ou renommer sur un nom deja
+    // pris doit continuer de poser la question.
     if (n > 0 && !shell_op_w(FOP_COPY, (const wchar_t *const *)srcs, n, j->wdest, NULL,
-                             (const wchar_t *const *)names, j->owner)) ok = 0;
+                             (const wchar_t *const *)names, FOF_RENAMEONCOLLISION, j->owner)) ok = 0;
 
     for (int i = 0; i < n; i++) free(names[i]);
     for (int i = 0; i < ns.cap; i++) free(ns.slot[i]);
@@ -573,13 +586,13 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
         int ok = 0;
         switch (j->kind) {
             case FOPJ_DELETE:
-                ok = shell_op_w(FOP_DELETE, (const wchar_t *const *)j->src, j->count, NULL, NULL, NULL, j->owner);
+                ok = shell_op_w(FOP_DELETE, (const wchar_t *const *)j->src, j->count, NULL, NULL, NULL, 0, j->owner);
                 break;
             case FOPJ_COPY:
-                ok = shell_op_w(FOP_COPY, (const wchar_t *const *)j->src, j->count, j->wdest, NULL, NULL, j->owner);
+                ok = shell_op_w(FOP_COPY, (const wchar_t *const *)j->src, j->count, j->wdest, NULL, NULL, 0, j->owner);
                 break;
             case FOPJ_MOVE:
-                ok = shell_op_w(FOP_MOVE, (const wchar_t *const *)j->src, j->count, j->wdest, NULL, NULL, j->owner);
+                ok = shell_op_w(FOP_MOVE, (const wchar_t *const *)j->src, j->count, j->wdest, NULL, NULL, 0, j->owner);
                 break;
             case FOPJ_PASTE_COPY:
                 ok = fop_paste_copy(j);
