@@ -12056,6 +12056,61 @@ static void fp_guard(void) {
     LOG("flottant: masque d'exceptions restaure (etait 0x%08X) -- une DLL tierce l'avait ouvert", cur);
 }
 
+// --- Amortissement du chargement d'apercu ----------------------------------------------------
+// L'inspecteur suit la selection ; sans amortissement il DECODE l'apercu de chaque ligne
+// franchie. Mesure sur douze images, balayage continu de six secondes : 96 % d'un coeur
+// inspecteur OUVERT, contre 10 % ferme. Le survol lui-meme ne coute rien -- tout est dans ces
+// decodages jetes aussitot. Le clavier fait pareil : une fleche bas maintenue traverse la liste
+// exactement de la meme facon, et profite donc du meme amortissement.
+//
+// La regle est la plus simple possible : on ne charge JAMAIS dans la frame ou la cible change,
+// et on charge quand elle a tenu INSP_SETTLE_MS.
+//
+// Une premiere version voulait etre plus fine -- charger tout de suite quand la cible arrivait
+// ISOLEMENT (un clic), n'attendre que si elle succedait a une autre. Elle ne servait a rien, et
+// pour une raison qui vaut d'etre notee : l'ecart entre deux changements de cible vaut la duree
+// d'une frame, or les chargements RENDENT les frames lentes (166 ms mesurees, un chargement
+// chacune). L'ecart depassait donc toujours le seuil, et chaque ligne franchie repartait en
+// chargement immediat. Le raccourci s'auto-entretenait : plus il coutait cher, plus il se
+// croyait justifie. Tout test portant sur un ECART temporel avait ce defaut ; n'en garder aucun
+// le fait disparaitre.
+#define INSP_SETTLE_MS 120.0   // seuil de PERCEPTION ("instantane" pour l'oeil), et non une
+                               // valeur ajustee sur une mesure : rien ici ne depend du materiel,
+                               // du nombre de fichiers ni de la cadence d'images.
+static char   g_insp_want[1024] = "";
+static char   g_insp_wname[520] = "";
+static char   g_insp_wlbl[48]   = "";
+static int    g_insp_wdir  = 0;
+static unsigned long long g_insp_wsize = 0;
+static double g_insp_due = 0.0;   // instant du chargement differe (0 = rien en attente)
+
+// Cible courante de l'inspecteur. Appele a chaque frame ; ne charge que quand il le faut.
+static void insp_feed(const char *ap, const char *name, const char *lbl,
+                      int is_dir, unsigned long long size) {
+    double now = now_ms();
+    if (strcmp(ap, g_insp_want) != 0) {           // cible NEUVE : on repousse, on ne charge pas
+        snprintf(g_insp_want,  sizeof(g_insp_want),  "%s", ap);
+        snprintf(g_insp_wname, sizeof(g_insp_wname), "%s", name);
+        snprintf(g_insp_wlbl,  sizeof(g_insp_wlbl),  "%s", lbl);
+        g_insp_wdir = is_dir; g_insp_wsize = size;
+        g_insp_due = now + INSP_SETTLE_MS;
+    } else if (g_insp_due != 0.0 && now >= g_insp_due) {
+        g_insp_due = 0.0;                         // la selection s'est posee : on charge
+        inspector_set_file(g_insp_want, g_insp_wname, g_insp_wlbl, g_insp_wdir, g_insp_wsize);
+    }
+}
+
+// Delai restant avant un chargement differe, ou -1 si rien n'attend. La boucle principale s'en
+// sert pour BORNER son attente : elle dort sinon jusqu'a deux secondes, et l'apercu n'arriverait
+// qu'a son reveil -- une souris qui s'arrete n'emet plus rien, il n'y a donc plus personne pour
+// constater l'echeance. C'est exactement la panne decrite chez un autre gestionnaire, ou le
+// survol ne selectionnait qu'au bout de plusieurs secondes, voire jamais.
+static double insp_due_in_ms(void) {
+    if (g_insp_due == 0.0) return -1.0;
+    double d = g_insp_due - now_ms();
+    return d < 0.0 ? 0.0 : d;
+}
+
 static void render_frame(HWND hwnd) {
     if (g_minimized) return;   // fenetre reduite : rien a presenter (et Present invisible = device perdu)
     fp_guard();
@@ -12259,6 +12314,11 @@ static void render_frame(HWND hwnd) {
         }
     }
 
+    // Plus d'inspecteur ouvert, ou plus rien de selectionne : une echeance de chargement en
+    // attente n'aurait plus personne pour la consommer, et la boucle principale -- qui borne son
+    // sommeil dessus -- se reveillerait sans fin pour rien. On la jette ici.
+    if (!inspector_is_open() || P->selected < 0) { g_insp_due = 0.0; g_insp_want[0] = 0; }
+
     // L'inspector suit la SELECTION du panneau actif (ne recharge que si le chemin change).
     if (inspector_is_open() && P->selected >= 0) {
         FileEntry *e = pane_disp_entry(P, P->selected);
@@ -12269,7 +12329,7 @@ static void render_frame(HWND hwnd) {
             if (ap[0]) {
                 char lbl[48];
                 files_type_label(e, lbl, sizeof(lbl));
-                inspector_set_file(ap, e->name, lbl, e->is_dir, e->size);
+                insp_feed(ap, e->name, lbl, e->is_dir, e->size);
 
                 // Clic droit SUR L'IMAGE : meme menu que sur le fichier dans la liste. On reprend
                 // les deux formes existantes (liste plate / arbre) plutot que d'en inventer une
@@ -12940,7 +13000,17 @@ int main(int argc, char **argv) {
             }
             // On dort jusqu'au prochain evenement OU 2 s max (pour que le rapport ressources
             // s'affiche en continu). Reveil toutes les 2 s = CPU negligeable, ~0% au repos.
-            MsgWaitForMultipleObjectsEx(0, NULL, 2000, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            //
+            // MAIS : un chargement d'apercu differe est une echeance que PERSONNE ne viendrait
+            // constater. La souris qui s'arrete sur une ligne n'emet plus rien, et l'apercu
+            // n'arriverait qu'au reveil suivant -- jusqu'a deux secondes plus tard, pour un
+            // amortissement de 120 ms. On borne donc l'attente a l'echeance, et on redemande une
+            // frame en sortant : c'est elle qui decidera de charger ou de patienter encore.
+            DWORD tmo = 2000;
+            double insp_in = insp_due_in_ms();
+            if (insp_in >= 0.0 && insp_in < (double)tmo) tmo = (DWORD)insp_in + 1;
+            MsgWaitForMultipleObjectsEx(0, NULL, tmo, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            if (insp_in >= 0.0) g_dirty = 1;
         }
     }
 
