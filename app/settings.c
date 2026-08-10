@@ -46,7 +46,7 @@ static double g_dirty_since    = 0.0;
 // =============================== § Chemin du fichier ==========================
 static int dir_writable(const wchar_t *dir) {
     wchar_t probe[1100];
-    _snwprintf(probe, 1100, L"%ls\\.fc_wtest", dir); probe[1099] = 0;
+    _snwprintf_s(probe, 1100, _TRUNCATE, L"%ls\\.fc_wtest", dir);
     HANDLE h = CreateFileW(probe, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
                            FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
     if (h == INVALID_HANDLE_VALUE) return 0;
@@ -68,7 +68,7 @@ static const char *settings_path(void) {
         if (bs) {
             *bs = 0;
             if (dir_writable(exe)) {
-                _snwprintf(full, 1200, L"%ls\\%ls", exe, UD_FILENAME);
+                _snwprintf_s(full, 1200, _TRUNCATE, L"%ls\\%ls", exe, UD_FILENAME);
             }
         }
     }
@@ -77,14 +77,13 @@ static const char *settings_path(void) {
         PWSTR ad = NULL;
         if (SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, NULL, &ad) == S_OK && ad) {
             wchar_t dir[1100];
-            _snwprintf(dir, 1100, L"%ls\\FileComet", ad); dir[1099] = 0;
+            _snwprintf_s(dir, 1100, _TRUNCATE, L"%ls\\FileComet", ad);
             CoTaskMemFree(ad);
             CreateDirectoryW(dir, NULL);
-            _snwprintf(full, 1200, L"%ls\\%ls", dir, UD_FILENAME);
+            _snwprintf_s(full, 1200, _TRUNCATE, L"%ls\\%ls", dir, UD_FILENAME);
         }
     }
-    if (!full[0]) _snwprintf(full, 1200, L"%ls", UD_FILENAME);   // dernier recours : dossier courant
-    full[1199] = 0;
+    if (!full[0]) _snwprintf_s(full, 1200, _TRUNCATE, L"%ls", UD_FILENAME);   // dernier recours : dossier courant
     WideCharToMultiByte(CP_UTF8, 0, full, -1, g_spath, sizeof(g_spath), NULL, NULL);
     return g_spath;
 }
@@ -114,7 +113,7 @@ static char *read_all(const char *path_utf8, int *out_len) {
 static int write_atomic(const char *path_utf8, const char *data, int len) {
     wchar_t wp[1024], wtmp[1100];
     MultiByteToWideChar(CP_UTF8, 0, path_utf8, -1, wp, 1024);
-    _snwprintf(wtmp, 1100, L"%ls.tmp", wp); wtmp[1099] = 0;
+    _snwprintf_s(wtmp, 1100, _TRUNCATE, L"%ls.tmp", wp);
 
     HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return 0;
@@ -458,7 +457,9 @@ void settings_load(void) {
 
 void restore_window(HWND hwnd) {
     settings_ensure_loaded();
-    RECT rc; int have = 0, wmax = 0;
+    // rc n'est LUE que si have vaut 1, et have ne passe a 1 qu'apres l'avoir remplie -- mais
+    // cette correlation, seul un lecteur la voit. L'initialiser la rend l'invariant inutile.
+    RECT rc = { 0 }; int have = 0, wmax = 0;
 
     if (g_sroot) {
         JsonValue *win = json_obj_get(g_sroot, "window");

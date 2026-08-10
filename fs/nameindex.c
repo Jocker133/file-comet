@@ -456,7 +456,7 @@ static void idx_sync_dir(IdxGen *g, const char *dir) {
     wchar_t wpat[1100];
     {   wchar_t wdir[1024];
         if (MultiByteToWideChar(CP_UTF8, 0, dir, -1, wdir, 1024) <= 0) return;
-        _snwprintf(wpat, 1100, L"\\\\?\\%s\\*", wdir);
+        _snwprintf_s(wpat, 1100, _TRUNCATE, L"\\\\?\\%s\\*", wdir);
     }
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileExW(wpat, FindExInfoBasic, &fd, FindExSearchNameMatch,

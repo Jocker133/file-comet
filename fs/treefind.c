@@ -68,7 +68,7 @@ static int tf_scan(FindCtx *c, const wchar_t *wdir, const char *udir, int depth)
     if (pool_aborting()) return 0;
 
     wchar_t pat[1024];
-    _snwprintf(pat, 1024, L"%ls\\*", wdir); pat[1023] = 0;
+    _snwprintf_s(pat, 1024, _TRUNCATE, L"%ls\\*", wdir);
 
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pat, &fd);
@@ -91,7 +91,7 @@ static int tf_scan(FindCtx *c, const wchar_t *wdir, const char *udir, int depth)
             !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {   // pas de boucle par jonction
             wchar_t wchild[1024];
             char    uchild[1024];
-            _snwprintf(wchild, 1024, L"%ls\\%ls", wdir, fd.cFileName); wchild[1023] = 0;
+            _snwprintf_s(wchild, 1024, _TRUNCATE, L"%ls\\%ls", wdir, fd.cFileName);
             snprintf(uchild, sizeof(uchild), "%s\\%s", udir, uname);
 
             if (tf_scan(c, wchild, uchild, depth + 1)) {

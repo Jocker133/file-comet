@@ -1,4 +1,4 @@
-#include "test.h"
+﻿#include "test.h"
 #include "arena.h"
 #include "ui.h"
 #include "files.h"
@@ -567,7 +567,7 @@ static void test_utf8_edit(void) {
     char buf[32];
 
     // Insertion au curseur (offset d'octet).
-    strcpy(buf, "");
+    buf[0] = 0;
     int c = 0;
     c = utf8_insert_cp(buf, sizeof(buf), c, 'a');   // "a",  c=1
     c = utf8_insert_cp(buf, sizeof(buf), c, 'c');   // "ac", c=2
@@ -576,7 +576,7 @@ static void test_utf8_edit(void) {
     CHECK_EQ(c, 2);
 
     // Insertion multi-octets au milieu : "ae" -> "aée".
-    strcpy(buf, "ae");
+    snprintf(buf, sizeof(buf), "ae");
     int r = utf8_insert_cp(buf, sizeof(buf), 1, 0xE9);   // 'e' accent aigu (2 octets)
     CHECK_EQ((unsigned char)buf[1], 0xC3);
     CHECK_EQ((unsigned char)buf[2], 0xA9);
@@ -584,7 +584,7 @@ static void test_utf8_edit(void) {
     CHECK_EQ(r, 3);                                  // 1 + 2 octets
 
     // Insertion d'un caractere ASTRAL (hors BMP) : emoji U+1F600 -> 4 octets UTF-8.
-    strcpy(buf, "");
+    buf[0] = 0;
     int ec = utf8_insert_cp(buf, sizeof(buf), 0, 0x1F600);
     CHECK_EQ(ec, 4);
     CHECK_EQ((unsigned char)buf[0], 0xF0);
@@ -592,7 +592,7 @@ static void test_utf8_edit(void) {
     CHECK_EQ((unsigned char)buf[2], 0x98);
     CHECK_EQ((unsigned char)buf[3], 0x80);
     { const char *p = buf; CHECK_EQ(utf8_decode(&p), 0x1F600u); }   // round-trip
-    strcpy(buf, "aée");   // restaure l'etat attendu par les verifications prev/next suivantes
+    snprintf(buf, sizeof(buf), "aée");   // restaure l'etat attendu par les verifications prev/next suivantes
 
     // prev / next sautent les caracteres entiers. buf="aée": 'a'(0) e(1..2) 'e'(3), len=4.
     CHECK_EQ(utf8_next(buf, 0), 1);
@@ -603,14 +603,14 @@ static void test_utf8_edit(void) {
     CHECK_EQ(utf8_prev(buf, 0), 0);                  // deja au debut
 
     // Retour arriere : supprime le caractere AVANT pos.
-    strcpy(buf, "aée");
+    snprintf(buf, sizeof(buf), "aée");
     int nc = utf8_delete_before(buf, 3);            // supprime 'e' accentue -> "ae"
     CHECK_STR(buf, "ae");
     CHECK_EQ(nc, 1);
     CHECK_EQ(utf8_delete_before(buf, 0), 0);        // au debut : sans effet
 
     // Suppr : supprime le caractere A pos.
-    strcpy(buf, "aée");
+    snprintf(buf, sizeof(buf), "aée");
     utf8_delete_at(buf, 1);                          // supprime 'e' accentue -> "ae"
     CHECK_STR(buf, "ae");
     utf8_delete_at(buf, 2);                          // pos = fin -> sans effet
@@ -623,12 +623,12 @@ static void test_utf8_edit(void) {
     CHECK_EQ(sc, 1);
 
     // Suppression de plage (selection).
-    strcpy(buf, "abcdef");
+    snprintf(buf, sizeof(buf), "abcdef");
     utf8_delete_range(buf, 1, 4);                    // retire "bcd" -> "aef"
     CHECK_STR(buf, "aef");
     utf8_delete_range(buf, 2, 2);                    // plage vide -> sans effet
     CHECK_STR(buf, "aef");
-    strcpy(buf, "aéb");                              // a(0) e-accent(1,2) b(3)
+    snprintf(buf, sizeof(buf), "aéb");                              // a(0) e-accent(1,2) b(3)
     utf8_delete_range(buf, 1, 3);                    // retire le caractere accentue -> "ab"
     CHECK_STR(buf, "ab");
 }

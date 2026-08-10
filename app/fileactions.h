@@ -10,6 +10,7 @@
 // Renvoie le nombre d'entrees ; *out pointe vers un tableau de `count` chemins.
 int  collect_selected_paths(const char ***out);
 
+void refresh_current_dir(void);  // re-scanne le dossier courant (apres une operation fichier)
 void start_rename(int ei);       // ouvre le champ d'edition sur l'entree `ei` (index P->files)
 void commit_rename(void);        // valide le renommage (applique + re-scanne)
 void create_new_entry(int is_dir);

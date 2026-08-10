@@ -7216,8 +7216,8 @@ static void draw_bcpop(const Theme *th, int w, int h) {
     }
     ui_modal_field(px, fy, g_bcpop_clrx0 - px, fieldh);   // -> I-beam au survol (hors croix/boutons)
     if (g_bcpop_path_mode) {
-        // Cluster back / forward / up | close (meme famille que le Go To).
-        unsigned gly[4] = { ICON_BACK, ICON_FORWARD, ICON_UP, ICON_WIN_CLOSE };
+        // Cluster back / forward / up | close (meme famille que le Go To). Les fleches et la
+        // croix sont DESSINEES (draw_nav_arrow / draw_cross_icon), pas prises dans la police.
         for (int b = 0; b < 4; b++) {
             float bx2 = clusterx + (float)b * btnw;
             int bhov = g_mouse_x >= (int)bx2 && g_mouse_x < (int)(bx2 + btnw) &&
@@ -7409,18 +7409,18 @@ static void draw_bcpop(const Theme *th, int w, int h) {
                  g_bcpop_dir, g_bcpop_names[i]);
         float isz = 16.0f * dpi, ix = rx + 8.0f * dpi, iy = y + (rowh - isz) * 0.5f;
         // Mode "Ce PC" : names = chemin lecteur -> icone de disque + nom convivial.
-        const char *shown = g_bcpop_names[i];
+        const char *label = g_bcpop_names[i];   // (pas `shown` : c'est le nombre de lignes visibles)
         char dlbl[80];
         float u0, v0, u1, v1;
-        if (shown[0] && shown[1] == ':' && places_drive_label(shown, dlbl, sizeof(dlbl))) {
-            shown = dlbl;
+        if (label[0] && label[1] == ':' && places_drive_label(label, dlbl, sizeof(dlbl))) {
+            label = dlbl;
             if (!places_drive_icon(g_bcpop_names[i], &u0, &v0, &u1, &v1))
                 icons_get_path(g_bcpop_names[i], &u0, &v0, &u1, &v1);
         } else {
             icons_get_path(full, &u0, &v0, &u1, &v1);
         }
         if (u1 > u0) push_icon(&g_small_arena, ix, iy, isz, u0, v0, u1, v1, px, ly0, pw, lyh);
-        font_emit_text(&g_small_arena, f, shown, ix + isz + 8.0f * dpi,
+        font_emit_text(&g_small_arena, f, label, ix + isz + 8.0f * dpi,
                        y + (rowh - lh) * 0.5f, COL(nmc), px, ly0, pw, lyh);
         y += rowh;
     }
@@ -7782,7 +7782,7 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
     float btnw = 30.0f * dpi;
     float clusterx = sx + sw - 4.0f * btnw;     // debut des 4 boutons, colles a droite
     {
-        unsigned gly[4] = { ICON_BACK, ICON_FORWARD, ICON_UP, ICON_WIN_CLOSE };
+        // Fleches et croix DESSINEES (draw_nav_arrow / draw_cross_icon), pas des glyphes.
         for (int b = 0; b < 4; b++) {
             float bx = clusterx + (float)b * btnw;
             int bhov = g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + btnw) &&
@@ -9886,13 +9886,13 @@ void dnd_after_drop(const char *dest) {
 // Parcourt la selection du panneau et la resume par LIBELLE DE TYPE -- le meme libelle que la
 // colonne Type et que le popup de types (cf. inspector.h). La table est statique : 32 entrees a
 // un chemin chacune font ~34 Ko, de quoi malmener une pile.
-static void inspector_feed_selection(Pane *P) {
+static void inspector_feed_selection(Pane *pane) {
     static InspSelType t[INSP_SEL_TYPES_MAX];
     int nt = 0, nsel = 0, ndirs = 0, nfiles = 0, total_known = 1;
     unsigned long long total = 0;
-    int n = pane_disp_count(P);
+    int n = pane_disp_count(pane);
     for (int i = 0; i < n; i++) {
-        FileEntry *e = pane_disp_entry(P, i);
+        FileEntry *e = pane_disp_entry(pane, i);
         if (!e || !e->selected) continue;
         nsel++;
         if (e->is_dir) ndirs++; else nfiles++;
@@ -9912,8 +9912,8 @@ static void inspector_feed_selection(Pane *P) {
             t[k].repr[0] = 0;
             // Un representant du type, pour que la ligne porte la vraie icone (un .exe ou un
             // .lnk a la sienne, elle ne se deduit pas de l'extension).
-            if (P->disp_active) snprintf(t[k].repr, sizeof(t[k].repr), "%s", P->disp[i].path);
-            else                entry_abs_path(P, pane_filt(P)[i], t[k].repr, sizeof(t[k].repr));
+            if (pane->disp_active) snprintf(t[k].repr, sizeof(t[k].repr), "%s", pane->disp[i].path);
+            else                   entry_abs_path(pane, pane_filt(pane)[i], t[k].repr, sizeof(t[k].repr));
         }
         t[k].count++;
         if (known) t[k].size += e->size; else t[k].size_known = 0;
@@ -10620,8 +10620,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
     // --- Defilement de la barre laterale : bornage et pouce ---
     {
-        float content_h = (sb_sy_end + g_sb_scroll) - sidebar->y + 10.0f * g_dpi_scale;
-        float maxs = content_h - sidebar->h;
+        float sb_content_h = (sb_sy_end + g_sb_scroll) - sidebar->y + 10.0f * g_dpi_scale;
+        float maxs = sb_content_h - sidebar->h;
         if (maxs < 0.0f) maxs = 0.0f;
         g_sb_maxscroll = maxs;
         // Bornage APRES coup : la hauteur du contenu n'est connue qu'une fois pose, et elle
