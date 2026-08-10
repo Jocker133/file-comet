@@ -429,6 +429,27 @@ static void cbsweep_end(void) {
     free(g_cbsweep_snap); g_cbsweep_snap = NULL; g_cbsweep_snap_n = 0;
     g_cbsweep_on = 0; g_cbsweep_pane = -1; g_cbsweep_from = -1; g_cbsweep_to = -1;
 }
+
+// --- Rectangle de selection (presser dans le VIDE et glisser) --------------------------------
+// L'ancre est gardee en coordonnees de CONTENU (defilement compris), pas en pixels d'ecran :
+// pendant le geste la liste defile toute seule des qu'on approche d'un bord, et une ancre en
+// pixels glisserait alors avec le contenu -- le rectangle se mettrait a grandir par le haut
+// alors que la souris n'a pas bouge. En coordonnees de contenu, l'ancre reste collee a la ligne
+// ou le geste a commence, ce qui est ce que l'utilisateur voit.
+static int   g_marq_on    = 0;    // rectangle en cours (bouton tenu)
+static int   g_marq_pane  = -1;   // panneau ou il a demarre (les autres l'ignorent)
+static int   g_marq_add   = 0;    // Ctrl tenu au depart : on AJOUTE, on ne remplace pas
+static int   g_marq_moved = 0;    // seuil franchi ? en deca c'est un simple clic, pas un geste
+static float g_marq_ax = 0.0f, g_marq_ay = 0.0f;   // ancre  : x ecran, y en CONTENU
+static float g_marq_bx = 0.0f, g_marq_by = 0.0f;   // courant : idem
+static int   g_marq_d0 = 0, g_marq_d1 = -1;        // bande de lignes couverte (d0 > d1 = vide)
+static unsigned char *g_marq_snap = NULL;   // selection AVANT le geste (pour le mode additif)
+static int   g_marq_snap_n = 0;
+
+static void marq_end(void) {
+    free(g_marq_snap); g_marq_snap = NULL; g_marq_snap_n = 0;
+    g_marq_on = 0; g_marq_pane = -1; g_marq_add = 0; g_marq_moved = 0;
+}
 static int   g_drop_tab     = -1;  // depot a appliquer (differe)
 static int   g_drop_x = 0, g_drop_y = 0;
 int          g_hover_link   = 0;   // survol cliquable (curseur main) -- extern dans ui_state.h
@@ -1217,6 +1238,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // avale par une autre fenetre), le geste s'arrete ici -- sans ce filet il
             // continuerait a peindre au simple survol.
             if (g_cbsweep_on && !(wparam & MK_LBUTTON)) cbsweep_end();
+            if (g_marq_on    && !(wparam & MK_LBUTTON)) marq_end();   // bouton relache hors de nous
             if (g_fdrag_arm) {   // drag SORTANT arme sur une ligne : demarre apres ~5px
                 if (!(wparam & MK_LBUTTON)) g_fdrag_arm = 0;
                 else if (abs(g_mouse_x - g_fdrag_x0) > 5 || abs(g_mouse_y - g_fdrag_y0) > 5) {
@@ -1853,6 +1875,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             g_fdrag_arm = 0;   // press sur une ligne relache sans mouvement : simple clic
             if (g_cbsweep_on) {   // fin du balayage de selection (la selection est deja posee)
                 cbsweep_end();
+                ReleaseCapture();
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
+            if (g_marq_on) {      // fin du rectangle (la selection est deja posee, frame par frame)
+                marq_end();
                 ReleaseCapture();
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
@@ -4541,7 +4569,9 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     // geste buterait sur la derniere ligne visible. Cadence bornee par une horloge et non par
     // la frame : la souris peut rester immobile au bord, alors que le rendu, lui, tourne a la
     // frequence de l'ecran -- sans cette borne la vitesse dependrait du plafond d'images.
-    if (g_cbsweep_on && g_cbsweep_pane == (int)(pane - g_tabs) &&
+    // Le rectangle de selection partage cette mecanique : meme besoin, meme horloge, meme regle.
+    if (((g_cbsweep_on && g_cbsweep_pane == (int)(pane - g_tabs)) ||
+         (g_marq_on && g_marq_moved && g_marq_pane == (int)(pane - g_tabs))) &&
         g_mouse_x >= list_x && g_mouse_x < list_x + inner_w) {
         static unsigned long long s_sweep_t = 0;   // instant absolu : u64 ms (JAMAIS float)
         unsigned long long now = GetTickCount64();
@@ -4556,6 +4586,43 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     pane->scroll_y = ui_clamp_scroll(pane->scroll_y, eff_content_h, list_h);
     int first = 0, vis = 0;
     ui_visible_range(pane->scroll_y, list_h, row_h, n, &first, &vis);
+
+    // Rectangle de selection : la bande de lignes qu'il recouvre est (re)peinte ICI, AVANT que
+    // les lignes ne soient baties -- les peindre apres afficherait la selection avec une frame
+    // de retard sur le pointeur. Le geste ne consulte que la position de la souris : savoir s'il
+    // a commence dans le vide est une question de DEMARRAGE, reglee plus bas.
+    if (g_marq_on && g_marq_pane == (int)(pane - g_tabs)) {
+        g_marq_bx = (float)g_mouse_x;
+        g_marq_by = (float)g_mouse_y - list_y + pane->scroll_y;
+        // Seuil : sans lui, un clic parfaitement immobile passerait pour un rectangle de hauteur
+        // nulle et selectionnerait la ligne qu'il touche -- alors qu'un clic dans le vide ne doit
+        // rien selectionner.
+        if (!g_marq_moved && (fabsf(g_marq_bx - g_marq_ax) > 3.0f * g_dpi_scale ||
+                              fabsf(g_marq_by - g_marq_ay) > 3.0f * g_dpi_scale)) g_marq_moved = 1;
+        if (g_marq_moved && row_h > 0.0f) {
+            float lo = g_marq_ay < g_marq_by ? g_marq_ay : g_marq_by;
+            float hi = g_marq_ay < g_marq_by ? g_marq_by : g_marq_ay;
+            int d0 = 0, d1 = -1;                        // bande vide par defaut
+            if (n > 0 && hi >= 0.0f && lo <= (float)n * row_h) {
+                d0 = (int)floorf(lo / row_h);
+                d1 = (int)floorf(hi / row_h);
+                if (d0 < 0) d0 = 0;
+                if (d1 > n - 1) d1 = n - 1;
+            }
+            if (d0 != g_marq_d0 || d1 != g_marq_d1) {
+                // On rend l'ANCIENNE bande a son etat d'avant le geste, puis on peint la
+                // nouvelle. Repasser sur le recouvrement coute quelques ecritures et evite
+                // d'avoir a distinguer les bandes disjointes d'un mouvement rapide.
+                if (g_marq_d0 <= g_marq_d1) {
+                    if (g_marq_snap) selection_restore(pane, g_marq_d0, g_marq_d1, g_marq_snap, g_marq_snap_n);
+                    else             selection_paint(pane, g_marq_d0, g_marq_d1, 0, -1);
+                }
+                if (d0 <= d1) selection_paint(pane, d0, d1, 1, -1);
+                g_marq_d0 = d0; g_marq_d1 = d1;
+                g_dirty = 1;
+            }
+        }
+    }
 
     // Animation de depliage/repliage : localise le dossier anime (aP), la taille de son
     // sous-arbre (aK) et l'offset de revelation (agap = hauteur non encore ouverte).
@@ -4784,6 +4851,25 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     if (g_click && !click_on_row && mouse_in_list && !g_click_ctrl && !g_click_shift) {
         selection_clear(pane);
         if (pane->selected >= 0) pane->anchor = pane->selected;
+    }
+    // ...et ce meme press ARME le rectangle de selection. La photo est prise APRES la remise a
+    // zero ci-dessus, ce qui donne la bonne regle dans les deux cas d'un seul coup : sans Ctrl
+    // elle est vide, donc sortir du rectangle deselectionne ; avec Ctrl elle porte la selection
+    // existante, donc sortir la restitue et le geste AJOUTE.
+    if (g_click && !click_on_row && mouse_in_list && !g_click_shift && !g_dblclick) {
+        marq_end();                                   // un geste precedent mal termine ne traine pas
+        g_marq_on    = 1;
+        g_marq_pane  = (int)(pane - g_tabs);
+        g_marq_add   = g_click_ctrl;
+        g_marq_moved = 0;
+        g_marq_d0    = 0; g_marq_d1 = -1;
+        g_marq_ax    = (float)g_mouse_x;
+        g_marq_ay    = (float)g_mouse_y - list_y + pane->scroll_y;
+        g_marq_bx    = g_marq_ax; g_marq_by = g_marq_ay;
+        int nrows_ = pane_disp_count(pane);
+        if (nrows_ > 0) g_marq_snap = (unsigned char *)malloc((size_t)nrows_);
+        if (g_marq_snap) g_marq_snap_n = selection_snapshot(pane, g_marq_snap, nrows_);
+        SetCapture(g_hwnd);                           // le relachement doit nous revenir hors fenetre
     }
     // Reglage "Double-clic vers le parent" : un double-clic dans le VIDE de la liste remonte
     // d'un niveau. Le simple clic ci-dessus a deja deselectionne -- c'est le comportement voulu,
@@ -5323,6 +5409,50 @@ static void emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
             g_click = 0;
             g_dirty = 1;
         }
+    }
+}
+
+// Le rectangle de selection, par-dessus les lignes. Rien n'est renvoye VOLONTAIREMENT : ce qui
+// est pousse ici va dans g_small_arena, dont les formes sont comptees par leur propre passe. Le
+// `count` de pane_emit, lui, ne decrit que g_frame_arena -- y ajouter ces formes-la ferait lire
+// le renderer au-dela du tampon. (Erreur commise, plantage a la cle : voir emit_empty_state.)
+static void emit_marquee(const Theme *th, Pane *pane, const PaneView *v) {
+    if (!g_marq_on || !g_marq_moved || g_marq_pane != (int)(pane - g_tabs)) return;
+
+    float clx = v->list_x, cly = v->list_y, clw = v->inner_w, clh = v->list_h;
+    // Retour des coordonnees de CONTENU vers l'ecran : c'est ici, et seulement ici, que le
+    // defilement courant entre en jeu.
+    float ay = g_marq_ay - pane->scroll_y + v->list_y;
+    float by = g_marq_by - pane->scroll_y + v->list_y;
+    float x0 = g_marq_ax < g_marq_bx ? g_marq_ax : g_marq_bx;
+    float x1 = g_marq_ax < g_marq_bx ? g_marq_bx : g_marq_ax;
+    float y0 = ay < by ? ay : by;
+    float y1 = ay < by ? by : ay;
+    // Borne a la zone de liste : le pointeur peut sortir de la fenetre pendant le geste.
+    if (x0 < clx) x0 = clx;   if (x1 > clx + clw) x1 = clx + clw;
+    if (y0 < cly) y0 = cly;   if (y1 > cly + clh) y1 = cly + clh;
+    if (x1 - x0 < 1.0f || y1 - y0 < 1.0f) return;
+
+    Color fill = th->accent; fill.a = 0.18f;
+    push_rect(&g_small_arena, x0, y0, x1 - x0, y1 - y0, COL(fill), 0, clx, cly, clw, clh);
+
+    // Contour POINTILLE : un rectangle en cours de trace n'est pas un element de l'interface,
+    // le trait discontinu le dit sans avoir besoin d'une couleur criarde.
+    // La couleur du TEXTE, et non l'accent : le rectangle passe par definition sur des lignes
+    // qu'il vient de selectionner, dont le fond EST l'accent -- un contour d'accent y devenait
+    // invisible, et le rectangle semblait s'arreter au bas de la liste. La couleur du texte,
+    // elle, est celle qui contraste avec le fond ET avec la selection, dans les deux themes.
+    const float T = 1.0f * g_dpi_scale, DASH = 4.0f * g_dpi_scale, GAP = 3.0f * g_dpi_scale;
+    Color bc = th->text; bc.a = 0.90f;
+    for (float x = x0; x < x1; x += DASH + GAP) {
+        float d = (x + DASH > x1) ? x1 - x : DASH;
+        push_rect(&g_small_arena, x, y0,     d, T, COL(bc), 0, clx, cly, clw, clh);
+        push_rect(&g_small_arena, x, y1 - T, d, T, COL(bc), 0, clx, cly, clw, clh);
+    }
+    for (float y = y0; y < y1; y += DASH + GAP) {
+        float d = (y + DASH > y1) ? y1 - y : DASH;
+        push_rect(&g_small_arena, x0,     y, T, d, COL(bc), 0, clx, cly, clw, clh);
+        push_rect(&g_small_arena, x1 - T, y, T, d, COL(bc), 0, clx, cly, clw, clh);
     }
 }
 
@@ -6168,6 +6298,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
     // une selection SIMPLE garde son icone, la case n'apparait qu'au survol -- demande user).
     emit_empty_state(th, pane, v);   // rien a montrer : dire POURQUOI (l'en-tete de colonnes
                                      // reste dessine juste au-dessus)
+    emit_marquee(th, pane, v);       // rectangle de selection en cours, par-dessus les lignes
     int sel_multi = 0;
     {
         int nd = pane_disp_count(pane), cnt = 0;
@@ -10717,11 +10848,21 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 sn += snprintf(stat + sn, sizeof(stat) - sn, "%s", tr(STR_STATUS_MAXREACHED));
             }
         }
-        if (sel_count > 0 && sn < (int)sizeof(stat)) {
-            if (sn > 0) sn += snprintf(stat + sn, sizeof(stat) - sn, "   -   ");
-            sn += snprintf(stat + sn, sizeof(stat) - sn,
-                           tr(i18n_is_plural(sel_count) ? STR_STATUS_SELECTED_MANY : STR_STATUS_SELECTED_ONE),
-                           sel_count);
+        // (le compteur de selection a rejoint le groupe de droite, avec sa taille cumulee)
+
+        // Taille cumulee de la selection VISIBLE. Un dossier dont la taille n'a pas encore ete
+        // parcourue (size_ready == 0) est EXCLU et marque le total comme partiel : annoncer un
+        // chiffre en le sachant faux serait pire que d'annoncer qu'il manque quelque chose.
+        unsigned long long sel_bytes = 0;
+        int sel_partial = 0;
+        if (sel_count > 0) {
+            int nd = pane_disp_count(P);
+            for (int i = 0; i < nd; i++) {
+                FileEntry *se = pane_disp_entry(P, i);
+                if (!se || !se->selected) continue;
+                if (se->is_dir && !se->size_ready) { sel_partial = 1; continue; }
+                sel_bytes += se->size;
+            }
         }
 
         // Mesures du cluster. Compteurs au format "AFFICHES/TOTAL" : le total
@@ -10750,12 +10891,28 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         const float ICN = 16.0f, GN = 4.0f, GG = 22.0f;        // icones plus espacees (moins ecrase)
         const float EPAD = 14.0f, BPAD = 14.0f;
         const float R = 9.0f;                                  // rayon des coins (du haut)
+        // Compteur de SELECTION : n'apparait que s'il y a une selection, en TETE du groupe.
+        // Le groupe se redimensionne autour de lui et reste colle au bord droit, donc c'est le
+        // bord gauche qui s'ecarte -- rien ne bouge sous le pointeur des boutons de droite.
+        char sels[24] = "", selsz[24] = "";
+        float wsel = 0.0f, wsz = 0.0f;
+        if (sel_count > 0) {
+            snprintf(sels, sizeof(sels), "%d", sel_count);
+            files_format_size(sel_bytes, selsz, sizeof(selsz));
+            if (sel_partial) {   // total incomplet : on le DIT, plutot que d'afficher un chiffre faux
+                size_t l = strlen(selsz);
+                snprintf(selsz + l, sizeof(selsz) - l, "+");
+            }
+            wsel = ICN + GN + font_text_width(&g_font, sels);
+            wsz  = font_text_width(&g_font, selsz);
+        }
         float wf = ICN + GN + font_text_width(&g_font, nfs);
         float wl = ICN + GN + font_text_width(&g_font, nls);
         float wo = ICN;
         float wv = ICN + GN + font_text_width(&g_font, vlbl);
         float wp = font_text_width(&g_font, zs) + 2.0f * BPAD;          // bouton gris "0%" (plus large)
         float group_w = wf + GG + wl + GG + wo + GG + wv + GG + wp;     // TOUT dans un seul encadre
+        if (sel_count > 0) group_w += wsel + GG + wsz + GG;
         float box_w = group_w + 2.0f * EPAD;
         float box_x = clu_right - box_w;                   // COLLE au bord droit des panneaux
         Color brd = th->text_faint; brd.a = 0.45f;
@@ -10768,6 +10925,18 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
         float cx = box_x + EPAD;
         float clusterx = cx;                                  // pour le texte de scan, a gauche
+        // selection : nombre d'elements + taille cumulee (en ACCENT, c'est l'info vivante du
+        // groupe -- les compteurs de dossier/fichier, eux, decrivent le dossier et restent gris)
+        if (sel_count > 0) {
+            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_CHECK, cx, cby, ICN, CLH, 16.0f,
+                                          COL(th->accent), 0, cby, (float)w, CLH);
+            count += font_emit_text(&g_frame_arena, &g_font, sels, cx + ICN + GN, sty,
+                                    COL(th->accent), 0, cby, (float)w, CLH);
+            cx += wsel + GG;
+            count += font_emit_text(&g_frame_arena, &g_font, selsz, cx, sty,
+                                    COL(th->accent), 0, cby, (float)w, CLH);
+            cx += wsz + GG;
+        }
         // compteur dossiers
         count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_BFOLDER, cx, cby, ICN, CLH, 16.0f,
                                       COL(th->text_dim), 0, cby, (float)w, CLH);
