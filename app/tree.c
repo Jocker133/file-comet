@@ -215,8 +215,16 @@ static void tree_count_rec(Pane *p, const char *base, FileList *fl,
     char path[1024];
     for (int i = 0; i < fl->count; i++) {
         FileEntry *e = &fl->entries[i];
-        if (entry_attr_hidden(p, e)) continue;
+        // Le TOTAL compte tout ce que le dossier contient, elements masques compris : c'est le
+        // sens annonce du couple AFFICHES/TOTAL, et c'est ce que fait deja la vue en grille, qui
+        // compte sur la liste brute. Ce recomptage-ci ecartait les masques AVANT de totaliser,
+        // et les deux vues annoncaient donc des totaux differents pour le meme dossier ("5" ici,
+        // "5/7" la-bas) -- l'ecart etant precisement le nombre de fichiers masques, la seule
+        // information que le compteur devait donner.
         if (e->is_dir) (*nfold)++; else (*nfil)++;
+        // Masque par ses attributs : ni compte comme affiche, ni parcouru. On ne descend pas
+        // dans un dossier cache -- il n'est pas deplie, son contenu n'est pas a l'ecran.
+        if (entry_attr_hidden(p, e)) continue;
         if (tree_entry_matches(p, e)) { if (e->is_dir) (*sfold)++; else (*sfil)++; }
         if (e->is_dir) {
             files_path_join(path, sizeof(path), base, e->name);
