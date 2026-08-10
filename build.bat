@@ -46,6 +46,15 @@ echo [Mode : %MODE%]
 REM --- Compilation ---
 REM   /nologo   pas de baniere
 REM   /W4       niveau d'avertissements eleve (utile pour apprendre)
+REM   /WX       ...et tout avertissement est une ERREUR. Sans ca ils s'accumulent : on en avait
+REM             23, plus personne ne les lisait, et c'est precisement ce qui a permis a un vrai
+REM             defaut de passer inapercu -- un appel a une fonction jamais declaree, noye au
+REM             milieu des autres. Un avertissement qu'on ne lit plus ne protege de rien. Le
+REM             build etait propre au moment de poser ce drapeau : c'est le seul instant ou il
+REM             ne coute rien. Meme drapeau dans build-gl.bat et test.bat (chacun compile son
+REM             propre jeu de fichiers, la protection doit couvrir les trois).
+REM             Exception assumee : tools\make_ico.c ci-dessus, generateur d'icone jetable
+REM             compile au niveau d'avertissement par defaut, hors du code de l'app.
 REM   /std:c11  active C11 (pour _Alignof)
 REM   /utf-8    source ET execution charset en UTF-8 (pour les chaines i18n accentuees)
 REM   /Zi       infos de debug (.pdb)
@@ -55,7 +64,7 @@ REM   /ENTRY:mainCRTStartup     -> on garde main() comme point d'entree (pas bes
 REM   Backend GPU : render\renderer_d3d11.cpp (Direct3D 11). L'ancien backend OpenGL est
 REM   conserve dans render\renderer_gl.c (+ gl_loader.c/h) HORS build : pour y revenir,
 REM   remplacer renderer_d3d11.cpp par "render\gl_loader.c render\renderer_gl.c".
-cl /nologo /W4 /std:c11 /utf-8 /Zi %OPT% /I core /I render /I fs /I app /Fo:build\ /Fd:build\ /Fe:build\FileComet.exe main.c core\arena.c core\prof.c core\json.c render\renderer_d3d11.cpp render\ui.c render\widgets.c render\font.cpp fs\files.c fs\filter.c fs\search_match.c fs\search.c fs\sizes.c core\pool.c core\utf8.c fs\fileops.c fs\watcher.c render\theme.c render\icons.c render\thumbs.c fs\places.c fs\unc.c fs\shares.c fs\treefind.c app\netloc.c app\i18n.c app\columns.c app\shellmenu.c app\bookmarks.c app\settings.c app\menu.c app\tree.c app\commands.c app\pane.c app\tfpop.c app\textedit.c app\editfield.c app\tabsw.c fs\scan.c fs\nameindex.c fs\zipfmt.c app\tabs.c app\fileactions.c app\dragdrop.c app\inspector.c app\pdfview.cpp build\app.res /link /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup %LINKOPT%
+cl /nologo /W4 /WX /std:c11 /utf-8 /Zi %OPT% /I core /I render /I fs /I app /Fo:build\ /Fd:build\ /Fe:build\FileComet.exe main.c core\arena.c core\prof.c core\json.c render\renderer_d3d11.cpp render\ui.c render\widgets.c render\font.cpp fs\files.c fs\filter.c fs\search_match.c fs\search.c fs\sizes.c core\pool.c core\utf8.c fs\fileops.c fs\watcher.c render\theme.c render\icons.c render\thumbs.c fs\places.c fs\unc.c fs\shares.c fs\treefind.c app\netloc.c app\i18n.c app\columns.c app\shellmenu.c app\bookmarks.c app\settings.c app\menu.c app\tree.c app\commands.c app\pane.c app\tfpop.c app\textedit.c app\editfield.c app\tabsw.c fs\scan.c fs\nameindex.c fs\zipfmt.c app\tabs.c app\fileactions.c app\dragdrop.c app\inspector.c app\pdfview.cpp build\app.res /link /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup %LINKOPT%
 if errorlevel 1 (
     echo.
     echo BUILD FAILED

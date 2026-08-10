@@ -36,9 +36,9 @@ REM si elle existe, sinon on s'en passe (ce build ne sert qu'a la verification).
 set "RES="
 if exist build\app.res set "RES=build\app.res"
 
-REM Memes options que build.bat, backend GPU remplace :
-REM   renderer_d3d11.cpp  ->  gl_loader.c + renderer_gl.c
-cl /nologo /W4 /std:c11 /utf-8 /Zi /I core /I render /I fs /I app /Fo:build\gl\ /Fd:build\gl\ /Fe:build\FileComet-gl.exe main.c core\arena.c core\prof.c core\json.c render\gl_loader.c render\renderer_gl.c render\ui.c render\widgets.c render\font.cpp fs\files.c fs\filter.c fs\search_match.c fs\search.c fs\sizes.c core\pool.c core\utf8.c fs\fileops.c fs\watcher.c render\theme.c render\icons.c render\thumbs.c fs\places.c fs\unc.c fs\shares.c fs\treefind.c app\netloc.c app\i18n.c app\columns.c app\shellmenu.c app\bookmarks.c app\settings.c app\menu.c app\tree.c app\commands.c app\pane.c app\tfpop.c app\textedit.c app\editfield.c app\tabsw.c fs\scan.c fs\nameindex.c fs\zipfmt.c app\tabs.c app\fileactions.c app\dragdrop.c app\inspector.c app\pdfview.cpp %RES% /link /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup
+REM Memes options que build.bat (/WX compris : un avertissement est une erreur), backend GPU
+REM remplace :  renderer_d3d11.cpp  ->  gl_loader.c + renderer_gl.c
+cl /nologo /W4 /WX /std:c11 /utf-8 /Zi /I core /I render /I fs /I app /Fo:build\gl\ /Fd:build\gl\ /Fe:build\FileComet-gl.exe main.c core\arena.c core\prof.c core\json.c render\gl_loader.c render\renderer_gl.c render\ui.c render\widgets.c render\font.cpp fs\files.c fs\filter.c fs\search_match.c fs\search.c fs\sizes.c core\pool.c core\utf8.c fs\fileops.c fs\watcher.c render\theme.c render\icons.c render\thumbs.c fs\places.c fs\unc.c fs\shares.c fs\treefind.c app\netloc.c app\i18n.c app\columns.c app\shellmenu.c app\bookmarks.c app\settings.c app\menu.c app\tree.c app\commands.c app\pane.c app\tfpop.c app\textedit.c app\editfield.c app\tabsw.c fs\scan.c fs\nameindex.c fs\zipfmt.c app\tabs.c app\fileactions.c app\dragdrop.c app\inspector.c app\pdfview.cpp %RES% /link /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup
 if errorlevel 1 (
     echo.
     echo BUILD GL FAILED
