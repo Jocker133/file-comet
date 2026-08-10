@@ -1083,6 +1083,78 @@ static void test_netloc_add(void) {
     g_nl_n = 0;
 }
 
+// Les quatre etats que le scan doit savoir distinguer. Test d'INTEGRATION : le diagnostic
+// interroge le systeme de fichiers, il n'y a rien de pur a isoler. On travaille dans le dossier
+// temporaire, sur des noms prefixes fc_test_.
+static void test_scan_status(void) {
+    char tmp[MAX_PATH], vide[MAX_PATH], mort[MAX_PATH], plein[MAX_PATH];
+    GetTempPathA(MAX_PATH, tmp);
+
+    snprintf(vide,  sizeof(vide),  "%sfc_test_vide", tmp);
+    snprintf(plein, sizeof(plein), "%sfc_test_plein", tmp);
+    snprintf(mort,  sizeof(mort),  "%sfc_test_plein\\jamais_creee", tmp);
+    RemoveDirectoryA(vide); RemoveDirectoryA(plein);
+    CHECK(CreateDirectoryA(vide,  NULL) != 0);
+    CHECK(CreateDirectoryA(plein, NULL) != 0);
+    { char f[MAX_PATH]; snprintf(f, sizeof(f), "%s\\a.txt", plein);
+      FILE *fp = NULL; fopen_s(&fp, f, "wb"); CHECK(fp != NULL); if (fp) fclose(fp); }
+
+    Arena ea = arena_create(1 << 20), sa = arena_create(1 << 20);
+
+    // Dossier vide : zero entree ET succes. C'est la seule combinaison qui autorise a
+    // afficher "ce dossier est vide".
+    FileList l = files_scan(&ea, &sa, vide);
+    CHECK_EQ(l.count, 0);
+    CHECK_EQ((int)l.status, (int)SCAN_OK);
+
+    // Dossier lisible : succes, sans se laisser distraire par le contenu.
+    l = files_scan(&ea, &sa, plein);
+    CHECK_EQ(l.count, 1);
+    CHECK_EQ((int)l.status, (int)SCAN_OK);
+
+    // Absent alors que son PARENT vit : supprime, pas injoignable.
+    l = files_scan(&ea, &sa, mort);
+    CHECK_EQ(l.count, 0);
+    CHECK_EQ((int)l.status, (int)SCAN_GONE);
+
+    // Le dossier lui-meme efface pendant qu'on le regarde : meme verdict.
+    RemoveDirectoryA(vide);
+    l = files_scan(&ea, &sa, vide);
+    CHECK_EQ((int)l.status, (int)SCAN_GONE);
+
+    // Lettre de lecteur sans volume : personne n'a rien supprime, c'est indisponible.
+    // On cherche une lettre libre plutot que d'en coder une : "Z:" est parfois montee.
+    {
+        DWORD mask = GetLogicalDrives();
+        char libre[8] = { 0 };
+        for (int i = 25; i >= 3; i--)                    // de Z: a D:, A:/B:/C: exclus
+            if (!(mask & (1u << i))) { snprintf(libre, sizeof(libre), "%c:\\", 'A' + i); break; }
+        if (libre[0]) {
+            char sous[MAX_PATH];
+            snprintf(sous, sizeof(sous), "%sdossier", libre);
+            l = files_scan(&ea, &sa, sous);
+            CHECK_EQ((int)l.status, (int)SCAN_UNAVAILABLE);
+        }
+    }
+
+    // Dossier qui EXISTE mais dont la lecture est refusee. On n'affirme pas SCAN_DENIED : le
+    // test peut tourner en session elevee, et il serait alors lisible. L'invariant qui tient
+    // dans les deux cas est le seul qui compte ici -- ne JAMAIS annoncer disparu ce qui est la.
+    {
+        const char *svi = "C:\\System Volume Information";
+        DWORD at = GetFileAttributesA(svi);
+        if (at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY)) {
+            l = files_scan(&ea, &sa, svi);
+            CHECK((int)l.status != (int)SCAN_GONE);
+            CHECK((int)l.status != (int)SCAN_UNAVAILABLE);
+        }
+    }
+
+    arena_destroy(&ea); arena_destroy(&sa);
+    { char f[MAX_PATH]; snprintf(f, sizeof(f), "%s\\a.txt", plein); remove(f); }
+    RemoveDirectoryA(plein);
+}
+
 int main(void) {
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
@@ -1143,6 +1215,8 @@ int main(void) {
     RUN_TEST(test_netloc_normalize);
     RUN_TEST(test_netloc_valid);
     RUN_TEST(test_netloc_add);
+
+    RUN_TEST(test_scan_status);
 
     RUN_TEST(test_extension_nulle);
     RUN_TEST(test_prof_frame);

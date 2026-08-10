@@ -25,9 +25,24 @@ typedef struct FileEntry {
     unsigned           nfiles;      // fichiers (recursif) ; rempli avec la taille
 } FileEntry;
 
+// Pourquoi un scan n'a rien rendu. Une liste vide ne dit RIEN par elle-meme : dossier
+// reellement vide, dossier supprime, lecture refusee et support absent produisent tous les
+// quatre le meme tableau de zero entree. Sans cette distinction, l'affichage ne peut
+// qu'affirmer "ce dossier est vide" -- ce qui est faux trois fois sur quatre.
+// SCAN_OK vaut 0 : les producteurs de FileList qui partent d'un `{ 0 }` (archives, recherche)
+// annoncent donc un succes sans avoir a le dire.
+typedef enum ScanStatus {
+    SCAN_OK = 0,        // le dossier a ete lu (0 entree = il est vraiment vide)
+    SCAN_GONE,          // n'existe plus : supprime, renomme ou deplace
+    SCAN_DENIED,        // existe, mais sa lecture est refusee
+    SCAN_UNAVAILABLE    // support retire, partage injoignable, volume demonte
+} ScanStatus;
+
 typedef struct FileList {
     FileEntry *entries;   // tableau contigu, alloue dans l'arene
     int        count;
+    ScanStatus status;    // voyage avec la liste jusqu'au panneau (apply_scan_result copie
+                          // la FileList entiere) : ni la mailbox ni Pane n'ont a la relayer
 } FileList;
 
 // Colonne de tri.

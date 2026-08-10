@@ -5172,6 +5172,156 @@ static void ellide_menu(char *out, int cap, const char *src, float maxw) {
     snprintf(out, (size_t)cap, "%s...", tmp);
 }
 
+// --- Etat d'une liste sans ligne ---------------------------------------------------------
+// Une liste vide ne dit rien par elle-meme. Dossier reellement vide, dossier disparu, lecture
+// refusee, support absent, filtre sans correspondance et contenu entierement masque par ses
+// attributs produisent le MEME ecran vierge. On nomme la cause, et on offre l'action qui en sort.
+typedef enum EmptyKind {
+    EMPTY_NONE = 0, EMPTY_DIR, EMPTY_GONE, EMPTY_DENIED, EMPTY_UNAVAIL, EMPTY_FILTER, EMPTY_HIDDEN
+} EmptyKind;
+
+// L'ordre compte : ce que dit le DISQUE passe avant tout. Si le dossier a disparu, mentionner
+// le filtre saisi serait un contresens -- le filtre n'y est pour rien.
+static EmptyKind empty_kind_of(Pane *pane) {
+    if (pane->is_thispc || pane->search_mode) return EMPTY_NONE;
+    // Scan en vol : la liste est vide par TRANSITION, pas par etat. Sans ce test, chaque
+    // navigation ferait clignoter "ce dossier est vide" avant l'arrivee du resultat.
+    if (pane->scanning) return EMPTY_NONE;
+    switch (pane->files.status) {
+        case SCAN_GONE:        return EMPTY_GONE;
+        case SCAN_DENIED:      return EMPTY_DENIED;
+        case SCAN_UNAVAILABLE: return EMPTY_UNAVAIL;
+        default: break;
+    }
+    if (pane_disp_count(pane) > 0) return EMPTY_NONE;
+    if (pane->filter[0])           return EMPTY_FILTER;
+    if (pane->files.count > 0)     return EMPTY_HIDDEN;   // des entrees existent, toutes masquees
+    return EMPTY_DIR;
+}
+
+// Le message, CENTRE dans la zone de liste. L'en-tete de colonnes reste en place au-dessus :
+// on est dans un listing qui n'a rien a montrer, pas sur une page d'erreur -- le tri et le menu
+// de colonnes restent utilisables.
+static int emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
+    EmptyKind k = empty_kind_of(pane);
+    if (k == EMPTY_NONE) return 0;
+
+    char msg[512], act[256];
+    unsigned int icon;
+    act[0] = 0;
+    switch (k) {
+        case EMPTY_GONE: {
+            icon = ICON_CANCEL;
+            snprintf(msg, sizeof(msg), "%s", tr(STR_EMPTY_GONE));
+            // On ne propose de remonter que s'il y a UN cran au-dessus : a la racine d'un
+            // volume, files_path_up est un point fixe et l'action ne menerait nulle part.
+            char up[1024];
+            snprintf(up, sizeof(up), "%s", pane->dir);
+            files_path_up(up);
+            if (up[0] && strcmp(up, pane->dir) != 0) {
+                const char *leaf = up;
+                for (const char *p = up; *p; p++) if (*p == '\\' && p[1]) leaf = p + 1;
+                snprintf(act, sizeof(act), "%s %s", tr(STR_EMPTY_GOUP), leaf);
+            }
+            break;
+        }
+        case EMPTY_DENIED:
+            icon = ICON_CANCEL;
+            snprintf(msg, sizeof(msg), "%s", tr(STR_EMPTY_DENIED));
+            break;
+        case EMPTY_UNAVAIL:
+            icon = ICON_CANCEL;
+            snprintf(msg, sizeof(msg), "%s", tr(STR_EMPTY_UNAVAIL));
+            snprintf(act, sizeof(act), "%s", tr(STR_EMPTY_RETRY));
+            break;
+        case EMPTY_FILTER:
+            icon = ICON_FILTER;
+            snprintf(msg, sizeof(msg), "%s « %s »", tr(STR_EMPTY_FILTER), pane->filter);
+            snprintf(act, sizeof(act), "%s", tr(STR_EMPTY_CLEARFILTER));
+            break;
+        case EMPTY_HIDDEN:
+            icon = ICON_BFOLDER;
+            snprintf(msg, sizeof(msg), "%d %s", pane->files.count, tr(STR_EMPTY_HIDDEN));
+            snprintf(act, sizeof(act), "%s", tr(STR_EMPTY_SHOWHIDDEN));
+            break;
+        default:
+            icon = ICON_BFOLDER;
+            snprintf(msg, sizeof(msg), "%s", tr(STR_EMPTY_DIR));
+            break;
+    }
+
+    Font *f = &g_menu_font;
+    float clx = v->list_x, cly = v->list_y, clw = v->inner_w, clh = v->list_h;
+    float avail = clw - 24.0f * g_dpi_scale;
+    char  msgs[512], acts[256];
+    ellide_menu(msgs, sizeof(msgs), msg, avail);
+    if (act[0]) ellide_menu(acts, sizeof(acts), act, avail); else acts[0] = 0;
+
+    float lh   = f->line_height;
+    float isz  = lh * 1.8f;                    // l'icone se dimensionne sur le texte, pas sur un px choisi
+    float gap  = 10.0f * g_dpi_scale;
+    float gap2 = 6.0f * g_dpi_scale;
+    float need_txt = lh + (acts[0] ? gap2 + lh : 0.0f);
+    // L'icone tombe quand la zone ne peut plus porter la pile entiere. Le seuil vient de la
+    // hauteur REELLEMENT disponible : rien a re-regler si les polices ou le zoom changent.
+    int   show_icon = (isz + gap + need_txt) <= clh;
+    float total = need_txt + (show_icon ? isz + gap : 0.0f);
+    float y  = cly + (clh - total) * 0.5f;
+    float cx = clx + clw * 0.5f;
+    int   count = 0;
+
+    if (show_icon) {
+        count += font_emit_icon_sized(&g_small_arena, f, icon, cx - isz * 0.5f, y, isz, isz,
+                                      isz * 0.75f, COL(th->text_faint), clx, cly, clw, clh);
+        y += isz + gap;
+    }
+    float mw = font_text_width(f, msgs);
+    count += font_emit_text(&g_small_arena, f, msgs, cx - mw * 0.5f, y,
+                            COL(th->text_faint), clx, cly, clw, clh);
+    y += lh;
+
+    if (acts[0]) {
+        y += gap2;
+        float aw = font_text_width(f, acts);
+        float ax = cx - aw * 0.5f;
+        int hov = g_mouse_x >= ax && g_mouse_x < ax + aw && g_mouse_y >= y && g_mouse_y < y + lh &&
+                  !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() &&
+                  !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
+        count += font_emit_text(&g_small_arena, f, acts, ax, y, COL(th->accent), clx, cly, clw, clh);
+        if (hov)   // un lien doit se signaler AVANT le clic : soulignement au survol
+            count += push_rect(&g_small_arena, ax, y + lh - 1.0f * g_dpi_scale, aw,
+                               1.0f * g_dpi_scale, COL(th->accent), 0, clx, cly, clw, clh);
+        if (g_click && hov) {
+            int idx = (int)(pane - g_tabs);
+            switch (k) {
+                case EMPTY_GONE:    if (idx == g_active) g_nav_up = 1; break;
+                case EMPTY_UNAVAIL: refresh_pane(idx); break;
+                case EMPTY_FILTER:
+                    pane->filter_input[0] = 0;
+                    pane->filter[0]       = 0;
+                    tfilter_rebuild(pane);
+                    break;
+                case EMPTY_HIDDEN: {
+                    // Reveler VRAIMENT : un contenu peut etre masque par l'attribut "cache",
+                    // par "systeme", ou par les deux. N'allumer que le premier laisserait le
+                    // message affiche apres le clic -- une action qui ne fait rien.
+                    g_show_hidden = 1;
+                    for (int i = 0; i < pane->files.count; i++)
+                        if (pane->files.entries[i].is_system) { g_show_system = 1; break; }
+                    for (int t = 0; t < MAX_TABS; t++)
+                        if (g_tab_used[t] && !g_tabs[t].search_mode) tfilter_rebuild(&g_tabs[t]);
+                    settings_mark_dirty();
+                    break;
+                }
+                default: break;
+            }
+            g_click = 0;
+            g_dirty = 1;
+        }
+    }
+    return count;
+}
+
 static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
     (void)w; (void)h;
     int count = 0;
@@ -5681,6 +5831,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
 
     // ===== DESSIN GRILLE D'ICONES (icone centree + nom dessous) =====
     if (v->is_grid) {
+        count += emit_empty_state(th, pane, v);   // rien a montrer : dire POURQUOI
         float clx = v->list_x, cly = v->list_y, clw = v->inner_w, clh = v->list_h;
         float gicon = v->icon_w, cw = v->cell_w, chh = v->cell_h;
         int   cols = v->grid_cols, gn = pane_fcount(pane);
@@ -6011,6 +6162,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
     float ty_soff = (row_h - g_menu_font.line_height) * 0.5f;   // centrage vertical pour la petite police
     // Selection MULTIPLE ? (la coche remplace alors l'icone sur TOUTES les lignes cochees ;
     // une selection SIMPLE garde son icone, la case n'apparait qu'au survol -- demande user).
+    count += emit_empty_state(th, pane, v);   // rien a montrer : dire POURQUOI (sous l'en-tete,
+                                              // qui reste dessine juste au-dessus)
     int sel_multi = 0;
     {
         int nd = pane_disp_count(pane), cnt = 0;

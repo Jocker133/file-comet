@@ -334,6 +334,48 @@ static int files_is_dotdot(const wchar_t *n) {
     return n[0] == L'.' && (n[1] == 0 || (n[1] == L'.' && n[2] == 0));
 }
 
+// Ce chemin designe-t-il un dossier qui repond ?
+static int files_dir_exists(const char *path) {
+    wchar_t w[32768];
+    if (files_long_wpath(path, w, (int)(sizeof(w) / sizeof(w[0]))) <= 0) return 0;
+    DWORD at = GetFileAttributesW(w);
+    return at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+// Un ANCETRE repond-il encore ? C'est ce qui separe "supprime" de "injoignable", que le code
+// d'erreur seul ne separe pas : un dossier efface sur le disque systeme et une cle USB retiree
+// echouent tous deux en ERROR_PATH_NOT_FOUND. Si un ancetre est vivant, ce qui manque a bien
+// ete supprime ; si RIEN ne repond jusqu'en haut, c'est le support ou le partage qui est parti.
+// Interroger la racine du volume aurait demande de savoir la calculer -- triviale pour "C:\a",
+// pas pour "\\serveur\partage\a". Remonter jusqu'a une reponse evite ce calcul : les crans
+// intermediaires d'un chemin UNC ("\\serveur", "\") ne repondent pas et ne faussent donc rien,
+// au prix de deux appels perdus sur un chemin deja en erreur.
+static int files_ancestor_alive(const char *dir_path) {
+    char p[1024];
+    snprintf(p, sizeof(p), "%s", dir_path);
+    for (int step = 0; step < 64; step++) {        // borne : un chemin malforme ne doit pas boucler
+        char prev[1024];
+        snprintf(prev, sizeof(prev), "%s", p);
+        files_path_up(p);
+        if (strcmp(prev, p) == 0) break;           // files_path_up est un point fixe a la racine
+        if (files_dir_exists(p)) return 1;
+    }
+    return 0;
+}
+
+// Pourquoi l'enumeration a echoue.
+//
+// Le premier test n'est pas une precaution mais une correction : la RACINE d'un volume vide n'a
+// pas d'entrees "." et ".." a renvoyer, et FindFirstFile y repond ERROR_FILE_NOT_FOUND -- le
+// meme code que pour un chemin absent. Sans lui, une cle USB fraichement formatee serait
+// annoncee comme un dossier supprime.
+static ScanStatus files_diagnose(const char *dir_path, DWORD err) {
+    if (files_dir_exists(dir_path))   // le dossier repond : il n'a pas disparu
+        return (err == ERROR_FILE_NOT_FOUND || err == ERROR_NO_MORE_FILES) ? SCAN_OK : SCAN_DENIED;
+    if (err == ERROR_ACCESS_DENIED || err == ERROR_SHARING_VIOLATION) return SCAN_DENIED;
+    return files_ancestor_alive(dir_path) ? SCAN_GONE : SCAN_UNAVAILABLE;
+}
+
 // Scanne un dossier en UNE passe. Chaque FileEntry est pousse dans
 // `ea` (donc contigu, puisque SEULES des entrees y vont) et son nom (longueur exacte) dans
 // `sa` ; l'entree pointe vers son nom. Les deux arenes distinctes evitent d'entrelacer
@@ -343,7 +385,7 @@ FileList files_scan(Arena *ea, Arena *sa, const char *dir_path) {
     WIN32_FIND_DATAW fd;
 
     HANDLE h = files_open_dir(dir_path, &fd);
-    if (h == INVALID_HANDLE_VALUE) return list;
+    if (h == INVALID_HANDLE_VALUE) { list.status = files_diagnose(dir_path, GetLastError()); return list; }
 
     FileEntry *first = NULL;
     int count = 0;
