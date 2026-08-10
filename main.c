@@ -440,9 +440,11 @@ static int   g_marq_on    = 0;    // rectangle en cours (bouton tenu)
 static int   g_marq_pane  = -1;   // panneau ou il a demarre (les autres l'ignorent)
 static int   g_marq_add   = 0;    // Ctrl tenu au depart : on AJOUTE, on ne remplace pas
 static int   g_marq_moved = 0;    // seuil franchi ? en deca c'est un simple clic, pas un geste
-static float g_marq_ax = 0.0f, g_marq_ay = 0.0f;   // ancre  : x ecran, y en CONTENU
-static float g_marq_bx = 0.0f, g_marq_by = 0.0f;   // courant : idem
-static int   g_marq_d0 = 0, g_marq_d1 = -1;        // bande de lignes couverte (d0 > d1 = vide)
+// x et y sont TOUS DEUX relatifs au coin de la liste, y incluant le defilement. La grille a
+// besoin de x pour calculer ses colonnes ; partager la convention evite d'avoir deux regles.
+static float g_marq_ax = 0.0f, g_marq_ay = 0.0f;   // ancre
+static float g_marq_bx = 0.0f, g_marq_by = 0.0f;   // point courant
+static int   g_marq_d0 = 0, g_marq_d1 = -1;        // bande de lignes (ou de RANGEES) couverte
 static unsigned char *g_marq_snap = NULL;   // selection AVANT le geste (pour le mode additif)
 static int   g_marq_snap_n = 0;
 
@@ -4223,7 +4225,66 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
             if (g_mouse_y >= ty && g_mouse_y < ty + thumb_h) { g_sbar_drag = pane; g_sbar_grab = g_mouse_y - ty; }
             else pane->scroll_y += (g_mouse_y < ty) ? -list_h : list_h;
         }
-        pane->scroll_y = ui_clamp_scroll(pane->scroll_y, eff_content_h, list_h);
+        // Rectangle de selection, version GRILLE. Meme geste, mais l'intersection est en DEUX
+        // dimensions : une cellule est prise si le rectangle la touche, pas seulement si sa
+        // rangee est traversee. Les indices couverts ne forment donc plus un intervalle -- on
+        // repeint cellule par cellule, sur les rangees concernees.
+        if (g_marq_on && g_marq_pane == (int)(pane - g_tabs)) {
+            // Auto-defilement pres des bords (meme horloge et meme cadence que le mode liste).
+            if (g_marq_moved && g_mouse_x >= list_x && g_mouse_x < list_x + inner_w) {
+                static unsigned long long s_gm_t = 0;   // instant absolu : u64 ms (JAMAIS float)
+                unsigned long long now = GetTickCount64();
+                float band = 24.0f * g_dpi_scale, d = 0.0f;
+                if      ((float)g_mouse_y <  list_y + band && pane->scroll_y > 0.0f) d = -cell_h * 0.25f;
+                else if ((float)g_mouse_y >= list_y + list_h - band)                 d =  cell_h * 0.25f;
+                if (d != 0.0f) {
+                    if (now - s_gm_t >= 16) { pane->scroll_y += d; s_gm_t = now; }
+                    g_dirty = 1;
+                }
+                pane->scroll_y = ui_clamp_scroll(pane->scroll_y, eff_content_h, list_h);
+            }
+            g_marq_bx = (float)g_mouse_x - list_x;
+            g_marq_by = (float)g_mouse_y - list_y + pane->scroll_y;
+            if (!g_marq_moved && (fabsf(g_marq_bx - g_marq_ax) > 3.0f * g_dpi_scale ||
+                                  fabsf(g_marq_by - g_marq_ay) > 3.0f * g_dpi_scale)) g_marq_moved = 1;
+            if (g_marq_moved && cell_w > 0.0f && cell_h > 0.0f && gn > 0) {
+                float xlo = g_marq_ax < g_marq_bx ? g_marq_ax : g_marq_bx;
+                float xhi = g_marq_ax < g_marq_bx ? g_marq_bx : g_marq_ax;
+                float ylo = g_marq_ay < g_marq_by ? g_marq_ay : g_marq_by;
+                float yhi = g_marq_ay < g_marq_by ? g_marq_by : g_marq_ay;
+                int gmax = (gn + cols - 1) / cols;                 // nombre de rangees occupees
+                int c0 = (int)floorf(xlo / cell_w), c1 = (int)floorf(xhi / cell_w);
+                int r0 = (int)floorf(ylo / cell_h), r1 = (int)floorf(yhi / cell_h);
+                if (c0 < 0) c0 = 0;  if (c1 > cols - 1) c1 = cols - 1;
+                if (r0 < 0) r0 = 0;  if (r1 > gmax - 1) r1 = gmax - 1;
+                int empty = (xhi < 0.0f || yhi < 0.0f || c0 > c1 || r0 > r1);
+                if (empty) { c0 = 0; c1 = -1; r0 = 0; r1 = -1; }
+                // On repasse sur l'UNION des rangees d'avant et de maintenant : celles qu'on
+                // vient de quitter doivent retrouver leur etat, celles qu'on vient d'atteindre
+                // le recevoir. Les rangees jamais touchees n'ont pas a etre visitees.
+                int u0 = r0, u1 = r1;
+                if (g_marq_d0 <= g_marq_d1) {
+                    if (u0 > u1) { u0 = g_marq_d0; u1 = g_marq_d1; }
+                    else { if (g_marq_d0 < u0) u0 = g_marq_d0; if (g_marq_d1 > u1) u1 = g_marq_d1; }
+                }
+                if (u0 <= u1) {
+                    g_sel_gen++;
+                    for (int rr2 = u0; rr2 <= u1; rr2++) {
+                        for (int cc = 0; cc < cols; cc++) {
+                            int di2 = rr2 * cols + cc;
+                            if (di2 < 0 || di2 >= gn) continue;
+                            FileEntry *me = pane_disp_entry(pane, di2);
+                            if (!me) continue;
+                            int inside = (rr2 >= r0 && rr2 <= r1 && cc >= c0 && cc <= c1);
+                            int want2  = inside ? 1
+                                       : (g_marq_snap && di2 < g_marq_snap_n ? g_marq_snap[di2] : 0);
+                            if (me->selected != want2) { me->selected = want2; g_dirty = 1; }
+                        }
+                    }
+                    g_marq_d0 = r0; g_marq_d1 = r1;
+                }
+            }
+        }
 
         int first_row = (int)(pane->scroll_y / cell_h); if (first_row < 0) first_row = 0;
         int first = first_row * cols;
@@ -4270,6 +4331,23 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         if (g_click && !gclick_on && mouse_in && !g_click_ctrl && !g_click_shift) {
             selection_clear(pane);
             if (pane->selected >= 0) pane->anchor = pane->selected;
+        }
+        // ...et ce meme press arme le rectangle (photo prise APRES la remise a zero ci-dessus :
+        // vide sans Ctrl, donc sortir deselectionne ; pleine avec Ctrl, donc le geste ajoute).
+        if (g_click && !gclick_on && mouse_in && !g_click_shift && !g_dblclick) {
+            marq_end();
+            g_marq_on    = 1;
+            g_marq_pane  = (int)(pane - g_tabs);
+            g_marq_add   = g_click_ctrl;
+            g_marq_moved = 0;
+            g_marq_d0    = 0; g_marq_d1 = -1;
+            g_marq_ax    = (float)g_mouse_x - list_x;
+            g_marq_ay    = (float)g_mouse_y - list_y + pane->scroll_y;
+            g_marq_bx    = g_marq_ax; g_marq_by = g_marq_ay;
+            int nrows_ = pane_disp_count(pane);
+            if (nrows_ > 0) g_marq_snap = (unsigned char *)malloc((size_t)nrows_);
+            if (g_marq_snap) g_marq_snap_n = selection_snapshot(pane, g_marq_snap, nrows_);
+            SetCapture(g_hwnd);
         }
         if (g_rclick && !grclick_on && mouse_in) menu_open_for_bg(w, h);
 
@@ -4592,7 +4670,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     // de retard sur le pointeur. Le geste ne consulte que la position de la souris : savoir s'il
     // a commence dans le vide est une question de DEMARRAGE, reglee plus bas.
     if (g_marq_on && g_marq_pane == (int)(pane - g_tabs)) {
-        g_marq_bx = (float)g_mouse_x;
+        g_marq_bx = (float)g_mouse_x - list_x;
         g_marq_by = (float)g_mouse_y - list_y + pane->scroll_y;
         // Seuil : sans lui, un clic parfaitement immobile passerait pour un rectangle de hauteur
         // nulle et selectionnerait la ligne qu'il touche -- alors qu'un clic dans le vide ne doit
@@ -4863,7 +4941,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         g_marq_add   = g_click_ctrl;
         g_marq_moved = 0;
         g_marq_d0    = 0; g_marq_d1 = -1;
-        g_marq_ax    = (float)g_mouse_x;
+        g_marq_ax    = (float)g_mouse_x - list_x;
         g_marq_ay    = (float)g_mouse_y - list_y + pane->scroll_y;
         g_marq_bx    = g_marq_ax; g_marq_by = g_marq_ay;
         int nrows_ = pane_disp_count(pane);
@@ -5424,8 +5502,8 @@ static void emit_marquee(const Theme *th, Pane *pane, const PaneView *v) {
     // defilement courant entre en jeu.
     float ay = g_marq_ay - pane->scroll_y + v->list_y;
     float by = g_marq_by - pane->scroll_y + v->list_y;
-    float x0 = g_marq_ax < g_marq_bx ? g_marq_ax : g_marq_bx;
-    float x1 = g_marq_ax < g_marq_bx ? g_marq_bx : g_marq_ax;
+    float x0 = (g_marq_ax < g_marq_bx ? g_marq_ax : g_marq_bx) + v->list_x;
+    float x1 = (g_marq_ax < g_marq_bx ? g_marq_bx : g_marq_ax) + v->list_x;
     float y0 = ay < by ? ay : by;
     float y1 = ay < by ? by : ay;
     // Borne a la zone de liste : le pointeur peut sortir de la fenetre pendant le geste.
@@ -5968,6 +6046,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         emit_empty_state(th, pane, v);   // rien a montrer : dire POURQUOI
         float clx = v->list_x, cly = v->list_y, clw = v->inner_w, clh = v->list_h;
         float gicon = v->icon_w, cw = v->cell_w, chh = v->cell_h;
+        emit_marquee(th, pane, v);       // rectangle de selection (sous les cellules : en
+                                         // grille elles portent icones et vignettes, qu'un
+                                         // voile bleu par-dessus rendrait sales)
         int   cols = v->grid_cols, gn = pane_fcount(pane);
         Color white = { 1.0f, 1.0f, 1.0f, 1.0f };
         for (int k = 0; k < v->vis; k++) {
