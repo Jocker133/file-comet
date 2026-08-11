@@ -18,6 +18,7 @@
 #include "i18n.h"
 #include "sizes.h"
 #include "bookmarks.h"
+#include "folderview.h"   // dossiers verrouilles (reglages de vue figes)
 #include "netloc.h"
 #include "columns.h"
 #include "places.h"    // THISPC_PATH (dossier de demarrage)
@@ -397,6 +398,24 @@ void settings_load(void) {
             g_root = load_node_json(json_obj_get(g_sroot, "layout"));
 
         // Marque-pages (liste vide au demarrage -> bookmark_toggle ajoute).
+        // Dossiers verrouilles. Relus AVANT que le premier scan ne s'applique, sans quoi un
+        // onglet restaure atterrirait avec les reglages courants au lieu des siens.
+        JsonValue *lv = json_obj_get(g_sroot, "lockedviews");
+        for (int i = 0, c = json_arr_count(lv); i < c; i++) {
+            JsonValue *e = json_arr_at(lv, i);
+            const char *p = json_get_str(e, "path", NULL);
+            if (!p || !p[0]) continue;
+            FolderView v;
+            v.sort_col   = json_get_int(e, "sort_col",   0);
+            v.sort_desc  = json_get_int(e, "sort_desc",  0);
+            v.dir_order  = json_get_int(e, "dir_order",  0);
+            v.view_mode  = json_get_int(e, "view_mode",  0);
+            v.view_zoom  = json_get_int(e, "view_zoom",  0);
+            v.group_date = json_get_int(e, "group_date", 0);
+            v.treemap    = json_get_int(e, "treemap",    0);
+            folderview_set(p, &v);
+        }
+
         JsonValue *bm = json_obj_get(g_sroot, "bookmarks");
         for (int i = 0, c = json_arr_count(bm); i < c; i++) {
             const char *p = json_get_str(json_arr_at(bm, i), "path", NULL);
@@ -545,6 +564,24 @@ void settings_save(HWND hwnd) {
         json_w_obj_begin(&w);
         json_w_kv_str(&w, "col", col_key(g_cols[i].id));   // cle stable (cf. col_key)
         json_w_kv_int(&w, "visible", g_cols[i].visible);
+        json_w_obj_end(&w);
+    }
+    json_w_arr_end(&w);
+
+    // Dossiers VERROUILLES : leurs reglages de vue figes. Un par dossier, en entier -- la
+    // demande est que l'etat d'un dossier verrouille soit parfaitement retrouve au redemarrage.
+    json_w_key(&w, "lockedviews");
+    json_w_arr_begin(&w);
+    for (int i = 0; i < g_fv_n; i++) {
+        json_w_obj_begin(&w);
+        json_w_kv_str(&w, "path",       g_fv[i].path);
+        json_w_kv_int(&w, "sort_col",   g_fv[i].sort_col);
+        json_w_kv_int(&w, "sort_desc",  g_fv[i].sort_desc);
+        json_w_kv_int(&w, "dir_order",  g_fv[i].dir_order);
+        json_w_kv_int(&w, "view_mode",  g_fv[i].view_mode);
+        json_w_kv_int(&w, "view_zoom",  g_fv[i].view_zoom);
+        json_w_kv_int(&w, "group_date", g_fv[i].group_date);
+        json_w_kv_int(&w, "treemap",    g_fv[i].treemap);
         json_w_obj_end(&w);
     }
     json_w_arr_end(&w);

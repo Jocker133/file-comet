@@ -73,6 +73,11 @@ typedef enum {
     STR_EMPTY_DIR, STR_EMPTY_GONE, STR_EMPTY_DENIED, STR_EMPTY_UNAVAIL,
     STR_EMPTY_FILTER, STR_EMPTY_HIDDEN,
     STR_EMPTY_GOUP, STR_EMPTY_RETRY, STR_EMPTY_CLEARFILTER, STR_EMPTY_SHOWHIDDEN,
+    // Cadenas : reglages de vue figes pour le dossier courant. Le message n'existe que parce que
+    // basculer le cadenas ne changeait RIEN de visible a part sa propre forme -- rien ne
+    // permettait de faire le lien. Il pourra disparaitre le jour ou le clic ouvrira un menu
+    // dont les entrees sont du texte.
+    STR_LOCK_ON, STR_LOCK_OFF,
     STR_SEL_ITEMS, STR_SEL_FOLDERS, STR_SEL_FILES, STR_SEL_SORT_COUNT, STR_SEL_SORT_SIZE,
     STR_SEL_MORE,
     STR_OPT_THEME, STR_OPT_LANG, STR_OPT_ANIM, STR_OPT_FONTSIZE, STR_OPT_VSYNC, STR_OPT_FPSCAP, STR_OPT_RECENTS, STR_OPT_THUMBS,

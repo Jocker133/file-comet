@@ -69,7 +69,8 @@ typedef struct Pane {
     char     select_after[520];
     char     select_after_dir[1024];
     int      is_thispc;           // 1 = vue virtuelle "Ce PC" (liste des lecteurs)
-    int      locked;              // cadenas de la barre d'outils (toggle visuel)
+    // (plus de champ `locked` : le verrou est une propriete du DOSSIER, pas du panneau --
+    //  voir app/folderview.h. Un panneau est verrouille ssi son dossier a une entree la-bas.)
     char     crumb[1024];         // fil d'Ariane PERSISTANT : chemin le plus profond affiche (,
                                   // remonter grise les segments au lieu de les retirer)
     char     crumb_dead[1024];    // segment du trail dont on sait qu'il a DISPARU. La coupe est

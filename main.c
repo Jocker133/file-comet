@@ -27,6 +27,7 @@
 #include "i18n.h"
 #include "shellmenu.h"
 #include "bookmarks.h"
+#include "folderview.h" // reglages de vue figes par dossier (le cadenas)
 #include "app.h"        // types & etat partages : Pane, DispRow, ViewState, TreeDir, pool d'onglets
 #include "ui_state.h"   // etat de frame UI partage : souris/clic, arenes, fonts, bande overlay
 #include "menu.h"       // menu contextuel : types/etat/API (rendu extrait dans app/menu.c)
@@ -3246,6 +3247,64 @@ static const char *display_name(const FileEntry *e, char *buf, int cap) {
     return buf;
 }
 
+// --- Cadenas : reglages de vue figes par dossier --------------------------------------------
+// Le verrou appartient au DOSSIER (cf. app/folderview.h) : un panneau est verrouille ssi son
+// dossier a une entree. Quitter le dossier puis y revenir retrouve donc l'etat, et deux panneaux
+// ouverts sur le meme dossier s'accordent sans avoir a se parler.
+static int pane_locked(const Pane *p) { return folderview_find(p->dir) >= 0; }
+
+// Etat de vue COURANT d'un panneau, sous la forme rangee dans le store.
+static void fv_from_pane(const Pane *p, FolderView *v) {
+    v->path[0]    = 0;                 // rempli par folderview_set
+    v->sort_col   = (int)p->sort_col;
+    v->sort_desc  = p->sort_desc;
+    v->dir_order  = p->dir_order;
+    v->view_mode  = p->view_mode;
+    v->view_zoom  = p->view_zoom;
+    v->group_date = p->group_date;
+    v->treemap    = p->treemap;
+}
+
+static void fv_to_pane(Pane *p, const FolderView *v) {
+    p->sort_col   = (SortCol)v->sort_col;
+    p->sort_desc  = v->sort_desc;
+    p->dir_order  = v->dir_order;
+    p->view_mode  = v->view_mode;
+    p->view_zoom  = v->view_zoom;
+    p->group_date = v->group_date;
+    p->treemap    = v->treemap;
+}
+
+static int fv_same(const FolderView *a, const FolderView *b) {
+    return a->sort_col == b->sort_col && a->sort_desc == b->sort_desc &&
+           a->dir_order == b->dir_order && a->view_mode == b->view_mode &&
+           a->view_zoom == b->view_zoom && a->group_date == b->group_date &&
+           a->treemap == b->treemap;
+}
+
+// Un dossier verrouille garde ce qu'on lui fait. Plutot que de brancher chaque endroit qui
+// change un reglage -- clic sur un titre de colonne, popup de taille, bouton d'ordre,
+// chronologie, treemap --, on RECONCILIE une fois par frame : si l'etat affiche differe de
+// l'etat range, c'est le range qui suit. Un seul point, et aucun reglage a venir ne pourra
+// oublier de s'y brancher.
+static void folderview_reconcile(void) {
+    for (int i = 0; i < MAX_TABS; i++) {
+        if (!g_tab_used[i]) continue;
+        // Scan en vol : le panneau porte deja le dossier VISE mais encore les reglages du
+        // precedent -- kick_scan pose `dir` tout de suite, les reglages n'arrivent qu'avec le
+        // resultat. Reconcilier maintenant enregistrerait les reglages du dossier qu'on vient de
+        // QUITTER comme etant ceux du dossier verrouille. Constate : revenir dans un dossier
+        // verrouille par date le retrouvait trie par nom, et le store avait ete ecrase.
+        if (g_tabs[i].scanning) continue;
+        int fi = folderview_find(g_tabs[i].dir);
+        if (fi < 0) continue;
+        FolderView cur; fv_from_pane(&g_tabs[i], &cur);
+        if (fv_same(&cur, &g_fv[fi])) continue;
+        folderview_set(g_tabs[i].dir, &cur);
+        settings_mark_dirty();
+    }
+}
+
 static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
     int idx = (int)(pane - g_tabs);   // l'index du panneau = position dans le tableau
 
@@ -3268,6 +3327,10 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
         // haut), comme l'Explorateur. (Le user peut toujours re-trier en cliquant une colonne.)
         { const char *dl = places_downloads();
           if (dl[0] && _stricmp(pane->dir, dl) == 0) { pane->sort_col = SORT_DATE; pane->sort_desc = 1; } }
+        // Dossier VERROUILLE : ses reglages figes reprennent la main. Applique APRES le cas
+        // Telechargements, qui n'est qu'un defaut -- un choix explicite de l'utilisateur passe
+        // avant une convention. Avant reset_view_to_all, qui trie d'apres ces valeurs.
+        { int fi = folderview_find(pane->dir); if (fi >= 0) fv_to_pane(pane, &g_fv[fi]); }
         reset_view_to_all(pane);
         // Restaurer l'etat de vue. Priorite : remontee vers le parent -> re-selectionner le
         // sous-dossier qu'on vient de quitter (scroll vers lui). Sinon : cache par dossier
@@ -5683,15 +5746,10 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
 
         TB_VSEP();   // | entre la navigation et cadenas/marque-page
 
-        // --- Cadenas : toggle visuel par onglet (fonction a venir). ---
-        {
-            int lhov = g_mouse_x >= bx && g_mouse_x < bx + bw && g_mouse_y >= by && g_mouse_y < by + bh;
-            if (lhov)
-                count += push_rect(&g_frame_arena, bx, by, bw, bh, COL(theme_hover_fill(th)), 4.0f, clx, cly, clw, clh);
-            count += draw_lock_icon(bx + bw * 0.5f, by + bh * 0.5f, pane->locked, th->text_faint, clx, cly, clw, clh);
-            if (lhov && (g_click || g_dblclick)) pane->locked = !pane->locked;
-            bx += bw + bgap;
-        }
+        // (le cadenas a quitte cette barre pour le groupe du BAS A DROITE, colle au libelle du
+        //  mode de vue : un cadenas isole entre "precedent" et "marque-page" ne pouvait rien
+        //  vouloir dire, ses voisins parlant de navigation. A cote de "Details", il emprunte le
+        //  mot qui est deja la.)
 
         // --- Bouton marque-page (a gauche du fil d'Ariane) : epingle/desepingle la page courante. ---
         // Bouton MARQUE-PAGE : ruban maison (contour = non epingle, plein = epingle), cf. helper.
@@ -11101,8 +11159,9 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         float wl = ICN + GN + font_text_width(&g_font, nls);
         float wo = ICN;
         float wv = ICN + GN + font_text_width(&g_font, vlbl);
+        float wlk = ICN;                                                // cadenas (colle au mode de vue)
         float wp = font_text_width(&g_font, zs) + 2.0f * BPAD;          // bouton gris "0%" (plus large)
-        float group_w = wf + GG + wl + GG + wo + GG + wv + GG + wp;     // TOUT dans un seul encadre
+        float group_w = wf + GG + wl + GG + wo + GG + wv + GG + wlk + GG + wp;   // TOUT dans un seul encadre
         if (sel_count > 0) group_w += wsel + GG + wsz + GG;
         float box_w = group_w + 2.0f * EPAD;
         float box_x = clu_right - box_w;                   // COLLE au bord droit des panneaux
@@ -11171,6 +11230,29 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             count += font_emit_text(&g_frame_arena, &g_font, vlbl, cx + ICN + GN, sty,
                                     COL(vhov ? th->text : th->text_dim), 0, cby, (float)w, CLH);
             cx += wv + GG;
+        }
+        // CADENAS : fige les reglages de vue du dossier courant. Il est ICI, colle au libelle du
+        // mode ("Details"), et non dans la barre de navigation : une icone ne dit pas de quoi
+        // elle parle, ses VOISINS le disent. A cote du mot qui nomme la vue, un cadenas se lit.
+        {
+            int lk = pane_locked(P);
+            int lhov = g_mouse_x >= cx - 5 && g_mouse_x < cx + ICN + 5 &&
+                       g_mouse_y >= cby && g_mouse_y < cby + CLH;
+            if (lhov)
+                count += push_rect(&g_frame_arena, cx - 5, cby + 4, ICN + 10, CLH - 8,
+                                   COL(th->hover), 6, 0, 0, (float)w, (float)h);
+            count += draw_lock_icon(cx + ICN * 0.5f, cby + CLH * 0.5f, lk,
+                                    lk ? th->accent : (lhov ? th->text : th->text_dim),
+                                    0, cby, (float)w, CLH);
+            if (lhov && (g_click || g_dblclick)) {
+                if (lk) { folderview_clear(P->dir); toast("%s", tr(STR_LOCK_OFF)); }
+                else    { FolderView v; fv_from_pane(P, &v); folderview_set(P->dir, &v);
+                          toast("%s", tr(STR_LOCK_ON)); }
+                settings_mark_dirty();
+                g_click = g_dblclick = 0;
+                g_dirty = 1;
+            }
+            cx += wlk + GG;
         }
         // bouton "%" (futur zoom) : ZONE GRISE plus grande, "0%" en gris (meme couleur que "Details")
         float pctx0 = cx;
@@ -12294,7 +12376,8 @@ static void render_frame(HWND hwnd) {
           snprintf(_last_dir, sizeof(_last_dir), "%s", P->dir);
       } }
 
-    watcher_drain();   // changements disque signales par le veilleur
+    watcher_drain();          // changements disque signales par le veilleur
+    folderview_reconcile();   // un dossier verrouille garde ce qu'on vient de lui faire
 
     // Un resultat de scan worker est-il pret ? Si oui, on l'adopte.
     double _t_a = now_ms();
