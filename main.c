@@ -644,6 +644,16 @@ typedef struct {
     float fill;         // taux de remplissage 0..1 (lecteur) ; <0 = inconnu
     int dim;            // en-tete de section VIDE -> grisee mais affichee
 } GotoRow;
+
+// Ecart entre le BAS du nom d'un lecteur et sa jauge de remplissage. Partage par la barre
+// laterale et le popup "aller a" : c'est le meme objet, il doit se lire pareil des deux cotes.
+// Une distance posee deux fois finit toujours par diverger -- ici elle l'avait deja fait, la
+// jauge du popup touchait le texte pendant que celle de la barre laterale respirait.
+// Le popup centrait son nom dans la ligne, ce qui ne laisse rien sous lui ; sur un lecteur le nom
+// se pose donc AU-DESSUS DE LA JAUGE, et c'est cet ecart-la qui decide de sa hauteur.
+// Valeur relevee sur la barre laterale, qui etait la seule des deux a etre juste : elle y etait
+// noyee dans un calcul (bas de ligne moins un pixel) d'ou on ne pouvait pas la lire.
+#define DRIVE_GAUGE_GAP (6.0f * g_dpi_scale)
 static GotoRow g_bcpop_grows[BOOKMARK_MAX + 128];   // lignes Go To du popup chemin (posees au draw)
 static int   g_bcpop_gn = 0;                        // nb de lignes Go To
 static int   g_bcpop_gmode = 0;                     // 1 = le popup chemin montre le contenu Go To
@@ -8389,7 +8399,17 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
             cnt += push_rect(&g_small_arena, bx0, ry + 1.0f, bw0, rowh - 2.0f, COL(goa(th->accent, ao)), brnd, px, listy, pw, listh);
         Color nc = goa(focused ? (Color){ 1, 1, 1, 1 } : th->text, ao);
         Color pc = goa(focused ? (Color){ 1, 1, 1, 0.85f } : th->text_faint, ao);
-        float ix = iticx, iy = ry + (rowh - ic) * 0.5f;
+        // Un lecteur porte une jauge sous son nom : le contenu de la ligne (icone, nom, chemin)
+        // se cale AU-DESSUS d'elle, a l'ecart partage, au lieu d'etre centre dans la ligne --
+        // c'est ce centrage qui le collait a la jauge. `lift` est ce decalage, nul partout ailleurs.
+        float gauge_y = ry + rowh - 5.0f * dpi;
+        float ny_mid  = ry + (rowh - lh) * 0.5f;
+        // Arrondi au pixel : la ligne est posee a une ordonnee fractionnaire (defilement continu),
+        // et sans ca le meme ecart tombait tantot a 6 px tantot a 7 selon la position du popup.
+        float lift    = r->is_drive ? (float)(int)(ny_mid - (gauge_y - DRIVE_GAUGE_GAP - lh) + 0.5f) : 0.0f;
+        float ny      = ny_mid - lift;
+
+        float ix = iticx, iy = ry + (rowh - ic) * 0.5f - lift;
         if (r->is_thispc) {   // icone shell NATIVE de "Ce PC" (celle de l'Explorateur)
             float tu0, tv0, tu1, tv1; icons_get_thispc(&tu0, &tv0, &tu1, &tv1);
             if (tu1 > tu0) cnt += push_icon(&g_small_arena, ix, iy, ic, tu0, tv0, tu1, tv1, px, ry, pw, rowclip);
@@ -8403,13 +8423,13 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
         float nx = ix + ic + 8.0f * dpi;
         float nw = font_text_width(&g_menu_font, r->label);
         Color hlc = goa(focused ? theme_hover_fill(th) : th->accent, ao);   // lettres tapees en bleu
-        emit_text_hl(&g_menu_font, r->label, nx, ry + (rowh - lh) * 0.5f, nc, hlc, g_goto_query, px, ry, pw, rowclip);
+        emit_text_hl(&g_menu_font, r->label, nx, ny, nc, hlc, g_goto_query, px, ry, pw, rowclip);
         // Chevron + chemin (a droite du nom) -- SAUF pour les vues virtuelles (Ce PC).
         if (strcmp(r->path, THISPC_PATH) != 0) {
             float chx = nx + nw + 10.0f * dpi;
-            cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, ICON_CHEVRON_RIGHT, chx, ry, 14.0f * dpi, rowh, 11.0f * dpi,
+            cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, ICON_CHEVRON_RIGHT, chx, ry - lift, 14.0f * dpi, rowh, 11.0f * dpi,
                                         COL(pc), px, ry, pw, rowclip);
-            emit_text_hl(&g_menu_font, r->path, chx + 18.0f * dpi, ry + (rowh - lh) * 0.5f, pc, hlc, g_goto_query,
+            emit_text_hl(&g_menu_font, r->path, chx + 18.0f * dpi, ny, pc, hlc, g_goto_query,
                          chx + 18.0f * dpi, ry, bx0 + bw0 - (chx + 18.0f * dpi), rowclip);
         }
         if (r->is_drive) {   // barre de remplissage sous le nom : piste + jauge accent/rouge
@@ -8419,7 +8439,7 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
             // plutot que comme une jauge attachee au lecteur. Les 150 px restent un PLAFOND, pour
             // qu'un nom tres long ne fasse pas courir la barre sur toute la largeur du popup.
             float bw = 150.0f * dpi; if (bw > nw) bw = nw;
-            float bx = nx, by = ry + rowh - 5.0f * dpi, bh = 3.0f * dpi;
+            float bx = nx, by = gauge_y, bh = 3.0f * dpi;
             Color trk = focused ? (Color){ 1, 1, 1, 0.35f } : (Color){ th->text_faint.r, th->text_faint.g, th->text_faint.b, 0.22f };
             cnt += push_rect(&g_small_arena, bx, by, bw, bh, COL(goa(trk, ao)), bh * 0.5f, px, ry, pw, rowclip);
             if (r->fill >= 0.0f) {
@@ -11095,7 +11115,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                                COL((hov && !selected) ? white_t : th->text), scx, scy, scw, sch);   // blanc au survol (fond bleu fort)
                 // Lecteur : fine barre de remplissage sous le nom (bleue ; rouge si presque plein).
                 if (e->is_drive && e->fill >= 0.0f) {
-                    float dbx = tx + ic + 6.0f, dby = sy + row_h - 1.0f, dbh = 4.0f;
+                    float dbx = tx + ic + 6.0f, dbh = 4.0f;
+                    float dby = (float)(int)(ly + g_menu_font.line_height + DRIVE_GAUGE_GAP + 0.5f);
                     float dbw = (sx + sw - 10.0f) - dbx; if (dbw < 8.0f) dbw = 8.0f;
                     float fw = dbw * e->fill; if (fw < 4.0f && e->fill > 0.0f) fw = 4.0f;
                     // SURVOL : le fond passe au bleu FRANC. La barre remplie etant justement de
