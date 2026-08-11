@@ -2316,7 +2316,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             return 0;
 
         case WM_FSCHANGE:            // le watcher signale un changement disque
-            g_refresh_pending = 1;   // coalesce : un seul re-scan a la prochaine frame
+            g_refresh_pending = 1;   // coalesce : un seul depouillement a la prochaine frame
             g_dirty = 1;
             return 0;
 
@@ -3477,6 +3477,67 @@ static void refresh_pane(int idx) {
     char tmp[1024];
     snprintf(tmp, sizeof(tmp), "%s", g_tabs[idx].dir);
     kick_scan(&g_tabs[idx], idx, tmp);
+}
+
+// --- Amortissement des rafraichissements -----------------------------------------------------
+// Une longue tache de fond -- copie, suppression massive -- fait tomber les notifications du
+// veilleur par centaines par seconde. Re-scanner a chacune, c'est relire le dossier cent fois
+// pour un contenu qui ne sera de toute facon lu qu'a la frame suivante. Mesure sur ~40 000
+// operations dans le dossier AFFICHE : 4 072 notifications, et un rendu soutenu a ~148 images
+// par seconde pendant toute la duree.
+//
+// On tient donc une CADENCE plutot qu'une reaction. Le premier changement passe tout de suite
+// (creer un fichier doit se voir), les suivants sont regroupes et appliques au plus une fois
+// par REFRESH_MIN_MS ; quand l'activite cesse, un dernier rafraichissement rattrape le reste.
+// Laisser la liste FIGEE pendant toute une copie serait pire que de la voir clignoter -- d'ou
+// une cadence, et non une simple attente de fin d'activite.
+//
+// Un test sur l'ECART est ici sain, alors qu'il avait fallu le retirer de l'amortissement de
+// l'apercu : l'instant de reference est celui du dernier rafraichissement EFFECTUE, et il
+// continue d'avancer pendant la rafale. Il ne peut donc pas deriver, la ou l'apercu ne chargeait
+// plus rien et voyait son ecart grandir sans fin.
+#define REFRESH_MIN_MS 250.0   // cadence sous activite soutenue : la liste progresse
+                               // visiblement sans relire le dossier cent fois par seconde.
+                               // Valeur de PERCEPTION, pas ajustee sur une mesure.
+static double g_tab_refresh_due[MAX_TABS];    // echeance du rafraichissement differe (0 = aucun)
+static double g_tab_refresh_last[MAX_TABS];   // dernier rafraichissement EFFECTUE
+
+static void refresh_request(int idx) {
+    if (idx < 0 || idx >= MAX_TABS || !g_tab_used[idx]) return;
+    double now = now_ms();
+    if (now - g_tab_refresh_last[idx] >= REFRESH_MIN_MS) {
+        g_tab_refresh_last[idx] = now;
+        g_tab_refresh_due[idx]  = 0.0;
+        refresh_pane(idx);
+    } else if (g_tab_refresh_due[idx] == 0.0) {
+        g_tab_refresh_due[idx] = g_tab_refresh_last[idx] + REFRESH_MIN_MS;
+    }
+}
+
+// Applique les rafraichissements arrives a echeance (appele a chaque frame).
+static void refresh_drain(void) {
+    double now = now_ms();
+    for (int i = 0; i < MAX_TABS; i++) {
+        if (g_tab_refresh_due[i] == 0.0) continue;
+        if (!g_tab_used[i]) { g_tab_refresh_due[i] = 0.0; continue; }   // onglet ferme entre-temps
+        if (now < g_tab_refresh_due[i]) continue;
+        g_tab_refresh_due[i]  = 0.0;
+        g_tab_refresh_last[i] = now;
+        refresh_pane(i);
+    }
+}
+
+// Delai (ms) avant le prochain rafraichissement differe, ou -1 si aucun n'attend. La boucle
+// principale borne son sommeil dessus : une echeance que personne ne vient constater ne se
+// declencherait qu'au reveil suivant, jusqu'a deux secondes plus tard.
+static double refresh_due_in_ms(void) {
+    double best = -1.0, now = now_ms();
+    for (int i = 0; i < MAX_TABS; i++) {
+        if (g_tab_refresh_due[i] == 0.0) continue;
+        double d = g_tab_refresh_due[i] - now; if (d < 0.0) d = 0.0;
+        if (best < 0.0 || d < best) best = d;
+    }
+    return best;
 }
 
 // =============================== § Operations fichiers ========================
@@ -12160,6 +12221,46 @@ static double insp_due_in_ms(void) {
     return d < 0.0 ? 0.0 : d;
 }
 
+// Depouille ce que le veilleur a signale. Appele depuis la BOUCLE, pas depuis une frame : une
+// notification ne doit pas imposer un rendu. Sous une longue tache de fond il en tombe une
+// centaine par seconde, et chacune reveillait la boucle POUR DESSINER -- une liste identique,
+// puisque le rafraichissement, lui, est amorti. Le rendu vient desormais du resultat de scan
+// (WM_APP), c'est-a-dire quand il y a vraiment du neuf a montrer.
+static void watcher_drain(void) {
+    if (g_refresh_pending) {
+        g_refresh_pending = 0;
+        static char changed[WATCH_MAX][1024];
+        int nc = watcher_take_changes(changed, WATCH_MAX);
+        for (int c = 0; c < nc; c++) {
+            icons_invalidate_dir(changed[c]);   // exe/lnk/ico ecrases : re-interroger leur icone
+            thumbs_invalidate_dir(changed[c]);  // miniatures perimees : re-extraire
+            inspector_file_changed(changed[c]); // preview du fichier affiche perimee : recharger
+            nameindex_notify_dir(changed[c]);   // index global : reconcilier ce dossier
+            for (int i = 0; i < MAX_TABS; i++)
+                if (g_tab_used[i] && strcmp(g_tabs[i].dir, changed[c]) == 0) refresh_request(i);
+        }
+        // Dossiers DISPARUS. Le veilleur les separe des simplement injoignables, qu'il continue
+        // de retenter en silence. Un dossier supprime, lui, ne reviendra pas tout seul : on
+        // re-scanne le panneau (le scan rapportera l'etat, qui devient le message affiche) et
+        // on retire le segment mort du fil d'Ariane -- il n'existait que pour etre clique.
+        // Une disparition est un evenement UNIQUE : pas d'amortissement, on rafraichit tout de
+        // suite.
+        static char gone[WATCH_MAX][1024];
+        int ng = watcher_take_gone(gone, WATCH_MAX);
+        for (int c = 0; c < ng; c++) {
+            LOG("watcher: \"%s\" a disparu", gone[c]);
+            nameindex_notify_dir(gone[c]);
+            for (int i = 0; i < MAX_TABS; i++) {
+                if (!g_tab_used[i]) continue;
+                crumb_note_dead(&g_tabs[i], gone[c]);   // tous les panneaux : le fil d'un autre
+                                                        // onglet peut passer par le meme dossier
+                if (strcmp(g_tabs[i].dir, gone[c]) == 0) refresh_pane(i);
+            }
+        }
+    }
+    refresh_drain();   // rafraichissements regroupes arrives a echeance
+}
+
 static void render_frame(HWND hwnd) {
     if (g_minimized) return;   // fenetre reduite : rien a presenter (et Present invisible = device perdu)
     fp_guard();
@@ -12193,41 +12294,7 @@ static void render_frame(HWND hwnd) {
           snprintf(_last_dir, sizeof(_last_dir), "%s", P->dir);
       } }
 
-    // Le watcher a-t-il vu des changements disque ? On rafraichit SEULEMENT les onglets
-    // dont le dossier a change (un panneau peut afficher un dossier modifie par un autre).
-    if (g_refresh_pending) {
-        g_refresh_pending = 0;
-        char changed[WATCH_MAX][1024];
-        int nc = watcher_take_changes(changed, WATCH_MAX);
-        for (int c = 0; c < nc; c++) {
-            LOG("watcher: changement dans \"%s\"", changed[c]);
-            icons_invalidate_dir(changed[c]);   // exe/lnk/ico ecrases : re-interroger leur icone
-            thumbs_invalidate_dir(changed[c]);  // miniatures perimees : re-extraire
-            inspector_file_changed(changed[c]); // preview du fichier affiche perimee : recharger
-            nameindex_notify_dir(changed[c]);   // index global : reconcilier ce dossier
-            for (int i = 0; i < MAX_TABS; i++)
-                if (g_tab_used[i] && strcmp(g_tabs[i].dir, changed[c]) == 0) refresh_pane(i);
-        }
-        // Dossiers DISPARUS. Le veilleur les separe des simplement injoignables, qu'il continue
-        // de retenter en silence. Un dossier supprime, lui, ne reviendra pas tout seul : on
-        // re-scanne le panneau (le scan rapportera l'etat, qui devient le message affiche) et
-        // on retire le segment mort du fil d'Ariane -- il n'existait que pour etre clique.
-        // static : 32 Ko de plus dans le cadre de cette fonction suffisaient a faire deborder
-        // la pile (le tampon `changed` juste au-dessus en occupe deja autant). Un seul lecteur,
-        // le thread UI, donc rien a partager.
-        static char gone[WATCH_MAX][1024];
-        int ng = watcher_take_gone(gone, WATCH_MAX);
-        for (int c = 0; c < ng; c++) {
-            LOG("watcher: \"%s\" a disparu", gone[c]);
-            nameindex_notify_dir(gone[c]);
-            for (int i = 0; i < MAX_TABS; i++) {
-                if (!g_tab_used[i]) continue;
-                crumb_note_dead(&g_tabs[i], gone[c]);   // tous les panneaux : le fil d'un autre
-                                                        // onglet peut passer par le meme dossier
-                if (strcmp(g_tabs[i].dir, gone[c]) == 0) refresh_pane(i);
-            }
-        }
-    }
+    watcher_drain();   // changements disque signales par le veilleur
 
     // Un resultat de scan worker est-il pret ? Si oui, on l'adopte.
     double _t_a = now_ms();
@@ -13057,9 +13124,14 @@ int main(int argc, char **argv) {
             // frame en sortant : c'est elle qui decidera de charger ou de patienter encore.
             DWORD tmo = 2000;
             double insp_in = insp_due_in_ms();
+            double refr_in = refresh_due_in_ms();   // meme raison : une echeance sans temoin
             if (insp_in >= 0.0 && insp_in < (double)tmo) tmo = (DWORD)insp_in + 1;
+            if (refr_in >= 0.0 && refr_in < (double)tmo) tmo = (DWORD)refr_in + 1;
             MsgWaitForMultipleObjectsEx(0, NULL, tmo, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-            if (insp_in >= 0.0) g_dirty = 1;
+            // Une frame de plus SEULEMENT si une echeance est effectivement tombee. Demander un
+            // rendu tant qu'une echeance est simplement EN ATTENTE ferait tourner la boucle a
+            // pleine cadence pendant tout le delai -- exactement ce qu'on cherche a eviter.
+            if (insp_due_in_ms() == 0.0 || refresh_due_in_ms() == 0.0) g_dirty = 1;
         }
     }
 
