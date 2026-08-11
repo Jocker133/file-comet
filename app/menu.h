@@ -34,7 +34,9 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
        ACT_PATH_RECENTS, ACT_PATH_SORTRECENTS,
        // Couleur d'un element : ACT_LABEL_BASE + index de palette, et ACT_LABEL_NONE pour
        // retirer. Voir app/labelcolor.h et LABEL_PALETTE dans main.c.
-       ACT_LABEL_BASE = 600, ACT_LABEL_NONE = 620 };
+       ACT_LABEL_BASE = 600, ACT_LABEL_NONE = 620,
+       // Rangement manuel : deplacer la selection d'un cran dans le listing.
+       ACT_ORDER_UP = 630, ACT_ORDER_DOWN };
 
 // --- Geometrie / glyphes du menu ---
 #define MENU_W        (236.0f * g_dpi_scale)

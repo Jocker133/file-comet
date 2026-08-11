@@ -18,6 +18,7 @@
 #include "search.h"    // cancel_search
 #include "places.h"    // THISPC_PATH
 #include "pool.h"      // pool_submit
+#include "itemorder.h" // ordre manuel d'un dossier (prime sur le tri par colonne)
 #include "zipfmt.h"    // navigation DANS les archives .zip (chemins virtuels)
 #include "arena.h"
 
@@ -43,17 +44,36 @@ void crumb_note_dead(Pane *pane, const char *dead) {
     crumb_apply_dead(pane);
 }
 
+void sort_listing(Pane *pane) {
+    files_set_dir_order(pane->dir_order);
+    if (itemorder_has(pane->dir))
+        itemorder_sort(pane->dir, &pane->files, pane->filtered, pane->filtered_count,
+                       pane->sort_col, pane->sort_desc);
+    else
+        files_sort_indices(&pane->files, pane->filtered, pane->filtered_count,
+                           pane->sort_col, pane->sort_desc);
+}
+
 void sort_current_view(Pane *pane) {
     files_set_dir_order(pane->dir_order);
     if (pane->search_mode) {
+        // La recherche rassemble des fichiers de dossiers differents : un ordre range dans l'un
+        // d'eux n'a rien a y dire. Elle garde son tri par colonne.
         if (pane->sort_col != SORT_NAME || pane->sort_desc) {
             files_sort_indices(&pane->search_files, pane->search_filtered, pane->search_filtered_count,
                                pane->sort_col, pane->sort_desc);
         }
         // else : asc par nom -> deja trie par les buckets, rien a faire.
     } else {
-        files_sort_indices(pane_list(pane), pane_filt(pane), pane_fcount(pane), pane->sort_col, pane->sort_desc);
+        sort_listing(pane);
     }
+}
+
+void pane_sort_by(Pane *pane, SortCol col, int toggle) {
+    if (toggle && pane->sort_col == col) pane->sort_desc = !pane->sort_desc;
+    else { pane->sort_col = col; pane->sort_desc = 0; }
+    itemorder_clear(pane->dir);   // trier, c'est renoncer a l'arrangement
+    sort_current_view(pane);
 }
 
 // Remet la vue d'un panneau a zero : liste filtree = tout, filtre vide.

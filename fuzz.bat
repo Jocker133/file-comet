@@ -18,7 +18,7 @@ REM   automatiquement sans sanitizer (les invariants restent verifies).
 set "SAN=/fsanitize=address"
 set "COMMON=/nologo /W4 /std:c11 /utf-8 /Zi /I core /I render /I fs /I app /I tests /Fo:build\ /Fd:build\"
 REM Meme liste que test.bat : tests.c est commun aux deux, tout module qu'il appelle doit y etre.
-set "MODS=core\arena.c core\prof.c render\ui.c fs\files.c fs\filter.c fs\search_match.c core\utf8.c fs\fileops.c app\i18n.c fs\zipfmt.c fs\unc.c app\netloc.c app\labelcolor.c"
+set "MODS=core\arena.c core\prof.c render\ui.c fs\files.c fs\filter.c fs\search_match.c core\utf8.c fs\fileops.c app\i18n.c fs\zipfmt.c fs\unc.c app\netloc.c app\labelcolor.c app\itemorder.c"
 
 echo === Compilation des tests unitaires (ASan) ===
 cl %COMMON% %SAN% /Fe:build\fc_tests_asan.exe tests\tests.c %MODS%

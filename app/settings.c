@@ -20,6 +20,7 @@
 #include "bookmarks.h"
 #include "folderview.h"   // dossiers verrouilles (reglages de vue figes)
 #include "labelcolor.h"   // couleurs de reperage posees sur des elements
+#include "itemorder.h"    // ordre manuel des dossiers ranges a la main
 #include "netloc.h"
 #include "columns.h"
 #include "places.h"    // THISPC_PATH (dossier de demarrage)
@@ -417,6 +418,26 @@ void settings_load(void) {
             folderview_set(p, &v);
         }
 
+        // Ordres manuels. Relus AVANT le premier scan, comme les dossiers verrouilles : un onglet
+        // restaure doit s'afficher range du premier coup, pas se reordonner sous les yeux.
+        JsonValue *io = json_obj_get(g_sroot, "itemorders");
+        for (int i = 0, c = json_arr_count(io); i < c; i++) {
+            JsonValue *e  = json_arr_at(io, i);
+            const char *p = json_get_str(e, "path", NULL);
+            JsonValue *na = json_obj_get(e, "names");
+            int n = json_arr_count(na);
+            if (!p || !p[0] || n <= 0) continue;
+            const char **names = (const char **)malloc(sizeof(char *) * (size_t)n);
+            if (!names) continue;
+            int w2 = 0;
+            for (int k = 0; k < n; k++) {
+                const char *nm = json_str(json_arr_at(na, k), NULL);
+                if (nm && nm[0]) names[w2++] = nm;
+            }
+            itemorder_set(p, names, w2);
+            free(names);
+        }
+
         // Couleurs de reperage.
         JsonValue *lc = json_obj_get(g_sroot, "labelcolors");
         for (int i = 0, c = json_arr_count(lc); i < c; i++) {
@@ -610,6 +631,23 @@ void settings_save(HWND hwnd) {
         // deborder le bit de signe -- le fichier porterait des "-2075569" illisibles a l'oeil et
         // dependants du complement a deux a la relecture. 24 bits restent toujours positifs.
         json_w_kv_int(&w, "rgb", (int)(labelcolor_argb_at(i) & 0xFFFFFFu));
+        json_w_obj_end(&w);
+    }
+    json_w_arr_end(&w);
+
+    // Ordre manuel des dossiers ranges a la main. Persiste pour TOUT dossier qui en a un, sans
+    // demander le cadenas : ces entrees n'existent que parce que l'utilisateur a deplace quelque
+    // chose, et un arrangement perdu au redemarrage serait un travail perdu. (Le cadenas, lui,
+    // continue de gouverner les REGLAGES de vue, qui sont des preferences, pas du contenu.)
+    json_w_key(&w, "itemorders");
+    json_w_arr_begin(&w);
+    for (int i = 0; i < itemorder_dirs(); i++) {
+        json_w_obj_begin(&w);
+        json_w_kv_str(&w, "path", itemorder_dir_at(i));
+        json_w_key(&w, "names");
+        json_w_arr_begin(&w);
+        for (int k = 0, n = itemorder_count_at(i); k < n; k++) json_w_str(&w, itemorder_name_at(i, k));
+        json_w_arr_end(&w);
         json_w_obj_end(&w);
     }
     json_w_arr_end(&w);

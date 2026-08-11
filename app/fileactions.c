@@ -246,6 +246,11 @@ void menu_action(int action) {
         g_dirty = 1;
         return;
     }
+    // Rangement manuel : meme precaution de plage que ci-dessus, et differe (cf. g_order_req).
+    if (action == ACT_ORDER_UP || action == ACT_ORDER_DOWN) {
+        g_order_req = (action == ACT_ORDER_UP) ? -1 : +1;
+        return;
+    }
     if (action >= ACT_NEWFROM_BASE) { create_new_from_template(action - ACT_NEWFROM_BASE); return; }
     if (action >= ACT_LANG_BASE && action < ACT_LANG_BASE + LANG_COUNT) {
         i18n_set_lang((Lang)(action - ACT_LANG_BASE));

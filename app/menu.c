@@ -16,6 +16,7 @@
 #include "ui_state.h"
 #include "scan.h"       // sort_current_view (items "Trier par" du menu de fond)
 #include "labelcolor.h" // sous-menu "Couleur" du menu d'element
+#include "commands.h"   // raccourci EFFECTIF des entrees "Monter"/"Descendre"
 static void menu_bg_sync_radios(void);   // defini pres de menu_open_for_bg
 static void restore_arrow_cursor(void);  // defini pres des sous-menus statiques
 
@@ -625,10 +626,7 @@ int menu_activate(int it, int w) {
         return 0;
     }
     if (mi->action >= ACT_SORT_BASE && mi->action < ACT_SORT_BASE + 8) {
-        SortCol sc = (SortCol)(mi->action - ACT_SORT_BASE);
-        if (P->sort_col == sc) P->sort_desc = !P->sort_desc;
-        else { P->sort_col = sc; P->sort_desc = 0; }
-        sort_current_view(P);
+        pane_sort_by(P, (SortCol)(mi->action - ACT_SORT_BASE), 1);
         menu_bg_sync_radios(); menu_reflatten(); g_dirty = 1;
         return 0;
     }
@@ -673,6 +671,22 @@ void menu_open_for_item(int ei, int w, int h) {
     // Groupe 3 : Supprimer.
     last = mroot_add(tr(STR_MENU_DELETE), ACT_DELETE, ICON_M_DELETE, "Suppr");
     last->sep_after = 1;
+    // Groupe : rangement manuel. Present seulement la ou une position VEUT dire quelque chose --
+    // pas en recherche (les lignes viennent de dossiers differents), pas en chronologie (les
+    // groupes de dates imposent l'ordre), pas sous un filtre texte (les lignes cachees n'auraient
+    // aucun rang). Les entrees existent surtout pour faire DECOUVRIR les raccourcis : sans elles,
+    // Ctrl+fleches ne s'invente pas.
+    if (!P->search_mode && !P->group_date && !P->filter[0]) {
+        static char sc_up[48], sc_dn[48];
+        sc_up[0] = 0; sc_dn[0] = 0;
+        for (int i = 0; i < command_count(); i++) {   // raccourci EFFECTIF (il est remappable)
+            if (strcmp(g_commands[i].id, "order.up")   == 0) command_shortcut(&g_commands[i], sc_up, sizeof(sc_up));
+            if (strcmp(g_commands[i].id, "order.down") == 0) command_shortcut(&g_commands[i], sc_dn, sizeof(sc_dn));
+        }
+        mroot_add(tr(STR_CMDA_ORDER_UP),   ACT_ORDER_UP,   ICON_CHEVRON_UP,   sc_up[0] ? sc_up : NULL);
+        last = mroot_add(tr(STR_CMDA_ORDER_DOWN), ACT_ORDER_DOWN, ICON_CHEVRON_DOWN, sc_dn[0] ? sc_dn : NULL);
+        last->sep_after = 1;
+    }
     // Groupe : couleur de reperage. La pastille de gauche est l'echantillon, la pastille radio de
     // droite marque celle qui est POSEE -- l'entree dit donc a la fois ce qu'elle fait et l'etat
     // courant, sans une ligne de texte de plus.

@@ -53,6 +53,10 @@ Command g_commands[] = {
     // raccourcis sont remappables comme les autres.
     { "view.rotatecw",  STR_CMDA_ROTATE_CW,  MODK_CTRL | MODK_SHIFT, 'R', cmd_app, CMDA_ROTATE_CW },
     { "view.rotateccw", STR_CMDA_ROTATE_CCW, MODK_CTRL | MODK_SHIFT, 'L', cmd_app, CMDA_ROTATE_CCW },
+    // Rangement a la main. Ctrl plutot qu'Alt : Alt+fleches est deja la navigation, et les
+    // fleches seules deplacent la selection -- ici c'est l'ELEMENT qui se deplace, pas le focus.
+    { "order.up",     STR_CMDA_ORDER_UP,   MODK_CTRL, VK_UP,   cmd_app, CMDA_ORDER_UP },
+    { "order.down",   STR_CMDA_ORDER_DOWN, MODK_CTRL, VK_DOWN, cmd_app, CMDA_ORDER_DOWN },
 };
 #define N_COMMANDS ((int)(sizeof(g_commands) / sizeof(g_commands[0])))
 

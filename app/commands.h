@@ -43,6 +43,7 @@ enum {
     CMDA_NAV_BACK, CMDA_NAV_FORWARD, CMDA_NAV_UP,
     CMDA_COPY_OTHER, CMDA_MOVE_OTHER,   // copier/deplacer la selection vers l'AUTRE panneau
     CMDA_ROTATE_CW, CMDA_ROTATE_CCW,    // pivoter la VUE de l'apercu (le fichier n'est pas touche)
+    CMDA_ORDER_UP, CMDA_ORDER_DOWN,     // ranger a la main : monter/descendre la selection d'un cran
 };
 void command_app_action(int what);   // definie dans main.c
 

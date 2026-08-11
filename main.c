@@ -29,6 +29,7 @@
 #include "bookmarks.h"
 #include "folderview.h" // reglages de vue figes par dossier (le cadenas)
 #include "labelcolor.h" // couleur de reperage posee sur un element (menu contextuel)
+#include "itemorder.h"  // ordre manuel d'un dossier (Ctrl+fleches)
 #include "app.h"        // types & etat partages : Pane, DispRow, ViewState, TreeDir, pool d'onglets
 #include "ui_state.h"   // etat de frame UI partage : souris/clic, arenes, fonts, bande overlay
 #include "menu.h"       // menu contextuel : types/etat/API (rendu extrait dans app/menu.c)
@@ -388,6 +389,8 @@ static int       g_tabxclose_pivot = -1;
 static PaneNode *g_tabdup_leaf = NULL;               // dupliquer l'onglet...
 static int       g_tabdup_pos  = -1;                 // ...a cette position
 static int       g_copyother_req = 0;                // 1 = copier, 2 = deplacer vers l'autre panneau
+int              g_order_req    = 0;                 // -1 monter / +1 descendre (rangement manuel) ;
+                                                     // differe pour la meme raison que g_rotate_req
 static int       g_rotate_req    = 0;                // +1 horaire / -1 antihoraire, applique en debut de frame
                                                      // (differe : peut etre demande PENDANT l'emission)
 
@@ -3392,8 +3395,7 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
             !entry_hidden(pane, &nl.entries[i]))
             pane->filtered[w++] = i;
     pane->filtered_count = w;
-    files_set_dir_order(pane->dir_order);
-    files_sort_indices(&pane->files, pane->filtered, pane->filtered_count, pane->sort_col, pane->sort_desc);
+    sort_listing(pane);
 
     // Restaurer la selection par NOM (les entrees ont change d'adresse/d'index).
     g_sel_gen++;   // ecriture directe sur une liste neuve : cf. l'invariant de g_sel_gen
@@ -3698,8 +3700,7 @@ void tfilter_rebuild(Pane *p) {
         p->filtered[w++] = i;
     }
     p->filtered_count = w;
-    files_set_dir_order(p->dir_order);
-    files_sort_indices(&p->files, p->filtered, p->filtered_count, p->sort_col, p->sort_desc);
+    sort_listing(p);
     if (p->selected >= p->filtered_count) { p->selected = -1; p->anchor = -1; }
 }
 
@@ -3746,8 +3747,57 @@ static void dpi_rebuild_fonts(void) {
 // implementees ici car elles touchent les etats internes de main.c (popups, requetes
 // differees, recherche). Appelees par command_dispatch, donc TOUJOURS hors des modes
 // d'edition (le dispatch est place apres eux dans WM_KEYDOWN).
+// Deplace la selection d'un cran dans le listing (dir = -1 haut, +1 bas) et fige le resultat
+// comme ordre manuel du dossier. Renvoie 1 si quelque chose a bouge.
+static int order_move(int dir) {
+    Pane *p = P;
+    // La recherche melange des dossiers, la chronologie impose ses propres groupes : dans les
+    // deux cas la position d'une ligne n'appartient pas au dossier, il n'y a rien a ranger.
+    if (p->search_mode || p->group_date) return 0;
+    // Un FILTRE TEXTE cache des entrees qui n'auraient alors aucun rang : en vidant le filtre,
+    // tout le reste du dossier se retrouverait rejete en fin de liste. Le filtre est passager,
+    // on attend qu'il soit leve. (Les entrees masquees par leurs ATTRIBUTS, elles, sont un
+    // reglage durable : elles prennent leur rang quand on les affiche, et pas avant.)
+    if (p->filter[0]) return 0;
+
+    int n = p->filtered_count;
+    if (n < 2) return 0;
+    unsigned char *sel = (unsigned char *)calloc((size_t)p->files.count, 1);
+    if (!sel) return 0;
+    int nsel = 0;
+    for (int i = 0; i < n; i++) {
+        int e = p->filtered[i];
+        if (p->files.entries[e].selected) { sel[e] = 1; nsel++; }
+    }
+    if (nsel == 0 || nsel == n) { free(sel); return 0; }   // rien a deplacer, ou rien pour enjamber
+    int focus_e = (!p->disp_active && p->selected >= 0 && p->selected < n) ? p->filtered[p->selected] : -1;
+
+    int moved = itemorder_shift(p->filtered, sel, n, dir);
+    free(sel);
+    if (!moved) return 0;
+
+    // L'ordre affiche EST desormais l'ordre range. On l'enregistre en entier : une position ne
+    // se decrit que par rapport a tout le reste.
+    const char **names = (const char **)malloc(sizeof(char *) * (size_t)n);
+    if (names) {
+        for (int i = 0; i < n; i++) names[i] = p->files.entries[p->filtered[i]].name;
+        itemorder_set(p->dir, names, n);
+        free(names);
+        settings_mark_dirty();
+    }
+    if (focus_e >= 0) {
+        for (int i = 0; i < n; i++)
+            if (p->filtered[i] == focus_e) { p->selected = i; p->anchor = i; break; }
+        g_scroll_to_sel = 1;   // suivre l'element deplace s'il sort de l'ecran
+    }
+    g_dirty = 1;
+    return 1;
+}
+
 void command_app_action(int what) {
     switch (what) {
+        case CMDA_ORDER_UP:   order_move(-1); break;
+        case CMDA_ORDER_DOWN: order_move(+1); break;
         case CMDA_OP_COPY:
             // Une selection de TEXTE dans la preview de l'inspector prime sur les fichiers.
             if (inspector_has_selection()) inspector_copy_selection(g_hwnd);
@@ -4647,11 +4697,9 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     if (g_hsort_req >= 0 && g_hsort_pane == (int)(pane - g_tabs) && !pane->search_mode) {
         SortCol col = (SortCol)g_hsort_req;
         g_hsort_req = -1;
-        if (col == pane->sort_col) pane->sort_desc = !pane->sort_desc;
-        else { pane->sort_col = col; pane->sort_desc = 0; }
         int fcs = pane_fcount(pane);
         int sel_e = (pane->selected >= 0 && pane->selected < fcs) ? flt[pane->selected] : -1;
-        sort_current_view(pane);
+        pane_sort_by(pane, col, 1);
         pane->selected = -1;
         if (sel_e >= 0)
             for (int i = 0; i < fcs; i++)
@@ -4716,12 +4764,9 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
             g_hdrag_grab = (float)g_mouse_x - colx;
         }
       if (do_sort) {
-        if (col == pane->sort_col) pane->sort_desc = !pane->sort_desc;
-        else { pane->sort_col = col; pane->sort_desc = 0; }
-
         int fcs = pane_fcount(pane);
         int sel_e = (pane->selected >= 0 && pane->selected < fcs) ? flt[pane->selected] : -1;
-        sort_current_view(pane);
+        pane_sort_by(pane, col, 1);
         pane->selected = -1;
         if (sel_e >= 0)
             for (int i = 0; i < fcs; i++)
@@ -8568,11 +8613,11 @@ static int cmd_run(int action, HWND hwnd) {
             }
             break;
         case CA_SIDEBAR:  g_sidebar_shown = !g_sidebar_shown; break;
-        case CA_SORT_NAME: P->sort_col = SORT_NAME; P->sort_desc = 0; sort_current_view(P); break;
-        case CA_SORT_TYPE: P->sort_col = SORT_TYPE; P->sort_desc = 0; sort_current_view(P); break;
-        case CA_SORT_DATE: P->sort_col = SORT_DATE; P->sort_desc = 0; sort_current_view(P); break;
-        case CA_SORT_SIZE: P->sort_col = SORT_SIZE; P->sort_desc = 0; sort_current_view(P); break;
-        case CA_SORT_REV:  P->sort_desc = !P->sort_desc; sort_current_view(P); break;
+        case CA_SORT_NAME: pane_sort_by(P, SORT_NAME, 0); break;
+        case CA_SORT_TYPE: pane_sort_by(P, SORT_TYPE, 0); break;
+        case CA_SORT_DATE: pane_sort_by(P, SORT_DATE, 0); break;
+        case CA_SORT_SIZE: pane_sort_by(P, SORT_SIZE, 0); break;
+        case CA_SORT_REV:  pane_sort_by(P, P->sort_col, 1); break;
         case CA_DIRORDER:  P->dir_order = (P->dir_order + 1) % 3; sort_current_view(P); break;
         case CA_COPY:    g_op_request = ACT_COPY;   break;
         case CA_CUT:     g_op_request = ACT_CUT;    break;
@@ -10373,6 +10418,9 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // Copier/Deplacer vers l'AUTRE panneau (facon commander). Cible : le dernier autre
     // panneau focalise, sinon n'importe quelle autre feuille. Traite ICI (zone sure de
     // debut de frame) : la demande peut venir de la palette, donc de PLEINE emission.
+    // Rangement manuel demande depuis le MENU (le clavier, lui, passe hors frame).
+    if (g_order_req) { int od = g_order_req; g_order_req = 0; order_move(od); }
+
     if (g_rotate_req) {
         int rdir = g_rotate_req;
         g_rotate_req = 0;

@@ -11,6 +11,7 @@
 #include "shares.h"
 #include "netloc.h"
 #include "labelcolor.h"
+#include "itemorder.h"
 #include "prof.h"
 #include <stdint.h>
 #include <wchar.h>
@@ -1242,6 +1243,101 @@ static void test_labelcolor(void) {
     }
 }
 
+// Raccourci de lecture : "ABCD" == les positions de idx pointent sur A, B, C, D.
+static void order_str(const FileList *l, const int *idx, int n, char *out) {
+    for (int i = 0; i < n; i++) out[i] = l->entries[idx[i]].name[0];
+    out[n] = 0;
+}
+
+static void test_itemorder_shift(void) {
+    Arena a = arena_create(1 << 16);
+    FileList l;
+    l.count = 4;
+    l.entries = arena_push_array(&a, FileEntry, 4);
+    set_entry(&l.entries[0], "A", 0);
+    set_entry(&l.entries[1], "B", 0);
+    set_entry(&l.entries[2], "C", 0);
+    set_entry(&l.entries[3], "D", 0);
+    char s[8];
+
+    // LE cas demande : B et C descendent d'un bloc, c'est D qui les enjambe.
+    { int idx[4] = {0,1,2,3}; unsigned char sel[4] = {0,1,1,0};
+      CHECK(itemorder_shift(idx, sel, 4, +1));
+      order_str(&l, idx, 4, s); CHECK_STR(s, "ADBC"); }
+
+    // Et retour.
+    { int idx[4] = {0,3,1,2}; unsigned char sel[4] = {0,1,1,0};
+      CHECK(itemorder_shift(idx, sel, 4, -1));
+      order_str(&l, idx, 4, s); CHECK_STR(s, "ABCD"); }
+
+    // Un seul element.
+    { int idx[4] = {0,1,2,3}; unsigned char sel[4] = {0,0,1,0};
+      CHECK(itemorder_shift(idx, sel, 4, -1));
+      order_str(&l, idx, 4, s); CHECK_STR(s, "ACBD"); }
+
+    // Bloc colle au bord : il ne bouge pas, et le dire est le seul retour honnete.
+    { int idx[4] = {0,1,2,3}; unsigned char sel[4] = {1,1,0,0};
+      CHECK(!itemorder_shift(idx, sel, 4, -1));
+      order_str(&l, idx, 4, s); CHECK_STR(s, "ABCD"); }
+    { int idx[4] = {0,1,2,3}; unsigned char sel[4] = {0,0,1,1};
+      CHECK(!itemorder_shift(idx, sel, 4, +1));
+      order_str(&l, idx, 4, s); CHECK_STR(s, "ABCD"); }
+
+    // Deux blocs disjoints descendent CHACUN d'un cran, sans fusionner : A B* C D* -> A C B D
+    // en surface, mais D est deja en bas, donc seul B bouge.
+    { int idx[4] = {0,1,2,3}; unsigned char sel[4] = {0,1,0,1};
+      CHECK(itemorder_shift(idx, sel, 4, +1));
+      order_str(&l, idx, 4, s); CHECK_STR(s, "ACBD"); }
+
+    // Tout selectionne : rien pour enjamber.
+    { int idx[4] = {0,1,2,3}; unsigned char sel[4] = {1,1,1,1};
+      CHECK(!itemorder_shift(idx, sel, 4, +1)); }
+    // Rien de selectionne.
+    { int idx[4] = {0,1,2,3}; unsigned char sel[4] = {0,0,0,0};
+      CHECK(!itemorder_shift(idx, sel, 4, -1)); }
+
+    arena_destroy(&a);
+}
+
+static void test_itemorder_store(void) {
+    Arena a = arena_create(1 << 16);
+    FileList l;
+    l.count = 4;
+    l.entries = arena_push_array(&a, FileEntry, 4);
+    set_entry(&l.entries[0], "A", 0);
+    set_entry(&l.entries[1], "B", 0);
+    set_entry(&l.entries[2], "C", 0);
+    set_entry(&l.entries[3], "D", 0);
+    char s[8];
+
+    CHECK(!itemorder_has("C:\\rang"));
+    const char *order[] = { "D", "C", "B", "A" };
+    itemorder_set("C:\\rang", order, 4);
+    CHECK(itemorder_has("C:\\rang"));
+    CHECK(itemorder_has("c:/RANG/"));            // meme dossier ecrit autrement
+
+    // L'ordre range prime sur le tri par colonne : les dossiers d'abord ne s'invitent pas.
+    { int idx[4] = {0,1,2,3};
+      itemorder_sort("C:\\rang", &l, idx, 4, SORT_NAME, 0);
+      order_str(&l, idx, 4, s); CHECK_STR(s, "DCBA"); }
+
+    // Un rang qui ne correspond a rien se saute ; un fichier neuf va EN FIN.
+    { const char *ord2[] = { "D", "disparu.txt", "B" };
+      itemorder_set("C:\\rang", ord2, 3);
+      int idx[4] = {0,1,2,3};
+      itemorder_sort("C:\\rang", &l, idx, 4, SORT_NAME, 0);
+      order_str(&l, idx, 4, s); CHECK_STR(s, "DBAC"); }   // A et C : queue, ordre normal
+
+    // Un dossier sans ordre range n'est pas touche.
+    { int idx[4] = {3,2,1,0};
+      itemorder_sort("C:\\autre", &l, idx, 4, SORT_NAME, 0);
+      order_str(&l, idx, 4, s); CHECK_STR(s, "DCBA"); }
+
+    itemorder_clear("C:\\rang");
+    CHECK(!itemorder_has("C:\\rang"));
+    arena_destroy(&a);
+}
+
 int main(void) {
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
@@ -1306,6 +1402,8 @@ int main(void) {
     RUN_TEST(test_scan_status);
     RUN_TEST(test_crumb_cut);
     RUN_TEST(test_labelcolor);
+    RUN_TEST(test_itemorder_shift);
+    RUN_TEST(test_itemorder_store);
 
     RUN_TEST(test_extension_nulle);
     RUN_TEST(test_prof_frame);

@@ -55,6 +55,11 @@ extern char  g_rename_pending_dir[1024];// ...mais SEULEMENT dans ce dossier
 extern int   g_path_req;
 extern char  g_path_req_dir[1024];
 
+// Rangement manuel demande depuis le menu contextuel : -1 monter, +1 descendre, 0 rien. Pose par
+// menu_action, applique par main.c en zone sure -- il remanie pane->filtered, qu'une emission en
+// cours est justement en train de parcourir.
+extern int   g_order_req;
+
 // --- Demandes differees consommees en fin de frame ---
 extern int   g_nav_into;                // index (dans P->files) du dossier ou entrer (-1 = aucun)
 extern char  g_tree_open_path[1024];    // entree (arbre) a ouvrir/naviguer ("" = aucune)

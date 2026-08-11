@@ -29,6 +29,16 @@ void       crumb_note_dead(Pane *pane, const char *dead);
 void       crumb_apply_dead(Pane *pane);
 
 void       sort_current_view(Pane *pane);          // (re)trie la vue active selon sort_col/desc
+// (Re)trie le LISTING d'un panneau (pane->filtered), ordre manuel compris. A appeler partout ou
+// l'on retriait `pane->filtered` a la main : c'est le seul endroit qui sait qu'un dossier peut
+// avoir un ordre range plutot qu'un tri.
+void       sort_listing(Pane *pane);
+// Changement de tri VOULU par l'utilisateur (en-tete de colonne, menu "Trier par"). Passe par
+// ici, et par ici seulement : c'est ce qui garantit qu'un tri abandonne toujours l'ordre manuel
+// du dossier. Cinq endroits changeaient le tri ; en oublier un aurait laisse une vue triee
+// par-dessus un ordre range qui serait revenu au rafraichissement suivant.
+// `toggle` : si la colonne est deja la colonne de tri, inverser le sens plutot que la reposer.
+void       pane_sort_by(Pane *pane, SortCol col, int toggle);
 void       reset_view_to_all(Pane *pane);          // filtre vide : liste filtree = tout
 void       viewstate_save(Pane *pane);             // memorise scroll+selection du dossier courant
 ViewState *viewstate_find(Pane *pane, const char *path);  // etat de vue memorise pour `path` (ou NULL)
