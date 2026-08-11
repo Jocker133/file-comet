@@ -34,6 +34,27 @@ static int dir_eq(const char *a, const char *b) {
     return 1;
 }
 
+// Comparaison de NOMS d'entrees : casse repliee seulement (un nom ne contient pas de separateur).
+// Definies ici parce que le rangement, l'elagage et le tri s'en servent tous les trois.
+static unsigned name_hash(const char *s) {
+    unsigned h = 2166136261u;
+    for (; *s; s++) {
+        unsigned c = (unsigned char)*s;
+        if (c >= 'A' && c <= 'Z') c += 32;
+        h = (h ^ c) * 16777619u;
+    }
+    return h;
+}
+static int name_eq(const char *a, const char *b) {
+    for (;; a++, b++) {
+        unsigned ca = (unsigned char)*a, cb = (unsigned char)*b;
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        if (ca != cb) return 0;
+        if (!ca) return 1;
+    }
+}
+
 static int ord_find(const char *dir) {
     if (!dir || !dir[0]) return -1;
     for (int i = 0; i < g_ord_n; i++)
@@ -84,6 +105,63 @@ void itemorder_set(const char *dir, const char *const *names, int n) {
     g_ord[i].blob = blob; g_ord[i].off = off; g_ord[i].n = n;
 }
 
+// Reecrit l'ordre de `dir` a partir de pointeurs qui visent le blob COURANT. C'est licite parce
+// qu'itemorder_set alloue et recopie AVANT de liberer l'ancien blob -- invariant load-bearing,
+// les deux appelants ci-dessous en dependent.
+static void ord_rewrite(int oi, const char **names, int n) {
+    char dir[1024];
+    snprintf(dir, sizeof(dir), "%s", g_ord[oi].dir);
+    itemorder_set(dir, names, n);
+}
+
+void itemorder_rename(const char *dir, const char *old_name, const char *new_name) {
+    int oi = ord_find(dir);
+    if (oi < 0 || !old_name || !new_name || !new_name[0]) return;
+    const DirOrder *o = &g_ord[oi];
+    const char **names = (const char **)malloc(sizeof(char *) * (size_t)o->n);
+    if (!names) return;
+    int hit = 0;
+    for (int k = 0; k < o->n; k++) {
+        const char *nm = o->blob + o->off[k];
+        if (!hit && name_eq(nm, old_name)) { names[k] = new_name; hit = 1; }
+        else                                names[k] = nm;
+    }
+    if (hit) ord_rewrite(oi, names, o->n);
+    free(names);
+}
+
+int itemorder_prune(const char *dir, const char *const *names, int n) {
+    int oi = ord_find(dir);
+    if (oi < 0) return 0;   // rien de range ici : l'elagage ne coute rien sur les autres dossiers
+    const DirOrder *o = &g_ord[oi];
+
+    int cap = 8;
+    while (cap < (n > 0 ? n * 2 : 2)) cap <<= 1;
+    const char **set = (const char **)calloc((size_t)cap, sizeof(char *));
+    const char **keep = (const char **)malloc(sizeof(char *) * (size_t)(o->n > 0 ? o->n : 1));
+    if (!set || !keep) { free(keep); free(set); return 0; }
+    unsigned mask = (unsigned)cap - 1;
+    for (int k = 0; k < n; k++) {
+        unsigned h = name_hash(names[k]) & mask;
+        while (set[h]) h = (h + 1) & mask;
+        set[h] = names[k];
+    }
+
+    int w = 0;
+    for (int k = 0; k < o->n; k++) {
+        const char *nm = o->blob + o->off[k];
+        for (unsigned h = name_hash(nm) & mask; set[h]; h = (h + 1) & mask)
+            if (name_eq(set[h], nm)) { keep[w++] = nm; break; }
+    }
+    int removed = o->n - w;
+    if (removed > 0) {
+        if (w > 0) ord_rewrite(oi, keep, w);
+        else       itemorder_clear(dir);   // plus rien de ce qui etait range : l'ordre n'a plus d'objet
+    }
+    free(keep); free(set);
+    return removed;
+}
+
 int         itemorder_dirs(void)             { return g_ord_n; }
 const char *itemorder_dir_at(int i)          { return (i >= 0 && i < g_ord_n) ? g_ord[i].dir : NULL; }
 int         itemorder_count_at(int i)        { return (i >= 0 && i < g_ord_n) ? g_ord[i].n : 0; }
@@ -97,25 +175,6 @@ const char *itemorder_name_at(int i, int k) {
 // Table nom -> rang, adressage ouvert, construite le temps d'un tri. Sans elle, retrouver le rang
 // de chaque entree serait un parcours de la liste rangee -- soit n^2 sur un gros dossier.
 typedef struct { const char *name; int rank; } RankSlot;
-
-static unsigned name_hash(const char *s) {
-    unsigned h = 2166136261u;
-    for (; *s; s++) {
-        unsigned c = (unsigned char)*s;
-        if (c >= 'A' && c <= 'Z') c += 32;
-        h = (h ^ c) * 16777619u;
-    }
-    return h;
-}
-static int name_eq(const char *a, const char *b) {
-    for (;; a++, b++) {
-        unsigned ca = (unsigned char)*a, cb = (unsigned char)*b;
-        if (ca >= 'A' && ca <= 'Z') ca += 32;
-        if (cb >= 'A' && cb <= 'Z') cb += 32;
-        if (ca != cb) return 0;
-        if (!ca) return 1;
-    }
-}
 
 static int  g_rank_mask;
 static RankSlot *g_rank;

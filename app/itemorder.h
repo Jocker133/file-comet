@@ -38,6 +38,16 @@ void itemorder_sort(const char *dir, const FileList *list, int *indices, int cou
 // empecher les autres de bouger.
 int itemorder_shift(int *idx, const unsigned char *sel, int n, int dir);
 
+// Renommer un element n'en fait pas un autre : il garde son rang. Sans effet si `dir` n'a pas
+// d'ordre range, ou si `old_name` n'y figure pas.
+void itemorder_rename(const char *dir, const char *old_name, const char *new_name);
+
+// Retire de l'ordre de `dir` les noms qui ne figurent plus dans `names` : un scan reussi est la
+// verite sur le contenu d'un dossier. C'est ce qui fait disparaitre le rang d'un fichier
+// supprime, quel qu'en soit l'auteur. A n'appeler qu'apres une lecture REUSSIE.
+// Renvoie le nombre de noms retires (0 = rien a ecrire).
+int itemorder_prune(const char *dir, const char *const *names, int n);
+
 // Parcours pour la persistance.
 int         itemorder_dirs(void);
 const char *itemorder_dir_at(int i);

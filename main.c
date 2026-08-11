@@ -3312,6 +3312,24 @@ static void folderview_reconcile(void) {
 static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
     int idx = (int)(pane - g_tabs);   // l'index du panneau = position dans le tableau
 
+    // Un scan REUSSI est la verite sur le contenu du dossier : ce qui n'y figure plus a disparu,
+    // et les marques de l'utilisateur (couleur, rang) doivent partir avec. On elague ici plutot
+    // qu'au moment de supprimer, pour une raison de fond : la suppression n'est pas toujours la
+    // notre -- l'Explorateur, un script ou un autre onglet font le meme effet, et un elagage
+    // branche sur NOTRE commande "Supprimer" les aurait tous manques.
+    // Le statut est la condition qui rend la chose sure : un dossier illisible ou un support
+    // debranche rendent une liste vide, et elaguer d'apres eux effacerait tout leur contenu.
+    if (nl.status == SCAN_OK && pane->dir[0]) {
+        const char **nm = (const char **)malloc(sizeof(char *) * (size_t)(nl.count > 0 ? nl.count : 1));
+        if (nm) {
+            for (int i = 0; i < nl.count; i++) nm[i] = nl.entries[i].name;
+            int gone = labelcolor_prune_dir(pane->dir, nm, nl.count)
+                     + itemorder_prune(pane->dir, nm, nl.count);
+            if (gone) settings_mark_dirty();
+            free(nm);
+        }
+    }
+
     if (!pane->preserve_next) {                 // NAVIGATION : remise a zero complete
         // L'entree de sidebar reste "selectionnee" (bleue) seulement tant qu'on est PILE dessus.
         // Des qu'on aboutit ailleurs (sous-dossier, retour, fil d'Ariane...), on repasse en grise.
@@ -3770,11 +3788,24 @@ static int order_move(int dir) {
         if (p->files.entries[e].selected) { sel[e] = 1; nsel++; }
     }
     if (nsel == 0 || nsel == n) { free(sel); return 0; }   // rien a deplacer, ou rien pour enjamber
-    int focus_e = (!p->disp_active && p->selected >= 0 && p->selected < n) ? p->filtered[p->selected] : -1;
+
+    // Retenir SUR QUOI porte le focus avant de remanier les lignes -- par indice d'entree en vue
+    // plate, par chemin en vue arbre (ou `selected` designe une ligne de `disp`, renumerotee au
+    // prochain aplatissement). Laisser un indice perime serait le pire des deux mondes : le focus
+    // se poserait en silence sur une AUTRE ligne, que F2 ou Suppr viseraient ensuite.
+    int focus_e = -1;
+    if (p->disp_active) {
+        if (p->selected >= 0 && p->selected < p->disp_count && p->disp[p->selected].path)
+            snprintf(p->focus_after, sizeof(p->focus_after), "%s", p->disp[p->selected].path);
+        else
+            p->selected = p->anchor = -1;
+    } else if (p->selected >= 0 && p->selected < n) {
+        focus_e = p->filtered[p->selected];
+    }
 
     int moved = itemorder_shift(p->filtered, sel, n, dir);
     free(sel);
-    if (!moved) return 0;
+    if (!moved) { p->focus_after[0] = 0; return 0; }
 
     // L'ordre affiche EST desormais l'ordre range. On l'enregistre en entier : une position ne
     // se decrit que par rapport a tout le reste.
@@ -3788,8 +3819,8 @@ static int order_move(int dir) {
     if (focus_e >= 0) {
         for (int i = 0; i < n; i++)
             if (p->filtered[i] == focus_e) { p->selected = i; p->anchor = i; break; }
-        g_scroll_to_sel = 1;   // suivre l'element deplace s'il sort de l'ecran
     }
+    g_scroll_to_sel = 1;   // suivre l'element deplace s'il sort de l'ecran
     g_dirty = 1;
     return 1;
 }

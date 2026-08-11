@@ -18,6 +18,7 @@
 #include "places.h"     // places_init
 #include "tree.h"       // tree_rescan_path (rechargement d'une branche apres renommage)
 #include "labelcolor.h" // ACT_LABEL_* : couleur de reperage posee sur la selection
+#include "itemorder.h"  // le rang suit l'element renomme
 #include "settings.h"   // settings_mark_dirty (la couleur est persistee)
 #include "arena.h"
 
@@ -155,6 +156,12 @@ void commit_rename(void) {
     char newp[1024];
     files_path_join(newp, sizeof(newp), dir, g_rename_buf);
     if (fileops_rename(g_rename_path, newp, g_hwnd)) {
+        // Les marques posees par l'utilisateur suivent l'element : renommer ne fait pas de lui un
+        // autre fichier. A faire AVANT le re-scan -- celui-ci elague ce qu'il ne retrouve pas, et
+        // trouverait justement l'ancien nom absent.
+        labelcolor_rename(g_rename_path, newp);
+        itemorder_rename(dir, leaf, g_rename_buf);
+        settings_mark_dirty();
         // Le dossier qui CONTIENT l'element renomme peut etre une branche depliee de l'arbre,
         // dont la liste est en cache : refresh_current_dir ne la touche pas. Sans ce rechargement
         // l'ancien nom resterait affiche alors que le disque a change.

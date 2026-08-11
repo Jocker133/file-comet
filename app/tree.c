@@ -268,6 +268,16 @@ void tree_flatten(Pane *p) {
     tree_walk(p, p->dir, &p->files, root, rootn, 0, 0, filtering, p->disp, &idx);
     p->disp_count  = idx;
     p->disp_active = 1;
+
+    // Focus demande par chemin (cf. Pane.focus_after) : c'est ici, et seulement ici, qu'on peut
+    // le convertir en indice -- les lignes viennent d'etre numerotees.
+    if (p->focus_after[0]) {
+        for (int i = 0; i < p->disp_count; i++) {
+            if (p->disp[i].is_header || !p->disp[i].path) continue;
+            if (_stricmp(p->disp[i].path, p->focus_after) == 0) { p->selected = i; p->anchor = i; break; }
+        }
+        p->focus_after[0] = 0;
+    }
 }
 
 

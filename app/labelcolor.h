@@ -29,6 +29,17 @@ unsigned labelcolor_get(const char *path);
 // Pose (argb != 0) ou retire (argb == 0) la couleur d'un element.
 void labelcolor_set(const char *path, unsigned argb);
 
+// Renommer ou deplacer un element n'en fait pas un autre : la marque le suit. Sans effet si
+// `old_path` n'avait pas de couleur.
+void labelcolor_rename(const char *old_path, const char *new_path);
+
+// Elague les couleurs des elements DIRECTEMENT dans `dir` qui ne figurent plus dans `names` :
+// un scan reussi est la verite sur le contenu d'un dossier. C'est ce qui fait disparaitre la
+// couleur d'un fichier supprime, quel que soit l'auteur de la suppression -- nous, l'Explorateur
+// ou un script. A n'appeler qu'apres une lecture REUSSIE : elaguer d'apres un dossier illisible
+// effacerait tout ce qu'il contient. Renvoie le nombre de couleurs retirees (0 = rien a ecrire).
+int labelcolor_prune_dir(const char *dir, const char *const *names, int n);
+
 // Parcours pour la persistance : les emplacements vides rendent NULL / 0.
 int         labelcolor_slots(void);
 const char *labelcolor_path_at(int slot);

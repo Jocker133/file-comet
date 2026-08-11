@@ -1338,6 +1338,66 @@ static void test_itemorder_store(void) {
     arena_destroy(&a);
 }
 
+// Une marque appartient a l'ELEMENT : renommer la deplace, supprimer l'emporte.
+static void test_marks_follow_and_die(void) {
+    Arena a = arena_create(1 << 16);
+    FileList l;
+    l.count = 4;
+    l.entries = arena_push_array(&a, FileEntry, 4);
+    set_entry(&l.entries[0], "A", 0);
+    set_entry(&l.entries[1], "B", 0);
+    set_entry(&l.entries[2], "C", 0);
+    set_entry(&l.entries[3], "D", 0);
+    char s[8];
+
+    // --- Renommage : la couleur suit le chemin, le rang suit le nom.
+    labelcolor_set("C:\\m\\B", 0xFFE0544F);
+    const char *ord[] = { "D", "C", "B", "A" };
+    itemorder_set("C:\\m", ord, 4);
+
+    labelcolor_rename("C:\\m\\B", "C:\\m\\B2");
+    itemorder_rename("C:\\m", "B", "B2");
+    CHECK_EQ(labelcolor_get("C:\\m\\B"),  0u);
+    CHECK_EQ(labelcolor_get("C:\\m\\B2"), 0xFFE0544Fu);
+    { set_entry(&l.entries[1], "B2", 0);
+      int idx[4] = {0,1,2,3};
+      itemorder_sort("C:\\m", &l, idx, 4, SORT_NAME, 0);
+      order_str(&l, idx, 4, s); CHECK_STR(s, "DCBA"); }   // B2 a garde la 3e place
+
+    // --- Suppression : le listing fait foi. B2 et C n'y sont plus.
+    labelcolor_set("C:\\m\\C", 0xFF57B85C);
+    const char *reste[] = { "A", "D" };
+    CHECK_EQ(labelcolor_prune_dir("C:\\m", reste, 2), 2);
+    CHECK_EQ(itemorder_prune("C:\\m", reste, 2), 2);
+    CHECK_EQ(labelcolor_get("C:\\m\\B2"), 0u);
+    CHECK_EQ(labelcolor_get("C:\\m\\C"),  0u);
+    { int idx[2] = {0,3};
+      itemorder_sort("C:\\m", &l, idx, 2, SORT_NAME, 0);
+      order_str(&l, idx, 2, s); CHECK_STR(s, "DA"); }
+
+    // Un second passage n'a plus rien a retirer : l'elagage ne doit pas etre bavard, sans quoi
+    // il redemanderait une ecriture des reglages a chaque scan de chaque dossier.
+    CHECK_EQ(labelcolor_prune_dir("C:\\m", reste, 2), 0);
+    CHECK_EQ(itemorder_prune("C:\\m", reste, 2), 0);
+
+    // L'elagage s'arrete a la FRONTIERE du dossier : ni les petits-enfants, ni un dossier
+    // voisin dont le nom commence pareil.
+    labelcolor_set("C:\\m\\sous\\profond.txt", 0xFF4E9BE8);
+    labelcolor_set("C:\\mX\\voisin.txt",       0xFFB07BE0);
+    CHECK_EQ(labelcolor_prune_dir("C:\\m", reste, 2), 0);
+    CHECK_EQ(labelcolor_get("C:\\m\\sous\\profond.txt"), 0xFF4E9BE8u);
+    CHECK_EQ(labelcolor_get("C:\\mX\\voisin.txt"),       0xFFB07BE0u);
+
+    // Plus rien de ce qui etait range : l'ordre n'a plus d'objet.
+    const char *vide[] = { "zzz" };
+    itemorder_prune("C:\\m", vide, 1);
+    CHECK(!itemorder_has("C:\\m"));
+
+    labelcolor_set("C:\\m\\sous\\profond.txt", 0);
+    labelcolor_set("C:\\mX\\voisin.txt", 0);
+    arena_destroy(&a);
+}
+
 int main(void) {
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
@@ -1404,6 +1464,7 @@ int main(void) {
     RUN_TEST(test_labelcolor);
     RUN_TEST(test_itemorder_shift);
     RUN_TEST(test_itemorder_store);
+    RUN_TEST(test_marks_follow_and_die);
 
     RUN_TEST(test_extension_nulle);
     RUN_TEST(test_prof_frame);

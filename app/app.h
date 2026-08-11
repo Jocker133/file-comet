@@ -68,6 +68,12 @@ typedef struct Pane {
     // remonter d'un dossier re-selectionne le sous-dossier quitte). "" = aucun.
     char     select_after[520];
     char     select_after_dir[1024];
+    // Focus a REPOSER apres le prochain aplatissement de l'arbre, par CHEMIN. En mode arbre,
+    // `selected` est un indice dans `disp`, une liste reconstruite a chaque image : reordonner
+    // les lignes deplace le focus sous une AUTRE ligne sans que rien ne le signale -- et F2 ou
+    // Suppr visent alors le mauvais fichier. Un indice ne survit pas a un remaniement, un chemin
+    // si. "" = rien a reposer.
+    char     focus_after[1024];
     int      is_thispc;           // 1 = vue virtuelle "Ce PC" (liste des lecteurs)
     // (plus de champ `locked` : le verrou est une propriete du DOSSIER, pas du panneau --
     //  voir app/folderview.h. Un panneau est verrouille ssi son dossier a une entree la-bas.)
