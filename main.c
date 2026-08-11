@@ -651,9 +651,11 @@ typedef struct {
 // jauge du popup touchait le texte pendant que celle de la barre laterale respirait.
 // Le popup centrait son nom dans la ligne, ce qui ne laisse rien sous lui ; sur un lecteur le nom
 // se pose donc AU-DESSUS DE LA JAUGE, et c'est cet ecart-la qui decide de sa hauteur.
-// Valeur relevee sur la barre laterale, qui etait la seule des deux a etre juste : elle y etait
-// noyee dans un calcul (bas de ligne moins un pixel) d'ou on ne pouvait pas la lire.
-#define DRIVE_GAUGE_GAP (6.0f * g_dpi_scale)
+#define DRIVE_GAUGE_GAP (4.0f * g_dpi_scale)
+// Et de combien l'icone et le nom descendent sur une ligne de lecteur. Les caler au plus haut
+// pour loger la jauge les collait au plafond de la ligne -- sans marge au-dessus, la ou il en
+// reste sous la jauge. Ce qu'on rend ici en hauteur, l'ecart ci-dessus l'a rendu en respiration.
+#define DRIVE_LINE_DROP (2.0f * g_dpi_scale)
 static GotoRow g_bcpop_grows[BOOKMARK_MAX + 128];   // lignes Go To du popup chemin (posees au draw)
 static int   g_bcpop_gn = 0;                        // nb de lignes Go To
 static int   g_bcpop_gmode = 0;                     // 1 = le popup chemin montre le contenu Go To
@@ -8407,6 +8409,12 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
         // Arrondi au pixel : la ligne est posee a une ordonnee fractionnaire (defilement continu),
         // et sans ca le meme ecart tombait tantot a 6 px tantot a 7 selon la position du popup.
         float lift    = r->is_drive ? (float)(int)(ny_mid - (gauge_y - DRIVE_GAUGE_GAP - lh) + 0.5f) : 0.0f;
+        // Mais JAMAIS au point de sortir l'icone de la ligne : elle occupe un carre plein, et ce
+        // qui depasse est rogne par le clip. Constate a l'ecran -- le haut du disque manquait, il
+        // ne restait que 8 px d'encre contre 13 dans la barre laterale. La borne se lit sur les
+        // deux seules mesures qui la decident : la hauteur de la ligne et celle de l'icone.
+        float lift_max = (rowh - ic) * 0.5f;
+        if (lift > lift_max) lift = lift_max;
         float ny      = ny_mid - lift;
 
         float ix = iticx, iy = ry + (rowh - ic) * 0.5f - lift;
@@ -11104,13 +11112,14 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 // d'acces rapide sont decales sous leur menu, facon arbre.
                 float tx = sx + 6.0f;
                 if (!e->is_thispc) tx += sb_indent;
-                float iy = sy + (row_h - ic) * 0.5f;
+                float iy = sy + (row_h - ic) * 0.5f + (e->is_drive ? DRIVE_LINE_DROP : 0.0f);
                 if (e->is_thispc) {   // icone shell NATIVE de "Ce PC" (celle de l'Explorateur)
                     float tu0, tv0, tu1, tv1; icons_get_thispc(&tu0, &tv0, &tu1, &tv1);
                     if (tu1 > tu0) count += push_icon(&g_frame_arena, tx, iy, ic, tu0, tv0, tu1, tv1, scx, scy, scw, sch);
                 } else
                     count += push_icon(&g_frame_arena, tx, iy, ic, e->u0, e->v0, e->u1, e->v1, scx, scy, scw, sch);
-                float ly = sy + (row_h - g_menu_font.line_height) * 0.5f;
+                float ly = sy + (row_h - g_menu_font.line_height) * 0.5f
+                              + (e->is_drive ? DRIVE_LINE_DROP : 0.0f);
                 font_emit_text(&g_small_arena, &g_menu_font, e->label, tx + ic + 6, ly,
                                COL((hov && !selected) ? white_t : th->text), scx, scy, scw, sch);   // blanc au survol (fond bleu fort)
                 // Lecteur : fine barre de remplissage sous le nom (bleue ; rouge si presque plein).
