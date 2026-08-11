@@ -1007,6 +1007,20 @@ char g_rename_start_path[1024] = "";   // demande differee (F2) : traitee en deb
 char g_rename_buf[768]   = "";  // nom en cours d'edition (UTF-8)
 int  g_rename_caret  = 0;       // position du curseur (offset d'octet dans g_rename_buf)
 int  g_rename_sel    = 0;       // ancre de selection ; selection = [min,max] avec le curseur
+// Souris dans le champ de renommage. Le rectangle du champ et l'origine du TEXTE sont poses par
+// le rendu ; le clic, lui, est traite plus tot dans la frame, donc sur les valeurs de la frame
+// PRECEDENTE. Le champ ne bouge pas d'une frame a l'autre (meme ligne, memes colonnes), et le
+// jour ou il bougerait, la seule consequence serait un curseur pose d'apres l'ancien
+// emplacement -- rien de destructeur.
+static float g_rnfld_x = 0, g_rnfld_y = 0, g_rnfld_w = 0, g_rnfld_h = 0, g_rnfld_tx = 0;
+// Le renommage garde son propre etat (g_rename_caret/g_rename_sel), qu'ecrit tout le clavier.
+// Pour la SOURIS on emprunte l'EditField partage : ef_click / ef_click_word / ef_drag_to portent
+// deja la frontiere au milieu du glyphe, la granularite mot et l'ancre de glissement. Le
+// dupliquer ici aurait cree une seconde version de ces regles, vouee a diverger.
+static EditField g_rename_ef;
+static void rnfld_pull(void) { g_rename_ef.caret = g_rename_caret; g_rename_ef.sel = g_rename_sel; }
+static void rnfld_push(void) { g_rename_caret = g_rename_ef.caret; g_rename_sel = g_rename_ef.sel; }
+
 static int  g_rename_start  = -1;      // demande d'ouvrir le renommage (entree P->files), -1 = aucune
 static int  g_rename_commit = 0;       // demande de valider (Entree / clic ailleurs)
 static int  g_rename_cancel = 0;       // demande d'annuler (Echap)
@@ -1241,6 +1255,16 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // continuerait a peindre au simple survol.
             if (g_cbsweep_on && !(wparam & MK_LBUTTON)) cbsweep_end();
             if (g_marq_on    && !(wparam & MK_LBUTTON)) marq_end();   // bouton relache hors de nous
+            // Glissement de selection DANS le champ de renommage. ef_drag_to garde l'ancre et
+            // gere la granularite mot (double-clic puis glisser) : rien a redire ici.
+            if (g_rename_active && g_rename_ef.drag && g_rnfld_w > 0) {
+                if (!(wparam & MK_LBUTTON)) g_rename_ef.drag = 0;
+                else {
+                    ef_drag_to(&g_rename_ef, &g_font, g_rename_buf, (float)g_mouse_x - g_rnfld_tx);
+                    rnfld_push();
+                    g_dirty = 1;
+                }
+            }
             if (g_fdrag_arm) {   // drag SORTANT arme sur une ligne : demarre apres ~5px
                 if (!(wparam & MK_LBUTTON)) g_fdrag_arm = 0;
                 else if (abs(g_mouse_x - g_fdrag_x0) > 5 || abs(g_mouse_y - g_fdrag_y0) > 5) {
@@ -1883,6 +1907,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             if (g_marq_on) {      // fin du rectangle (la selection est deja posee, frame par frame)
                 marq_end();
+                ReleaseCapture();
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
+            if (g_rename_active && g_rename_ef.drag) {   // fin d'un glissement dans le champ
+                g_rename_ef.drag = 0;
                 ReleaseCapture();
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
@@ -6614,6 +6644,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             float fx = x_text_r - 4.0f;
             float fw = (x_nameend - 6.0f) - fx;
             float fy = row->y + 1.0f, fh = row_h - 2.0f;
+            // Le champ declare sa geometrie pour que le clic de la frame suivante sache s'il
+            // tombe dedans, et a quel caractere il correspond.
+            g_rnfld_x = fx; g_rnfld_y = fy; g_rnfld_w = fw; g_rnfld_h = fh; g_rnfld_tx = x_text_r;
             // Champ d'edition = vrai input : cadre accent fin + fond clair (limite au nom). Plus de
             // fond bleu pleine ligne -> le neuf ressort par son champ, pas par un bandeau colore.
             count += push_rect(&g_frame_arena, fx, fy, fw, fh,
@@ -10279,15 +10312,31 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     }
 
     // --- Renommage : ouverture (F2/menu), puis clic ailleurs = valider ---
-    if (g_rename_start >= 0) { start_rename(g_rename_start); g_rename_start = -1; }
-    if (g_rename_start_path[0]) { start_rename_path(g_rename_start_path); g_rename_start_path[0] = 0; }
+    // Ouvrir remet la geometrie a zero : tant que le champ n'a pas ete dessine une fois, aucun
+    // rectangle ne doit etre pris pour le sien -- surtout pas celui du renommage precedent.
+    if (g_rename_start >= 0) { start_rename(g_rename_start); g_rename_start = -1; g_rnfld_w = 0; ef_reset(&g_rename_ef); }
+    if (g_rename_start_path[0]) { start_rename_path(g_rename_start_path); g_rename_start_path[0] = 0; g_rnfld_w = 0; ef_reset(&g_rename_ef); }
     if (g_rename_active && (g_click || g_rclick || g_dblclick)) {
+        // Un clic DANS le champ edite le texte -- poser le curseur, choisir un mot, commencer un
+        // glissement -- au lieu de valider. Le test manquait : le code validait sur n'importe quel
+        // clic, y compris dans le champ, ce qui rendait le renommage inaccessible a la souris.
+        int in_field = g_rnfld_w > 0 &&
+                       (float)g_mouse_x >= g_rnfld_x && (float)g_mouse_x < g_rnfld_x + g_rnfld_w &&
+                       (float)g_mouse_y >= g_rnfld_y && (float)g_mouse_y < g_rnfld_y + g_rnfld_h;
         // Pendant une CREATION, un clic sur l'EN-TETE de colonnes ne quitte PAS le mode (on peut
-        // trier/redimensionner sans annuler le fichier en cours) ; tout autre clic valide. Hors
-        // creation (F2), n'importe quel clic hors champ valide, comme avant.
+        // trier/redimensionner sans annuler le fichier en cours) ; tout autre clic valide.
         int on_header = g_rename_creating &&
                         g_mouse_y >= g_colhead_y_active && g_mouse_y < g_colhead_y_active + ROW_H;
-        if (!on_header) {
+        if (in_field && !g_rclick) {
+            float relx = (float)g_mouse_x - g_rnfld_tx;
+            rnfld_pull();
+            if (g_dblclick) ef_click_word(&g_rename_ef, &g_font, g_rename_buf, relx);
+            else            ef_click(&g_rename_ef, &g_font, g_rename_buf, relx);
+            rnfld_push();
+            g_click = g_dblclick = 0;   // consomme : ni selection de ligne, ni validation
+            SetCapture(g_hwnd);         // le relachement doit revenir meme hors du champ
+            g_dirty = 1;
+        } else if (!on_header) {
             g_rename_commit = 1;                   // un clic hors du champ (et hors en-tete) valide
             g_click = g_rclick = g_dblclick = 0;   // et ne fait rien d'autre
         }
