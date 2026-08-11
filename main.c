@@ -8134,8 +8134,14 @@ static int goto_build(GotoRow *out, int cap) {
             if (!pl[i].is_drive || !pl[i].path[0]) continue;
             if (filtering && !goto_ci_contains(pl[i].label, g_goto_query) &&
                              !goto_ci_contains(pl[i].path, g_goto_query)) continue;
+            // La JAUGE n'a de sens que dans la section "Stockage", ou l'on vient justement voir
+            // l'etat des lecteurs. En resultat de RECHERCHE, la ligne repond a "ou veux-tu
+            // aller ?" : le taux de remplissage n'est pas la reponse, et il forcait un lecteur a
+            // se dessiner autrement que ses voisins dans une liste ou tout doit se lire pareil.
+            // Sans jauge, la ligne redevient une ligne ordinaire -- icone et nom centres, plus
+            // rien a caser sous le texte, donc plus rien qui puisse deborder.
             out[n++] = (GotoRow){ pl[i].label, pl[i].path, pl[i].u0, pl[i].v0, pl[i].u1, pl[i].v1,
-                                  pl[i].is_thispc, 0, -1, 0, 0, 1, pl[i].fill, 0 };   // is_drive=1 + fill
+                                  pl[i].is_thispc, 0, -1, 0, 0, !filtering, pl[i].fill, 0 };
         }
         if (hdr >= 0) { int has = 0; for (int i = 0; i < np; i++) if (pl[i].is_drive && pl[i].path[0]) { has = 1; break; }
                         if (!has) out[hdr].dim = 1; }
