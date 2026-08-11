@@ -34,6 +34,12 @@ typedef struct FopDone {
     char dir[1024];
     int *sel;         // indices de lignes de recherche a retirer -- A LIBERER par l'appelant
     int  sel_n;
+    // Deplacements REELLEMENT effectues, tels que le shell les a rapportes (nom d'arrivee compris
+    // quand il a fallu resoudre une collision). Vide sauf pour un deplacement. Sert a reclasser
+    // les marques posees par l'utilisateur, qui sont rangees par chemin.
+    // `moves` EST A LIBERER par l'appelant, comme `sel`.
+    struct FopMove { char src[1024]; char dst[1024]; } *moves;
+    int  moves_n;
     struct FopDone *next;   // usage interne
 } FopDone;
 

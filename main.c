@@ -12138,6 +12138,17 @@ static void collect_watch_dirs(PaneNode *n, char dirs[][1024], int *cnt, int cap
 static void fileops_pump(void) {
     FopDone d;
     while (fileops_consume_done(&d)) {
+        // Marques posees par l'utilisateur : elles suivent l'element qui a bouge. On n'applique
+        // QUE ce que le shell a rapporte comme fait -- pas ce qu'on avait demande. Hors de
+        // `d.ok` : une operation partiellement annulee a quand meme deplace des elements, et
+        // ceux-la doivent garder leur couleur.
+        if (d.moves_n > 0) {
+            for (int i = 0; i < d.moves_n; i++)
+                labelcolor_rename(d.moves[i].src, d.moves[i].dst);
+            settings_mark_dirty();
+        }
+        // Le RANG, lui, ne suit pas : il decrit une place dans UN dossier, et l'element n'y est
+        // plus. Le prochain scan du dossier d'origine l'y retire.
         if (d.ok) {
             if (d.toast[0]) toast("%s", d.toast);
 
@@ -12167,6 +12178,7 @@ static void fileops_pump(void) {
             if (d.pane >= 0 && d.pane == g_active) refresh_current_dir();
         }
         free(d.sel);
+        free(d.moves);
         g_dirty = 1;
     }
 }

@@ -59,6 +59,116 @@ static wchar_t *make_pathlist_alloc(const char *const *paths, int count) {
 // boite pour l'ensemble, la ou l'ancienne voie demandait une liste double-nul a plat.
 typedef enum { FOP_DELETE, FOP_COPY, FOP_MOVE, FOP_RENAME } FopKind;
 
+// --- Journal des deplacements REELLEMENT effectues -------------------------------------------
+// Les marques posees par l'utilisateur (couleur) sont classees par chemin : un deplacement doit
+// donc les reclasser. On pourrait PREDIRE la destination (dossier cible + nom d'origine), mais la
+// prediction est fausse dans les cas ou ca compte : l'utilisateur peut annuler en cours de route,
+// sauter un element sur une collision, ou repondre "conserver les deux" -- et Windows ecrit alors
+// "photo (2).png". Une couleur reclassee vers un fichier qui n'existe pas est une couleur perdue.
+//
+// On demande donc au shell ce qu'il a FAIT, via son sink de progression : PostMoveItem donne, par
+// element, l'element source, le nom d'arrivee reel et le resultat. Rien n'est journalise pour un
+// element qui a echoue ou qui a ete saute.
+// L'element est `struct FopMove` (fileops.h) : le journal est rendu tel quel a l'appelant, sans
+// recopie ni conversion.
+typedef struct { struct FopMove *v; int n, cap; } MoveLog;
+
+static void movelog_add(MoveLog *lg, const char *src, const char *dst) {
+    if (!lg || !src || !dst || !src[0] || !dst[0]) return;
+    if (lg->n == lg->cap) {
+        int nc = lg->cap ? lg->cap * 2 : 8;
+        struct FopMove *nv = (struct FopMove *)realloc(lg->v, sizeof(struct FopMove) * (size_t)nc);
+        if (!nv) return;
+        lg->v = nv; lg->cap = nc;
+    }
+    snprintf(lg->v[lg->n].src, sizeof(lg->v[0].src), "%s", src);
+    snprintf(lg->v[lg->n].dst, sizeof(lg->v[0].dst), "%s", dst);
+    lg->n++;
+}
+
+// Chemin systeme d'un IShellItem, en UTF-8. 0 si l'element n'en a pas (dossier virtuel).
+static int shellitem_path8(IShellItem *si, char *out, int cap) {
+    if (!si) return 0;
+    LPWSTR w = NULL;
+    if (FAILED(si->lpVtbl->GetDisplayName(si, SIGDN_DESKTOPABSOLUTEPARSING, &w)) || !w) return 0;
+    int ok = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, cap, NULL, NULL) > 0;
+    CoTaskMemFree(w);
+    return ok;
+}
+
+typedef struct {
+    IFileOperationProgressSink base;
+    LONG     ref;
+    MoveLog *log;
+} MoveSink;
+
+static HRESULT STDMETHODCALLTYPE ms_qi(IFileOperationProgressSink *t, REFIID riid, void **pp) {
+    if (!pp) return E_POINTER;
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IFileOperationProgressSink)) {
+        *pp = t; t->lpVtbl->AddRef(t); return S_OK;
+    }
+    *pp = NULL; return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE ms_addref (IFileOperationProgressSink *t) { return (ULONG)InterlockedIncrement(&((MoveSink *)t)->ref); }
+static ULONG STDMETHODCALLTYPE ms_release(IFileOperationProgressSink *t) {
+    LONG r = InterlockedDecrement(&((MoveSink *)t)->ref);
+    if (r == 0) free(t);
+    return (ULONG)r;
+}
+static HRESULT STDMETHODCALLTYPE ms_post_move(IFileOperationProgressSink *t, DWORD flags,
+        IShellItem *item, IShellItem *destfolder, LPCWSTR newname, HRESULT hr, IShellItem *created) {
+    (void)flags; (void)destfolder; (void)newname;
+    if (SUCCEEDED(hr) && created) {
+        char s[1024], d[1024];
+        // `created` est l'element tel qu'il existe MAINTENANT : c'est lui qui porte le nom
+        // definitif, y compris quand le shell a resolu une collision en renommant.
+        if (shellitem_path8(item, s, sizeof(s)) && shellitem_path8(created, d, sizeof(d)))
+            movelog_add(((MoveSink *)t)->log, s, d);
+    }
+    return S_OK;
+}
+// Le reste de l'interface ne nous apprend rien : on l'acquitte.
+static HRESULT STDMETHODCALLTYPE ms_ok0(IFileOperationProgressSink *t) { (void)t; return S_OK; }
+static HRESULT STDMETHODCALLTYPE ms_finish(IFileOperationProgressSink *t, HRESULT h) { (void)t; (void)h; return S_OK; }
+static HRESULT STDMETHODCALLTYPE ms_pre2(IFileOperationProgressSink *t, DWORD f, IShellItem *a) { (void)t; (void)f; (void)a; return S_OK; }
+static HRESULT STDMETHODCALLTYPE ms_pre3(IFileOperationProgressSink *t, DWORD f, IShellItem *a, LPCWSTR n) { (void)t; (void)f; (void)a; (void)n; return S_OK; }
+static HRESULT STDMETHODCALLTYPE ms_pre4(IFileOperationProgressSink *t, DWORD f, IShellItem *a, IShellItem *b, LPCWSTR n) { (void)t; (void)f; (void)a; (void)b; (void)n; return S_OK; }
+static HRESULT STDMETHODCALLTYPE ms_post3(IFileOperationProgressSink *t, DWORD f, IShellItem *a, LPCWSTR n, HRESULT h, IShellItem *c) { (void)t; (void)f; (void)a; (void)n; (void)h; (void)c; return S_OK; }
+static HRESULT STDMETHODCALLTYPE ms_post4(IFileOperationProgressSink *t, DWORD f, IShellItem *a, IShellItem *b, LPCWSTR n, HRESULT h, IShellItem *c) { (void)t; (void)f; (void)a; (void)b; (void)n; (void)h; (void)c; return S_OK; }
+static HRESULT STDMETHODCALLTYPE ms_postdel(IFileOperationProgressSink *t, DWORD f, IShellItem *a, HRESULT h, IShellItem *c) { (void)t; (void)f; (void)a; (void)h; (void)c; return S_OK; }
+static HRESULT STDMETHODCALLTYPE ms_prenew(IFileOperationProgressSink *t, DWORD f, IShellItem *a, LPCWSTR n) { (void)t; (void)f; (void)a; (void)n; return S_OK; }
+static HRESULT STDMETHODCALLTYPE ms_postnew(IFileOperationProgressSink *t, DWORD f, IShellItem *a, LPCWSTR n, LPCWSTR tmpl, DWORD attr, HRESULT h, IShellItem *c) { (void)t; (void)f; (void)a; (void)n; (void)tmpl; (void)attr; (void)h; (void)c; return S_OK; }
+static HRESULT STDMETHODCALLTYPE ms_progress(IFileOperationProgressSink *t, UINT a, UINT b) { (void)t; (void)a; (void)b; return S_OK; }
+
+static IFileOperationProgressSinkVtbl g_movesink_vtbl = {
+    ms_qi, ms_addref, ms_release,
+    ms_ok0,        // StartOperations
+    ms_finish,     // FinishOperations
+    ms_pre3,       // PreRenameItem
+    ms_post3,      // PostRenameItem
+    ms_pre4,       // PreMoveItem
+    ms_post_move,  // PostMoveItem  <- le seul qui nous interesse
+    ms_pre4,       // PreCopyItem
+    ms_post4,      // PostCopyItem
+    ms_pre2,       // PreDeleteItem
+    ms_postdel,    // PostDeleteItem
+    ms_prenew,     // PreNewItem
+    ms_postnew,    // PostNewItem
+    ms_progress,   // UpdateProgress
+    ms_ok0,        // ResetTimer
+    ms_ok0,        // PauseTimer
+    ms_ok0,        // ResumeTimer
+};
+
+static IFileOperationProgressSink *movesink_create(MoveLog *log) {
+    MoveSink *s = (MoveSink *)calloc(1, sizeof(MoveSink));
+    if (!s) return NULL;
+    s->base.lpVtbl = &g_movesink_vtbl;
+    s->ref = 1;
+    s->log = log;
+    return &s->base;
+}
+
 // La file de travaux vit en BAS du fichier (elle a besoin des helpers definis entre-temps),
 // mais fileops_paste, plus haut, soumet deja. D'ou ces deux declarations avancees.
 typedef enum { FOPJ_DELETE = 1, FOPJ_COPY, FOPJ_MOVE, FOPJ_PASTE_COPY } FopJobKind;
@@ -74,9 +184,11 @@ static void fop_submit(FopJobKind kind, wchar_t **src, int count, const char *de
 // `extra_flags` s'ajoute aux drapeaux de base. Il n'existe que pour FOF_RENAMEONCOLLISION, et
 // UNIQUEMENT sur le collage par copie : voir fop_paste_copy. Ailleurs il doit rester nul --
 // deplacer ou renommer sur un nom deja pris doit POSER LA QUESTION, pas renommer en silence.
+// `log` (facultatif) : journal des deplacements reellement effectues, rempli par le sink.
 static int shell_op_w(FopKind kind, const wchar_t *const *wpaths, int count,
                       const wchar_t *wdest, const wchar_t *wname,
-                      const wchar_t *const *wnames, DWORD extra_flags, HWND owner) {
+                      const wchar_t *const *wnames, DWORD extra_flags, HWND owner,
+                      MoveLog *log) {
     if (count <= 0) return 0;
 
     // Le thread UI est deja en appartement cloisonne, mais on ne le suppose pas : S_FALSE
@@ -107,6 +219,17 @@ static int shell_op_w(FopKind kind, const wchar_t *const *wpaths, int count,
         return 0;
     }
 
+    // Sink de progression : uniquement quand un journal est demande. L'enregistrer sinon ferait
+    // traverser toute l'operation par des appels dont personne ne veut.
+    IFileOperationProgressSink *sink = NULL;
+    DWORD sink_cookie = 0;
+    if (log) {
+        sink = movesink_create(log);
+        if (sink && FAILED(op->lpVtbl->Advise(op, sink, &sink_cookie))) {
+            sink->lpVtbl->Release(sink); sink = NULL;
+        }
+    }
+
     int queued = 0;
     for (int i = 0; i < count; i++) {
         IShellItem *src = NULL;
@@ -134,6 +257,7 @@ static int shell_op_w(FopKind kind, const wchar_t *const *wpaths, int count,
         ok = !aborted;
     }
 
+    if (sink) { op->lpVtbl->Unadvise(op, sink_cookie); sink->lpVtbl->Release(sink); }
     if (dest) dest->lpVtbl->Release(dest);
     op->lpVtbl->Release(op);
     if (uninit) CoUninitialize();
@@ -160,7 +284,7 @@ static int shell_op(FopKind kind, const char *const *paths, int count,
     if (name && name[0]) MultiByteToWideChar(CP_UTF8, 0, name, -1, wname, 520);
 
     int ok = shell_op_w(kind, (const wchar_t *const *)wp, n,
-                        wdest[0] ? wdest : NULL, wname[0] ? wname : NULL, NULL, 0, owner);
+                        wdest[0] ? wdest : NULL, wname[0] ? wname : NULL, NULL, 0, owner, NULL);
     free(flat); free(wp);
     return ok;
 }
@@ -559,7 +683,7 @@ static int fop_paste_copy(FopJob *j) {
     // l'occasion de s'exprimer. Reserve a CE chemin -- deplacer ou renommer sur un nom deja
     // pris doit continuer de poser la question.
     if (n > 0 && !shell_op_w(FOP_COPY, (const wchar_t *const *)srcs, n, j->wdest, NULL,
-                             (const wchar_t *const *)names, FOF_RENAMEONCOLLISION, j->owner)) ok = 0;
+                             (const wchar_t *const *)names, FOF_RENAMEONCOLLISION, j->owner, NULL)) ok = 0;
 
     for (int i = 0; i < n; i++) free(names[i]);
     for (int i = 0; i < ns.cap; i++) free(ns.slot[i]);
@@ -584,15 +708,16 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
         LeaveCriticalSection(&g_fop_lock);
 
         int ok = 0;
+        MoveLog mlog = { NULL, 0, 0 };   // rempli pour les seuls deplacements
         switch (j->kind) {
             case FOPJ_DELETE:
-                ok = shell_op_w(FOP_DELETE, (const wchar_t *const *)j->src, j->count, NULL, NULL, NULL, 0, j->owner);
+                ok = shell_op_w(FOP_DELETE, (const wchar_t *const *)j->src, j->count, NULL, NULL, NULL, 0, j->owner, NULL);
                 break;
             case FOPJ_COPY:
-                ok = shell_op_w(FOP_COPY, (const wchar_t *const *)j->src, j->count, j->wdest, NULL, NULL, 0, j->owner);
+                ok = shell_op_w(FOP_COPY, (const wchar_t *const *)j->src, j->count, j->wdest, NULL, NULL, 0, j->owner, NULL);
                 break;
             case FOPJ_MOVE:
-                ok = shell_op_w(FOP_MOVE, (const wchar_t *const *)j->src, j->count, j->wdest, NULL, NULL, 0, j->owner);
+                ok = shell_op_w(FOP_MOVE, (const wchar_t *const *)j->src, j->count, j->wdest, NULL, NULL, 0, j->owner, &mlog);
                 break;
             case FOPJ_PASTE_COPY:
                 ok = fop_paste_copy(j);
@@ -610,7 +735,10 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
             snprintf(d->dir,   sizeof(d->dir),   "%s", j->ctx.dir);
             d->sel   = j->sel;  d->sel_n = j->sel_n;
             j->sel   = NULL;    j->sel_n = 0;   // possession transferee au resultat
+            d->moves = mlog.v;  d->moves_n = mlog.n;
+            mlog.v   = NULL;    mlog.n = 0;     // idem : le journal part avec le resultat
         }
+        free(mlog.v);   // sans resultat a porter, le journal n'a plus de destinataire
 
         EnterCriticalSection(&g_fop_lock);
         g_fop_inflight = 0;
