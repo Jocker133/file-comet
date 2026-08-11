@@ -10,6 +10,7 @@
 #include "unc.h"
 #include "shares.h"
 #include "netloc.h"
+#include "labelcolor.h"
 #include "prof.h"
 #include <stdint.h>
 #include <wchar.h>
@@ -1189,6 +1190,58 @@ static void test_crumb_cut(void) {
     CHECK_EQ(files_crumb_cut("C:\\a\\b\\c", "C:\\a\\b", "C:\\a\\b\\c"), -1);
 }
 
+static void test_labelcolor(void) {
+    CHECK_EQ(labelcolor_get("C:\\test\\a.txt"), 0u);        // rien de pose
+
+    labelcolor_set("C:\\test\\a.txt", 0xFFE0544F);
+    CHECK_EQ(labelcolor_get("C:\\test\\a.txt"), 0xFFE0544Fu);
+    // Meme fichier ecrit autrement : la casse et le sens des separateurs ne changent pas
+    // l'identite d'un chemin sous Windows.
+    CHECK_EQ(labelcolor_get("c:\\TEST\\A.TXT"), 0xFFE0544Fu);
+    CHECK_EQ(labelcolor_get("C:/test/a.txt"),   0xFFE0544Fu);
+    // Un prefixe n'est pas le chemin : la cle est exacte, pas "commence par".
+    CHECK_EQ(labelcolor_get("C:\\test\\a.txt2"), 0u);
+    CHECK_EQ(labelcolor_get("C:\\test\\a.tx"),   0u);
+
+    labelcolor_set("C:\\test\\a.txt", 0xFF4E9BE8);          // re-poser remplace
+    CHECK_EQ(labelcolor_get("C:\\test\\a.txt"), 0xFF4E9BE8u);
+    labelcolor_set("C:\\test\\a.txt", 0);                   // retirer
+    CHECK_EQ(labelcolor_get("C:\\test\\a.txt"), 0u);
+    labelcolor_set("C:\\test\\absent.txt", 0);              // retirer ce qui n'existe pas
+
+    // LE piege de l'adressage ouvert : un retrait qui laisserait un trou couperait la chaine de
+    // sondage, et les entrees POSEES APRES deviendraient introuvables. On en pose donc un lot,
+    // on en retire un au milieu, et on verifie que tous les autres repondent encore.
+    enum { N = 200 };
+    char p[64];
+    for (int i = 0; i < N; i++) {
+        snprintf(p, sizeof(p), "C:\\lot\\f%d.txt", i);
+        labelcolor_set(p, 0xFF000000u | (unsigned)(i + 1));
+    }
+    for (int i = 0; i < N; i += 3) {
+        snprintf(p, sizeof(p), "C:\\lot\\f%d.txt", i);
+        labelcolor_set(p, 0);
+    }
+    int ok = 1;
+    for (int i = 0; i < N; i++) {
+        snprintf(p, sizeof(p), "C:\\lot\\f%d.txt", i);
+        unsigned want = (i % 3 == 0) ? 0u : (0xFF000000u | (unsigned)(i + 1));
+        if (labelcolor_get(p) != want) ok = 0;
+    }
+    CHECK(ok);
+
+    // Le parcours de persistance voit exactement ce qui reste.
+    int seen = 0;
+    for (int s = 0, n = labelcolor_slots(); s < n; s++)
+        if (labelcolor_path_at(s)) seen++;
+    CHECK_EQ(seen, N - (N + 2) / 3);
+
+    for (int i = 0; i < N; i++) {   // on rend la table propre aux tests suivants
+        snprintf(p, sizeof(p), "C:\\lot\\f%d.txt", i);
+        labelcolor_set(p, 0);
+    }
+}
+
 int main(void) {
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
@@ -1252,6 +1305,7 @@ int main(void) {
 
     RUN_TEST(test_scan_status);
     RUN_TEST(test_crumb_cut);
+    RUN_TEST(test_labelcolor);
 
     RUN_TEST(test_extension_nulle);
     RUN_TEST(test_prof_frame);

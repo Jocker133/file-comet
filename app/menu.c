@@ -15,6 +15,7 @@
 #include "app.h"
 #include "ui_state.h"
 #include "scan.h"       // sort_current_view (items "Trier par" du menu de fond)
+#include "labelcolor.h" // sous-menu "Couleur" du menu d'element
 static void menu_bg_sync_radios(void);   // defini pres de menu_open_for_bg
 static void restore_arrow_cursor(void);  // defini pres des sous-menus statiques
 
@@ -257,6 +258,22 @@ int draw_context_menu(const Theme *th, int w, int h) {
             cnt += font_emit_icon_sized(&g_frame_arena, &g_menu_font, mi->icon,
                         mx + MENU_ICON_X + indent, top, MENU_ICON_SZ, MENU_ITEM_H, MENU_ICON_SZ,
                         COL(fg), clx, cly, clw, clh);
+        else if (mi->tint) {
+            // PASTILLE de couleur a la place de l'icone : l'entree porte l'echantillon de ce
+            // qu'elle pose. Elle garde sa couleur au survol (contrairement au libelle, qui passe
+            // au blanc sur l'accent) -- sinon la seule ligne que l'utilisateur vise serait
+            // justement celle dont il ne verrait plus la couleur. Le contour rattrape les teintes
+            // claires, qui se noieraient dans le fond du menu.
+            float ps = 12.0f * g_dpi_scale;
+            float px = (float)(int)(mx + MENU_ICON_X + indent + (MENU_ICON_SZ - ps) * 0.5f + 0.5f);
+            float py = (float)(int)(top + (MENU_ITEM_H - ps) * 0.5f + 0.5f);
+            Color pc = { ((mi->tint >> 16) & 0xFF) / 255.0f, ((mi->tint >> 8) & 0xFF) / 255.0f,
+                         (mi->tint & 0xFF) / 255.0f, 1.0f };
+            cnt += push_rect(&g_frame_arena, px, py, ps, ps, COL(pc), ps * 0.5f, clx, cly, clw, clh);
+            Color po = ihov ? (Color){ 1, 1, 1, 0.55f } : (Color){ th->text.r, th->text.g, th->text.b, 0.25f };
+            cnt += push_ring4(&g_frame_arena, px, py, ps, ps, po.r, po.g, po.b, po.a,
+                              ps * 0.5f, ps * 0.5f, ps * 0.5f, ps * 0.5f, 1.0f, clx, cly, clw, clh);
+        }
         cnt += font_emit_text(&g_frame_arena, &g_menu_font, mi->label,
                         mx + MENU_LABEL_X + indent, top + th_off, COL(fg), clx, cly, clw, clh);
 
@@ -457,7 +474,7 @@ static void menu_flatten_node(MNode *n, int depth) {
     mi->submenu = n->is_submenu; mi->sep_after = n->sep_after; mi->shell_cmd = n->shell_cmd;
     mi->depth = depth; mi->expanded = n->expanded; mi->node = n;
     mi->img = n->img; mi->u0 = n->u0; mi->v0 = n->v0; mi->u1 = n->u1; mi->v1 = n->v1;
-    mi->radio = n->radio; mi->dis = n->dis;
+    mi->radio = n->radio; mi->dis = n->dis; mi->tint = n->tint;
     if (n->expanded)
         for (int i = 0; i < n->nkids; i++) menu_flatten_node(n->kids[i], depth + 1);
 }
@@ -484,7 +501,7 @@ static void menu_add_flat(MNode *n) {
     mi->label = n->label; mi->action = n->action; mi->icon = n->icon; mi->shortcut = n->shortcut;
     mi->shell_cmd = n->shell_cmd; mi->node = n; mi->depth = 0;
     mi->img = n->img; mi->u0 = n->u0; mi->v0 = n->v0; mi->u1 = n->u1; mi->v1 = n->v1;
-    mi->radio = n->radio; mi->dis = n->dis;
+    mi->radio = n->radio; mi->dis = n->dis; mi->tint = n->tint;
 }
 // Recherche : on remonte les FEUILLES (commandes) dont le libelle matche, dans tout l'arbre
 // charge (les sous-menus non encore deplies ne sont pas indexes -- limite connue).
@@ -624,6 +641,11 @@ int menu_activate(int it, int w) {
     return 1;
 }
 
+// Constructeurs de sous-menu STATIQUE (definis plus bas avec le menu de fond, qui en fait le
+// gros usage ; le menu d'element s'en sert pour son sous-menu "Couleur").
+static MNode *mroot_sub(const char *label);
+static MNode *mchild_add(MNode *parent, const char *label, int action, unsigned int icon, const char *shortcut);
+
 // Menu pour un clic droit SUR une entree (`ei` = index dans P->files).
 void menu_open_for_item(int ei, int w, int h) {
     // En mode recherche : Ouvrir/Copier/Couper/Coller/Supprimer (Coller colle dans le dossier
@@ -651,6 +673,25 @@ void menu_open_for_item(int ei, int w, int h) {
     // Groupe 3 : Supprimer.
     last = mroot_add(tr(STR_MENU_DELETE), ACT_DELETE, ICON_M_DELETE, "Suppr");
     last->sep_after = 1;
+    // Groupe : couleur de reperage. La pastille de gauche est l'echantillon, la pastille radio de
+    // droite marque celle qui est POSEE -- l'entree dit donc a la fois ce qu'elle fait et l'etat
+    // courant, sans une ligne de texte de plus.
+    {
+        static const int cstr[LABELCOLOR_PALETTE_N] = {
+            STR_COLOR_RED, STR_COLOR_ORANGE, STR_COLOR_YELLOW,
+            STR_COLOR_GREEN, STR_COLOR_BLUE, STR_COLOR_PURPLE };
+        unsigned cur = labelcolor_get(g_menu_path);
+        MNode *cm = mroot_sub(tr(STR_MENU_COLOR));
+        for (int i = 0; i < LABELCOLOR_PALETTE_N; i++) {
+            MNode *k = mchild_add(cm, tr(cstr[i]), ACT_LABEL_BASE + i, 0, NULL);
+            if (!k) continue;
+            k->tint = labelcolor_palette[i];
+            if (cur == labelcolor_palette[i]) k->radio = 2;
+        }
+        MNode *kn = mchild_add(cm, tr(STR_COLOR_NONE), ACT_LABEL_NONE, 0, NULL);
+        if (kn) kn->dis = (cur == 0);
+        cm->sep_after = 1;
+    }
     // Groupe 4 : chemin.
     mroot_add(tr(STR_MENU_COPYPATH), ACT_COPYPATH, ICON_M_COPYPATH, NULL);
     // Raccourci .lnk : ouvrir le dossier de sa CIBLE (facon "Ouvrir l'emplacement du fichier").

@@ -19,6 +19,7 @@
 #include "sizes.h"
 #include "bookmarks.h"
 #include "folderview.h"   // dossiers verrouilles (reglages de vue figes)
+#include "labelcolor.h"   // couleurs de reperage posees sur des elements
 #include "netloc.h"
 #include "columns.h"
 #include "places.h"    // THISPC_PATH (dossier de demarrage)
@@ -416,6 +417,15 @@ void settings_load(void) {
             folderview_set(p, &v);
         }
 
+        // Couleurs de reperage.
+        JsonValue *lc = json_obj_get(g_sroot, "labelcolors");
+        for (int i = 0, c = json_arr_count(lc); i < c; i++) {
+            JsonValue *e = json_arr_at(lc, i);
+            const char *p = json_get_str(e, "path", NULL);
+            int rgb = json_get_int(e, "rgb", 0);
+            if (p && p[0] && rgb) labelcolor_set(p, 0xFF000000u | ((unsigned)rgb & 0xFFFFFFu));
+        }
+
         JsonValue *bm = json_obj_get(g_sroot, "bookmarks");
         for (int i = 0, c = json_arr_count(bm); i < c; i++) {
             const char *p = json_get_str(json_arr_at(bm, i), "path", NULL);
@@ -582,6 +592,24 @@ void settings_save(HWND hwnd) {
         json_w_kv_int(&w, "view_zoom",  g_fv[i].view_zoom);
         json_w_kv_int(&w, "group_date", g_fv[i].group_date);
         json_w_kv_int(&w, "treemap",    g_fv[i].treemap);
+        json_w_obj_end(&w);
+    }
+    json_w_arr_end(&w);
+
+    // Couleurs de reperage posees sur des elements. On parcourt les emplacements de la table de
+    // hachage : les vides rendent NULL, et l'ordre du fichier n'a pas d'importance puisque la
+    // relecture reinsere par chemin.
+    json_w_key(&w, "labelcolors");
+    json_w_arr_begin(&w);
+    for (int i = 0, n = labelcolor_slots(); i < n; i++) {
+        const char *p = labelcolor_path_at(i);
+        if (!p) continue;
+        json_w_obj_begin(&w);
+        json_w_kv_str(&w, "path", p);
+        // RVB seul : l'alpha vaut toujours 0xFF quand une couleur est posee, et l'ecrire ferait
+        // deborder le bit de signe -- le fichier porterait des "-2075569" illisibles a l'oeil et
+        // dependants du complement a deux a la relecture. 24 bits restent toujours positifs.
+        json_w_kv_int(&w, "rgb", (int)(labelcolor_argb_at(i) & 0xFFFFFFu));
         json_w_obj_end(&w);
     }
     json_w_arr_end(&w);

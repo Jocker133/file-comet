@@ -31,7 +31,10 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
        ACT_PATH_NEWTAB, ACT_PATH_CLOSETAB,
        ACT_PATH_OPTIONS, ACT_PATH_EXPLORER, ACT_PATH_CONSOLE,
        ACT_PATH_EXT, ACT_PATH_HIDDEN, ACT_PATH_SYSTEM,
-       ACT_PATH_RECENTS, ACT_PATH_SORTRECENTS };
+       ACT_PATH_RECENTS, ACT_PATH_SORTRECENTS,
+       // Couleur d'un element : ACT_LABEL_BASE + index de palette, et ACT_LABEL_NONE pour
+       // retirer. Voir app/labelcolor.h et LABEL_PALETTE dans main.c.
+       ACT_LABEL_BASE = 600, ACT_LABEL_NONE = 620 };
 
 // --- Geometrie / glyphes du menu ---
 #define MENU_W        (236.0f * g_dpi_scale)
@@ -103,6 +106,10 @@ typedef struct MenuItem {
     // bascule INDEPENDANTE. Meme widget que les cases des lignes de fichiers (push_checkbox).
     int          check;
     int          dis;        // 1 = grise/inactif (ex. Coller sans presse-papiers)
+    // Couleur (0xAARRGGBB, 0 = aucune) dessinee en PASTILLE dans la colonne d'icone -- une
+    // entree du sous-menu "Couleur" porte ainsi l'echantillon de ce qu'elle pose. Exclusif avec
+    // `icon`/`img` : c'est la meme colonne.
+    unsigned     tint;
 } MenuItem;
 
 // Noeud de l'arbre du menu (enfants peuples a la demande pour le shell).
@@ -124,6 +131,7 @@ typedef struct MNode {
     int           nkids;
     int           radio;     // cf. MenuItem.radio
     int           dis;       // cf. MenuItem.dis
+    unsigned      tint;      // cf. MenuItem.tint
 } MNode;
 
 // --- Etat du menu (DEFINI dans main.c ; lu/ecrit par la boucle d'entree/rendu et menu.c). ---

@@ -17,6 +17,8 @@
 #include "i18n.h"       // tr, i18n_set_lang, Lang, STR_MENU_*
 #include "places.h"     // places_init
 #include "tree.h"       // tree_rescan_path (rechargement d'une branche apres renommage)
+#include "labelcolor.h" // ACT_LABEL_* : couleur de reperage posee sur la selection
+#include "settings.h"   // settings_mark_dirty (la couleur est persistee)
 #include "arena.h"
 
 void refresh_current_dir(void) {
@@ -227,6 +229,21 @@ void menu_action(int action) {
     if (action >= ACT_PATH_SUBFOLDERS && action <= ACT_PATH_SORTRECENTS) {
         g_path_req = action;
         snprintf(g_path_req_dir, sizeof(g_path_req_dir), "%s", g_menu_path);
+        return;
+    }
+    // Couleur de reperage. Testee AVANT ACT_NEWFROM_BASE, pour la meme raison que la popup du
+    // chemin juste au-dessus : cette plage-la est ouverte vers le haut et avalerait nos codes.
+    // Elle porte sur la SELECTION, comme copier/couper/supprimer -- un clic droit sur une ligne
+    // deja selectionnee doit teindre tout le lot, pas la seule ligne visee. Repli sur
+    // g_menu_path pour les menus sans selection (arbre, lecteur de la barre laterale).
+    if (action >= ACT_LABEL_BASE && action <= ACT_LABEL_NONE) {
+        unsigned argb = (action == ACT_LABEL_NONE) ? 0 : labelcolor_palette[action - ACT_LABEL_BASE];
+        const char **sel = NULL;
+        int sn = collect_selected_paths(&sel);
+        if (sn > 0) for (int i = 0; i < sn; i++) labelcolor_set(sel[i], argb);
+        else if (g_menu_path[0])                 labelcolor_set(g_menu_path, argb);
+        settings_mark_dirty();
+        g_dirty = 1;
         return;
     }
     if (action >= ACT_NEWFROM_BASE) { create_new_from_template(action - ACT_NEWFROM_BASE); return; }

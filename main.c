@@ -28,6 +28,7 @@
 #include "shellmenu.h"
 #include "bookmarks.h"
 #include "folderview.h" // reglages de vue figes par dossier (le cadenas)
+#include "labelcolor.h" // couleur de reperage posee sur un element (menu contextuel)
 #include "app.h"        // types & etat partages : Pane, DispRow, ViewState, TreeDir, pool d'onglets
 #include "ui_state.h"   // etat de frame UI partage : souris/clic, arenes, fonts, bande overlay
 #include "menu.h"       // menu contextuel : types/etat/API (rendu extrait dans app/menu.c)
@@ -5688,6 +5689,16 @@ static void emit_marquee(const Theme *th, Pane *pane, const PaneView *v) {
     }
 }
 
+// Couleur de reperage (0xAARRGGBB) -> Color du moteur de rendu.
+static Color labelcolor_to_color(unsigned argb) {
+    Color c;
+    c.r = (float)((argb >> 16) & 0xFF) / 255.0f;
+    c.g = (float)((argb >>  8) & 0xFF) / 255.0f;
+    c.b = (float)( argb        & 0xFF) / 255.0f;
+    c.a = (float)((argb >> 24) & 0xFF) / 255.0f;
+    return c;
+}
+
 static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
     (void)w; (void)h;
     int count = 0;
@@ -6216,6 +6227,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                       g_mouse_y >= cyc && g_mouse_y < cyc + chh &&
                       g_mouse_y >= cly && g_mouse_y < cly + clh &&
                       !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
+            char gpath[1024]; entry_abs_path(pane, ei, gpath, sizeof(gpath));
+            unsigned glcol = labelcolor_get(gpath);
             // Modes compacts : fin separateur horizontal entre elements (facon Details).
             if (v->cell_style == 1) {
                 Color sline = th->row_rule;
@@ -6244,8 +6257,28 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh, COL(oc), cardr, clx, cly, clw, clh);
                 count += push_rect(&g_frame_arena, cardx + 1, cardy + 1, cardw - 2, cardh - 2, COL(th->panel), cardr - 1, clx, cly, clw, clh);
             }
+            // Marque de couleur, dessinee APRES la carte pour rester visible sur une cellule
+            // selectionnee (dont le nom passe au blanc et perd sa teinte). Deux formes, parce
+            // qu'un filet vertical ne veut pas dire la meme chose selon la disposition : sur une
+            // cellule COMPACTE, large et basse, il longe la ligne comme en mode Details ; sur une
+            // TUILE, haute et etroite, il se lit comme une separation de colonnes. La tuile porte
+            // donc une pastille d'angle -- une etiquette posee sur l'element, pas une bordure.
+            if (glcol) {
+                Color lc2 = labelcolor_to_color(glcol);
+                if (v->cell_style == 1) {
+                    float bw = 3.0f * g_dpi_scale;
+                    count += push_rect(&g_frame_arena, cardx, cardy + 2.0f, bw, cardh - 4.0f,
+                                       COL(lc2), bw * 0.5f, clx, cly, clw, clh);
+                } else {
+                    float ps = 10.0f * g_dpi_scale;
+                    float px = cardx + 7.0f * g_dpi_scale, py = cardy + 7.0f * g_dpi_scale;
+                    count += push_rect(&g_frame_arena, px, py, ps, ps, COL(lc2), ps * 0.5f, clx, cly, clw, clh);
+                    Color po2 = { th->panel.r, th->panel.g, th->panel.b, 0.55f };
+                    count += push_ring4(&g_frame_arena, px, py, ps, ps, po2.r, po2.g, po2.b, po2.a,
+                                        ps * 0.5f, ps * 0.5f, ps * 0.5f, ps * 0.5f, 1.0f, clx, cly, clw, clh);
+                }
+            }
             float u0, v0, u1, v1;
-            char gpath[1024]; entry_abs_path(pane, ei, gpath, sizeof(gpath));
             if (e->is_dir) dnd_reg_rect(cardx, cardy, cardw, cardh, 0, gpath);   // cellule dossier = cible du drag
             icons_get_file(gpath, e->name, e->is_dir, gicon > 40.0f, &u0, &v0, &u1, &v1);
             char disp[256];
@@ -6261,7 +6294,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                   name_ellide(disp, sizeof(disp), display_name(e, dnb1, (int)sizeof(dnb1)), maxw); }
                 float ty = cyc + (chh - g_font.line_height) * 0.5f;
                 count += font_emit_text(&g_frame_arena, &g_font, disp, tx, ty,
-                                        COL(is_sel ? white : th->text), clx, cly, clw, clh);
+                                        COL(is_sel ? white : glcol ? labelcolor_to_color(glcol) : th->text),
+                                        clx, cly, clw, clh);
             } else {
                 // GRILLE (Icones) : MINIATURE du contenu si disponible (image/video/pdf,
                 // extraite en asynchrone), sinon icone generique. Centree, nom dessous.
@@ -6281,7 +6315,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 float nw = font_text_width(&g_font, disp);
                 float ny = iy + gicon + 6.0f;
                 count += font_emit_text(&g_frame_arena, &g_font, disp, cx + (cw - nw) * 0.5f, ny,
-                                        COL(is_sel ? white : th->text), clx, cly, clw, clh);
+                                        COL(is_sel ? white : glcol ? labelcolor_to_color(glcol) : th->text),
+                                        clx, cly, clw, clh);
             }
         }
     } else {
@@ -6673,10 +6708,28 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                                COL(line), 0, row->clip_x, cy, row->clip_w, ch);
         }
 
+        // Chemin complet de la ligne : deja necessaire aux icones PAR FICHIER (exe/lnk/ico) et a
+        // la cible de depot ; sert aussi de cle a la couleur de reperage.
+        char rowpath[1024];
+        if (pane->disp_active && r_path) snprintf(rowpath, sizeof(rowpath), "%s", r_path);
+        else                             entry_abs_path(pane, ridx, rowpath, sizeof(rowpath));
+        unsigned lcol = labelcolor_get(rowpath);
+
         // Texte BLANC sur une ligne SELECTIONNEE (fond accent plein), sinon couleurs normales.
         // La ligne en RENOMMAGE n'a plus de fond accent -> ses colonnes doivent rester en texte
         // sombre normal (sinon du blanc sur fond panneau = illisible).
         int rsel = e->selected && !row_rename;
+
+        // Filet de couleur au bord GAUCHE de la ligne. Il existe parce que le nom teinte, lui,
+        // disparait des que la ligne est selectionnee : le texte passe au blanc sur l'accent.
+        // Selectionner tout le dossier effacerait donc toutes les marques d'un coup, juste quand
+        // on en a besoin. Le filet, lui, ne depend d'aucun etat de la ligne.
+        if (lcol) {
+            float bw = 3.0f * g_dpi_scale;
+            count += push_rect(&g_frame_arena, v->list_x, row->y, bw, row_h - 1.0f,
+                               COL(labelcolor_to_color(lcol)), 0,
+                               row->clip_x, cy, row->clip_w, ch);
+        }
         Color white_t = { 1.0f, 1.0f, 1.0f, 1.0f };          // nom
         Color white_d = { 1.0f, 1.0f, 1.0f, 0.82f };         // colonnes secondaires (un poil attenuees)
 
@@ -6699,10 +6752,6 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         {
             float u0, v0, u1, v1;
             int big = ICON_W > 40.0f;
-            // Chemin complet de la ligne (pour les icones PAR FICHIER : exe/lnk/ico...).
-            char rowpath[1024];
-            if (pane->disp_active && r_path) snprintf(rowpath, sizeof(rowpath), "%s", r_path);
-            else                             entry_abs_path(pane, ridx, rowpath, sizeof(rowpath));
             if (e->is_dir)   // ligne de dossier = cible fine du drag-and-drop
                 dnd_reg_rect(v->list_x, row->y, v->inner_w - (v->has_bar ? SBAR_W : 0.0f), row_h, 0, rowpath);
             // Case a cocher a la place de l'icone : TOUJOURS visible (cochee) sur
@@ -6786,12 +6835,12 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         } else if (pane->search_mode && pane->search_query[0]) {
             // Recherche : les lettres de la requete en BLEU dans le nom (Go To).
             // Ligne selectionnee (texte blanc sur accent) : voile clair, lisible sur le bleu.
-            Color nc  = e->is_dir ? th->dir : th->file;
+            Color nc  = lcol ? labelcolor_to_color(lcol) : (e->is_dir ? th->dir : th->file);
             Color hlc = rsel ? theme_hover_fill(th) : th->accent;
             emit_text_hl(&g_menu_font, e->name, x_text_r, ty_s, rsel ? white_t : nc, hlc,
                          pane->search_query, x_text_r, cy, x_nameend - x_text_r - 6, ch);
         } else {
-            Color nc = e->is_dir ? th->dir : th->file;
+            Color nc = lcol ? labelcolor_to_color(lcol) : (e->is_dir ? th->dir : th->file);
             // Ancetre d'une correspondance : attenue. La hierarchie reste lisible sans que le
             // contexte se confonde avec les resultats. Jamais sur une ligne selectionnee, ou le
             // texte est deja blanc sur accent -- l'attenuer le rendrait illisible.
