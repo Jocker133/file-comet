@@ -1080,7 +1080,7 @@ void menu_open_for_path(Pane *pane, float mx, float my, int w, int h) {
 void menu_open_for_lang(float mx, float my, int w, int h) {
     int n = LANG_COUNT < MENU_MAX ? LANG_COUNT : MENU_MAX;
     for (int l = 0; l < n; l++)
-        g_menu_items[l] = (MenuItem){ i18n_lang_name((Lang)l), ACT_LANG_BASE + l };
+        g_menu_items[l] = (MenuItem){ i18n_lang_label((Lang)l), ACT_LANG_BASE + l };
     g_menu_count  = n;
     g_menu_target = -1;
     g_menu_searchable = 0;   // menu simple (langues) : pas de champ de recherche

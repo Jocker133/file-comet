@@ -8639,52 +8639,53 @@ static int cmd_bindable_index(int action) {
 // Table des commandes : { categorie, libelle i18n, description (EN/FR inline), raccourci, action }.
 // Ajouter une commande = une ligne ici + un case dans cmd_run. Libelles = i18n existant ; les
 // descriptions sont inline bilingues (de = anglais, df = francais) pour ne pas gonfler i18n.c.
-typedef struct { int cat; int label_id; const char *de, *df, *sc; int action; } CmdEntry;
+typedef struct { int cat; int label_id; StrId desc; const char *sc; int action; } CmdEntry;
 static const CmdEntry g_cmdlist[] = {
-    { CC_QUICK,     STR_CMDA_BOOKMARK,  "Pin the current folder to your bookmarks.",        "Épingle le dossier courant aux marque-pages.",        "",            CA_BOOKMARK },
-    { CC_QUICK,     STR_CMDA_SELECTALL, "Select every item in the list.",                   "Sélectionne tous les éléments de la liste.",          "Ctrl+A",      CA_SELECTALL },
-    { CC_FOLDER,    STR_MENU_COPY,      "Copy the selection to the clipboard.",             "Copie la sélection dans le presse-papier.",           "Ctrl+C",      CA_COPY },
-    { CC_FOLDER,    STR_MENU_CUT,       "Cut the selection to the clipboard.",              "Coupe la sélection dans le presse-papier.",           "Ctrl+X",      CA_CUT },
-    { CC_FOLDER,    STR_MENU_PASTE,     "Paste the clipboard contents here.",               "Colle le contenu du presse-papier ici.",              "Ctrl+V",      CA_PASTE },
-    { CC_FOLDER,    STR_MENU_DELETE,    "Move the selection to the Recycle Bin.",           "Envoie la sélection à la corbeille.",                 "Suppr",       CA_DELETE },
-    { CC_FOLDER,    STR_MENU_NEWDIR,    "Create a new folder in the current directory.",    "Crée un nouveau dossier dans le dossier courant.",    "Ctrl+Maj+N",  CA_NEWDIR },
-    { CC_FOLDER,    STR_CMDA_REFRESH,   "Reload the current folder from disk.",             "Recharge le dossier courant depuis le disque.",       "F5",          CA_REFRESH },
-    { CC_VIEW,      STR_VIEW_XL,        "Show items as extra-large icons.",                 "Affiche en très grandes icônes.",                     "Ctrl+Maj+6",  CA_VIEW_XL },
-    { CC_VIEW,      STR_VIEW_L,         "Show items as large icons.",                       "Affiche en grandes icônes.",                          "Ctrl+Maj+5",  CA_VIEW_L },
-    { CC_VIEW,      STR_VIEW_M,         "Show items as medium icons.",                      "Affiche en icônes moyennes.",                         "Ctrl+Maj+4",  CA_VIEW_M },
-    { CC_VIEW,      STR_VIEW_COLUMNS,   "Show items in columns.",                           "Affiche en colonnes.",                                "Ctrl+Maj+3",  CA_VIEW_COL },
-    { CC_VIEW,      STR_VIEW_LIST,      "Show items as a compact list.",                    "Affiche en liste compacte.",                          "Ctrl+Maj+2",  CA_VIEW_LIST },
-    { CC_VIEW,      STR_VIEW_DETAILS,   "Show items as a detailed list with columns.",      "Affiche en liste détaillée avec colonnes.",           "Ctrl+Maj+1",  CA_VIEW_DET },
-    { CC_VIEW,      STR_TREE_TOGGLE,    "Expand or collapse the focused folder in place.",  "Déplie ou replie le dossier focus, en place.",        "Ctrl+Espace", CA_TREE },
-    { CC_VIEW,      STR_TL_GROUPDATE,   "Group the list into date sections (timeline).",    "Groupe la liste en sections par date (chronologie).", "",            CA_TIMELINE },
-    { CC_VIEW,      STR_TREEMAP,        "Show folder contents as a size treemap.",          "Affiche le dossier en treemap des tailles.",          "",            CA_TREEMAP },
-    { CC_PANELS,    STR_CMD_COPYOTHER,  "Copy the selection to the other panel's folder.",  "Copie la sélection vers le dossier de l'autre panneau.",  "Ctrl+Maj+C", CA_COPYOTHER },
-    { CC_PANELS,    STR_CMD_MOVEOTHER,  "Move the selection to the other panel's folder.",  "Déplace la sélection vers le dossier de l'autre panneau.", "Ctrl+Maj+X", CA_MOVEOTHER },
-    { CC_VIEW,      STR_CMDA_SIDEBAR,   "Show or hide the sidebar.",                        "Affiche ou masque la sidebar.",                       "",            CA_SIDEBAR },
-    { CC_SORT,      STR_COL_NAME,       "Sort items by name.",                              "Trie les éléments par nom.",                          "",            CA_SORT_NAME },
-    { CC_SORT,      STR_COL_TYPE,       "Sort items by type.",                              "Trie les éléments par type.",                         "",            CA_SORT_TYPE },
-    { CC_SORT,      STR_COL_MODIFIED,   "Sort items by modification date.",                 "Trie les éléments par date de modification.",         "",            CA_SORT_DATE },
-    { CC_SORT,      STR_COL_SIZE,       "Sort items by size.",                              "Trie les éléments par taille.",                       "",            CA_SORT_SIZE },
-    { CC_SORT,      STR_CMDA_SORTREV,   "Reverse the current sort order.",                  "Inverse l'ordre de tri actuel.",                      "",            CA_SORT_REV },
-    { CC_SORT,      STR_CMDA_DIRORDER,  "Cycle folders/files grouping.",                    "Bascule le groupement dossiers/fichiers.",            "",            CA_DIRORDER },
-    { CC_INSPECTOR, STR_CMDA_INSPECTOR, "Open or close the preview panel.",                 "Ouvre ou ferme le panneau d'aperçu.",                 "Espace",      CA_INSPECTOR },
-    { CC_PANELS,    STR_CMDA_SPLITV,    "Split the current panel into two columns.",        "Divise le panneau courant en deux colonnes.",         "F6",          CA_SPLITV },
-    { CC_PANELS,    STR_CMDA_SPLITH,    "Split the current panel into two rows.",           "Divise le panneau courant en deux lignes.",           "Maj+F6",      CA_SPLITH },
-    { CC_PANELS,    STR_CMDA_CLOSEPANEL,"Close the focused panel.",                         "Ferme le panneau focus.",                             "",            CA_CLOSEPANEL },
-    { CC_PANELS,    STR_HAM_SAVELAYOUT, "Save the current panel/tab layout.",               "Enregistre la disposition panneaux/onglets.",         "",            CA_SAVELAYOUT },
-    { CC_TABS,      STR_CMDA_NEWTAB,    "Open a new tab on the current folder.",            "Ouvre un nouvel onglet sur le dossier courant.",      "",            CA_NEWTAB },
-    { CC_TABS,      STR_CMDA_CLOSETAB,  "Close the current tab (or panel if last).",        "Ferme l'onglet courant (ou le panneau si dernier).", "",            CA_CLOSETAB },
-    { CC_GOTO,      STR_CMDA_BACK,      "Go back in the navigation history.",               "Recule dans l'historique de navigation.",             "",            CA_BACK },
-    { CC_GOTO,      STR_CMDA_FORWARD,   "Go forward in the navigation history.",            "Avance dans l'historique de navigation.",             "",            CA_FORWARD },
-    { CC_GOTO,      STR_CMDA_UP,        "Go to the parent folder.",                         "Va au dossier parent.",                               "",            CA_UP },
-    { CC_GOTO,      STR_HAM_GOTO,       "Open the Go To navigator.",                        "Ouvre le navigateur « Aller à ».",                    "Ctrl+P",      CA_GOTO },
-    { CC_OPTIONS,   STR_CMDA_THEME,     "Switch to the next theme.",                        "Passe au thème suivant.",                             "Ctrl+T",      CA_THEME },
-    { CC_RENAME,    STR_MENU_RENAME,    "Rename the selected item.",                        "Renomme l'élément sélectionné.",                      "F2",          CA_RENAME },
-    { CC_TEXT,      STR_CMDA_COPYTEXT,  "Copy the selected preview text.",                  "Copie le texte sélectionné de l'aperçu.",             "",            CA_COPYTEXT },
+    { CC_QUICK, STR_CMDA_BOOKMARK, STR_CMDD_BOOKMARK, "", CA_BOOKMARK },
+    { CC_QUICK, STR_CMDA_SELECTALL, STR_CMDD_SELECTALL, "Ctrl+A", CA_SELECTALL },
+    { CC_FOLDER, STR_MENU_COPY, STR_CMDD_COPY, "Ctrl+C", CA_COPY },
+    { CC_FOLDER, STR_MENU_CUT, STR_CMDD_CUT, "Ctrl+X", CA_CUT },
+    { CC_FOLDER, STR_MENU_PASTE, STR_CMDD_PASTE, "Ctrl+V", CA_PASTE },
+    { CC_FOLDER, STR_MENU_DELETE, STR_CMDD_DELETE, "Suppr", CA_DELETE },
+    { CC_FOLDER, STR_MENU_NEWDIR, STR_CMDD_NEWDIR, "Ctrl+Maj+N", CA_NEWDIR },
+    { CC_FOLDER, STR_CMDA_REFRESH, STR_CMDD_REFRESH, "F5", CA_REFRESH },
+    { CC_VIEW, STR_VIEW_XL, STR_CMDD_VIEW_XL, "Ctrl+Maj+6", CA_VIEW_XL },
+    { CC_VIEW, STR_VIEW_L, STR_CMDD_VIEW_L, "Ctrl+Maj+5", CA_VIEW_L },
+    { CC_VIEW, STR_VIEW_M, STR_CMDD_VIEW_M, "Ctrl+Maj+4", CA_VIEW_M },
+    { CC_VIEW, STR_VIEW_COLUMNS, STR_CMDD_VIEW_COL, "Ctrl+Maj+3", CA_VIEW_COL },
+    { CC_VIEW, STR_VIEW_LIST, STR_CMDD_VIEW_LIST, "Ctrl+Maj+2", CA_VIEW_LIST },
+    { CC_VIEW, STR_VIEW_DETAILS, STR_CMDD_VIEW_DET, "Ctrl+Maj+1", CA_VIEW_DET },
+    { CC_VIEW, STR_TREE_TOGGLE, STR_CMDD_TREE, "Ctrl+Espace", CA_TREE },
+    { CC_VIEW, STR_TL_GROUPDATE, STR_CMDD_TIMELINE, "", CA_TIMELINE },
+    { CC_VIEW, STR_TREEMAP, STR_CMDD_TREEMAP, "", CA_TREEMAP },
+    { CC_PANELS, STR_CMD_COPYOTHER, STR_CMDD_COPYOTHER, "Ctrl+Maj+C", CA_COPYOTHER },
+    { CC_PANELS, STR_CMD_MOVEOTHER, STR_CMDD_MOVEOTHER, "Ctrl+Maj+X", CA_MOVEOTHER },
+    { CC_VIEW, STR_CMDA_SIDEBAR, STR_CMDD_SIDEBAR, "", CA_SIDEBAR },
+    { CC_SORT, STR_COL_NAME, STR_CMDD_SORT_NAME, "", CA_SORT_NAME },
+    { CC_SORT, STR_COL_TYPE, STR_CMDD_SORT_TYPE, "", CA_SORT_TYPE },
+    { CC_SORT, STR_COL_MODIFIED, STR_CMDD_SORT_DATE, "", CA_SORT_DATE },
+    { CC_SORT, STR_COL_SIZE, STR_CMDD_SORT_SIZE, "", CA_SORT_SIZE },
+    { CC_SORT, STR_CMDA_SORTREV, STR_CMDD_SORT_REV, "", CA_SORT_REV },
+    { CC_SORT, STR_CMDA_DIRORDER, STR_CMDD_DIRORDER, "", CA_DIRORDER },
+    { CC_INSPECTOR, STR_CMDA_INSPECTOR, STR_CMDD_INSPECTOR, "Espace", CA_INSPECTOR },
+    { CC_PANELS, STR_CMDA_SPLITV, STR_CMDD_SPLITV, "F6", CA_SPLITV },
+    { CC_PANELS, STR_CMDA_SPLITH, STR_CMDD_SPLITH, "Maj+F6", CA_SPLITH },
+    { CC_PANELS, STR_CMDA_CLOSEPANEL, STR_CMDD_CLOSEPANEL, "", CA_CLOSEPANEL },
+    { CC_PANELS, STR_HAM_SAVELAYOUT, STR_CMDD_SAVELAYOUT, "", CA_SAVELAYOUT },
+    { CC_TABS, STR_CMDA_NEWTAB, STR_CMDD_NEWTAB, "", CA_NEWTAB },
+    { CC_TABS, STR_CMDA_CLOSETAB, STR_CMDD_CLOSETAB, "", CA_CLOSETAB },
+    { CC_GOTO, STR_CMDA_BACK, STR_CMDD_BACK, "", CA_BACK },
+    { CC_GOTO, STR_CMDA_FORWARD, STR_CMDD_FORWARD, "", CA_FORWARD },
+    { CC_GOTO, STR_CMDA_UP, STR_CMDD_UP, "", CA_UP },
+    { CC_GOTO, STR_HAM_GOTO, STR_CMDD_GOTO, "Ctrl+P", CA_GOTO },
+    { CC_OPTIONS, STR_CMDA_THEME, STR_CMDD_THEME, "Ctrl+T", CA_THEME },
+    { CC_RENAME, STR_MENU_RENAME, STR_CMDD_RENAME, "F2", CA_RENAME },
+    { CC_TEXT, STR_CMDA_COPYTEXT, STR_CMDD_COPYTEXT, "", CA_COPYTEXT },
+
 };
 #define CMDLIST_N ((int)(sizeof(g_cmdlist) / sizeof(g_cmdlist[0])))
 // Description selon la langue active.
-static const char *cmd_desc(const CmdEntry *e) { return (i18n_get_lang() == LANG_FR) ? e->df : e->de; }
+static const char *cmd_desc(const CmdEntry *e) { return tr(e->desc); }
 
 // Execute une action de la palette. Reutilise les memes mecanismes que les raccourcis clavier
 // (flags differes consommes apres le build). Renvoie 1 (le popup se ferme apres une commande).
@@ -9095,9 +9096,8 @@ enum {
 
 typedef struct {
     int         id;            // identifiant STABLE (enum OPT_*) -- l'identite du reglage
-    StrId       title;         // libelle traduit (lignes branchees) ; ignore si wired == 0
-    const char *le, *lf;       // libelle EN/FR (lignes affichage-seul) ; NULL sur les branchees
-    const char *de, *df;       // description EN/FR
+    StrId       title;         // libelle traduit
+    StrId       desc;          // description traduite
     int         kind;          // 0 interrupteur, 1 valeur, 2 pas-a-pas
     int         wired;         // 1 = branche, 0 = affichage seul
     const char *pv;            // kind 1 (affichage seul) : valeur montree
@@ -9108,71 +9108,72 @@ typedef struct {
 } OptRow;
 static const OptRow g_optrows[] = {
     // --- Nos reglages, reellement branches (a garder) ---
-    { OPT_THEME, STR_OPT_THEME,    0,0, "Color palette applied to the whole UI.",         "Palette de couleurs de toute l'interface.",          1, 1, 0,0,0 },
-    { OPT_LANG, STR_OPT_LANG,     0,0, "Language of the interface.",                     "Langue de l'interface.",                             1, 1, 0,0,0 },
-    { OPT_ANIM, STR_OPT_ANIM,     0,0, "Animate popups, scrolling and cursors.",         "Anime les popups, le défilement et les curseurs.",   0, 1, 0,0,0 },
-    { OPT_FONTSIZE, STR_OPT_FONTSIZE, 0,0, "Adjusts the size of all UI text.",               "Ajuste la taille de tout le texte de l'interface.",  2, 1, 0,0,0 },
-    { OPT_VSYNC, STR_OPT_VSYNC,    0,0, "Sync rendering with the screen refresh rate.",   "Synchronise le rendu avec l'écran (anti-tearing).",  0, 1, 0,0,0 },
-    { OPT_FPSCAP, STR_OPT_FPSCAP,  0,0, "Maximum frames per second. Auto follows the screen.", "Images par seconde au maximum. Auto suit l'écran.", 2, 1, 0,0,0 },
-    { OPT_RECENTS, STR_OPT_RECENTS,  0,0, "Remember recently visited folders (sidebar).",   "Mémorise les dossiers visités (section Récents).",   0, 1, 0,0,0 },
-    { OPT_THUMBS, STR_OPT_THUMBS,   0,0, "Preview images, videos and PDFs in icon views.", "Aperçus image/vidéo/PDF dans les vues Icônes.",      0, 1, 0,0,0 },
+    { OPT_THEME, STR_OPT_THEME, STR_OPTD_THEME, 1, 1, 0, 0, 0 },
+    { OPT_LANG, STR_OPT_LANG, STR_OPTD_LANG, 1, 1, 0, 0, 0 },
+    { OPT_ANIM, STR_OPT_ANIM, STR_OPTD_ANIM, 0, 1, 0, 0, 0 },
+    { OPT_FONTSIZE, STR_OPT_FONTSIZE, STR_OPTD_FONTSIZE, 2, 1, 0, 0, 0 },
+    { OPT_VSYNC, STR_OPT_VSYNC, STR_OPTD_VSYNC, 0, 1, 0, 0, 0 },
+    { OPT_FPSCAP, STR_OPT_FPSCAP, STR_OPTD_FPSCAP, 2, 1, 0, 0, 0 },
+    { OPT_RECENTS, STR_OPT_RECENTS, STR_OPTD_RECENTS, 0, 1, 0, 0, 0 },
+    { OPT_THUMBS, STR_OPT_THUMBS, STR_OPTD_THUMBS, 0, 1, 0, 0, 0 },
 
     // --- Apparence & polices (affichage seul pour l'instant) ---
-    { OPT_FONT, 0, "Font", "Police", "Font used to display text throughout the interface.", "Police utilisée pour tout le texte de l'interface.", 1, 1, "Segoe UI", 0, 0 },
+    { OPT_FONT, STR_OPTL_FONT, STR_OPTD_FONT, 1, 1, "Segoe UI", 0, 0 },
     // Pas de police/taille propres a l'inspecteur : "Taille de police" ci-dessus agrandit DEJA
     // son texte (g_font_delta s'applique aux deux polices, et l'inspecteur dessine en
     // g_menu_font) -- l'accessibilite est donc couverte. Une police dediee voudrait dire une
     // 3e taille, donc un 3e atlas de glyphes, donc une PASSE DE RENDU de plus. Si on veut un
     // jour agrandir le contenu sans grossir l'interface, ce sera un zoom Ctrl+molette dans
     // l'inspecteur, pas une ligne d'options.
-    { OPT_SPACING, 0, "Spacing", "Espacement", "Vertical breathing room between rows.", "Espace entre les éléments d'une liste.", 2, 1, 0, 0, "4" },
-    { OPT_ROUNDCORNERS, 0, "Rounded Corners", "Coins arrondis", "Applies rounding to the corners of UI elements such as popups, buttons and selections.", "Arrondit les coins des popups, boutons et sélections.", 0, 1, 0, 1, 0 },
-    { OPT_SYSSCHEME, 0, "Follow System Theme", "Thème clair/sombre système", "Switch between the two palettes below whenever Windows does.", "Bascule clair/sombre selon les réglages du système.", 0, 1, 0, 0, 0 },
-    { OPT_SCHEME_LIGHT, 0, "Palette When Light", "Palette claire", "Theme used while the system runs in light mode.", "Thème appliqué quand le système est en mode clair.", 1, 1, "Clair", 0, 0 },
-    { OPT_SCHEME_DARK, 0, "Palette When Dark", "Palette sombre", "Theme used while the system runs in dark mode.", "Thème appliqué quand le système est en mode sombre.", 1, 1, "Umbra", 0, 0 },
-    { OPT_ALTROWS, 0, "Striped Rows", "Lignes alternées", "Tint every other row so long lines stay easy to follow.", "Alterne la couleur des lignes pour améliorer la lisibilité.", 0, 1, 0, 0, 0 },
-    { OPT_INACTIVE_OPACITY, 0, "Dim Unfocused Panel", "Opacité du panneau inactif", "Dims inactive panel contents to make the active panel stand out.", "Atténue le panneau inactif pour faire ressortir l'actif.", 2, 1, 0, 0, "60%" },
+    { OPT_SPACING, STR_OPTL_SPACING, STR_OPTD_SPACING, 2, 1, 0, 0, "4" },
+    { OPT_ROUNDCORNERS, STR_OPTL_ROUNDCORNERS, STR_OPTD_ROUNDCORNERS, 0, 1, 0, 1, 0 },
+    { OPT_SYSSCHEME, STR_OPTL_SYSSCHEME, STR_OPTD_SYSSCHEME, 0, 1, 0, 0, 0 },
+    { OPT_SCHEME_LIGHT, STR_OPTL_SCHEME_LIGHT, STR_OPTD_SCHEME_LIGHT, 1, 1, "Clair", 0, 0 },
+    { OPT_SCHEME_DARK, STR_OPTL_SCHEME_DARK, STR_OPTD_SCHEME_DARK, 1, 1, "Umbra", 0, 0 },
+    { OPT_ALTROWS, STR_OPTL_ALTROWS, STR_OPTD_ALTROWS, 0, 1, 0, 0, 0 },
+    { OPT_INACTIVE_OPACITY, STR_OPTL_INACTIVE_OPACITY, STR_OPTD_INACTIVE_OPACITY, 2, 1, 0, 0, "60%" },
 
     // --- Affichage des fichiers & chemins ---
-    { OPT_SHOW_EXT, 0, "Show Extensions", "Afficher l'extension", "Append the extension to each file name.", "Affiche ou masque l'extension des fichiers.", 0, 1, 0, 1, 0 },
+    { OPT_SHOW_EXT, STR_OPTL_SHOW_EXT, STR_OPTD_SHOW_EXT, 0, 1, 0, 1, 0 },
     // A FAIRE : cette ligne doit devenir GRISEE (inactive) avec, au survol, une infobulle
     // expliquant qu'il faut lancer l'application en administrateur pour l'activer -- l'etat
     // "chemins longs" tient a un interrupteur SYSTEME du registre (droits admin) ET a une
     // declaration du manifeste, figee a la compilation. Laissee telle quelle en attendant.
-    { OPT_LONGPATHS, 0, "Paths Over 260 Characters", "Chemins longs", "Enable support for paths longer than 260 characters (admin access required).", "Prend en charge les chemins de plus de 260 caractères (droits admin requis).", 0, 0, 0, 0, 0 , 1 },
-    { OPT_COMPACT_PATHS, 0, "Shorten Long Paths", "Chemins compacts", "Shorten long paths shown in the address bar.", "Raccourcit les chemins longs dans la barre d'adresse.", 0, 1, 0, 0, 0 },
-    { OPT_BREADCRUMBS, 0, "Subfolder Trail", "Fil d'Ariane du chemin", "Keep already visited subfolders in the address bar.", "Affiche les sous-dossiers visités dans la barre d'adresse.", 0, 1, 0, 1, 0 },
-    { OPT_HIDDEN_FILES, 0, "Show Hidden Files", "Fichiers cachés", "Toggle the visibility of hidden and dot files (e.g. .gitignore, .config).", "Affiche les fichiers cachés et les fichiers point (.gitignore, .config).", 0, 1, 0, 0, 0 },
-    { OPT_SYSTEM_FILES, 0, "Show System Files", "Fichiers système", "List files Windows marks as system.", "Affiche les fichiers système.", 0, 1, 0, 0, 0 },
+    { OPT_LONGPATHS, STR_OPTL_LONGPATHS, STR_OPTD_LONGPATHS, 0, 0, 0, 0, 0, 1 },
+    { OPT_COMPACT_PATHS, STR_OPTL_COMPACT_PATHS, STR_OPTD_COMPACT_PATHS, 0, 1, 0, 0, 0 },
+    { OPT_BREADCRUMBS, STR_OPTL_BREADCRUMBS, STR_OPTD_BREADCRUMBS, 0, 1, 0, 1, 0 },
+    { OPT_HIDDEN_FILES, STR_OPTL_HIDDEN_FILES, STR_OPTD_HIDDEN_FILES, 0, 1, 0, 0, 0 },
+    { OPT_SYSTEM_FILES, STR_OPTL_SYSTEM_FILES, STR_OPTD_SYSTEM_FILES, 0, 1, 0, 0, 0 },
 
     // --- Récents ---
-    { OPT_SORT_RECENTS, 0, "Recent Files First", "Récents en tête", "Lift the most recently opened entries to the top of the list.", "Place les fichiers récemment ouverts en haut.", 0, 0, 0, 0, 0 },
+    { OPT_SORT_RECENTS, STR_OPTL_SORT_RECENTS, STR_OPTD_SORT_RECENTS, 0, 0, 0, 0, 0 },
 
     // --- Taille des dossiers ---
-    { OPT_CALC_SIZES, 0, "Calculate Folder Sizes", "Calculer la taille des dossiers", "Calculate and display the total size of folders.", "Calcule et affiche la taille totale des dossiers.", 0, 1, 0, 1, 0 },
-    { OPT_CALC_SSD, 0, "SSDs", "SSD", "Calculate folder sizes on SSD drives.", "Calculer la taille sur les SSD.", 0, 1, 0, 1, 0 },
-    { OPT_CALC_HDD, 0, "HDDs", "Disques durs", "Calculate folder sizes on hard drives.", "Calculer la taille sur les disques durs.", 0, 1, 0, 0, 0 },
-    { OPT_CALC_NET, 0, "Network Locations", "Emplacements réseau", "Calculate folder sizes on network locations.", "Calculer la taille sur les emplacements réseau.", 0, 1, 0, 0, 0 },
+    { OPT_CALC_SIZES, STR_OPTL_CALC_SIZES, STR_OPTD_CALC_SIZES, 0, 1, 0, 1, 0 },
+    { OPT_CALC_SSD, STR_OPTL_CALC_SSD, STR_OPTD_CALC_SSD, 0, 1, 0, 1, 0 },
+    { OPT_CALC_HDD, STR_OPTL_CALC_HDD, STR_OPTD_CALC_HDD, 0, 1, 0, 0, 0 },
+    { OPT_CALC_NET, STR_OPTL_CALC_NET, STR_OPTD_CALC_NET, 0, 1, 0, 0, 0 },
 
     // --- Interaction ---
-    { OPT_TOOLTIPS, 0, "Show Tooltips", "Afficher les infobulles", "Pop up a short caption when the pointer rests on something.", "Affiche les infobulles au survol des fichiers et de l'interface.", 0, 1, 0, 1, 0 },
-    { OPT_CHECKBOXES, 0, "Selection Checkboxes", "Cases de sélection", "Put a checkbox on each row for multi-select without modifiers.", "Affiche des cases à cocher lors de la sélection multiple.", 0, 1, 0, 1, 0 },
-    { OPT_SINGLECLICK, 0, "Open On One Click", "Ouvrir au simple clic", "One click opens instead of selecting.", "Ouvre les éléments d'un simple clic.", 0, 1, 0, 0, 0 },
-    { OPT_SINGLECLICK_DIRS, 0, "Restrict To Folders", "Dossiers uniquement", "Leave files on double-click; only folders open on one click.", "Le simple clic ne s'applique qu'aux dossiers.", 0, 1, 0, 0, 0 },
-    { OPT_HOVER_SELECT, 0, "Hover Selects", "Pointer pour sélectionner", "Select items by pointing at them without clicking.", "Sélectionne les éléments en les pointant, sans cliquer.", 0, 1, 0, 0, 0 },
-    { OPT_HOVER_UNDERLINE, 0, "Underline Under Pointer", "Souligner au survol", "Draw a line under whatever the pointer is over.", "Souligne les éléments uniquement au survol.", 0, 1, 0, 0, 0 },
-    { OPT_DBLCLICK_PARENT, 0, "Background Opens Parent", "Double-clic vers le parent", "Go to parent folder by double clicking the background.", "Remonte au dossier parent en double-cliquant le fond.", 0, 1, 0, 0, 0 },
-    { OPT_OVERSCROLL, 0, "Allow Overscroll", "Défiler au-delà du dernier", "Allow scrolling past the last item.", "Autorise le défilement au-delà du dernier élément.", 0, 1, 0, 0, 0 },
-    { OPT_REVERSE_SCROLL, 0, "Invert Wheel", "Inverser le défilement", "Flip which way the wheel moves a list.", "Inverse le sens de défilement.", 0, 1, 0, 0, 0 },
-    { OPT_CHARKEY, 0, "Plain Letter Keys", "Action des touches", "Determines the action when you press character keys without modifiers.", "Action déclenchée en tapant une lettre sans modificateur.", 1, 1, "Send To Filter", 0, 0 },
+    { OPT_TOOLTIPS, STR_OPTL_TOOLTIPS, STR_OPTD_TOOLTIPS, 0, 1, 0, 1, 0 },
+    { OPT_CHECKBOXES, STR_OPTL_CHECKBOXES, STR_OPTD_CHECKBOXES, 0, 1, 0, 1, 0 },
+    { OPT_SINGLECLICK, STR_OPTL_SINGLECLICK, STR_OPTD_SINGLECLICK, 0, 1, 0, 0, 0 },
+    { OPT_SINGLECLICK_DIRS, STR_OPTL_SINGLECLICK_DIRS, STR_OPTD_SINGLECLICK_DIRS, 0, 1, 0, 0, 0 },
+    { OPT_HOVER_SELECT, STR_OPTL_HOVER_SELECT, STR_OPTD_HOVER_SELECT, 0, 1, 0, 0, 0 },
+    { OPT_HOVER_UNDERLINE, STR_OPTL_HOVER_UNDERLINE, STR_OPTD_HOVER_UNDERLINE, 0, 1, 0, 0, 0 },
+    { OPT_DBLCLICK_PARENT, STR_OPTL_DBLCLICK_PARENT, STR_OPTD_DBLCLICK_PARENT, 0, 1, 0, 0, 0 },
+    { OPT_OVERSCROLL, STR_OPTL_OVERSCROLL, STR_OPTD_OVERSCROLL, 0, 1, 0, 0, 0 },
+    { OPT_REVERSE_SCROLL, STR_OPTL_REVERSE_SCROLL, STR_OPTD_REVERSE_SCROLL, 0, 1, 0, 0, 0 },
+    { OPT_CHARKEY, STR_OPTL_CHARKEY, STR_OPTD_CHARKEY, 1, 1, "Send To Filter", 0, 0 },
 
     // --- Démarrage, disposition, moteur graphique ---
-    { OPT_INSPECTOR_LAYOUT, 0, "Inspector Placement", "Disposition de l'inspecteur", "Where the inspector opens by default.", "Disposition par défaut de l'inspecteur.", 1, 1, "Auto", 0, 0 },
-    { OPT_STARTUP, 0, "Open At Launch", "Au démarrage", "Previous session, location or custom layout to load on startup.", "Session, emplacement ou disposition chargés au démarrage.", 1, 1, "Last Session", 0, 0 },
-    { OPT_NEWTAB, 0, "New Tab Opens", "Nouvel onglet affiche", "Folder shown when opening a new tab.", "Dossier affiché à l'ouverture d'un nouvel onglet.", 1, 1, "Home", 0, 0 },
+    { OPT_INSPECTOR_LAYOUT, STR_OPTL_INSPECTOR_LAYOUT, STR_OPTD_INSPECTOR_LAYOUT, 1, 1, "Auto", 0, 0 },
+    { OPT_STARTUP, STR_OPTL_STARTUP, STR_OPTD_STARTUP, 1, 1, "Last Session", 0, 0 },
+    { OPT_NEWTAB, STR_OPTL_NEWTAB, STR_OPTD_NEWTAB, 1, 1, "Home", 0, 0 },
     // Pas de reglage "moteur graphique" : le backend GPU est un choix de PLATEFORME fixe a la
     // compilation (Direct3D 11 sous Windows, OpenGL pour le portage Linux), pas une option
     // utilisateur -- un seul backend est lie dans le binaire, il n'y aurait rien a basculer.
+
 };
 #define OPT_N ((int)(sizeof(g_optrows) / sizeof(g_optrows[0])))
 
@@ -9445,13 +9446,12 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     // On teste le libelle ET la description : c'est ce qui permet de trouver "VSync" en tapant
     // "tearing", ou les miniatures en tapant "apercu".
     {
-        int fr = (i18n_get_lang() == LANG_FR);
         g_opt_vn = 0;
         for (int i = 0; i < OPT_N && g_opt_vn < (int)(sizeof(g_opt_vis) / sizeof(g_opt_vis[0])); i++) {
             const OptRow *r = &g_optrows[i];
             if (!g_opt_search[0]) { g_opt_vis[g_opt_vn++] = i; continue; }
-            const char *lab = r->le ? (fr ? r->lf : r->le) : tr(r->title);
-            const char *des = fr ? r->df : r->de;
+            const char *lab = tr(r->title);
+            const char *des = tr(r->desc);
             if ((lab && smatch(lab, g_opt_search)) || (des && smatch(des, g_opt_search)))
                 g_opt_vis[g_opt_vn++] = i;
         }
@@ -9590,7 +9590,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
 
         // Libelle : source INDEPENDANTE du fait d'etre branche -- un libelle EN/FR pose dans la
         // table prime, sinon on passe par le catalogue de traductions (StrId).
-        const char *label = r->le ? (lang_fr ? r->lf : r->le) : tr(r->title);
+        const char *label = tr(r->title);
         // Ligne INACTIVE : tout le contenu (libelle, description, controle) est attenue par un
         // meme facteur d'alpha -- l'oeil lit "indisponible" sans qu'aucune couleur ne change.
         float ra = ao * (r->dis ? 0.40f : 1.0f);
@@ -9600,7 +9600,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         float laby = g_opt_dense ? (y + (rowh - lh) * 0.5f) : (y + 8.0f * dpi);
         font_emit_text(&g_small_arena, f, label, tx, laby, COL(goa(th->text, ra)), cx, cyv, cw, chv);
         if (!g_opt_dense)
-            font_emit_text(&g_small_arena, f, lang_fr ? r->df : r->de, tx, y + 8.0f * dpi + lh + 1.0f,
+            font_emit_text(&g_small_arena, f, tr(r->desc), tx, y + 8.0f * dpi + lh + 1.0f,
                            COL(goa(th->text_faint, ra)), cx, cyv, cw - 200.0f * dpi, chv);
 
         // --- Controle a droite ---
@@ -9738,7 +9738,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         float dw2 = g_opt_dropw;
         for (int it2 = 0; it2 < nit; it2++) {
             const char *nm = drop_themes ? g_themes[it2].name
-                           : drop_fonts ? g_opt_fonts[it2] : i18n_lang_name((Lang)it2);
+                           : drop_fonts ? g_opt_fonts[it2] : i18n_lang_label((Lang)it2);
             float need = font_text_width(f, nm) + 44.0f * dpi;
             if (need > dw2) dw2 = need;
         }
@@ -9785,7 +9785,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         for (int it2 = 0; it2 < nit; it2++, iy2 += irh) {
             if (iy2 + irh <= dy2 || iy2 >= dy2 + dh2) continue;   // hors de la carte : rien a emettre
             const char *nm = drop_themes ? g_themes[it2].name
-                           : drop_fonts ? g_opt_fonts[it2] : i18n_lang_name((Lang)it2);
+                           : drop_fonts ? g_opt_fonts[it2] : i18n_lang_label((Lang)it2);
             int ihov = g_mouse_x >= (int)dx2 && g_mouse_x < (int)(dx2 + dw2) &&
                        g_mouse_y >= (int)iy2 && g_mouse_y < (int)(iy2 + irh) &&
                        g_mouse_y >= (int)dy2 && g_mouse_y < (int)(dy2 + dh2);

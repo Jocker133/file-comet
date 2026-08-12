@@ -2,7 +2,7 @@
 
 #include <string.h>
 #include "columns.h"
-#include "i18n.h"    // i18n_get_lang (libelles inline FR/EN)
+#include "i18n.h"    // tr (libelles traduits)
 
 ColEntry g_cols[COL_COUNT];
 
@@ -11,21 +11,21 @@ ColEntry g_cols[COL_COUNT];
 // change des qu'on ajoute/retire une colonne (ce qui est arrive en retirant Dossiers/Fichiers),
 // et une config sauvegardee se relirait alors decalee -- l'utilisateur verrait apparaitre des
 // colonnes qu'il n'a jamais cochees.
-typedef struct { const char *key, *fr, *en; float frac; SortCol sort; int sortable; } ColMeta;
+typedef struct { const char *key; StrId label; float frac; SortCol sort; int sortable; } ColMeta;
 static const ColMeta META[COL_COUNT] = {
-    /* COL_NAME         */ { "name",         "Nom",                   "Name",          0.0f,   SORT_NAME, 1 },  // frac 0 = prend la place restante
-    /* COL_TYPE         */ { "type",         "Type",                  "Type",          0.17f,  SORT_TYPE, 1 },
-    /* COL_DATEMODIFIED */ { "datemodified", "Modifié le",            "Date Modified", 0.15f,  SORT_DATE, 1 },
-    /* COL_TOTALITEMS   */ { "totalitems",   "Total d'éléments",      "Total Items",   0.17f,  SORT_SIZE, 1 },  // COMBINEE : Dossiers | Fichiers
-    /* COL_SIZE         */ { "size",         "Taille",                "Size",          0.11f,  SORT_SIZE, 1 },
-    /* COL_DATECREATED  */ { "datecreated",  "Créé le",               "Date Created",  0.15f,  SORT_DATECREATED,  1 },
-    /* COL_DATEACCESSED */ { "dateaccessed", "Accédé le",             "Date Accessed", 0.15f,  SORT_DATEACCESSED, 1 },
-    /* COL_VOLUMEUSAGE  */ { "volumeusage",  "Utilisation du volume", "Volume Fill",  0.12f,  SORT_SIZE, 1 },  // jauge = taille/capacite du volume ; triable
-    /* COL_FOLDERUSAGE  */ { "folderusage",  "Utilisation du dossier","Share Of Folder",  0.12f,  SORT_SIZE, 1 },  // jauge = taille/total du dossier courant
-    /* COL_EMPTY1       */ { "empty1",       "Vide 1",                "Empty 1",       0.12f,  SORT_NAME, 0 },  // ESPACEURS : titre et cellules vides.
-    /* COL_EMPTY2       */ { "empty2",       "Vide 2",                "Empty 2",       0.12f,  SORT_NAME, 0 },  // Largeur 0.12 (~145px,
-    /* COL_EMPTY3       */ { "empty3",       "Vide 3",                "Empty 3",       0.12f,  SORT_NAME, 0 },  // comme une colonne standard)
-    /* COL_EMPTY4       */ { "empty4",       "Vide 4",                "Empty 4",       0.12f,  SORT_NAME, 0 },
+    /* COL_NAME         */ { "name",         STR_COLH_NAME,          0.0f,   SORT_NAME, 1 },  // frac 0 = prend la place restante
+    /* COL_TYPE         */ { "type",         STR_COLH_TYPE,          0.17f,  SORT_TYPE, 1 },
+    /* COL_DATEMODIFIED */ { "datemodified", STR_COLH_DATEMODIFIED, 0.15f,  SORT_DATE, 1 },
+    /* COL_TOTALITEMS   */ { "totalitems",   STR_COLH_TOTALITEMS,   0.17f,  SORT_SIZE, 1 },  // COMBINEE : Dossiers | Fichiers
+    /* COL_SIZE         */ { "size",         STR_COLH_SIZE,          0.11f,  SORT_SIZE, 1 },
+    /* COL_DATECREATED  */ { "datecreated",  STR_COLH_DATECREATED,  0.15f,  SORT_DATECREATED,  1 },
+    /* COL_DATEACCESSED */ { "dateaccessed", STR_COLH_DATEACCESSED, 0.15f,  SORT_DATEACCESSED, 1 },
+    /* COL_VOLUMEUSAGE  */ { "volumeusage",  STR_COLH_VOLUMEUSAGE,  0.12f,  SORT_SIZE, 1 },  // jauge = taille/capacite du volume ; triable
+    /* COL_FOLDERUSAGE  */ { "folderusage",  STR_COLH_FOLDERUSAGE,  0.12f,  SORT_SIZE, 1 },  // jauge = taille/total du dossier courant
+    /* COL_EMPTY1       */ { "empty1",       STR_COLH_EMPTY1,       0.12f,  SORT_NAME, 0 },  // ESPACEURS : titre et cellules vides.
+    /* COL_EMPTY2       */ { "empty2",       STR_COLH_EMPTY2,       0.12f,  SORT_NAME, 0 },  // Largeur 0.12 (~145px,
+    /* COL_EMPTY3       */ { "empty3",       STR_COLH_EMPTY3,       0.12f,  SORT_NAME, 0 },  // comme une colonne standard)
+    /* COL_EMPTY4       */ { "empty4",       STR_COLH_EMPTY4,       0.12f,  SORT_NAME, 0 },
 };
 
 const char *col_key(ColId id) { return (id >= 0 && id < COL_COUNT) ? META[id].key : ""; }
@@ -37,7 +37,7 @@ ColId col_from_key(const char *key) {
 
 const char *col_label(ColId id) {
     if (id < 0 || id >= COL_COUNT) return "";
-    return (i18n_get_lang() == LANG_FR) ? META[id].fr : META[id].en;
+    return tr(META[id].label);
 }
 int   col_lockable(ColId id)      { return id == COL_NAME; }
 int   col_is_split(ColId id)      { return id == COL_TOTALITEMS; }

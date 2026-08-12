@@ -7,9 +7,16 @@
 // sans rien invalider : il suffit de changer la langue active.
 
 // Langues supportees. LANG_COUNT = sentinelle (nombre total).
+// L'indice est PERSISTE tel quel dans les reglages : les nouvelles langues s'ajoutent en FIN,
+// jamais au milieu. Renumeroter ferait basculer l'interface d'un utilisateur sans qu'il touche
+// a rien.
 typedef enum {
     LANG_EN = 0,
     LANG_FR,
+    LANG_DE,
+    LANG_IT,
+    LANG_ES,
+    LANG_PT,
     LANG_COUNT
 } Lang;
 
@@ -94,6 +101,58 @@ typedef enum {
     // Menu du fond de dossier (structure : sous-menus par categorie)
     STR_MENU_SORTBY, STR_MENU_GROUPBY, STR_MENU_NEW, STR_MENU_NONE,
     STR_MENU_FOLDER, STR_MENU_SHORTCUT, STR_NEW_PREFIX,
+    // Options et palette de commandes : libelles et descriptions. Ils vivaient EN DUR dans
+    // leurs tables, anglais et francais cote a cote -- une forme qui ne peut pas contenir une
+    // troisieme langue. Ils passent par la table comme tout le reste.
+    STR_OPTD_THEME, STR_OPTD_LANG, STR_OPTD_ANIM,
+    STR_OPTD_FONTSIZE, STR_OPTD_VSYNC, STR_OPTD_FPSCAP,
+    STR_OPTD_RECENTS, STR_OPTD_THUMBS, STR_OPTL_FONT,
+    STR_OPTD_FONT, STR_OPTL_SPACING, STR_OPTD_SPACING,
+    STR_OPTL_ROUNDCORNERS, STR_OPTD_ROUNDCORNERS, STR_OPTL_SYSSCHEME,
+    STR_OPTD_SYSSCHEME, STR_OPTL_SCHEME_LIGHT, STR_OPTD_SCHEME_LIGHT,
+    STR_OPTL_SCHEME_DARK, STR_OPTD_SCHEME_DARK, STR_OPTL_ALTROWS,
+    STR_OPTD_ALTROWS, STR_OPTL_INACTIVE_OPACITY, STR_OPTD_INACTIVE_OPACITY,
+    STR_OPTL_SHOW_EXT, STR_OPTD_SHOW_EXT, STR_OPTL_LONGPATHS,
+    STR_OPTD_LONGPATHS, STR_OPTL_COMPACT_PATHS, STR_OPTD_COMPACT_PATHS,
+    STR_OPTL_BREADCRUMBS, STR_OPTD_BREADCRUMBS, STR_OPTL_HIDDEN_FILES,
+    STR_OPTD_HIDDEN_FILES, STR_OPTL_SYSTEM_FILES, STR_OPTD_SYSTEM_FILES,
+    STR_OPTL_SORT_RECENTS, STR_OPTD_SORT_RECENTS, STR_OPTL_CALC_SIZES,
+    STR_OPTD_CALC_SIZES, STR_OPTL_CALC_SSD, STR_OPTD_CALC_SSD,
+    STR_OPTL_CALC_HDD, STR_OPTD_CALC_HDD, STR_OPTL_CALC_NET,
+    STR_OPTD_CALC_NET, STR_OPTL_TOOLTIPS, STR_OPTD_TOOLTIPS,
+    STR_OPTL_CHECKBOXES, STR_OPTD_CHECKBOXES, STR_OPTL_SINGLECLICK,
+    STR_OPTD_SINGLECLICK, STR_OPTL_SINGLECLICK_DIRS, STR_OPTD_SINGLECLICK_DIRS,
+    STR_OPTL_HOVER_SELECT, STR_OPTD_HOVER_SELECT, STR_OPTL_HOVER_UNDERLINE,
+    STR_OPTD_HOVER_UNDERLINE, STR_OPTL_DBLCLICK_PARENT, STR_OPTD_DBLCLICK_PARENT,
+    STR_OPTL_OVERSCROLL, STR_OPTD_OVERSCROLL, STR_OPTL_REVERSE_SCROLL,
+    STR_OPTD_REVERSE_SCROLL, STR_OPTL_CHARKEY, STR_OPTD_CHARKEY,
+    STR_OPTL_INSPECTOR_LAYOUT, STR_OPTD_INSPECTOR_LAYOUT, STR_OPTL_STARTUP,
+    STR_OPTD_STARTUP, STR_OPTL_NEWTAB, STR_OPTD_NEWTAB,
+    STR_CMDD_BOOKMARK, STR_CMDD_SELECTALL, STR_CMDD_COPY,
+    STR_CMDD_CUT, STR_CMDD_PASTE, STR_CMDD_DELETE,
+    STR_CMDD_NEWDIR, STR_CMDD_REFRESH, STR_CMDD_VIEW_XL,
+    STR_CMDD_VIEW_L, STR_CMDD_VIEW_M, STR_CMDD_VIEW_COL,
+    STR_CMDD_VIEW_LIST, STR_CMDD_VIEW_DET, STR_CMDD_TREE,
+    STR_CMDD_TIMELINE, STR_CMDD_TREEMAP, STR_CMDD_COPYOTHER,
+    STR_CMDD_MOVEOTHER, STR_CMDD_SIDEBAR, STR_CMDD_SORT_NAME,
+    STR_CMDD_SORT_TYPE, STR_CMDD_SORT_DATE, STR_CMDD_SORT_SIZE,
+    STR_CMDD_SORT_REV, STR_CMDD_DIRORDER, STR_CMDD_INSPECTOR,
+    STR_CMDD_SPLITV, STR_CMDD_SPLITH, STR_CMDD_CLOSEPANEL,
+    STR_CMDD_SAVELAYOUT, STR_CMDD_NEWTAB, STR_CMDD_CLOSETAB,
+    STR_CMDD_BACK, STR_CMDD_FORWARD, STR_CMDD_UP,
+    STR_CMDD_GOTO, STR_CMDD_THEME, STR_CMDD_RENAME,
+    STR_CMDD_COPYTEXT,
+    // Noms des langues DANS la langue courante (cf. i18n_lang_label). L'endonyme, lui, est en dur
+    // dans i18n_lang_name : il ne se traduit pas, c'est tout son interet.
+    STR_LANGNAME_EN, STR_LANGNAME_FR, STR_LANGNAME_DE,
+    STR_LANGNAME_IT, STR_LANGNAME_ES, STR_LANGNAME_PT,
+    // Libelles d'EN-TETE de colonne. Ils vivaient dans app/columns.c, anglais et francais
+    // cote a cote -- la troisieme table qui ne pouvait pas contenir une langue de plus.
+    STR_COLH_NAME, STR_COLH_TYPE, STR_COLH_DATEMODIFIED,
+    STR_COLH_TOTALITEMS, STR_COLH_SIZE, STR_COLH_DATECREATED,
+    STR_COLH_DATEACCESSED, STR_COLH_VOLUMEUSAGE, STR_COLH_FOLDERUSAGE,
+    STR_COLH_EMPTY1, STR_COLH_EMPTY2, STR_COLH_EMPTY3,
+    STR_COLH_EMPTY4,
     STR_COUNT
 } StrId;
 
@@ -105,9 +164,18 @@ void i18n_set_lang(Lang l);
 // (et "?" si meme l'EN manque -> signale un trou a corriger).
 const char *tr(StrId id);
 
-// Nom NATIF d'une langue (endonyme), pour le selecteur : "English", "Francais".
-// Toujours affiche dans sa propre langue, jamais traduit.
+// Nom NATIF d'une langue (endonyme) : "English", "Francais", "Deutsch".
+// Toujours dans sa propre langue, jamais traduit.
 const char *i18n_lang_name(Lang l);
+
+// Libelle du SELECTEUR : endonyme, puis le nom dans la langue courante -- "Deutsch - Allemand".
+//
+// L'endonyme seul suffirait a qui sait deja lire la langue qu'il cherche, mais pas a qui vient de
+// mettre l'interface en chinois par erreur : c'est justement lui qui doit pouvoir retrouver sa
+// ligne dans une interface qu'il ne dechiffre plus. L'endonyme est la sortie de secours, le nom
+// traduit dit de quelle langue il s'agit. La langue ACTIVE n'affiche que son endonyme -- se
+// traduire soi-meme n'apprend rien.
+const char *i18n_lang_label(Lang l);
 
 // Faut-il la forme plurielle pour `n` dans la langue active ? Les regles different :
 // anglais -> pluriel des que n != 1 ("0 items") ; francais -> pluriel si n > 1

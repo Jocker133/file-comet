@@ -694,13 +694,43 @@ static void test_i18n_completeness_en(void) {
     i18n_set_lang(saved);
 }
 
-// Mapping PRIMARYLANGID -> Lang. Valeurs Win32 : LANG_ENGLISH=0x09, LANG_FRENCH=0x0C,
-// LANG_GERMAN=0x07 (on n'inclut pas windows.h dans les tests, donc litteraux).
+// Mapping PRIMARYLANGID -> Lang. Valeurs Win32 (on n'inclut pas windows.h dans les tests, donc
+// litteraux) : ENGLISH=0x09, FRENCH=0x0C, GERMAN=0x07, ITALIAN=0x10, SPANISH=0x0A, PORTUGUESE=0x16.
 static void test_i18n_langid(void) {
-    CHECK_EQ(i18n_lang_from_langid(0x0C), LANG_FR);   // francais
-    CHECK_EQ(i18n_lang_from_langid(0x09), LANG_EN);   // anglais
-    CHECK_EQ(i18n_lang_from_langid(0x07), LANG_EN);   // allemand -> fallback EN
+    CHECK_EQ(i18n_lang_from_langid(0x0C), LANG_FR);
+    CHECK_EQ(i18n_lang_from_langid(0x09), LANG_EN);
+    CHECK_EQ(i18n_lang_from_langid(0x07), LANG_DE);
+    CHECK_EQ(i18n_lang_from_langid(0x10), LANG_IT);
+    CHECK_EQ(i18n_lang_from_langid(0x0A), LANG_ES);
+    CHECK_EQ(i18n_lang_from_langid(0x16), LANG_PT);
     CHECK_EQ(i18n_lang_from_langid(0xFFFF), LANG_EN); // inconnu -> fallback EN
+    // Le zero est au PLURIEL partout sauf en francais : c'est ce qui distingue "0 element" de
+    // "0 elementos". Une langue ajoutee sans y penser tomberait dans la regle anglaise, qui est
+    // la bonne pour les quatre nouvelles -- ce test le fige.
+    Lang saved = i18n_get_lang();
+    i18n_set_lang(LANG_FR); CHECK(!i18n_is_plural(0)); CHECK(!i18n_is_plural(1)); CHECK(i18n_is_plural(2));
+    i18n_set_lang(LANG_DE); CHECK(i18n_is_plural(0));  CHECK(!i18n_is_plural(1));
+    i18n_set_lang(LANG_PT); CHECK(i18n_is_plural(0));  CHECK(!i18n_is_plural(1));
+    i18n_set_lang(saved);
+}
+
+// Aucune langue ne doit avoir de trou : le fallback anglais existe comme filet, pas comme moyen
+// de livrer une traduction a moitie faite. Un id oublie se verrait a l'ecran, en anglais, au
+// milieu d'une interface allemande.
+static void test_i18n_completeness_all(void) {
+    Lang saved = i18n_get_lang();
+    for (int l = 0; l < LANG_COUNT; l++) {
+        i18n_set_lang((Lang)l);
+        int holes = 0;
+        for (int id = 0; id < STR_COUNT; id++) {
+            i18n_set_lang(LANG_EN);      const char *en = tr((StrId)id);
+            i18n_set_lang((Lang)l);      const char *ot = tr((StrId)id);
+            // tr() retombe sur l'anglais : un trou se reconnait a l'identite du pointeur.
+            if (l != LANG_EN && ot == en) holes++;
+        }
+        CHECK_EQ(holes, 0);
+    }
+    i18n_set_lang(saved);
 }
 
 // --- zipfmt (archives ZIP + inflate RFC 1951 maison) ---
@@ -1446,6 +1476,7 @@ int main(void) {
     RUN_TEST(test_i18n_basic);
     RUN_TEST(test_i18n_completeness_en);
     RUN_TEST(test_i18n_langid);
+    RUN_TEST(test_i18n_completeness_all);
 
     RUN_TEST(test_zip_inflate_stored);
     RUN_TEST(test_zip_stored_archive);
