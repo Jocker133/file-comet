@@ -30,6 +30,7 @@
 #include "folderview.h" // reglages de vue figes par dossier (le cadenas)
 #include "labelcolor.h" // couleur de reperage posee sur un element (menu contextuel)
 #include "itemorder.h"  // ordre manuel d'un dossier (Ctrl+fleches)
+#include "tooltip.h"    // infobulles de survol : service commun (app/tooltip.c)
 #include "app.h"        // types & etat partages : Pane, DispRow, ViewState, TreeDir, pool d'onglets
 #include "ui_state.h"   // etat de frame UI partage : souris/clic, arenes, fonts, bande overlay
 #include "menu.h"       // menu contextuel : types/etat/API (rendu extrait dans app/menu.c)
@@ -1069,23 +1070,12 @@ HWND g_hwnd = NULL;       // non-static : reveil UI depuis un worker (extern dan
 
 // (table g_commands + dispatch + shortcut -> commands.c, voir commands.h)
 
-// --- Tooltip (mini-popup explicatif) des boutons du popup "taille d'affichage" ---
+// --- Infobulles de survol : etat et dessin dans app/tooltip.c ; ici, le seul REVEIL ---
+// La souris immobile ne produit aucun evenement. Sans ce minuteur, une carte dont le delai vient
+// d'expirer n'apparaitrait qu'au prochain mouvement -- c'est-a-dire jamais, puisque bouger change
+// la cible. Un seul minuteur pour toutes les infobulles : c'est le service qui dit quand.
 #define TIP_TIMER_ID 7
-#define TIP_DELAY_MS 1000ULL    // delai d'apparition du tooltip
-static int   g_tip_btn   = -1;   // ligne/bouton visee (-1 = aucune)
-static int   g_tip_show  = 0;    // tooltip affiche ?
-static unsigned long long g_tip_t0 = 0;   // debut du survol courant
-static int   g_tip_timer = 0;    // SetTimer arme ?
-
-// --- Infobulle SIDEBAR : chemin complet d'un recent / marque-page (1 s de survol) ---
-#define SBTIP_TIMER_ID 8
-static const char *g_sbtip_cand = NULL;      // ligne survolee CETTE frame (NULL = aucune)
-static int   g_sbtip_cand_dead = 0;          // ... declaree morte par le job de validite ?
-static float g_sbtip_cx = 0, g_sbtip_cy = 0; // ancre de l'infobulle (droite de la ligne)
-static char  g_sbtip_path[1024] = "";        // chemin arme / affiche
-static int   g_sbtip_show = 0, g_sbtip_dead = 0, g_sbtip_timer = 0;
-static float g_sbtip_x = 0, g_sbtip_y = 0;
-static unsigned long long g_sbtip_t0 = 0;
+static int g_tip_timer = 0;    // SetTimer arme ?
 
 // (cmd_set_view_zoom + cmd_tree_toggle -> commands.c)
 
@@ -2344,11 +2334,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         case WM_TIMER:
             if (wparam == TIP_TIMER_ID) {   // reveil pour faire apparaitre le tooltip apres son delai
                 KillTimer(hwnd, TIP_TIMER_ID); g_tip_timer = 0;
-                g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
-            }
-            if (wparam == SBTIP_TIMER_ID) {   // idem, infobulle sidebar
-                KillTimer(hwnd, SBTIP_TIMER_ID); g_sbtip_timer = 0;
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
@@ -6952,6 +6937,46 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             }
         }
 
+        // CARTE de survol de l'element. Attachee a la colonne du NOM, pas a la ligne entiere :
+        // ailleurs sur la ligne, les colonnes disent deja ce qu'il y a a dire, et une carte qui
+        // surgit sous le pointeur en travers d'une liste qu'on parcourt est une gene, pas une aide.
+        // La cle est le CHEMIN : c'est ce qui fait qu'un tri ou un rafraichissement sous le
+        // pointeur ne remet pas le compte a rebours a zero tant qu'on vise le meme fichier.
+        if (hov && !row_rename && g_mouse_x >= (int)x_name_r && g_mouse_x < (int)x_nameend &&
+            tooltip_hover(rowpath, (float)g_mouse_x + 18.0f * g_dpi_scale,
+                                   row->y + row_h + 4.0f, TT_BELOW)) {
+            char buf[64];
+            if (e->is_dir) {
+                if (e->ctime) files_format_time(e->ctime, buf, sizeof(buf));
+                else          snprintf(buf, sizeof(buf), "--");
+                tooltip_row(tr(STR_TIP_CREATED), buf);
+                // "..." tant que le calcul recursif n'a pas rendu : une carte doit dire qu'elle
+                // ne sait pas encore, pas afficher un zero qui passerait pour une reponse.
+                if (!e->size_ready)      snprintf(buf, sizeof(buf), "...");
+                else if (!e->nfolders)   snprintf(buf, sizeof(buf), "--");
+                else                     files_format_count(e->nfolders, buf, sizeof(buf));
+                tooltip_row(tr(STR_TIP_SUBFOLDERS), buf);
+                if (!e->size_ready)      snprintf(buf, sizeof(buf), "...");
+                else if (!e->nfiles)     snprintf(buf, sizeof(buf), "--");
+                else                     files_format_count(e->nfiles, buf, sizeof(buf));
+                tooltip_row(tr(STR_TIP_SUBFILES), buf);
+                if (!e->size_ready)      snprintf(buf, sizeof(buf), "...");
+                else                     files_format_size(e->size, buf, sizeof(buf));
+                tooltip_row(tr(STR_TIP_SIZE), buf);
+            } else {
+                files_type_label(e, buf, sizeof(buf));
+                tooltip_row(tr(STR_TIP_TYPE), buf);
+                files_format_time(e->mtime, buf, sizeof(buf));
+                tooltip_row(tr(STR_TIP_MODIFIED), buf);
+                files_format_size(e->size, buf, sizeof(buf));
+                tooltip_row(tr(STR_TIP_SIZE), buf);
+            }
+            // (Pas de ligne "Cmd :" ici pour l'instant : les gestes qui la rendraient utile --
+            //  clic milieu, Ctrl+double-clic pour ouvrir dans un nouvel onglet -- n'existent pas
+            //  encore chez nous. Une carte qui annonce un raccourci sans effet est pire que pas
+            //  de carte : elle apprend quelque chose de faux. La ligne reviendra avec le geste.)
+        }
+
         if (pane->search_mode) {
             // Colonne "Emplacement" : sous-dossier relatif a la racine. CLIQUABLE :
             // survol = accent + soulignement + curseur main ; clic = aller au dossier.
@@ -10450,7 +10475,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     arena_reset(&g_frame_arena);   // on jette tout et on reconstruit
     arena_reset(&g_small_arena);   // shapes texte petite police (liste), passe dediee
     g_hover_link = 0;              // recalcule chaque frame (survol d'un element cliquable)
-    g_sbtip_cand = NULL;           // candidat d'infobulle sidebar : repose a chaque frame
+    tooltip_begin_frame();         // infobulles : la cible se re-declare a chaque frame
     g_hover_text = 0;             // idem (survol d'un champ texte -> curseur I-beam)
     g_colbar_n = 0;               // zones des barres d'en-tete : re-enregistrees par CETTE frame
     g_modalfld_on = 0;            // idem : le champ du popup modal se re-declare a chaque frame
@@ -10913,10 +10938,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     }
                     float rly = sy + (row_h - g_menu_font.line_height) * 0.5f;
                     font_emit_text(&g_small_arena, &g_menu_font, label, rtx + ic + 6, rly, COL(rhov ? white_t : th->text), scx, scy, scw, sch);
-                    if (rhov && !rtp) {   // infobulle : chemin complet apres 1 s de survol
-                        g_sbtip_cand = p; g_sbtip_cand_dead = 0;
-                        g_sbtip_cx = sx + sw + 8.0f; g_sbtip_cy = sy;
-                    }
+                    if (rhov && !rtp && tooltip_hover(p, sx + sw + 8.0f, sy, TT_BELOW))
+                        tooltip_row("", p);   // un recent : son chemin complet, que la ligne abrege
                     if (!rtp) dnd_reg_rect(sx, sy, sw, row_h, 1, p);   // recent = cible du drag
                     if (rhov && g_click) snprintf(g_nav_path, sizeof(g_nav_path), "%s", p);
                     sy += row_h;
@@ -10979,9 +11002,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                         Color tcol = on_trash ? white_t : (Color){ 1.0f, 1.0f, 1.0f, 0.65f };   // sur fond bleu : blanc
                         count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_TRASH, trx, sy, 18.0f, row_h, 13.0f, COL(tcol), scx, scy, scw, sch);
                     }
-                    if (rhov && !b->is_thispc && !on_trash) {   // infobulle : chemin complet
-                        g_sbtip_cand = b->path; g_sbtip_cand_dead = g_bm_dead[bi];
-                        g_sbtip_cx = sx + sw + 8.0f; g_sbtip_cy = sy;
+                    if (rhov && !b->is_thispc && !on_trash &&
+                        tooltip_hover(b->path, sx + sw + 8.0f, sy, TT_BELOW)) {
+                        tooltip_row("", b->path);
+                        if (g_bm_dead[bi]) tooltip_warn(tr(STR_TIP_NOTFOUND));
                     }
                     if (!b->is_thispc && !g_bm_dead[bi]) dnd_reg_rect(sx, sy, sw, row_h, 1, b->path);   // marque-page = cible du drag
                     if (rhov && g_click) {
@@ -11109,10 +11133,9 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 // Ni cible de glissement ni infobulle pour la ligne d'ajout : elle ne designe
                 // aucun emplacement, y deposer des fichiers n'aurait pas de sens.
                 if (!e->is_thispc && !e->is_netadd && e->path[0]) dnd_reg_rect(sx, sy, sw, rh, 1, e->path);
-                if (hov && e->is_share && !e->is_netadd && !on_nltrash) {   // infobulle : adresse complete
-                    g_sbtip_cand = e->path; g_sbtip_cand_dead = 0;
-                    g_sbtip_cx = sx + sw + 8.0f; g_sbtip_cy = sy;
-                }
+                if (hov && e->is_share && !e->is_netadd && !on_nltrash &&
+                    tooltip_hover(e->path, sx + sw + 8.0f, sy, TT_BELOW))
+                    tooltip_row("", e->path);   // un partage : son adresse complete
 
                 // Indentation : "Ce PC" (menu) NON decale ; ses ELEMENTS (lecteurs) et les dossiers
                 // d'acces rapide sont decales sous leur menu, facon arbre.
@@ -11797,9 +11820,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                                COL(hovfill), kr - 1.0f, 0, 0, (float)w, (float)h);
         }
 
-        // --- Tooltip explicatif (libelle + raccourci) : apparait apres TIP_DELAY_MS de survol ---
+        // --- Infobulle du bouton vise (libelle + raccourci), via le service commun ---
         {
-            unsigned long long now = GetTickCount64();
             // Bouton vise = le plus proche, tant que la souris est A <= TIP_TOL px du rectangle d'un
             // bouton. Ainsi : passer entre boutons PROCHES (Details/Liste/Colonnes/Moyennes, ~5 px
             // d'ecart) garde le tooltip (il suit) ; mais s'eloigner (l'espace ~10 px vers le tooltip,
@@ -11814,50 +11836,17 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     if (d <= TIP_TOL && d < best) { best = d; hov = r; }
                 }
             }
-            // Reglage "Afficher les infobulles" : desactive -> on force l'etat "aucun bouton
-            // vise", ce qui eteint l'infobulle ET evite d'armer le minuteur d'apparition.
-            if (!g_show_tooltips) hov = -1;
-            if (pop_clicked || hov < 0) { g_tip_show = 0; g_tip_btn = -1; g_tip_t0 = 0; }
-            else {
-                if (hov != g_tip_btn) { g_tip_btn = hov; if (!g_tip_show) g_tip_t0 = now; }
-                if (!g_tip_show && g_tip_t0 && (now - g_tip_t0) >= TIP_DELAY_MS) g_tip_show = 1;
-            }
-            // Reveil differe : souris immobile = aucun evenement -> timer pour re-rendre a l'echeance.
-            if (g_tip_btn >= 0 && !g_tip_show) {
-                unsigned long long el = now - g_tip_t0;
-                UINT rem = (el >= TIP_DELAY_MS) ? 16u : (UINT)(TIP_DELAY_MS - el);
-                SetTimer(g_hwnd, TIP_TIMER_ID, rem, NULL); g_tip_timer = 1;
-            } else if (g_tip_timer) { KillTimer(g_hwnd, TIP_TIMER_ID); g_tip_timer = 0; }
-
-            if (g_tip_show && g_tip_btn >= 0) {
-                int r = g_tip_btn;
-                char sc[40]; command_shortcut(&g_commands[r], sc, sizeof(sc));
-                const char *lbl = tr(g_commands[r].label);
-                float lw = font_text_width(&g_font, lbl), sw2 = font_text_width(&g_font, sc);
-                float tw2 = (lw > sw2 ? lw : sw2) + 24.0f;
-                float th2 = 2.0f * g_font.line_height + 16.0f;
-                float cyr  = t1 - (float)VIEWPOP_PCT[r] / 100.0f * (t1 - t0);
+            if (!pop_clicked && hov >= 0) {
+                float cyr  = t1 - (float)VIEWPOP_PCT[hov] / 100.0f * (t1 - t0);
                 float btop = cyr - VIEWPOP_BTNH * 0.5f;
-                float tipx = rowx + (roww - tw2) * 0.5f; if (tipx < 6.0f) tipx = 6.0f;
-                float tipy = btop - 10.0f - th2;          // AU-DESSUS du bouton, avec un espace de 10 px
-                if (tipy < 4.0f) tipy = 4.0f;
-                { Color shc = { 0.0f, 0.0f, 0.0f, 0.10f };
-                  count += push_rect(&g_frame_arena, tipx - 1.0f, tipy + 2.0f, tw2 + 2.0f, th2 + 2.0f, COL(shc), 8, 0, 0, (float)w, (float)h); }
-                Color tbrd = th->text_faint; tbrd.a = 0.50f;
-                count += push_rect(&g_frame_arena, tipx, tipy, tw2, th2, COL(tbrd), 7, 0, 0, (float)w, (float)h);
-                count += push_rect(&g_frame_arena, tipx + 1.0f, tipy + 1.0f, tw2 - 2.0f, th2 - 2.0f, COL(th->menu_bg), 6, 0, 0, (float)w, (float)h);
-                count += font_emit_text(&g_frame_arena, &g_font, lbl, tipx + 12.0f, tipy + 7.0f,
-                                        COL(th->text), tipx, tipy, tw2, th2);
-                count += font_emit_text(&g_frame_arena, &g_font, sc, tipx + 12.0f, tipy + 7.0f + g_font.line_height,
-                                        COL(th->text_dim), tipx, tipy, tw2, th2);
+                // AU-DESSUS du bouton, avec un espace : la carte ne doit pas recouvrir ce qu'elle
+                // decrit. L'ancrage horizontal suit la colonne de boutons, pas la souris.
+                if (tooltip_hover(g_commands[hov].id, rowx, btop - 10.0f, TT_ABOVE)) {
+                    char sc[40]; command_shortcut(&g_commands[hov], sc, sizeof(sc));
+                    tooltip_cmd("", tr(g_commands[hov].label), sc, NULL);
+                }
             }
         }
-    }
-
-    // Popup ferme -> on oublie tout etat de tooltip (et on desarme le timer).
-    if (!g_viewpop_show && (g_tip_show || g_tip_btn >= 0 || g_tip_timer)) {
-        g_tip_show = 0; g_tip_btn = -1; g_tip_t0 = 0;
-        if (g_tip_timer) { KillTimer(g_hwnd, TIP_TIMER_ID); g_tip_timer = 0; }
     }
 
     // 6) Drag d'un onglet OU d'un panneau : zone de depot illuminee + fantome.
@@ -12007,49 +11996,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         }
     }
 
-    // INFOBULLE sidebar : chemin complet d'un recent / marque-page apres 1 s de survol
-    // (+ mention rouge "Introuvable" si le job de validite l'a declare mort).
-    {
-        unsigned long long now4 = GetTickCount64();
-        if (!g_sbtip_cand) {
-            g_sbtip_show = 0; g_sbtip_path[0] = 0; g_sbtip_t0 = 0;
-        } else {
-            if (strcmp(g_sbtip_cand, g_sbtip_path) != 0) {   // nouvelle ligne : re-arme (ou suit si deja montree)
-                snprintf(g_sbtip_path, sizeof(g_sbtip_path), "%s", g_sbtip_cand);
-                if (!g_sbtip_show) g_sbtip_t0 = now4;
-            }
-            g_sbtip_dead = g_sbtip_cand_dead;
-            g_sbtip_x = g_sbtip_cx; g_sbtip_y = g_sbtip_cy;
-            if (!g_sbtip_show && g_sbtip_t0 && (now4 - g_sbtip_t0) >= TIP_DELAY_MS) g_sbtip_show = 1;
-        }
-        // Souris immobile = pas de frame : timer pour re-rendre a l'echeance du delai.
-        if (g_sbtip_path[0] && !g_sbtip_show) {
-            unsigned long long el4 = now4 - g_sbtip_t0;
-            UINT rem4 = (el4 >= TIP_DELAY_MS) ? 16u : (UINT)(TIP_DELAY_MS - el4);
-            SetTimer(g_hwnd, SBTIP_TIMER_ID, rem4, NULL); g_sbtip_timer = 1;
-        } else if (g_sbtip_timer) { KillTimer(g_hwnd, SBTIP_TIMER_ID); g_sbtip_timer = 0; }
-
-        if (g_sbtip_show && g_sbtip_path[0]) {
-            Font *f4 = &g_menu_font;
-            const char *dead4 = g_sbtip_dead ? ((i18n_get_lang() == LANG_FR) ? "Introuvable" : "Not found") : NULL;
-            float lw5 = font_text_width(f4, g_sbtip_path);
-            float tw5 = lw5 + 24.0f * g_dpi_scale;
-            float th5 = (dead4 ? 2.0f : 1.0f) * f4->line_height + 14.0f * g_dpi_scale;
-            float tpx = g_sbtip_x, tpy = g_sbtip_y - 2.0f;
-            if (tpx + tw5 > (float)w - 6.0f) tw5 = (float)w - 6.0f - tpx;   // borne a la fenetre (texte clippe)
-            if (tpy + th5 > (float)h - 6.0f) tpy = (float)h - 6.0f - th5;
-            Color tb5 = th->text_faint; tb5.a = 0.5f;
-            push_rect(&g_small_arena, tpx, tpy, tw5, th5, COL(tb5), 7.0f, 0, 0, (float)w, (float)h);
-            push_rect(&g_small_arena, tpx + 1.0f, tpy + 1.0f, tw5 - 2.0f, th5 - 2.0f, COL(th->menu_bg), 6.0f, 0, 0, (float)w, (float)h);
-            font_emit_text(&g_small_arena, f4, g_sbtip_path, tpx + 12.0f * g_dpi_scale, tpy + 7.0f * g_dpi_scale,
-                           COL(th->text), tpx, tpy, tw5 - 12.0f, th5);
-            if (dead4) {
-                Color rd4 = { 0.90f, 0.35f, 0.35f, 1.0f };
-                font_emit_text(&g_small_arena, f4, dead4, tpx + 12.0f * g_dpi_scale,
-                               tpy + 7.0f * g_dpi_scale + f4->line_height, COL(rd4), tpx, tpy, tw5, th5);
-            }
-        }
-    }
+    // (L'infobulle de la barre laterale est passee au service commun : voir app/tooltip.c. Elle
+    //  est desormais DECLAREE la ou la ligne est dessinee, et rendue avec toutes les autres.)
 
     // TOAST : message ephemere (bas centre), fondu sur la fin de vie.
     if (g_toast_text[0]) {
@@ -12142,6 +12090,17 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
         g_dirty = 1;   // sinon les chiffres se figent des que l'app se met au repos
     }
+
+    // INFOBULLE, tout a la fin : elle doit passer par-dessus tout le reste, popups compris.
+    // Le rendu se fait en bandes, et la DERNIERE est celle qui recouvre les popups -- d'ou
+    // l'arene de frame et la police de cette bande (g_font). Pousser dans g_small_arena, comme
+    // le faisait l'ancienne infobulle de la barre laterale, la cachait derriere un popup ouvert.
+    count += tooltip_emit(th, &g_font, w, h);
+    // Reveil a l'echeance du delai (cf. TIP_TIMER_ID).
+    { double due = tooltip_due_in_ms();
+      if (due >= 0.0) {
+          SetTimer(g_hwnd, TIP_TIMER_ID, (UINT)(due < 16.0 ? 16.0 : due), NULL); g_tip_timer = 1;
+      } else if (g_tip_timer) { KillTimer(g_hwnd, TIP_TIMER_ID); g_tip_timer = 0; } }
 
     *out_count = count;
     return shapes;
