@@ -115,26 +115,56 @@ int command_conflicts(int i) {
 
 // Formate le raccourci ("Ctrl + Maj + 1") dans out. "" si la commande est DELIEE (vk=0).
 void command_shortcut(const Command *c, char *out, int cap) {
-    int n = 0; out[0] = 0;
+    out[0] = 0;
     if (c->vk == 0) return;   // deliee (raccourci retire suite a un conflit de rebind)
-    if (c->mods & MODK_CTRL)  n += snprintf(out + n, (size_t)(cap - n), "Ctrl + ");
-    if (c->mods & MODK_SHIFT) n += snprintf(out + n, (size_t)(cap - n), "Maj + ");
-    if (c->mods & MODK_ALT)   n += snprintf(out + n, (size_t)(cap - n), "Alt + ");
-    char k = (char)c->vk;
+    command_combo(c->mods, c->vk, out, cap);
+}
+
+// Formate un (mods, vk) quelconque. Extrait de command_shortcut pour que les ALTERNATIVES
+// historiques (Ctrl+Inser & co), qui ne sont pas des Command, s'affichent de la meme facon.
+void command_combo(int mods, int vk, char *out, int cap) {
+    int n = 0; out[0] = 0;
+    if (vk == 0) return;
+    // Les noms de touches sont TRADUITS : un raccourci affiche est une instruction, et
+    // "Ctrl + Suppr" ne se trouve pas sur un clavier allemand ("Strg + Entf" si).
+    if (mods & MODK_CTRL)  n += snprintf(out + n, (size_t)(cap - n), "%s + ", tr(STR_KEY_CTRL));
+    if (mods & MODK_SHIFT) n += snprintf(out + n, (size_t)(cap - n), "%s + ", tr(STR_KEY_SHIFT));
+    if (mods & MODK_ALT)   n += snprintf(out + n, (size_t)(cap - n), "%s + ", tr(STR_KEY_ALT));
+    char k = (char)vk;
     if ((k >= '0' && k <= '9') || (k >= 'A' && k <= 'Z')) snprintf(out + n, (size_t)(cap - n), "%c", k);
-    else if (c->vk >= VK_F1 && c->vk <= VK_F24) snprintf(out + n, (size_t)(cap - n), "F%d", c->vk - VK_F1 + 1);
-    else if (c->vk == VK_SPACE)  snprintf(out + n, (size_t)(cap - n), "Espace");
-    else if (c->vk == VK_RETURN) snprintf(out + n, (size_t)(cap - n), "Entrée");
-    else if (c->vk == VK_TAB)    snprintf(out + n, (size_t)(cap - n), "Tab");
-    else if (c->vk == VK_DELETE) snprintf(out + n, (size_t)(cap - n), "Suppr");
-    else if (c->vk == VK_BACK)   snprintf(out + n, (size_t)(cap - n), "Ret. arr.");
-    else if (c->vk == VK_UP)     snprintf(out + n, (size_t)(cap - n), "Haut");
-    else if (c->vk == VK_DOWN)   snprintf(out + n, (size_t)(cap - n), "Bas");
-    else if (c->vk == VK_LEFT)   snprintf(out + n, (size_t)(cap - n), "Gauche");
-    else if (c->vk == VK_RIGHT)  snprintf(out + n, (size_t)(cap - n), "Droite");
-    else if (c->vk == VK_OEM_COMMA)  snprintf(out + n, (size_t)(cap - n), ",");
-    else if (c->vk == VK_OEM_PERIOD) snprintf(out + n, (size_t)(cap - n), ".");
+    else if (vk >= VK_F1 && vk <= VK_F24) snprintf(out + n, (size_t)(cap - n), "F%d", vk - VK_F1 + 1);
+    else if (vk == VK_SPACE)  snprintf(out + n, (size_t)(cap - n), "%s", tr(STR_KEY_SPACE));
+    else if (vk == VK_RETURN) snprintf(out + n, (size_t)(cap - n), "%s", tr(STR_KEY_ENTER));
+    else if (vk == VK_TAB)    snprintf(out + n, (size_t)(cap - n), "%s", tr(STR_KEY_TAB));
+    else if (vk == VK_DELETE) snprintf(out + n, (size_t)(cap - n), "%s", tr(STR_KEY_DELETE));
+    else if (vk == VK_INSERT) snprintf(out + n, (size_t)(cap - n), "%s", tr(STR_KEY_INSERT));
+    else if (vk == VK_BACK)   snprintf(out + n, (size_t)(cap - n), "%s", tr(STR_KEY_BACKSPACE));
+    else if (vk == VK_UP)     snprintf(out + n, (size_t)(cap - n), "%s", tr(STR_KEY_UP));
+    else if (vk == VK_DOWN)   snprintf(out + n, (size_t)(cap - n), "%s", tr(STR_KEY_DOWN));
+    else if (vk == VK_LEFT)   snprintf(out + n, (size_t)(cap - n), "%s", tr(STR_KEY_LEFT));
+    else if (vk == VK_RIGHT)  snprintf(out + n, (size_t)(cap - n), "%s", tr(STR_KEY_RIGHT));
+    else if (vk == VK_OEM_COMMA)  snprintf(out + n, (size_t)(cap - n), ",");
+    else if (vk == VK_OEM_PERIOD) snprintf(out + n, (size_t)(cap - n), ".");
     else snprintf(out + n, (size_t)(cap - n), "?");
+}
+
+// Raccourci d'une commande par son ID stable, suivi de ses alternatives historiques, separes par
+// une tabulation (le menu affiche chaque alternative dans sa propre colonne). Chaine vide si
+// l'identifiant n'existe pas. C'est ce qui permet au menu de ne plus ecrire de raccourci en dur :
+// il DEMANDE celui qui est reellement actif, remappage compris.
+void command_shortcut_id(const char *id, char *out, int cap) {
+    out[0] = 0;
+    for (int i = 0; i < N_COMMANDS; i++) {
+        if (strcmp(g_commands[i].id, id) != 0) continue;
+        command_shortcut(&g_commands[i], out, cap);
+        int n = (int)strlen(out);
+        for (int a = 0; a < N_ALIASES; a++) {
+            if (g_aliases[a].action != g_commands[i].arg) continue;
+            char alt[40]; command_combo(g_aliases[a].mods, g_aliases[a].vk, alt, sizeof(alt));
+            if (alt[0] && n + 2 < cap) n += snprintf(out + n, (size_t)(cap - n), "\t%s", alt);
+        }
+        return;
+    }
 }
 
 static void cmd_set_view_zoom(int pct) { P->view_zoom = pct; }   // bascule de mode = changer le zoom

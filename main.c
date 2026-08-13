@@ -5564,6 +5564,23 @@ static void ellide_menu(char *out, int cap, const char *src, float maxw) {
     snprintf(out, (size_t)cap, "%s...", tmp);
 }
 
+// Libelle d'une ligne de BARRE LATERALE, tronque avec "..." s'il deborde. Le clip seul coupait
+// en plein milieu d'un mot sans rien pour le signaler -- invisible tant que tous les libelles
+// etaient courts, criant des qu'une langue en allonge un ("Lokaler Datenträger (C:)" la ou le
+// francais tient en "Disque local (C:)"). La liste, le menu et le fil d'Ariane elidaient deja ;
+// la barre laterale etait la seule a ne pas le faire.
+// `reserve` = ce que la ligne garde a sa droite : un chevron de section, la poubelle d'un
+// marque-page. Il depend du TYPE de ligne, jamais de son etat : la poubelle n'apparait qu'au
+// survol, mais sa place est retenue en permanence -- sinon le texte s'allongerait et se
+// raccourcirait au passage de la souris. Une ligne qui ne porte rien a droite (un lecteur) ne
+// reserve que sa marge, et garde donc toute la largeur pour son nom.
+#define SB_RES_NONE    (8.0f  * g_dpi_scale)
+#define SB_RES_WIDGET  (26.0f * g_dpi_scale)
+static const char *sb_label(char *buf, int cap, const char *src, float x, float row_right, float reserve) {
+    ellide_menu(buf, cap, src, row_right - reserve - x);
+    return buf;
+}
+
 // --- Etat d'une liste sans ligne ---------------------------------------------------------
 // Une liste vide ne dit rien par elle-meme. Dossier reellement vide, dossier disparu, lecture
 // refusee, support absent, filtre sans correspondance et contenu entierement masque par ses
@@ -10937,7 +10954,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                         count += push_icon(&g_frame_arena, rtx, riy, ic, u0, v0, u1, v1, scx, scy, scw, sch);
                     }
                     float rly = sy + (row_h - g_menu_font.line_height) * 0.5f;
-                    font_emit_text(&g_small_arena, &g_menu_font, label, rtx + ic + 6, rly, COL(rhov ? white_t : th->text), scx, scy, scw, sch);
+                    char rlb[256];
+                    font_emit_text(&g_small_arena, &g_menu_font,
+                                   sb_label(rlb, sizeof(rlb), label, rtx + ic + 6, sx + sw, SB_RES_NONE),
+                                   rtx + ic + 6, rly, COL(rhov ? white_t : th->text), scx, scy, scw, sch);
                     if (rhov && !rtp && tooltip_hover(p, sx + sw + 8.0f, sy, TT_BELOW))
                         tooltip_row("", p);   // un recent : son chemin complet, que la ligne abrege
                     if (!rtp) dnd_reg_rect(sx, sy, sw, row_h, 1, p);   // recent = cible du drag
@@ -10997,7 +11017,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     float bly = sy + (row_h - g_menu_font.line_height) * 0.5f;
                     Color blc = rhov ? white_t : th->text;
                     if (g_bm_dead[bi]) blc.a *= 0.42f;   // introuvable : grise
-                    font_emit_text(&g_small_arena, &g_menu_font, b->label, btx + ic + 6, bly, COL(blc), scx, scy, scw, sch);
+                    char blb[256];
+                    font_emit_text(&g_small_arena, &g_menu_font,
+                                   sb_label(blb, sizeof(blb), b->label, btx + ic + 6, sx + sw, SB_RES_WIDGET),
+                                   btx + ic + 6, bly, COL(blc), scx, scy, scw, sch);
                     if (rhov) {   // poubelle visible au survol de la ligne
                         Color tcol = on_trash ? white_t : (Color){ 1.0f, 1.0f, 1.0f, 0.65f };   // sur fond bleu : blanc
                         count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_TRASH, trx, sy, 18.0f, row_h, 13.0f, COL(tcol), scx, scy, scw, sch);
@@ -11041,8 +11064,11 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 // Icone du menu a GAUCHE (dossier pour "Acces rapide"), puis label decale.
                 count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_SB_QUICKACCESS,
                             sx + 6, sy, ic, hrh, ic, COL(hcol), scx, scy, scw, sch);
-                font_emit_text(&g_small_arena, &g_menu_font, e->label, sx + 6 + ic + 6,
-                               sy + (hrh - g_menu_font.line_height) * 0.5f, COL(hcol), scx, scy, scw, sch);
+                { char hlb[256];
+                  font_emit_text(&g_small_arena, &g_menu_font,
+                                 sb_label(hlb, sizeof(hlb), e->label, sx + 6 + ic + 6, sx + sw, SB_RES_WIDGET),
+                                 sx + 6 + ic + 6,
+                                 sy + (hrh - g_menu_font.line_height) * 0.5f, COL(hcol), scx, scy, scw, sch); }
                 // Chevron a droite : bas = deplie, droite = replie. Clic = bascule.
                 //
                 // RESEAU en cours d interrogation : le chevron cede la place a un rouet. Le garder
@@ -11149,8 +11175,17 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     count += push_icon(&g_frame_arena, tx, iy, ic, e->u0, e->v0, e->u1, e->v1, scx, scy, scw, sch);
                 float ly = sy + (row_h - g_menu_font.line_height) * 0.5f
                               + (e->is_drive ? DRIVE_LINE_DROP : 0.0f);
-                font_emit_text(&g_small_arena, &g_menu_font, e->label, tx + ic + 6, ly,
+                char plb[256];
+                const char *pshown = sb_label(plb, sizeof(plb), e->label, tx + ic + 6, sx + sw,
+                                              (e->is_thispc || e->is_share) ? SB_RES_WIDGET : SB_RES_NONE);
+                font_emit_text(&g_small_arena, &g_menu_font, pshown, tx + ic + 6, ly,
                                COL((hov && !selected) ? white_t : th->text), scx, scy, scw, sch);   // blanc au survol (fond bleu fort)
+                // Nom TRONQUE : l'infobulle le rend en entier. C'est la seule facon de lire un
+                // libelle abrege sans elargir la barre -- et elle n'apparait que quand il l'est,
+                // pour ne pas repeter ce qui est deja lisible.
+                if (hov && strcmp(pshown, e->label) != 0 &&
+                    tooltip_hover(e->label, sx + sw + 8.0f, sy, TT_BELOW))
+                    tooltip_row("", e->label);
                 // Lecteur : fine barre de remplissage sous le nom (bleue ; rouge si presque plein).
                 if (e->is_drive && e->fill >= 0.0f) {
                     float dbx = tx + ic + 6.0f, dbh = 4.0f;

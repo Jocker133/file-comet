@@ -657,19 +657,27 @@ void menu_open_for_item(int ei, int w, int h) {
 
     // Groupe 1 : Ouvrir.
     last = mroot_add(tr(STR_MENU_OPEN), ACT_OPEN, ICON_M_OPEN, NULL); last->sep_after = 1;
-    // Groupe 2 : presse-papier.
-    mroot_add(tr(STR_MENU_CUT),   ACT_CUT,   ICON_M_CUT,   "Ctrl + X	Maj + Suppr");
-    mroot_add(tr(STR_MENU_COPY),  ACT_COPY,  ICON_M_COPY,  "Ctrl + C	Ctrl + Inser");
-    last = mroot_add(tr(STR_MENU_PASTE), ACT_PASTE, ICON_M_PASTE, "Ctrl + V	Maj + Inser");
+    // Groupe 2 : presse-papier. Les raccourcis sont DEMANDES a la table des commandes, jamais
+    // ecrits ici : un libelle fige ment des qu'on remappe, et il reste en francais dans une
+    // interface allemande. (Tampons statiques : MNode ne garde qu'un pointeur.)
+    static char sc_cut[64], sc_copy[64], sc_paste[64], sc_ren[64], sc_del[64];
+    command_shortcut_id("file.cut",    sc_cut,   sizeof(sc_cut));
+    command_shortcut_id("file.copy",   sc_copy,  sizeof(sc_copy));
+    command_shortcut_id("file.paste",  sc_paste, sizeof(sc_paste));
+    command_shortcut_id("file.rename", sc_ren,   sizeof(sc_ren));
+    command_shortcut_id("file.delete", sc_del,   sizeof(sc_del));
+    mroot_add(tr(STR_MENU_CUT),   ACT_CUT,   ICON_M_CUT,   sc_cut);
+    mroot_add(tr(STR_MENU_COPY),  ACT_COPY,  ICON_M_COPY,  sc_copy);
+    last = mroot_add(tr(STR_MENU_PASTE), ACT_PASTE, ICON_M_PASTE, sc_paste);
     // Renommer juste SOUS Coller, comme l'Explorateur -- c'est la que la main le cherche.
     // La condition ne porte plus que sur la recherche : le renommage fonctionne desormais a
     // TOUTE profondeur en vue arbre (l'identite est le chemin, plus un indice de liste plate),
     // donc l'exclusion qui masquait l'entree au-dela de la racine n'a plus de raison d'etre.
     if (!P->search_mode)
-        last = mroot_add(tr(STR_MENU_RENAME), ACT_RENAME, ICON_M_RENAME, "F2");
+        last = mroot_add(tr(STR_MENU_RENAME), ACT_RENAME, ICON_M_RENAME, sc_ren);
     last->sep_after = 1;
     // Groupe 3 : Supprimer.
-    last = mroot_add(tr(STR_MENU_DELETE), ACT_DELETE, ICON_M_DELETE, "Suppr");
+    last = mroot_add(tr(STR_MENU_DELETE), ACT_DELETE, ICON_M_DELETE, sc_del);
     last->sep_after = 1;
     // Groupe : rangement manuel. Present seulement la ou une position VEUT dire quelque chose --
     // pas en recherche (les lignes viennent de dossiers differents), pas en chronologie (les
@@ -1012,56 +1020,68 @@ void menu_open_for_recent(Pane *pane, float mx, float my, int w, int h) {
 // bascules d'affichage rapides. Cinq blocs. Les bascules montrent leur etat par une CASE a
 // cocher et gardent le menu ouvert (traitees dans menu_activate) ; les actions le ferment.
 void menu_open_for_path(Pane *pane, float mx, float my, int w, int h) {
-    int fr = (i18n_get_lang() == LANG_FR);
     int n = 0;
     MenuItem *it;
+    // Raccourcis : demandes a la table des commandes quand la commande existe (le libelle suit
+    // alors un remappage), formates a la volee sinon -- dans les deux cas les noms de touches
+    // sont traduits, "Ctrl" devenant "Strg" en allemand.
+    static char k_sub[40], k_insp[40], k_sr[40], k_sb[40], k_nt[40], k_ct[40], k_opt[40], k_hid[40];
+    command_combo(MODK_CTRL, 'E', k_sub, sizeof(k_sub));
+    command_combo(0, VK_SPACE, k_insp, sizeof(k_insp));
+    command_shortcut_id("panel.splitv", k_sr, sizeof(k_sr));
+    command_shortcut_id("panel.splith", k_sb, sizeof(k_sb));
+    command_combo(MODK_CTRL, 'T', k_nt, sizeof(k_nt));
+    command_combo(MODK_CTRL, 'W', k_ct, sizeof(k_ct));
+    command_shortcut_id("ui.options", k_opt, sizeof(k_opt));
+    command_combo(MODK_CTRL, 'H', k_hid, sizeof(k_hid));
 
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Sous-dossiers" : "Include Subfolders", ACT_PATH_SUBFOLDERS, ICON_M_SEARCH, "Ctrl + E" };
+    *it = (MenuItem){ tr(STR_PATH_SUBFOLDERS), ACT_PATH_SUBFOLDERS, ICON_M_SEARCH, k_sub };
     it->check = pane->search_mode ? 2 : 1;
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Inspecteur" : "Show Inspector", ACT_PATH_INSPECTOR, ICON_M_PROPS, "Espace" };
+    *it = (MenuItem){ tr(STR_PATH_INSPECTOR), ACT_PATH_INSPECTOR, ICON_M_PROPS, k_insp };
     it->check = inspector_is_open() ? 2 : 1;
     it->sep_after = 1;
 
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Scinder à droite" : "Split Right", ACT_PATH_SPLIT_RIGHT, ICON_CHEVRON_RIGHT, "F6" };
+    *it = (MenuItem){ tr(STR_PATH_SPLITRIGHT), ACT_PATH_SPLIT_RIGHT, ICON_CHEVRON_RIGHT, k_sr };
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Scinder en bas" : "Split Bottom", ACT_PATH_SPLIT_BOTTOM, ICON_CHEVRON_DOWN, "Maj + F6" };
+    *it = (MenuItem){ tr(STR_PATH_SPLITBOTTOM), ACT_PATH_SPLIT_BOTTOM, ICON_CHEVRON_DOWN, k_sb };
     it->sep_after = 1;
 
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Nouvel onglet" : "Open New Tab", ACT_PATH_NEWTAB, ICON_ADD, "Ctrl + T" };
+    *it = (MenuItem){ tr(STR_PATH_NEWTAB), ACT_PATH_NEWTAB, ICON_ADD, k_nt };
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Fermer l'onglet" : "Close Tab", ACT_PATH_CLOSETAB, ICON_CANCEL, "Ctrl + W" };
+    *it = (MenuItem){ tr(STR_PATH_CLOSETAB), ACT_PATH_CLOSETAB, ICON_CANCEL, k_ct };
     it->sep_after = 1;
 
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Options" : "Options", ACT_PATH_OPTIONS, ICON_M_PROPS, "Ctrl + ," };
+    *it = (MenuItem){ tr(STR_HAM_OPTIONS), ACT_PATH_OPTIONS, ICON_M_PROPS, k_opt };
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Ouvrir dans l'Explorateur" : "Open File Explorer", ACT_PATH_EXPLORER, ICON_M_OPEN };
+    *it = (MenuItem){ tr(STR_PATH_EXPLORER), ACT_PATH_EXPLORER, ICON_M_OPEN };
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Ouvrir une console" : "Open Console", ACT_PATH_CONSOLE, ICON_M_NEWFILE };
+    *it = (MenuItem){ tr(STR_PATH_CONSOLE), ACT_PATH_CONSOLE, ICON_M_NEWFILE };
     it->sep_after = 1;
 
-    // Bascules d'AFFICHAGE : memes globaux que le popup Options, pas des etats paralleles.
+    // Bascules d'AFFICHAGE : memes globaux que le popup Options, et desormais les MEMES libelles
+    // -- c'est le meme reglage vu de deux endroits, le renommer doit les suivre tous les deux.
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Afficher l'extension" : "Show Extensions", ACT_PATH_EXT };
+    *it = (MenuItem){ tr(STR_OPTL_SHOW_EXT), ACT_PATH_EXT };
     it->check = g_show_ext ? 2 : 1;
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Fichiers cachés" : "Show Hidden Files", ACT_PATH_HIDDEN, 0, "Ctrl + H" };
+    *it = (MenuItem){ tr(STR_OPTL_HIDDEN_FILES), ACT_PATH_HIDDEN, 0, k_hid };
     it->check = g_show_hidden ? 2 : 1;
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Fichiers système" : "Show System Files", ACT_PATH_SYSTEM };
+    *it = (MenuItem){ tr(STR_OPTL_SYSTEM_FILES), ACT_PATH_SYSTEM };
     it->check = g_show_system ? 2 : 1;
     // Grisee tant que les fichiers caches sont masques : les entrees systeme portent presque
     // toujours AUSSI l'attribut cache, la bascule seule n'aurait donc aucun effet visible.
     it->dis = !g_show_hidden;
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Suivre les récents" : "Track Recent Files", ACT_PATH_RECENTS };
+    *it = (MenuItem){ tr(STR_PATH_TRACKRECENTS), ACT_PATH_RECENTS };
     it->check = g_recents_track ? 2 : 1;
     it = &g_menu_items[n++];
-    *it = (MenuItem){ fr ? "Récents en tête" : "Recent Files First", ACT_PATH_SORTRECENTS };
+    *it = (MenuItem){ tr(STR_OPTL_SORT_RECENTS), ACT_PATH_SORTRECENTS };
     it->check = 1;
     it->dis   = 1;   // pas encore implemente (demande un suivi de recence par fichier)
 

@@ -30,6 +30,11 @@ typedef struct CommandAlias { int mods, vk, action; } CommandAlias;   // action 
 
 int  command_dispatch(int mods, int vk);                      // declenche (mods,vk) ; 1 si trouvee
 void command_shortcut(const Command *c, char *out, int cap);  // formate "Ctrl + Maj + 1" dans out
+void command_combo(int mods, int vk, char *out, int cap);     // idem pour un (mods,vk) quelconque
+// Raccourci EFFECTIF d'une commande par son id stable, alternatives historiques comprises,
+// separees par une tabulation. Sert aux menus, qui ne doivent plus ecrire de raccourci en dur :
+// un libelle fige ment des qu'on remappe, et il reste en francais dans une interface allemande.
+void command_shortcut_id(const char *id, char *out, int cap);
 int  command_count(void);                                     // nb d'entrees de g_commands
 
 // Actions d'APPLICATION des commandes remappables : codes passes a command_app_action

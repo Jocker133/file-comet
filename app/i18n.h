@@ -153,6 +153,17 @@ typedef enum {
     STR_COLH_DATEACCESSED, STR_COLH_VOLUMEUSAGE, STR_COLH_FOLDERUSAGE,
     STR_COLH_EMPTY1, STR_COLH_EMPTY2, STR_COLH_EMPTY3,
     STR_COLH_EMPTY4,
+    // Noms de TOUCHES. Un raccourci affiche est une instruction : "Strg + Entf" se tape,
+    // "Ctrl + Suppr" ne se trouve pas sur un clavier allemand.
+    STR_KEY_CTRL, STR_KEY_SHIFT, STR_KEY_ALT, STR_KEY_SPACE,
+    STR_KEY_ENTER, STR_KEY_TAB, STR_KEY_DELETE, STR_KEY_BACKSPACE,
+    STR_KEY_INSERT, STR_KEY_ESC, STR_KEY_UP, STR_KEY_DOWN,
+    STR_KEY_LEFT, STR_KEY_RIGHT,
+    // Popup d'options du chemin (bouton "..." du fil d'Ariane). Derniere table qui portait
+    // ses libelles en dur, anglais et francais cote a cote.
+    STR_PATH_SUBFOLDERS, STR_PATH_INSPECTOR, STR_PATH_SPLITRIGHT,
+    STR_PATH_SPLITBOTTOM, STR_PATH_NEWTAB, STR_PATH_CLOSETAB,
+    STR_PATH_EXPLORER, STR_PATH_CONSOLE, STR_PATH_TRACKRECENTS,
     STR_COUNT
 } StrId;
 
