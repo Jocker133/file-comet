@@ -5576,6 +5576,23 @@ static void ellide_menu(char *out, int cap, const char *src, float maxw) {
 // reserve que sa marge, et garde donc toute la largeur pour son nom.
 #define SB_RES_NONE    (8.0f  * g_dpi_scale)
 #define SB_RES_WIDGET  (26.0f * g_dpi_scale)
+
+// De combien RECULER le contenu d'une ligne pour que son libelle rentre entier.
+//
+// L'indentation n'est qu'un rappel de hierarchie ; le nom, lui, est l'information. Quand les deux
+// ne tiennent pas ensemble, c'est l'indentation qui cede : lire "Lokaler Datenträger (C:)" en
+// entier vaut mieux que savoir d'un coup d'oeil qu'il est sous "Dieser PC" -- la ligne juste
+// au-dessus le dit deja. Tronquer obligeait a survoler chaque nom pour le lire ; le decalage ne
+// coute rien.
+// L'ICONE recule avec le texte : les decaler separement les ferait se chevaucher.
+static float sb_shift(const char *label, float text_x, float xmin, float row_right, float reserve) {
+    float over = font_text_width(&g_menu_font, label) - (row_right - reserve - text_x);
+    if (over <= 0.0f) return 0.0f;
+    float room = text_x - xmin;          // ce que l'indentation peut rendre
+    return over < room ? over : room;
+}
+// L'ellipse reste, mais en DERNIER recours : un nom qui deborde encore une fois l'indentation
+// rendue (barre laterale retrecie a la main) doit quand meme signaler qu'il est coupe.
 static const char *sb_label(char *buf, int cap, const char *src, float x, float row_right, float reserve) {
     ellide_menu(buf, cap, src, row_right - reserve - x);
     return buf;
@@ -10946,6 +10963,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                         count += push_rect(&g_frame_arena, sx + t, sy + t, sw - 2.0f * t, row_h - 2.0f * t, COL(sb_fill), rr - t, scx, scy, scw, sch);
                     }
                     float rtx = sx + 6 + sb_indent, riy = sy + (row_h - ic) * 0.5f;   // INDENTES sous leur menu
+                    rtx -= sb_shift(label, rtx + ic + 6, sx + 6, sx + sw, SB_RES_NONE);
                     if (rtp) {   // icone shell NATIVE de "Ce PC" (celle de l'Explorateur)
                         float tu0, tv0, tu1, tv1; icons_get_thispc(&tu0, &tv0, &tu1, &tv1);
                         if (tu1 > tu0) count += push_icon(&g_frame_arena, rtx, riy, ic, tu0, tv0, tu1, tv1, scx, scy, scw, sch);
@@ -11008,6 +11026,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                         count += push_rect(&g_frame_arena, sx + t, sy + t, sw - 2.0f * t, row_h - 2.0f * t, COL(sb_fill), rr - t, scx, scy, scw, sch);
                     }
                     float btx = sx + 6 + sb_indent, biy = sy + (row_h - ic) * 0.5f;   // marque-pages INDENTES sous leur menu
+                    btx -= sb_shift(b->label, btx + ic + 6, sx + 6, sx + sw, SB_RES_WIDGET);
                     if (b->is_thispc) {   // icone shell NATIVE de "Ce PC"
                         float tu0, tv0, tu1, tv1; icons_get_thispc(&tu0, &tv0, &tu1, &tv1);
                         if (tu1 > tu0) count += push_icon(&g_frame_arena, btx, sy + (row_h - ic) * 0.5f, ic, tu0, tv0, tu1, tv1, scx, scy, scw, sch);
@@ -11167,6 +11186,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 // d'acces rapide sont decales sous leur menu, facon arbre.
                 float tx = sx + 6.0f;
                 if (!e->is_thispc) tx += sb_indent;
+                float res_p = (e->is_thispc || e->is_share) ? SB_RES_WIDGET : SB_RES_NONE;
+                tx -= sb_shift(e->label, tx + ic + 6, sx + 6.0f, sx + sw, res_p);
                 float iy = sy + (row_h - ic) * 0.5f + (e->is_drive ? DRIVE_LINE_DROP : 0.0f);
                 if (e->is_thispc) {   // icone shell NATIVE de "Ce PC" (celle de l'Explorateur)
                     float tu0, tv0, tu1, tv1; icons_get_thispc(&tu0, &tv0, &tu1, &tv1);
@@ -11176,8 +11197,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 float ly = sy + (row_h - g_menu_font.line_height) * 0.5f
                               + (e->is_drive ? DRIVE_LINE_DROP : 0.0f);
                 char plb[256];
-                const char *pshown = sb_label(plb, sizeof(plb), e->label, tx + ic + 6, sx + sw,
-                                              (e->is_thispc || e->is_share) ? SB_RES_WIDGET : SB_RES_NONE);
+                const char *pshown = sb_label(plb, sizeof(plb), e->label, tx + ic + 6, sx + sw, res_p);
                 font_emit_text(&g_small_arena, &g_menu_font, pshown, tx + ic + 6, ly,
                                COL((hov && !selected) ? white_t : th->text), scx, scy, scw, sch);   // blanc au survol (fond bleu fort)
                 // Nom TRONQUE : l'infobulle le rend en entier. C'est la seule facon de lire un

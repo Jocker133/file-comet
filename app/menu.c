@@ -445,7 +445,12 @@ void entry_abs_path(Pane *pane, int ei, char *out, int cap) {
 // Verbe deja fourni par NOS actions (a ne pas dupliquer depuis le menu shell) ?
 static int is_core_verb(const char *v) {
     if (!v || !v[0]) return 0;
-    static const char *core[] = { "open", "cut", "copy", "paste", "delete", "rename", "properties" };
+    // "copyaspath" : Windows propose "Copier en tant que chemin d'accès" alors que nous avons deja
+    // notre propre entree. On la voyait donc DEUX fois -- et, dans une interface allemande, une
+    // fois en allemand et une fois dans la langue du systeme, ce qui la faisait passer pour deux
+    // commandes differentes.
+    static const char *core[] = { "open", "cut", "copy", "paste", "delete", "rename", "properties",
+                                  "copyaspath" };
     for (int i = 0; i < (int)(sizeof(core) / sizeof(core[0])); i++)
         if (_stricmp(v, core[i]) == 0) return 1;
     return 0;
@@ -639,6 +644,31 @@ int menu_activate(int it, int w) {
     return 1;
 }
 
+// Raccourcis affiches par les menus. Ils ne sont plus ECRITS ici : un libelle fige ment des
+// qu'on remappe la commande, et il reste dans la langue ou il a ete tape -- du francais au milieu
+// d'un menu allemand. On les DEMANDE a la table des commandes par identifiant stable, et les noms
+// de touches en sortent traduits ("Strg + Entf" et non "Ctrl + Suppr").
+// Tampons statiques : MNode et MenuItem ne gardent qu'un pointeur, la chaine doit leur survivre.
+static char sc_cut[64], sc_copy[64], sc_paste[64], sc_ren[64], sc_del[64];
+static char sc_props[64], sc_refresh[64], sc_paste_bg[64], sc_newdir[64], sc_view[6][64];
+static void menu_fill_shortcuts(void) {
+    command_shortcut_id("file.cut",    sc_cut,      sizeof(sc_cut));
+    command_shortcut_id("file.copy",   sc_copy,     sizeof(sc_copy));
+    command_shortcut_id("file.paste",  sc_paste,    sizeof(sc_paste));
+    command_shortcut_id("file.rename", sc_ren,      sizeof(sc_ren));
+    command_shortcut_id("file.delete", sc_del,      sizeof(sc_del));
+    command_shortcut_id("view.refresh", sc_refresh, sizeof(sc_refresh));
+    command_shortcut_id("file.paste",  sc_paste_bg, sizeof(sc_paste_bg));
+    command_shortcut_id("file.newdir", sc_newdir,   sizeof(sc_newdir));
+    // "Proprietes" n'est pas dans la table des commandes (c'est un verbe du shell) : on formate
+    // sa combinaison directement, pour que ses noms de touches soient traduits comme les autres.
+    command_combo(MODK_ALT, VK_RETURN, sc_props, sizeof(sc_props));
+    // Meme ordre que le sous-menu : Details, Liste, Colonnes, Moyennes, Grandes, Tres grandes.
+    static const char *vid[6] = { "view.details", "view.list", "view.columns",
+                                  "view.medium", "view.large", "view.xlarge" };
+    for (int i = 0; i < 6; i++) command_shortcut_id(vid[i], sc_view[i], sizeof(sc_view[0]));
+}
+
 // Constructeurs de sous-menu STATIQUE (definis plus bas avec le menu de fond, qui en fait le
 // gros usage ; le menu d'element s'en sert pour son sous-menu "Couleur").
 static MNode *mroot_sub(const char *label);
@@ -657,15 +687,7 @@ void menu_open_for_item(int ei, int w, int h) {
 
     // Groupe 1 : Ouvrir.
     last = mroot_add(tr(STR_MENU_OPEN), ACT_OPEN, ICON_M_OPEN, NULL); last->sep_after = 1;
-    // Groupe 2 : presse-papier. Les raccourcis sont DEMANDES a la table des commandes, jamais
-    // ecrits ici : un libelle fige ment des qu'on remappe, et il reste en francais dans une
-    // interface allemande. (Tampons statiques : MNode ne garde qu'un pointeur.)
-    static char sc_cut[64], sc_copy[64], sc_paste[64], sc_ren[64], sc_del[64];
-    command_shortcut_id("file.cut",    sc_cut,   sizeof(sc_cut));
-    command_shortcut_id("file.copy",   sc_copy,  sizeof(sc_copy));
-    command_shortcut_id("file.paste",  sc_paste, sizeof(sc_paste));
-    command_shortcut_id("file.rename", sc_ren,   sizeof(sc_ren));
-    command_shortcut_id("file.delete", sc_del,   sizeof(sc_del));
+    menu_fill_shortcuts();
     mroot_add(tr(STR_MENU_CUT),   ACT_CUT,   ICON_M_CUT,   sc_cut);
     mroot_add(tr(STR_MENU_COPY),  ACT_COPY,  ICON_M_COPY,  sc_copy);
     last = mroot_add(tr(STR_MENU_PASTE), ACT_PASTE, ICON_M_PASTE, sc_paste);
@@ -755,7 +777,7 @@ void menu_open_for_item(int ei, int w, int h) {
 
     // Proprietes en DERNIERE position (separateur juste au-dessus).
     if (g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 1;
-    mroot_add(tr(STR_MENU_PROPERTIES), ACT_PROPERTIES, ICON_M_PROPS, "Alt + Entrée");
+    mroot_add(tr(STR_MENU_PROPERTIES), ACT_PROPERTIES, ICON_M_PROPS, sc_props);
 
     menu_reflatten();
     menu_compute_width(w);
@@ -833,6 +855,7 @@ void menu_open_for_bg(int w, int h) {
     g_menu_nroots = 0;
     g_menu_tree   = 0;   // menu de fond : pas de contexte arbre
     g_menu_searchable = 1; g_menu_search[0] = 0; g_menu_cur = -1;
+    menu_fill_shortcuts();
     MNode *last;
 
     // Structure du menu du FOND : categories en ACCORDEON
@@ -841,12 +864,12 @@ void menu_open_for_bg(int w, int h) {
     if (!P->search_mode) {
         MNode *sub;
         sub = mroot_sub(tr(STR_CMD_VIEW));                       // Affichage : 6 modes + radio
-        mchild_add(sub, tr(STR_VIEW_DETAILS), ACT_VIEW_BASE + 0, ICON_VIEWDET,   "Ctrl + Maj + 1");
-        mchild_add(sub, tr(STR_VIEW_LIST),    ACT_VIEW_BASE + 1, ICON_VIEWLIST,  "Ctrl + Maj + 2");
-        mchild_add(sub, tr(STR_VIEW_COLUMNS), ACT_VIEW_BASE + 2, ICON_VIEWCOL,   "Ctrl + Maj + 3");
-        mchild_add(sub, tr(STR_VIEW_M),       ACT_VIEW_BASE + 3, ICON_VIEWPHOTO, "Ctrl + Maj + 4");
-        mchild_add(sub, tr(STR_VIEW_L),       ACT_VIEW_BASE + 4, ICON_VIEWPHOTO, "Ctrl + Maj + 5");
-        mchild_add(sub, tr(STR_VIEW_XL),      ACT_VIEW_BASE + 5, ICON_VIEWPHOTO, "Ctrl + Maj + 6");
+        mchild_add(sub, tr(STR_VIEW_DETAILS), ACT_VIEW_BASE + 0, ICON_VIEWDET, sc_view[0]);
+        mchild_add(sub, tr(STR_VIEW_LIST),    ACT_VIEW_BASE + 1, ICON_VIEWLIST, sc_view[1]);
+        mchild_add(sub, tr(STR_VIEW_COLUMNS), ACT_VIEW_BASE + 2, ICON_VIEWCOL, sc_view[2]);
+        mchild_add(sub, tr(STR_VIEW_M),       ACT_VIEW_BASE + 3, ICON_VIEWPHOTO, sc_view[3]);
+        mchild_add(sub, tr(STR_VIEW_L),       ACT_VIEW_BASE + 4, ICON_VIEWPHOTO, sc_view[4]);
+        mchild_add(sub, tr(STR_VIEW_XL),      ACT_VIEW_BASE + 5, ICON_VIEWPHOTO, sc_view[5]);
         sub = mroot_sub(tr(STR_MENU_SORTBY));                    // Trier par : radio + direction
         mchild_add(sub, tr(STR_COL_NAME),     ACT_SORT_BASE + SORT_NAME, 0, NULL);
         mchild_add(sub, tr(STR_COL_TYPE),     ACT_SORT_BASE + SORT_TYPE, 0, NULL);
@@ -855,11 +878,11 @@ void menu_open_for_bg(int w, int h) {
         sub = mroot_sub(tr(STR_MENU_GROUPBY));                   // Regrouper par : Aucun / date
         mchild_add(sub, tr(STR_MENU_NONE),    ACT_GROUP_NONE, 0, NULL);
         mchild_add(sub, tr(STR_COL_MODIFIED), ACT_GROUP_DATE, 0, NULL);
-        last = mroot_add(tr(STR_CMDA_REFRESH), ACT_REFRESH, 0, "Ctrl + R	F5"); last->sep_after = 1;
+        last = mroot_add(tr(STR_CMDA_REFRESH), ACT_REFRESH, 0, sc_refresh); last->sep_after = 1;
         menu_bg_sync_radios();
     }
     // Coller : grise quand le presse-papiers ne contient pas de fichiers.
-    last = mroot_add(tr(STR_MENU_PASTE), ACT_PASTE, ICON_M_PASTE, "Ctrl + V	Maj + Inser");
+    last = mroot_add(tr(STR_MENU_PASTE), ACT_PASTE, ICON_M_PASTE, sc_paste_bg);
     last->dis = !IsClipboardFormatAvailable(CF_HDROP);
 
     // Verbes du FOND de dossier (Ouvrir dans le Terminal, Git Bash here, Ouvrir avec Code...).
@@ -899,7 +922,7 @@ void menu_open_for_bg(int w, int h) {
         // separateur, puis les modeles de fichiers. On garde NOTRE "Dossier" en tete (il enchaine
         // sur le renommage inline et porte Ctrl+Maj+N) et on prend le reste du shell tel quel.
         // "Dossier" : vraie icone de dossier du shell, pas notre glyphe.
-        MNode *ndir = mchild_add(nsub, tr(STR_MENU_FOLDER), ACT_NEWDIR, ICON_M_NEWDIR, "Ctrl + Maj + N");
+        MNode *ndir = mchild_add(nsub, tr(STR_MENU_FOLDER), ACT_NEWDIR, ICON_M_NEWDIR, sc_newdir);
         if (ndir) {
             icons_get("\\dir", 1, 0, &ndir->u0, &ndir->v0, &ndir->u1, &ndir->v1);
             ndir->img = 1; ndir->icon = 0;
@@ -989,7 +1012,7 @@ void menu_open_for_drive(const char *path, int with_open, int w, int h) {
 
     // Proprietes en derniere position.
     if (g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 1;
-    mroot_add(tr(STR_MENU_PROPERTIES), ACT_PROPERTIES, ICON_M_PROPS, "Alt + Entrée");
+    mroot_add(tr(STR_MENU_PROPERTIES), ACT_PROPERTIES, ICON_M_PROPS, sc_props);
 
     menu_reflatten();
     menu_compute_width(w);
