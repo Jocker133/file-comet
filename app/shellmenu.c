@@ -1,4 +1,4 @@
-#include "shellmenu.h"
+﻿#include "shellmenu.h"
 #include <shlobj.h>      // IShellFolder, SHParseDisplayName, SHBindToParent, IContextMenu(2)
 #include <stdio.h>       // snprintf
 #include <string.h>
@@ -17,23 +17,47 @@
 #define ID_LAST  0x7FFF
 
 // ===================== Thread dedie aux appels COM du shell =====================
-// POURQUOI : les extensions du shell appellent SetCursor(WAIT) pendant QueryContextMenu. Un
-// SetCursor n'affecte le curseur AFFICHE que s'il vient du thread qui possede la fenetre sous
-// le pointeur. Fait depuis le thread UI, il collait donc un curseur de chargement a chaque
-// clic droit (~100-160 ms mesures sur le menu d'item) ; fait depuis un thread a part, il reste
-// sans effet visible. C'est le comportement vise (aucun curseur d'attente parasite).
+// POURQUOI un thread a part : les extensions du shell appellent SetCursor(WAIT) pendant
+// QueryContextMenu. Un SetCursor n'affecte le curseur AFFICHE que s'il vient du thread qui
+// possede la fenetre sous le pointeur. Fait depuis le thread UI, il collait donc un curseur de
+// chargement a chaque clic droit (~100-160 ms mesures sur le menu d'item) ; fait depuis un
+// thread a part, il reste sans effet visible.
 //
 // Ce thread est une STA COM et devient le PROPRIETAIRE EXCLUSIF de tous les IContextMenu :
 // build, expand, invoke et free passent par lui (un objet COM STA n'est utilisable que depuis
-// le thread qui l'a cree). Le thread UI poste une requete et attend -- il bloque le meme temps
-// qu'avant, mais sans curseur d'attente.
+// le thread qui l'a cree). Le thread UI poste une requete et attend.
+//
+// --- Chien de garde ---------------------------------------------------------------------
+// Ce menu charge les extensions du shell TIERCES dans notre processus, et rien n'oblige l'une
+// d'elles a rendre la main : un partage reseau qui expire, une extension cloud cassee, une
+// boite de dialogue ouverte au mauvais endroit, et QueryContextMenu ne revient jamais. Le
+// thread UI attendait ici SANS limite -- l'application entiere gelait, definitivement.
+//
+// Meme remede que pour les miniatures (cf. render/thumbs.c) : passe le delai, on ABANDONNE le
+// thread au lieu de le tuer. TerminateThread laisserait pris les verrous que le shell detient
+// a cet instant, y compris ceux qu'il PARTAGE avec les autres applications de la session : on
+// soignerait notre menu en cassant celui de tout le monde.
+//
+// Trois regles rendent l'abandon sur :
+//   1. Le thread ecrit dans SON tampon et lit SA copie du chemin, jamais la memoire de
+//      l'appelant -- sinon un revenant ecrirait dans un tableau que l'UI a deja repris.
+//   2. La propriete du resultat bascule par un echange ATOMIQUE : un seul des deux le lit.
+//   3. Tant que l'abandonne n'est pas revenu, on n'en demarre PAS un neuf. Il tient encore
+//      g_cm / g_hmenu ; deux threads sur ces globales, c'est une double liberation.
+//
+// Pendant ce temps le clic droit perd les verbes du shell, mais garde les notres. Degradation
+// visible, et de loin preferable a une fenetre qui ne repond plus.
 enum { SHOP_NONE = 0, SHOP_BUILD, SHOP_BUILD_BG, SHOP_EXPAND, SHOP_INVOKE, SHOP_FREE,
        SHOP_PREWARM, SHOP_NEW_BUILD, SHOP_NEW_INVOKE, SHOP_NEW_PREWARM, SHOP_QUIT };
+
+#define SH_TIMEOUT_MS   5000   // large : un premier chargement d'extensions sur disque lent tient dedans
+#define SH_ABANDON_MAX  3      // au-dela, la chaine d'extensions de la machine est malade
+#define SH_ITEMS_CAP    64     // >= la plus grande capacite demandee par les appelants
 
 typedef struct ShellReq {
     int   op;
     const char    *path;      // BUILD / BUILD_BG / PREWARM / NEW_BUILD / NEW_PREWARM
-    ShellMenuItem *items;     // tableau de sortie (memoire du thread UI : partagee, OK)
+    ShellMenuItem *items;     // cote UI seulement : ou recopier le resultat
     int            cap;
     void          *hsub;      // EXPAND
     int            pos;       // EXPAND
@@ -42,9 +66,21 @@ typedef struct ShellReq {
     int            result;
 } ShellReq;
 
-static HANDLE   g_sh_thread = NULL;
-static HANDLE   g_sh_ev_req = NULL, g_sh_ev_done = NULL;
-static ShellReq g_sh_req;
+typedef struct ShellCtx {
+    HANDLE        go;                    // UI -> thread : du travail
+    HANDLE        done;                  // thread -> UI : resultat pose
+    ShellReq      req;                   // ecrite AVANT SetEvent(go)
+    char          path[1024];            // COPIE du chemin (cf. regle 1)
+    ShellMenuItem items[SH_ITEMS_CAP];   // tampon du THREAD (cf. regle 1)
+    volatile LONG state;                 // 0 en cours | 1 le thread a rendu | 2 l'UI a renonce
+    volatile LONG back;                  // 1 = l'abandonne est enfin revenu (donc inerte)
+} ShellCtx;
+
+static ShellCtx *g_sh       = NULL;   // contexte courant (NULL = aucun thread vivant)
+static ShellCtx *g_sh_lost  = NULL;   // contexte abandonne, tant qu'il n'est pas revenu
+static int       g_sh_ever  = 0;      // un thread a-t-il deja existe ? (shellmenu_free)
+static int       g_sh_abandons = 0;
+static ShellReq  g_pending;           // requete en cours de composition (facades -> shell_call)
 
 // Implementations REELLES (executees sur le thread dedie uniquement).
 static int  shellmenu_build_impl(const char *path, ShellMenuItem *items, int cap);
@@ -56,105 +92,179 @@ static void shellmenu_prewarm_impl(const char *path);
 static int  shellnew_build_impl(const char *folder, ShellMenuItem *items, int cap);
 static void shellnew_invoke_impl(int cmd, HWND owner);
 static void shellnew_prewarm_impl(const char *folder);
+static void shell_forget_state(void);   // defini avec les globales qu'il oublie
 
-static DWORD WINAPI shell_thread_run(void *unused) {
-    (void)unused;
+static DWORD WINAPI shell_thread_run(void *arg) {
+    ShellCtx *c = (ShellCtx *)arg;
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     for (;;) {
         // Une STA DOIT pomper ses messages : sans ca, InvokeCommand (qui fait du marshaling, et
         // parfois du DDE pour les verbes shell) se bloque -- observe, l'appli entiere figeait.
         for (;;) {
-            DWORD wr = MsgWaitForMultipleObjects(1, &g_sh_ev_req, FALSE, INFINITE, QS_ALLINPUT);
+            DWORD wr = MsgWaitForMultipleObjects(1, &c->go, FALSE, INFINITE, QS_ALLINPUT);
             if (wr == WAIT_OBJECT_0) break;              // requete a traiter
             MSG m;
             while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
         }
-        ShellReq *r = &g_sh_req;
-        if (r->op == SHOP_QUIT) { SetEvent(g_sh_ev_done); break; }
+        ShellReq *r = &c->req;
+        if (r->op == SHOP_QUIT) { SetEvent(c->done); break; }
         switch (r->op) {
-            case SHOP_BUILD:       r->result = shellmenu_build_impl(r->path, r->items, r->cap); break;
-            case SHOP_BUILD_BG:    r->result = shellmenu_build_bg_impl(r->path, r->items, r->cap); break;
-            case SHOP_EXPAND:      r->result = shellmenu_expand_impl(r->hsub, r->pos, r->items, r->cap); break;
+            case SHOP_BUILD:       r->result = shellmenu_build_impl(c->path, c->items, r->cap); break;
+            case SHOP_BUILD_BG:    r->result = shellmenu_build_bg_impl(c->path, c->items, r->cap); break;
+            case SHOP_EXPAND:      r->result = shellmenu_expand_impl(r->hsub, r->pos, c->items, r->cap); break;
             case SHOP_INVOKE:      shellmenu_invoke_impl(r->cmd, r->owner); break;
             case SHOP_FREE:        shellmenu_free_impl(); break;
-            case SHOP_PREWARM:     shellmenu_prewarm_impl(r->path); break;
-            case SHOP_NEW_BUILD:   r->result = shellnew_build_impl(r->path, r->items, r->cap); break;
+            case SHOP_PREWARM:     shellmenu_prewarm_impl(c->path); break;
+            case SHOP_NEW_BUILD:   r->result = shellnew_build_impl(c->path, c->items, r->cap); break;
             case SHOP_NEW_INVOKE:  shellnew_invoke_impl(r->cmd, r->owner); break;
-            case SHOP_NEW_PREWARM: shellnew_prewarm_impl(r->path); break;
+            case SHOP_NEW_PREWARM: shellnew_prewarm_impl(c->path); break;
             default: break;
         }
-        SetEvent(g_sh_ev_done);
+        // Bascule ATOMIQUE : elle designe lequel des deux threads possede le resultat. Si l'UI
+        // a deja renonce (state == 2), plus personne ne viendra le lire -- on se declare
+        // inerte et on quitte la boucle. Notre evenement `go` n'est plus signale par personne,
+        // et c'est ce retour qui autorise l'UI a repartir sur un thread neuf.
+        if (InterlockedCompareExchange(&c->state, 1, 0) != 0) {
+            InterlockedExchange(&c->back, 1);
+            break;
+        }
+        SetEvent(c->done);
     }
     CoUninitialize();
     return 0;
 }
 
-// Poste la requete deja remplie dans g_sh_req et attend sa fin. Cree le thread au 1er appel.
-static int shell_call(void) {
-    if (!g_sh_thread) {
-        g_sh_ev_req  = CreateEventW(NULL, FALSE, FALSE, NULL);
-        g_sh_ev_done = CreateEventW(NULL, FALSE, FALSE, NULL);
-        if (!g_sh_ev_req || !g_sh_ev_done) return 0;
-        g_sh_thread = CreateThread(NULL, 0, shell_thread_run, NULL, 0, NULL);
-        if (!g_sh_thread) return 0;
+// Recupere un thread abandonne s'il est enfin revenu. 1 = on peut travailler.
+static int shell_thread_ready(void) {
+    if (g_sh_lost) {
+        if (!InterlockedCompareExchange(&g_sh_lost->back, 0, 0)) return 0;   // toujours dedans
+        CloseHandle(g_sh_lost->go);
+        CloseHandle(g_sh_lost->done);
+        free(g_sh_lost);
+        g_sh_lost = NULL;
+        // Ses objets COM partent avec lui : un objet d'STA ne se libere QUE depuis le thread
+        // qui l'a cree, donc on ne peut pas les rendre -- on oublie les pointeurs et le thread
+        // neuf repart d'un menu vierge.
+        shell_forget_state();
+        LOG("shellmenu: le thread abandonne est enfin revenu, contexte recupere");
     }
-    SetEvent(g_sh_ev_req);
+    if (g_sh_abandons >= SH_ABANDON_MAX) return 0;   // machine malade : on n'insiste plus
+    if (g_sh) return 1;
+
+    ShellCtx *c = (ShellCtx *)calloc(1, sizeof(ShellCtx));
+    if (!c) return 0;
+    c->go   = CreateEventW(NULL, FALSE, FALSE, NULL);   // auto-reset : un reveil = un travail
+    c->done = CreateEventW(NULL, FALSE, FALSE, NULL);
+    HANDLE t = (c->go && c->done) ? CreateThread(NULL, 0, shell_thread_run, c, 0, NULL) : NULL;
+    if (!t) {
+        if (c->go)   CloseHandle(c->go);
+        if (c->done) CloseHandle(c->done);
+        free(c);
+        return 0;
+    }
+    CloseHandle(t);   // on ne rejoint jamais ce thread : il peut avoir a etre abandonne
+    g_sh = c;
+    g_sh_ever = 1;
+    return 1;
+}
+
+// Poste la requete composee dans g_pending et attend sa fin, DELAI BORNE.
+static int shell_call(void) {
+    if (!shell_thread_ready()) return 0;
+    ShellCtx *c = g_sh;
+
+    c->req = g_pending;
+    c->req.items = NULL;                 // le thread ecrit dans c->items, jamais chez l'appelant
+    c->req.path  = NULL;                 // ... et lit c->path, jamais la chaine de l'appelant
+    if (c->req.cap > SH_ITEMS_CAP) c->req.cap = SH_ITEMS_CAP;
+    c->path[0] = 0;
+    if (g_pending.path) snprintf(c->path, sizeof(c->path), "%s", g_pending.path);
+    InterlockedExchange(&c->state, 0);
+    SetEvent(c->go);
+
     // Le thread UI est lui aussi une STA : il doit continuer a servir les messages COM pendant
     // qu'il attend, sinon un appel du thread shell vers l'apartment UI ne peut pas aboutir et
     // les deux s'attendent. CoWaitForMultipleHandles fait exactement ca (pompe ce qu'il faut,
     // et seulement ca -- pas les entrees utilisateur, donc pas de re-entrance dans notre UI).
-    DWORD idx = 0;
-    if (FAILED(CoWaitForMultipleHandles(COWAIT_DEFAULT, INFINITE, 1, &g_sh_ev_done, &idx)))
-        WaitForSingleObject(g_sh_ev_done, INFINITE);   // repli
-    return g_sh_req.result;
+    DWORD   idx = 0;
+    HRESULT hr  = CoWaitForMultipleHandles(COWAIT_DEFAULT, SH_TIMEOUT_MS, 1, &c->done, &idx);
+    int ok;
+    if      (hr == RPC_S_CALLPENDING) ok = 0;                 // delai depasse
+    else if (SUCCEEDED(hr))           ok = 1;
+    else ok = (WaitForSingleObject(c->done, SH_TIMEOUT_MS) == WAIT_OBJECT_0);   // repli
+
+    if (!ok) {
+        // On renonce -- sauf si le thread a fini dans l'intervalle, auquel cas l'echange
+        // atomique echoue et le resultat nous revient normalement.
+        if (InterlockedCompareExchange(&c->state, 2, 0) == 0) {
+            g_sh_abandons++;
+            LOG("shellmenu: extension bloquee au-dela de %d ms, thread abandonne (%d/%d)",
+                SH_TIMEOUT_MS, g_sh_abandons, SH_ABANDON_MAX);
+            if (g_sh_abandons >= SH_ABANDON_MAX)
+                LOG("shellmenu: %d abandons -- la chaine d'extensions de la machine est malade, "
+                    "les verbes du shell sont abandonnes pour cette session", SH_ABANDON_MAX);
+            g_sh_lost = c;
+            g_sh = NULL;
+            return 0;
+        }
+        // Course perdue de justesse : son SetEvent est l'instruction suivante.
+        WaitForSingleObject(c->done, 1000);
+    }
+
+    if (g_pending.items && c->req.cap > 0) {
+        int n = c->req.result;
+        if (n > c->req.cap) n = c->req.cap;
+        if (n > 0) memcpy(g_pending.items, c->items, (size_t)n * sizeof(ShellMenuItem));
+    }
+    return c->req.result;
 }
 
-// --- Façades appelees par le reste de l'app (thread UI) ---
+// --- FaÃ§ades appelees par le reste de l'app (thread UI) ---
 int shellmenu_build(const char *path, ShellMenuItem *items, int cap) {
-    memset(&g_sh_req, 0, sizeof(g_sh_req));
-    g_sh_req.op = SHOP_BUILD; g_sh_req.path = path; g_sh_req.items = items; g_sh_req.cap = cap;
+    memset(&g_pending, 0, sizeof(g_pending));
+    g_pending.op = SHOP_BUILD; g_pending.path = path; g_pending.items = items; g_pending.cap = cap;
     return shell_call();
 }
 int shellmenu_build_bg(const char *folder, ShellMenuItem *items, int cap) {
-    memset(&g_sh_req, 0, sizeof(g_sh_req));
-    g_sh_req.op = SHOP_BUILD_BG; g_sh_req.path = folder; g_sh_req.items = items; g_sh_req.cap = cap;
+    memset(&g_pending, 0, sizeof(g_pending));
+    g_pending.op = SHOP_BUILD_BG; g_pending.path = folder; g_pending.items = items; g_pending.cap = cap;
     return shell_call();
 }
 int shellmenu_expand(void *hsub, int pos, ShellMenuItem *out, int cap) {
-    memset(&g_sh_req, 0, sizeof(g_sh_req));
-    g_sh_req.op = SHOP_EXPAND; g_sh_req.hsub = hsub; g_sh_req.pos = pos;
-    g_sh_req.items = out; g_sh_req.cap = cap;
+    memset(&g_pending, 0, sizeof(g_pending));
+    g_pending.op = SHOP_EXPAND; g_pending.hsub = hsub; g_pending.pos = pos;
+    g_pending.items = out; g_pending.cap = cap;
     return shell_call();
 }
 void shellmenu_invoke(int cmd, HWND owner) {
-    memset(&g_sh_req, 0, sizeof(g_sh_req));
-    g_sh_req.op = SHOP_INVOKE; g_sh_req.cmd = cmd; g_sh_req.owner = owner;
+    memset(&g_pending, 0, sizeof(g_pending));
+    g_pending.op = SHOP_INVOKE; g_pending.cmd = cmd; g_pending.owner = owner;
     shell_call();
 }
 void shellmenu_free(void) {
-    if (!g_sh_thread) return;   // rien n'a jamais ete construit
-    memset(&g_sh_req, 0, sizeof(g_sh_req));
-    g_sh_req.op = SHOP_FREE;
+    if (!g_sh_ever) return;   // rien n'a jamais ete construit
+    memset(&g_pending, 0, sizeof(g_pending));
+    g_pending.op = SHOP_FREE;
     shell_call();
 }
 void shellmenu_prewarm(const char *path) {
-    memset(&g_sh_req, 0, sizeof(g_sh_req));
-    g_sh_req.op = SHOP_PREWARM; g_sh_req.path = path;
+    memset(&g_pending, 0, sizeof(g_pending));
+    g_pending.op = SHOP_PREWARM; g_pending.path = path;
     shell_call();
 }
 int shellnew_build(const char *folder, ShellMenuItem *items, int cap) {
-    memset(&g_sh_req, 0, sizeof(g_sh_req));
-    g_sh_req.op = SHOP_NEW_BUILD; g_sh_req.path = folder; g_sh_req.items = items; g_sh_req.cap = cap;
+    memset(&g_pending, 0, sizeof(g_pending));
+    g_pending.op = SHOP_NEW_BUILD; g_pending.path = folder; g_pending.items = items; g_pending.cap = cap;
     return shell_call();
 }
 void shellnew_invoke(int cmd, HWND owner) {
-    memset(&g_sh_req, 0, sizeof(g_sh_req));
-    g_sh_req.op = SHOP_NEW_INVOKE; g_sh_req.cmd = cmd; g_sh_req.owner = owner;
+    memset(&g_pending, 0, sizeof(g_pending));
+    g_pending.op = SHOP_NEW_INVOKE; g_pending.cmd = cmd; g_pending.owner = owner;
     shell_call();
 }
 void shellnew_prewarm(const char *folder) {
-    memset(&g_sh_req, 0, sizeof(g_sh_req));
-    g_sh_req.op = SHOP_NEW_PREWARM; g_sh_req.path = folder;
+    memset(&g_pending, 0, sizeof(g_pending));
+    g_pending.op = SHOP_NEW_PREWARM; g_pending.path = folder;
     shell_call();
 }
 
@@ -177,6 +287,7 @@ static int            g_bg_n = 0;
 
 // Quel contexte les commandes du menu OUVERT designent-elles (invoke / expand) ?
 static int g_shell_ctx_bg = 0;
+
 
 static void shellmenu_free_bg(void) {
     if (g_bg_menu) { DestroyMenu(g_bg_menu); g_bg_menu = NULL; }
@@ -521,6 +632,20 @@ static int           g_ext_cache_n = 0;
 static IContextMenu  *g_nm_cm   = NULL;
 static IContextMenu2 *g_nm_cm2  = NULL;
 static HMENU          g_nm_menu = NULL;
+
+// Oublie l'etat COM d'un thread abandonne. On ne LIBERE rien : un objet d'STA ne se relache
+// que depuis le thread qui l'a cree, et ce thread est perdu -- appeler Release ici serait un
+// appel inter-appartements sur un objet mort. On lache donc les pointeurs (ils partiront avec
+// le processus) pour que le thread neuf reparte de menus vierges. Defini ICI, sous la derniere
+// des globales qu'il oublie : en ajouter une plus bas sans l'ajouter a cette liste la laisserait
+// pointer sur l'objet du thread perdu.
+static void shell_forget_state(void) {
+    g_cm     = NULL; g_cm2     = NULL; g_hmenu   = NULL;
+    g_bg_cm  = NULL; g_bg_cm2  = NULL; g_bg_menu = NULL;
+    g_bg_dir[0] = 0; g_bg_n = 0;
+    g_shell_ctx_bg = 0;
+    g_nm_cm  = NULL; g_nm_cm2  = NULL; g_nm_menu = NULL;
+}
 
 void shellnew_free(void) {
     if (g_nm_menu) { DestroyMenu(g_nm_menu); g_nm_menu = NULL; }
