@@ -3438,12 +3438,19 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
     // Le focus/scroll affiches appartiennent a la vue de recherche quand elle est active :
     // ne les touchons pas dans ce cas (on rafraichit juste le listing normal cache).
     if (!pane->search_mode) {
+        // Le focus retrouve sa ligne par NOM, et a defaut le voisin survivant le plus proche
+        // (cf. files_refocus). Une suppression vise justement la ligne focalisee : sans ce
+        // repli, le focus tombait a -1 et la fleche Bas repartait du PREMIER element -- on
+        // perdait sa place a chaque fichier supprime.
         pane->selected = -1;
-        if (old_sel >= 0 && old_sel < old_fc) {
-            const char *fn = old.entries[old_filt[old_sel]].name;
-            for (int di = 0; di < pane->filtered_count; di++)
-                if (strcmp(nl.entries[pane->filtered[di]].name, fn) == 0) { pane->selected = di; break; }
+        const char **on = (const char **)malloc(sizeof(char *) * (size_t)(old_fc > 0 ? old_fc : 1));
+        const char **nn = (const char **)malloc(sizeof(char *) * (size_t)(pane->filtered_count > 0 ? pane->filtered_count : 1));
+        if (on && nn) {
+            for (int i = 0; i < old_fc; i++)               on[i] = old.entries[old_filt[i]].name;
+            for (int i = 0; i < pane->filtered_count; i++) nn[i] = nl.entries[pane->filtered[i]].name;
+            pane->selected = files_refocus(on, old_fc, old_sel, nn, pane->filtered_count);
         }
+        free(on); free(nn);
         pane->anchor = pane->selected;
         // pane->scroll_y conserve ; il sera borne dans pane_build (ui_clamp_scroll).
     }

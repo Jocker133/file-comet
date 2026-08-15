@@ -461,3 +461,62 @@ FileList files_scan(Arena *ea, Arena *sa, const char *dir_path) {
     list.count   = count;
     return list;
 }
+
+// ============================ § Focus survivant a un refresh ============================
+static unsigned refocus_hash(const char *s) {
+    unsigned h = 2166136261u;
+    for (; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
+    return h;
+}
+
+typedef struct { const char *name; int idx; } RefocusSlot;
+
+// Balayage direct, sans table : meme resultat, seulement quadratique. Sert de repli quand
+// l'allocation echoue -- un rafraichissement lent vaut mieux qu'un focus perdu.
+static int refocus_scan(const char *const *oldnames, int oldn, int oldsel,
+                        const char *const *newnames, int newn) {
+    for (int step = 0; step < 2; step++) {
+        int dir = step ? -1 : 1;
+        for (int oi = step ? oldsel - 1 : oldsel; oi >= 0 && oi < oldn; oi += dir)
+            for (int di = 0; di < newn; di++)
+                if (strcmp(newnames[di], oldnames[oi]) == 0) return di;
+    }
+    return -1;
+}
+
+int files_refocus(const char *const *oldnames, int oldn, int oldsel,
+                  const char *const *newnames, int newn) {
+    if (oldsel < 0 || oldsel >= oldn || newn <= 0) return -1;
+
+    // Table a adressage ouvert, au moins deux fois plus grande que le nombre de noms : elle
+    // garde donc toujours une case libre, ce qui borne les sondages et interdit la boucle
+    // infinie sur une table pleine.
+    int cap = 16;
+    while (cap < newn * 2) cap <<= 1;
+    RefocusSlot *tab = (RefocusSlot *)calloc((size_t)cap, sizeof(RefocusSlot));
+    if (!tab) return refocus_scan(oldnames, oldn, oldsel, newnames, newn);
+
+    unsigned mask = (unsigned)(cap - 1);
+    for (int di = 0; di < newn; di++) {
+        unsigned p = refocus_hash(newnames[di]) & mask;
+        while (tab[p].name) p = (p + 1) & mask;
+        tab[p].name = newnames[di];
+        tab[p].idx  = di;
+    }
+
+    int found = -1;
+    for (int step = 0; step < 2 && found < 0; step++) {
+        int dir = step ? -1 : 1;
+        for (int oi = step ? oldsel - 1 : oldsel; oi >= 0 && oi < oldn; oi += dir) {
+            const char *nm = oldnames[oi];
+            unsigned p = refocus_hash(nm) & mask;
+            while (tab[p].name) {
+                if (strcmp(tab[p].name, nm) == 0) { found = tab[p].idx; break; }
+                p = (p + 1) & mask;
+            }
+            if (found >= 0) break;
+        }
+    }
+    free(tab);
+    return found;
+}

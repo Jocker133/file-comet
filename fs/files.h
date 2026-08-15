@@ -120,4 +120,20 @@ void files_path_up(char *path);
 // 0 si echec. Pur (testable sans disque).
 int files_long_wpath(const char *utf8_dir, wchar_t *out, int out_cap);
 
+// Ou poser le focus apres un rafraichissement du listing. `oldnames`/`newnames` sont les noms
+// AFFICHES (deja filtres et tries) d'avant et d'apres, `oldsel` l'indice focalise d'avant.
+// Renvoie l'indice dans `newnames`, ou -1 si plus rien ne subsiste.
+//
+// Le nom d'abord : les indices ont bouge (re-tri, insertions), le nom est l'identite stable.
+// S'il a DISPARU -- le cas ordinaire d'une suppression, qui vise justement la ligne focalisee --
+// on descend jusqu'au premier voisin survivant, puis on remonte si on etait en fin de liste.
+// Rendre -1 laisserait le focus nulle part, et la fleche Bas repartirait du premier element.
+//
+// Lineaire : une table de hachage des nouveaux noms, puis un seul parcours des anciens. Chercher
+// chaque nom en balayant la nouvelle liste serait quadratique, et supprimer une selection de
+// plusieurs dizaines de milliers de fichiers figerait l'interface a chaque rafraichissement.
+// Pure (testable sans disque).
+int files_refocus(const char *const *oldnames, int oldn, int oldsel,
+                  const char *const *newnames, int newn);
+
 #endif // FILES_H

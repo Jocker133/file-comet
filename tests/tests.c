@@ -946,6 +946,59 @@ static void test_extension_nulle(void) {
     CHECK(p[0] == 0);
 }
 
+// files_refocus : ou atterrit le focus quand le listing est rafraichi. Le cas qui compte est la
+// SUPPRESSION -- elle emporte justement la ligne focalisee, et sans repli le focus retombait au
+// premier element de la liste.
+static void test_refocus(void) {
+    const char *before[] = { "a", "b", "c", "d", "e" };
+
+    // La ligne existe encore : le focus la suit par son nom, meme si son indice a bouge.
+    const char *same[]  = { "a", "b", "c", "d", "e" };
+    CHECK(files_refocus(before, 5, 2, same, 5) == 2);
+    const char *ins[]   = { "A0", "a", "b", "c", "d", "e" };   // une insertion en tete decale tout
+    CHECK(files_refocus(before, 5, 2, ins, 6) == 3);
+
+    // La ligne focalisee a disparu : on prend le VOISIN DU DESSOUS, pas le debut de la liste.
+    const char *delc[]  = { "a", "b", "d", "e" };
+    CHECK(files_refocus(before, 5, 2, delc, 4) == 2);          // "c" parti -> "d", au meme rang
+
+    // Un bloc entier supprime : on descend jusqu'au premier survivant.
+    const char *delbcd[] = { "a", "e" };
+    CHECK(files_refocus(before, 5, 1, delbcd, 2) == 1);        // b,c,d partis -> "e"
+
+    // Focus en FIN de liste et rien en dessous : on remonte.
+    const char *deldel[] = { "a", "b", "c" };
+    CHECK(files_refocus(before, 5, 4, deldel, 3) == 2);        // "e" parti, pas de suivant -> "c"
+    CHECK(files_refocus(before, 5, 3, deldel, 3) == 2);        // "d" parti -> "c" aussi
+
+    // Cas limites : plus rien, pas de focus au depart, indices hors bornes.
+    CHECK(files_refocus(before, 5, 2, same, 0) == -1);
+    CHECK(files_refocus(before, 5, -1, same, 5) == -1);
+    CHECK(files_refocus(before, 5, 9, same, 5) == -1);
+    CHECK(files_refocus(before, 0, 0, same, 5) == -1);
+}
+
+// Le repli quadratique doit rendre EXACTEMENT le meme verdict que la voie avec table : c'est la
+// seule chose qui rend l'echec d'allocation sans consequence visible.
+static void test_refocus_volume(void) {
+    enum { N = 4000 };
+    static char  buf[N][16];
+    static const char *old_[N];
+    static const char *new_[N];
+    for (int i = 0; i < N; i++) { snprintf(buf[i], sizeof(buf[i]), "f%04d", i); old_[i] = buf[i]; }
+
+    // On supprime tout le bloc [10, N-2] : le seul survivant sous le focus est le dernier.
+    int nn = 0;
+    for (int i = 0; i < N; i++) if (i < 10 || i == N - 1) new_[nn++] = buf[i];
+    CHECK(nn == 11);
+    CHECK(files_refocus(old_, N, 500, new_, nn) == 10);        // -> "f3999", le dernier
+    CHECK(files_refocus(old_, N, 5,   new_, nn) == 5);         // toujours la : inchange
+
+    // Aucun survivant du tout.
+    const char *none[] = { "zzz" };
+    CHECK(files_refocus(old_, N, 500, none, 1) == -1);
+}
+
 static void test_prof_frame(void) {
     prof_reset();
     CHECK(prof_frames() == 0);
@@ -1498,6 +1551,8 @@ int main(void) {
     RUN_TEST(test_marks_follow_and_die);
 
     RUN_TEST(test_extension_nulle);
+    RUN_TEST(test_refocus);
+    RUN_TEST(test_refocus_volume);
     RUN_TEST(test_prof_frame);
     RUN_TEST(test_prof_window);
     RUN_TEST(test_prof_coverage);
