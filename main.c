@@ -61,6 +61,7 @@
 // Message poste par le file watcher quand le dossier courant change sur le disque.
 #define WM_FSCHANGE (WM_APP + 1)
 #define WM_THUMB    (WM_APP + 2)   // une miniature est prete -> redessiner la grille
+#define WM_ICON     (WM_APP + 3)   // une icone par-fichier est prete -> redessiner
 
 // COL(c) -> deplace dans theme.h (macro couleur partagee).
 #include <assert.h>
@@ -2342,6 +2343,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             return 0;
 
         case WM_THUMB:               // une miniature de la grille est prete (upload au pump)
+        case WM_ICON:                // idem pour une icone par-fichier (exe/lnk/ico)
             g_dirty = 1;
             return 0;
 
@@ -13218,6 +13220,7 @@ int main(int argc, char **argv) {
     // Miniatures de la vue grille : thread d'extraction (cache de miniatures du shell) +
     // atlas GPU dedie. APRES renderer_create : thumbs_start cree sa texture sur le device.
     thumbs_start(hwnd, WM_THUMB);
+    icons_start_async(hwnd, WM_ICON);   // icones par-fichier : le shell hors du thread UI
     renderer_set_thumbs(thumbs_atlas_tex());
     BOOT_STEP("miniatures");
 

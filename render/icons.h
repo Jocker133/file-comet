@@ -19,6 +19,11 @@ int icons_size(void);
 // avant de dessiner : sans mips a jour, une grande cellule s efface quand on la montre petite.
 void icons_pump(void);
 
+// Demarre le thread d'extraction des icones PAR FICHIER (exe/lnk/ico...). `msg` est poste a
+// `hwnd` quand une icone est prete, pour reveiller le rendu. Sans cet appel, ces icones ne
+// sont jamais demandees et l'icone generique du type reste affichee -- jamais de blocage.
+void icons_start_async(void *hwnd, unsigned int msg);
+
 // Remplit les UV de l'icone correspondant a l'entree (nom UTF-8, dossier ou non).
 // `want_big` = 1 -> icone jumbo (grandes vignettes, nette en grand) ; 0 -> petite icone NATIVE
 // (nette et lisible en 16-24 px : "PDF" reste lisible, comme l'Explorateur).

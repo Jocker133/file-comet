@@ -56,6 +56,7 @@ typedef struct {
     int sm, lg;
     int perfile;                  // 1 = icone par-fichier (exe/lnk/ico) : invalidable ;
                                   // 0 = entree d'icons_get_path (lecteurs/dossiers stables)
+    int pending;                  // 1 = extraction en vol : afficher l'icone generique du type
 } FileIcon;
 #define FICACHE_MAX 512
 static FileIcon g_ficache[FICACHE_MAX];
@@ -159,7 +160,10 @@ static void upload_cell(int cx, int cy, int cell, const unsigned char *px) {
     g_mips_dirty = 1;
 }
 
+static void ico_drain(void);   // defini avec le bloc asynchrone, plus bas
+
 void icons_pump(void) {
+    ico_drain();
     if (!g_mips_dirty) return;
     g_mips_dirty = 0;
     renderer_texture_gen_mips(g_tex);   // sans mips a jour, une grande cellule "s'efface" en petit
@@ -221,8 +225,30 @@ static int store_small(const wchar_t *path, DWORD attr, UINT flags) {
 }
 
 // Grande icone JUMBO d'un chemin -> index de grande cellule, ou -1.
-static int store_large(const wchar_t *path, DWORD attr, UINT flags) {
+// Decode un HICON de cote `src` dans une GRANDE cellule -> index, ou -1. Ne DETRUIT PAS
+// l'icone : l'appelant sait d'ou elle vient. Jumelle de store_small_from_icon ; c'est par
+// elle que passe l'extraction differee, qui n'a qu'un HICON en main et jamais de chemin.
+static int store_large_from_icon(HICON hic, int src) {
+    if (!hic || src <= 0) return -1;
     if (g_next_lg >= g_max_lg) return -1;
+    int idx = -1;
+    unsigned char *big = (unsigned char *)malloc((size_t)src * src * 4);
+    unsigned char *dst = (unsigned char *)malloc((size_t)g_lg * g_lg * 4);
+    if (big && dst) {
+        memset(big, 0, (size_t)src * src * 4);
+        if (icon_to_bgra(hic, big, src)) {
+            downscale_bgra(big, src, dst, g_lg);
+            idx = g_next_lg++;
+            int cx = (idx % g_cols_lg) * g_lg;
+            int cy = (idx / g_cols_lg) * g_lg;
+            upload_cell(cx, cy, g_lg, dst);
+        }
+    }
+    free(big); free(dst);
+    return idx;
+}
+
+static int store_large(const wchar_t *path, DWORD attr, UINT flags) {
     HICON hic = NULL;
     if (g_himl) {
         SHFILEINFOW sfi = {0};
@@ -235,20 +261,7 @@ static int store_large(const wchar_t *path, DWORD attr, UINT flags) {
             hic = sfi.hIcon;
     }
     if (!hic) return -1;
-    int idx = -1;
-    unsigned char *big = (unsigned char *)malloc((size_t)g_src * g_src * 4);
-    unsigned char *dst = (unsigned char *)malloc((size_t)g_lg  * g_lg  * 4);
-    if (big && dst) {
-        memset(big, 0, (size_t)g_src * g_src * 4);
-        if (icon_to_bgra(hic, big, g_src)) {
-            downscale_bgra(big, g_src, dst, g_lg);
-            idx = g_next_lg++;
-            int cx = (idx % g_cols_lg) * g_lg;
-            int cy = (idx / g_cols_lg) * g_lg;
-            upload_cell(cx, cy, g_lg, dst);
-        }
-    }
-    free(big); free(dst);
+    int idx = store_large_from_icon(hic, g_src);
     DestroyIcon(hic);
     return idx;
 }
@@ -450,6 +463,173 @@ static int is_perfile_ext(const char *name) {
     return 0;
 }
 
+// ============ Icones PAR FICHIER : l'appel au shell quitte le thread d'interface ============
+// L'icone d'un exe/lnk/ico se demande au shell avec le VRAI chemin. Cet appel OUVRE le
+// fichier, et pour un .lnk il RESOUT la cible : un raccourci vers un partage eteint coute le
+// delai SMB entier. Fait pendant l'emission de la frame -- ce qu'on faisait -- il figeait
+// l'affichage, et c'est le raisonnement deja ecrit pour l'icone des lecteurs reseau
+// (icons_get_drivenet) qui n'avait simplement pas ete applique ici.
+//
+// La coupure est placee au seul endroit qui touche le fichier. Le thread d'extraction appelle
+// SHGetFileInfo et ne rapporte qu'un INDEX dans la liste d'images du systeme (a defaut, un
+// HICON). Lire cette liste, decoder, ecrire dans l'atlas : tout cela reste sur le thread
+// d'interface, seul autorise a toucher la texture. L'index reste valable, la liste est un
+// cache du systeme -- on ne perd donc pas la source jumbo, donc pas la qualite en grille.
+//
+// Pas de chien de garde ici, et il n'en faut pas : personne n'attend le resultat. Une
+// extension d'icone qui ne revient jamais ne coute que son thread, et l'icone generique du
+// type reste affichee a la place.
+#define ICOQ_CAP 256
+
+typedef struct IcoReq {
+    unsigned long long hash, dirhash;
+    int      gen;
+    UINT     ovl;              // SHGFI_LINKOVERLAY pour les .lnk
+    wchar_t  wpath[1024];
+} IcoReq;
+
+typedef struct IcoRes {
+    unsigned long long hash, dirhash;
+    int   gen;
+    int   iicon;               // index dans la liste d'images du systeme (-1 = aucun)
+    HICON hsm, hlg;            // repli direct ; detruits par le consommateur
+} IcoRes;
+
+static CRITICAL_SECTION   g_icoq_lock;
+static CONDITION_VARIABLE g_icoq_cv;
+static IcoReq  g_icoq[ICOQ_CAP];   static int g_icoq_n;
+static IcoRes  g_icor[ICOQ_CAP];   static int g_icor_n;
+static int     g_ico_started = 0;
+static HWND    g_ico_hwnd = NULL;
+static unsigned g_ico_msg = 0;
+// Generation : elle invalide d'un coup tout ce qui est EN VOL. Sans elle, une extraction
+// partie avant une perte de device (ou avant l'oubli d'un dossier) reviendrait poser son
+// icone dans un atlas qui n'est plus le sien.
+static volatile LONG g_ico_gen = 0;
+
+static DWORD WINAPI ico_thread(LPVOID unused) {
+    (void)unused;
+    for (;;) {
+        IcoReq req;
+        EnterCriticalSection(&g_icoq_lock);
+        while (g_icoq_n == 0) SleepConditionVariableCS(&g_icoq_cv, &g_icoq_lock, INFINITE);
+        // LIFO : la derniere demande est celle de la ligne qu'on regarde. Sur un gros dossier
+        // qu'on traverse vite, servir d'abord le plus recent met l'icone la ou sont les yeux.
+        req = g_icoq[--g_icoq_n];
+        LeaveCriticalSection(&g_icoq_lock);
+
+        IcoRes res;
+        memset(&res, 0, sizeof(res));
+        res.hash = req.hash; res.dirhash = req.dirhash; res.gen = req.gen; res.iicon = -1;
+
+        // Les TROIS formes sont rapportees, pas seulement en repli : c'est le rendu qui choisit,
+        // et son choix depend de g_sm, qui lui appartient. L'index donne la source jumbo (la
+        // meilleure qualite) mais perd la fleche de raccourci ; les deux HICON la portent. Ne
+        // ramener que l'index nous priverait de la fleche, ne ramener que les HICON nous
+        // priverait du jumbo. Ces appels sont ici sans importance : personne n'attend.
+        SHFILEINFOW sfi;
+        memset(&sfi, 0, sizeof(sfi));
+        if (SHGetFileInfoW(req.wpath, 0, &sfi, sizeof(sfi), SHGFI_SYSICONINDEX | req.ovl))
+            res.iicon = sfi.iIcon;
+        memset(&sfi, 0, sizeof(sfi));
+        if (SHGetFileInfoW(req.wpath, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON | req.ovl))
+            res.hlg = sfi.hIcon;
+        memset(&sfi, 0, sizeof(sfi));
+        if (SHGetFileInfoW(req.wpath, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_SMALLICON | req.ovl))
+            res.hsm = sfi.hIcon;
+
+        int posted = 0;
+        EnterCriticalSection(&g_icoq_lock);
+        if (g_icor_n < ICOQ_CAP) { g_icor[g_icor_n++] = res; posted = 1; }
+        LeaveCriticalSection(&g_icoq_lock);
+        if (!posted) {   // file de retour pleine : on jette, l'icone generique reste
+            if (res.hsm) DestroyIcon(res.hsm);
+            if (res.hlg) DestroyIcon(res.hlg);
+        } else if (g_ico_hwnd) {
+            PostMessageW(g_ico_hwnd, g_ico_msg, 0, 0);   // reveille le rendu : le pump ramassera
+        }
+    }
+}
+
+void icons_start_async(void *hwnd, unsigned int msg) {
+    if (g_ico_started) return;
+    g_ico_hwnd = (HWND)hwnd;
+    g_ico_msg  = msg;
+    InitializeCriticalSection(&g_icoq_lock);
+    InitializeConditionVariable(&g_icoq_cv);
+    HANDLE t = CreateThread(NULL, 0, ico_thread, NULL, 0, NULL);
+    if (t) { CloseHandle(t); g_ico_started = 1; }
+    else   { DeleteCriticalSection(&g_icoq_lock); }
+}
+
+// Depose une demande. 1 = acceptee (l'entree de cache peut passer "en attente").
+static int ico_request(unsigned long long hash, unsigned long long dirhash,
+                       const wchar_t *wpath, UINT ovl) {
+    if (!g_ico_started) return 0;
+    int ok = 0;
+    EnterCriticalSection(&g_icoq_lock);
+    if (g_icoq_n < ICOQ_CAP) {
+        IcoReq *q = &g_icoq[g_icoq_n++];
+        q->hash = hash; q->dirhash = dirhash; q->gen = (int)g_ico_gen; q->ovl = ovl;
+        _snwprintf_s(q->wpath, 1024, _TRUNCATE, L"%ls", wpath);
+        ok = 1;
+    }
+    LeaveCriticalSection(&g_icoq_lock);
+    if (ok) WakeConditionVariable(&g_icoq_cv);
+    return ok;
+}
+
+// (thread d'interface) Ramasse les extractions terminees et les pose dans l'atlas.
+static void ico_drain(void) {
+    for (;;) {
+        IcoRes r;
+        EnterCriticalSection(&g_icoq_lock);
+        if (g_icor_n == 0) { LeaveCriticalSection(&g_icoq_lock); break; }
+        r = g_icor[--g_icor_n];
+        LeaveCriticalSection(&g_icoq_lock);
+
+        if (r.gen != (int)g_ico_gen) {   // atlas recree ou dossier oublie entre-temps
+            if (r.hsm) DestroyIcon(r.hsm);
+            if (r.hlg) DestroyIcon(r.hlg);
+            continue;
+        }
+
+        // Meme choix de source qu'avant le decoupage : au-dela de 16 px la petite cellule est
+        // remplie depuis la source jumbo (reduire coute moins qu'agrandir), et c'est la seule
+        // voie qui perd la fleche de raccourci -- a 16 px on garde donc l'icone SMALL, qui la
+        // porte.
+        HICON jumbo = NULL;
+        if (r.iicon >= 0 && g_himl)
+            g_himl->lpVtbl->GetIcon(g_himl, r.iicon, ILD_TRANSPARENT, &jumbo);
+        int big_src = GetSystemMetrics(SM_CXICON);
+        if (big_src <= 0) big_src = 32;
+
+        int sm = -1, lg = -1;
+        if (g_sm > 16) {
+            if (jumbo)            sm = store_small_from_icon(jumbo, g_src);
+            if (sm < 0 && r.hlg)  sm = store_small_from_icon(r.hlg, big_src);
+        } else if (r.hsm) {
+            sm = store_small_from_icon(r.hsm, 16);
+        }
+        if (jumbo)           lg = store_large_from_icon(jumbo, g_src);
+        if (lg < 0 && r.hlg) lg = store_large_from_icon(r.hlg, big_src);
+
+        if (jumbo)  DestroyIcon(jumbo);
+        if (r.hsm)  DestroyIcon(r.hsm);
+        if (r.hlg)  DestroyIcon(r.hlg);
+
+        // L'entree est retrouvee par son HASH, jamais par un indice : le cache se compacte par
+        // echange avec le dernier (icons_invalidate_dir), les indices ne survivent pas au vol.
+        for (int i = 0; i < g_ficache_n; i++) {
+            if (g_ficache[i].hash != r.hash) continue;
+            g_ficache[i].sm = sm;
+            g_ficache[i].lg = lg;
+            g_ficache[i].pending = 0;
+            break;
+        }
+    }
+}
+
 void icons_get_file(const char *path, const char *name, int is_dir, int want_big,
                     float *u0, float *v0, float *u1, float *v1) {
     // exe/lnk/ico... : icone EMBARQUEE -> on interroge le VRAI chemin, cache par fichier.
@@ -461,20 +641,27 @@ void icons_get_file(const char *path, const char *name, int is_dir, int want_big
             wchar_t w[1024];
             if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) > 0) {
                 // .lnk : FLECHE de raccourci en superposition (sinon un raccourci vers un
-                // dossier a EXACTEMENT l'icone d'un dossier). L'overlay ne
-                // s'applique qu'a la voie SHGFI_ICON : la petite icone (Details/Liste) l'a ;
-                // la grande (grille) passe par l'image-list jumbo, qui l'ignore.
+                // dossier a EXACTEMENT l'icone d'un dossier).
                 const char *idot = strrchr(name, '.');
                 UINT ovl = (idot && _stricmp(idot, ".lnk") == 0) ? SHGFI_LINKOVERLAY : 0;
-                fi = &g_ficache[g_ficache_n++];
-                fi->hash    = hsh;
-                fi->dirhash = hash_dir_of(path);
-                fi->perfile = 1;
-                fi->sm = store_small(w, 0, ovl); // flags=0 : vraie icone du fichier (pas le generique du type)
-                fi->lg = store_large(w, 0, ovl);
+                // L'entree n'est posee QUE si la demande a ete acceptee. Sinon elle resterait
+                // "en attente" a jamais, et cette ligne n'aurait plus aucune icone -- pas meme
+                // la generique, puisqu'une entree presente coupe le repli.
+                if (ico_request(hsh, hash_dir_of(path), w, ovl)) {
+                    fi = &g_ficache[g_ficache_n++];
+                    fi->hash    = hsh;
+                    fi->dirhash = hash_dir_of(path);
+                    fi->perfile = 1;
+                    fi->pending = 1;
+                    fi->sm = -1;
+                    fi->lg = -1;
+                }
             }
         }
-        if (fi && (fi->sm >= 0 || fi->lg >= 0)) {
+        // En attente, ou extraction sans resultat : on tombe sur l'icone generique du TYPE,
+        // juste en dessous. Elle s'obtient sur un chemin FACTICE (SHGFI_USEFILEATTRIBUTES),
+        // donc sans jamais toucher le disque -- c'est ce qui la rend sure ici.
+        if (fi && !fi->pending && (fi->sm >= 0 || fi->lg >= 0)) {
             Entry tmp; tmp.key[0] = 0; tmp.sm = fi->sm; tmp.lg = fi->lg;
             entry_uv(&tmp, want_big, u0, v0, u1, v1);
             return;
@@ -580,6 +767,9 @@ void icons_invalidate_dir(const char *dir) {
         else
             i++;
     }
+    // Les extractions EN VOL sur ce dossier n'ont plus d'entree ou se poser : on tourne la
+    // generation pour qu'elles soient jetees a l'arrivee au lieu de chercher un hash absent.
+    InterlockedIncrement(&g_ico_gen);
 }
 
 // Apres une PERTE du device GPU : l'atlas (texture) et TOUS les index de cellules caches
@@ -587,6 +777,7 @@ void icons_invalidate_dir(const char *dir) {
 // demande. (L'appelant re-remplit ensuite les UV FIGEES : Places, marque-pages.)
 void icons_reset_gpu(void) {
     if (g_himl) { g_himl->lpVtbl->Release(g_himl); g_himl = NULL; }
+    InterlockedIncrement(&g_ico_gen);   // l'atlas change : ce qui est en vol ne le vise plus
     g_ficache_n  = 0;
     g_thispc_idx = -2;
     icons_menu_cache_clear();   // les UV memorisees pointent vers l'ancien atlas
