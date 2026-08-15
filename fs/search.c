@@ -119,6 +119,7 @@ static int search_aborted(SearchCtx *c) {
 static WorkerLocal *acquire_worker_local(SearchShared *sh) {
     if (t_worker && t_worker_gen == sh->gen) return t_worker;
     WorkerLocal *wl = (WorkerLocal *)malloc(sizeof(WorkerLocal));
+    if (!wl) return NULL;   // l'appelant renonce a sa part : la recherche rend moins, pas rien
     memset(wl, 0, sizeof(*wl));
     wl->gen = sh->gen;
     // Grosses reserves d'adressage (gratuit en 64 bits), commit lazy. Ces tailles sont
@@ -451,12 +452,17 @@ static void CALLBACK search_job_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_W
 
     int aborted = (g_search_cur_gen[sh->pane] != (LONG)sh->gen);
     if (!aborted) {
+        // Sans WorkerLocal, ce worker n'a nulle part ou ecrire : il abandonne SA part du
+        // parcours. Le decompte `outstanding` plus bas reste juste, donc la recherche se
+        // termine normalement -- avec moins de resultats, mais elle se termine.
         WorkerLocal *wl = acquire_worker_local(sh);
-        SearchCtx c = {0};
-        c.sh = sh;
-        c.wl = wl;
-        for (int i = 0; i < job->ndir; i++)
-            search_walk(&c, job->dirs[i].wpath, job->dirs[i].wlen, job->dirs[i].rel);
+        if (wl) {
+            SearchCtx c = {0};
+            c.sh = sh;
+            c.wl = wl;
+            for (int i = 0; i < job->ndir; i++)
+                search_walk(&c, job->dirs[i].wpath, job->dirs[i].wlen, job->dirs[i].rel);
+        }
     }
 
     free(job);
@@ -476,6 +482,15 @@ static void CALLBACK search_job_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_W
 void request_search(Pane *pane, int idx) {
     double _t0 = now_ms();
     LOG("request_search pane=%d dir=\"%s\"", idx, pane->dir);
+
+    // Les deux seules etapes faillibles, faites AVANT de toucher au panneau : plus bas on
+    // incremente la generation, on allume le voyant de recherche et on oublie les resultats
+    // precedents. Echouer au milieu laisserait une recherche a moitie lancee que personne ne
+    // viendrait terminer -- le voyant tournerait indefiniment.
+    SearchShared *sh  = (SearchShared *)malloc(sizeof(SearchShared));
+    SearchJob    *job = (SearchJob *)malloc(sizeof(SearchJob));
+    if (!sh || !job) { free(job); free(sh); return; }
+
     pane->searching             = 1;
     pane->search_done           = 0;
     pane->search_gen++;
@@ -500,7 +515,6 @@ void request_search(Pane *pane, int idx) {
     pane->search_filtered_count = 0;
     pane->selected = -1; pane->anchor = -1; pane->scroll_y = 0;
 
-    SearchShared *sh = (SearchShared *)malloc(sizeof(SearchShared));
     memset(sh, 0, sizeof(*sh));
     sh->gen         = pane->search_gen;
     sh->pane        = idx;
@@ -508,7 +522,6 @@ void request_search(Pane *pane, int idx) {
     InitializeCriticalSection(&sh->lock);
     pane->search_shared = sh;
 
-    SearchJob *job = (SearchJob *)malloc(sizeof(SearchJob));
     job->sh = sh;
     job->ndir = 1;
     job->dirs[0].rel[0] = 0;

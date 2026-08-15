@@ -362,6 +362,7 @@ void kick_size_jobs(Pane *pane, int pane_idx, int force) {
         // priorite background, NtQuery) et invisible (la valeur en cache est deja affichee).
         if (g_size_pending_count >= SIZE_QUEUE_CAP) break;
         SizeRequest *req = (SizeRequest *)malloc(sizeof(SizeRequest));
+        if (!req) break;   // plus de memoire : les tailles restantes s'afficheront "--"
         snprintf(req->path, sizeof(req->path), "%s", fpath);
         req->index = i;
         req->gen   = pane->size_gen;

@@ -686,7 +686,9 @@ static int fop_paste_copy(FopJob *j) {
                              (const wchar_t *const *)names, FOF_RENAMEONCOLLISION, j->owner, NULL)) ok = 0;
 
     for (int i = 0; i < n; i++) free(names[i]);
-    for (int i = 0; i < ns.cap; i++) free(ns.slot[i]);
+    // `ns.slot` peut etre nul (calloc rate) : nset_take le tolere deja en ne bloquant aucun
+    // nom, le nettoyage doit le tolerer aussi.
+    if (ns.slot) for (int i = 0; i < ns.cap; i++) free(ns.slot[i]);
     free(ns.slot); free(names); free(srcs);
     return ok;
 }

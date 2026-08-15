@@ -184,6 +184,14 @@ void kick_scan(Pane *pane, int idx, const char *path) {
         return;
     }
     pane->is_thispc = 0;
+
+    // La demande est allouee AVANT que quoi que ce soit ne bouge : c'est la seule etape de
+    // cette fonction qui peut echouer, et la placer en tete evite d'avoir a defaire une
+    // navigation deja engagee (dossier change, fil d'Ariane reecrit, voyant d'attente
+    // allume). Si elle rate, on n'a rien touche et on reste ou on etait.
+    ScanRequest *req = (ScanRequest *)malloc(sizeof(ScanRequest));
+    if (!req) return;
+
     // Meme dossier + contenu deja charge => c'est un REFRESH : on preservera la vue
     // (scroll/selection/filtre). Dossier different => navigation : on reinitialisera.
     pane->preserve_next = (pane->files.count > 0 && strcmp(pane->dir, path) == 0);
@@ -225,7 +233,6 @@ void kick_scan(Pane *pane, int idx, const char *path) {
     pane->scan_gen++;
     pane->scanning = 1;
 
-    ScanRequest *req = (ScanRequest *)malloc(sizeof(ScanRequest));
     snprintf(req->path, sizeof(req->path), "%s", pane->dir);
     req->gen  = pane->scan_gen;
     req->pane = idx;          // ce scan appartient a cet onglet
