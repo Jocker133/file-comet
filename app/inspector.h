@@ -76,6 +76,11 @@ void inspector_split(float *cx, float *cy, float *cw, float *ch, float top_reser
 // nombre de shapes emises.
 int inspector_build_emit(const Theme *th, int w, int h);
 
+// Demarre le thread de lecture des proprietes shell. `msg` est poste a `hwnd` quand un
+// resultat est pret, pour reveiller le rendu. Sans cet appel, la carte complete reste sans
+// lignes de proprietes -- mais jamais au prix d'un blocage.
+void inspector_props_start(void *hwnd, unsigned int msg);
+
 // Le point (mx,my) est-il sur le separateur ? 0 = non, 1 = vertical (curseur <->),
 // 2 = horizontal (curseur haut-bas).
 int  inspector_divider_at(int mx, int my);

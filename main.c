@@ -62,6 +62,7 @@
 #define WM_FSCHANGE (WM_APP + 1)
 #define WM_THUMB    (WM_APP + 2)   // une miniature est prete -> redessiner la grille
 #define WM_ICON     (WM_APP + 3)   // une icone par-fichier est prete -> redessiner
+#define WM_PROPS    (WM_APP + 4)   // les proprietes shell d'un fichier sont lues
 
 // COL(c) -> deplace dans theme.h (macro couleur partagee).
 #include <assert.h>
@@ -2344,6 +2345,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
         case WM_THUMB:               // une miniature de la grille est prete (upload au pump)
         case WM_ICON:                // idem pour une icone par-fichier (exe/lnk/ico)
+        case WM_PROPS:               // idem pour les proprietes shell de la carte
             g_dirty = 1;
             return 0;
 
@@ -13221,6 +13223,7 @@ int main(int argc, char **argv) {
     // atlas GPU dedie. APRES renderer_create : thumbs_start cree sa texture sur le device.
     thumbs_start(hwnd, WM_THUMB);
     icons_start_async(hwnd, WM_ICON);   // icones par-fichier : le shell hors du thread UI
+    inspector_props_start(hwnd, WM_PROPS);   // idem pour les gestionnaires de proprietes
     renderer_set_thumbs(thumbs_atlas_tex());
     BOOT_STEP("miniatures");
 

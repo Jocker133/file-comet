@@ -606,17 +606,20 @@ static int load_pdf_page(const wchar_t *wpath, int page) {
     return g_tex != 0;
 }
 
-// Charge TOUTES les proprietes shell du fichier (libelles localises + valeurs formatees),
-// comme l'onglet "Details" de l'Explorateur. Appele paresseusement (carte niveau 2).
-static void load_props(const wchar_t *wpath) {
-    g_meta_n = 0;
+// Lit TOUTES les proprietes shell du fichier (libelles localises + valeurs formatees), comme
+// l'onglet "Details" de l'Explorateur, et les ecrit dans les tampons FOURNIS -- jamais dans
+// les globales de la carte. C'est ce qui permet de l'appeler depuis un autre thread : le
+// resultat n'est publie qu'apres coup, et seulement s'il est encore d'actualite.
+// Renvoie le nombre de lignes ecrites.
+static int props_collect(const wchar_t *wpath, char (*lab)[64], char (*val)[160]) {
+    int out_n = 0;
     IPropertyStore *ps = NULL;
     if (FAILED(SHGetPropertyStoreFromParsingName(wpath, NULL, GPS_DEFAULT,
                                                  &IID_IPropertyStore, (void **)&ps)) || !ps)
-        return;
+        return 0;
     DWORD n = 0;
     IPropertyStore_GetCount(ps, &n);
-    for (DWORD i = 0; i < n && g_meta_n < META_MAX; i++) {
+    for (DWORD i = 0; i < n && out_n < META_MAX; i++) {
         PROPERTYKEY key;
         if (FAILED(IPropertyStore_GetAt(ps, i, &key))) continue;
 
@@ -638,9 +641,9 @@ static void load_props(const wchar_t *wpath) {
         if (SUCCEEDED(IPropertyStore_GetValue(ps, &key, &v)) &&
             SUCCEEDED(PSFormatForDisplayAlloc(&key, &v, PDFF_DEFAULT, &wdisp)) &&
             wdisp && wdisp[0]) {
-            WideCharToMultiByte(CP_UTF8, 0, wlabel, -1, g_meta_label[g_meta_n], 64, NULL, NULL);
-            WideCharToMultiByte(CP_UTF8, 0, wdisp,  -1, g_meta_value[g_meta_n], 160, NULL, NULL);
-            g_meta_n++;
+            WideCharToMultiByte(CP_UTF8, 0, wlabel, -1, lab[out_n], 64, NULL, NULL);
+            WideCharToMultiByte(CP_UTF8, 0, wdisp,  -1, val[out_n], 160, NULL, NULL);
+            out_n++;
         }
         if (wdisp) CoTaskMemFree(wdisp);
         PropVariantClear(&v);
@@ -648,7 +651,103 @@ static void load_props(const wchar_t *wpath) {
         IPropertyDescription_Release(pd);
     }
     IPropertyStore_Release(ps);
+    return out_n;
+}
+
+// ============ Proprietes shell : la lecture quitte le thread d'interface ==================
+// SHGetPropertyStoreFromParsingName charge les GESTIONNAIRES DE PROPRIETES tiers -- ceux des
+// codecs video, des PDF, des formats RAW -- dans notre processus, puis les interroge. Sur un
+// gros conteneur la lecture prend des centaines de millisecondes, sur un fichier distant le
+// temps du reseau. On le faisait depuis l'emission de la frame, donc au prix d'images sautees.
+//
+// Comme pour les icones, la reponse est l'asynchronie plutot qu'un delai : personne n'a besoin
+// de ces lignes pour dessiner le reste de la carte. Tant qu'elles n'arrivent pas, elle montre
+// ce qu'elle sait deja -- nom, type, taille, dates -- et elles s'y ajoutent a l'arrivee.
+//
+// UNE demande a la fois, et une nouvelle REMPLACE celle qui attend : la carte ne montre qu'un
+// fichier, et parcourir une liste au clavier ne doit pas mettre en file les proprietes de tout
+// ce qu'on a traverse, seulement celles du fichier ou l'on s'arrete. Une generation tranche a
+// l'arrivee : un resultat qui n'est plus celui du fichier affiche est jete.
+static CRITICAL_SECTION   g_prop_lock;
+static CONDITION_VARIABLE g_prop_cv;
+static int      g_prop_started   = 0;
+static HWND     g_prop_hwnd      = NULL;
+static unsigned g_prop_msg       = 0;
+static wchar_t  g_prop_want[1024];        // demande en attente ("" = rien a prendre)
+static int      g_prop_gen       = 0;     // increment a chaque demande
+static int      g_prop_ready_gen = -1;    // generation du resultat pose (-1 = aucun)
+static char     g_prop_res_label[META_MAX][64];
+static char     g_prop_res_value[META_MAX][160];
+static int      g_prop_res_n     = 0;
+
+static DWORD WINAPI prop_thread(LPVOID unused) {
+    (void)unused;
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    for (;;) {
+        wchar_t path[1024];
+        int gen;
+        EnterCriticalSection(&g_prop_lock);
+        while (!g_prop_want[0]) SleepConditionVariableCS(&g_prop_cv, &g_prop_lock, INFINITE);
+        _snwprintf_s(path, 1024, _TRUNCATE, L"%ls", g_prop_want);
+        gen = g_prop_gen;
+        g_prop_want[0] = 0;
+        LeaveCriticalSection(&g_prop_lock);
+
+        char lab[META_MAX][64];
+        char val[META_MAX][160];
+        int  n = props_collect(path, lab, val);
+
+        EnterCriticalSection(&g_prop_lock);
+        if (g_prop_gen == gen) {          // toujours le fichier affiche : on publie
+            memcpy(g_prop_res_label, lab, sizeof(lab));
+            memcpy(g_prop_res_value, val, sizeof(val));
+            g_prop_res_n     = n;
+            g_prop_ready_gen = gen;
+        }
+        LeaveCriticalSection(&g_prop_lock);
+        if (g_prop_hwnd) PostMessageW(g_prop_hwnd, g_prop_msg, 0, 0);   // reveille le rendu
+    }
+}
+
+void inspector_props_start(void *hwnd, unsigned int msg) {
+    if (g_prop_started) return;
+    g_prop_hwnd = (HWND)hwnd;
+    g_prop_msg  = msg;
+    InitializeCriticalSection(&g_prop_lock);
+    InitializeConditionVariable(&g_prop_cv);
+    HANDLE t = CreateThread(NULL, 0, prop_thread, NULL, 0, NULL);
+    if (t) { CloseHandle(t); g_prop_started = 1; }
+    else   { DeleteCriticalSection(&g_prop_lock); LOG("inspector: thread des proprietes non demarre"); }
+}
+
+// (thread UI) Demande les proprietes de `wpath`. Marque la carte comme "demandee" pour ne pas
+// redemander a chaque frame ; les lignes apparaitront quand elles arriveront.
+static void request_props(const wchar_t *wpath) {
     g_props_loaded = 1;
+    g_meta_n = 0;
+    if (!g_prop_started) return;   // sans thread, pas de proprietes -- mais jamais de blocage
+    EnterCriticalSection(&g_prop_lock);
+    g_prop_gen++;
+    g_prop_ready_gen = -1;         // ce qui etait pose ne concerne plus le fichier courant
+    _snwprintf_s(g_prop_want, 1024, _TRUNCATE, L"%ls", wpath);
+    LeaveCriticalSection(&g_prop_lock);
+    WakeConditionVariable(&g_prop_cv);
+}
+
+// (thread UI) Ramasse un resultat pret et le pose dans la carte.
+static void props_pump(void) {
+    if (!g_prop_started) return;
+    int got = 0;
+    EnterCriticalSection(&g_prop_lock);
+    if (g_prop_ready_gen >= 0 && g_prop_ready_gen == g_prop_gen) {
+        memcpy(g_meta_label, g_prop_res_label, sizeof(g_meta_label));
+        memcpy(g_meta_value, g_prop_res_value, sizeof(g_meta_value));
+        g_meta_n = g_prop_res_n;
+        g_prop_ready_gen = -1;
+        got = 1;
+    }
+    LeaveCriticalSection(&g_prop_lock);
+    if (got) g_dirty = 1;
 }
 
 // ============================== API ==============================
@@ -800,7 +899,7 @@ void inspector_set_file(const char *abs_path, const char *name,
             if (!g_tex && is_text_ext(name)) load_text(wpath);
         }
     }
-    if (g_props_loaded == 0 && g_info == 2) load_props(wpath);   // carte complete deja ouverte
+    if (g_props_loaded == 0 && g_info == 2) request_props(wpath);   // carte complete deja ouverte
 }
 
 void inspector_split(float *cx, float *cy, float *cw, float *ch, float top_reserved) {
@@ -1399,6 +1498,7 @@ static void info_row(const Theme *th, float x, float y, float w, float rh,
 }
 
 int inspector_build_emit(const Theme *th, int w, int h) {
+    props_pump();   // des proprietes sont peut-etre arrivees depuis la frame precedente
     if (!g_open) return 0;
     int cnt = 0;
     float fw = (float)w, fh = (float)h;
@@ -1872,7 +1972,7 @@ int inspector_build_emit(const Theme *th, int w, int h) {
             if (g_info == 2 && !g_props_loaded && g_path[0]) {
                 wchar_t wpath[1024];
                 MultiByteToWideChar(CP_UTF8, 0, g_path, -1, wpath, 1024);
-                load_props(wpath);
+                request_props(wpath);
             }
             g_dirty = 1;
         }
