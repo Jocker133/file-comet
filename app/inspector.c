@@ -606,6 +606,29 @@ static int load_pdf_page(const wchar_t *wpath, int page) {
     return g_tex != 0;
 }
 
+// Proprietes que la carte affiche deja en tete, dans la langue de l'application. Windows les
+// repete sous plusieurs noms -- "Nom", "Nom de fichier", "Dossier", "NomDossier",
+// "Emplacement du fichier", et "Chemin d'acces" DEUX fois -- ce qui noyait celles qui, elles,
+// apprennent quelque chose : dimensions, duree, appareil photo, auteur.
+//
+// Le tri se fait sur le NOM CANONIQUE ("System.Size"), jamais sur le libelle affiche : ce
+// dernier suit la langue de Windows et changerait d'une machine a l'autre, le nom canonique
+// jamais.
+static int prop_is_redundant(const wchar_t *canon) {
+    static const wchar_t *const skip[] = {
+        L"System.ItemNameDisplay", L"System.ItemName", L"System.FileName",
+        L"System.ItemFolderNameDisplay", L"System.ItemFolderPathDisplay",
+        L"System.ItemFolderPathDisplayNarrow",
+        L"System.ItemPathDisplay", L"System.ItemPathDisplayNarrow", L"System.ItemUrl",
+        L"System.ItemTypeText", L"System.ItemType", L"System.FileExtension",
+        L"System.Size", L"System.DateCreated", L"System.DateModified", L"System.DateAccessed",
+        L"System.ComputerName",
+    };
+    for (int i = 0; i < (int)(sizeof(skip) / sizeof(skip[0])); i++)
+        if (_wcsicmp(canon, skip[i]) == 0) return 1;
+    return 0;
+}
+
 // Lit TOUTES les proprietes shell du fichier (libelles localises + valeurs formatees), comme
 // l'onglet "Details" de l'Explorateur, et les ecrit dans les tampons FOURNIS -- jamais dans
 // les globales de la carte. C'est ce qui permet de l'appeler depuis un autre thread : le
@@ -622,6 +645,13 @@ static int props_collect(const wchar_t *wpath, char (*lab)[64], char (*val)[160]
     for (DWORD i = 0; i < n && out_n < META_MAX; i++) {
         PROPERTYKEY key;
         if (FAILED(IPropertyStore_GetAt(ps, i, &key))) continue;
+
+        PWSTR wcanon = NULL;
+        if (SUCCEEDED(PSGetNameFromPropertyKey(&key, &wcanon)) && wcanon) {
+            int skip = prop_is_redundant(wcanon);
+            CoTaskMemFree(wcanon);
+            if (skip) continue;
+        }
 
         // Libelle : seules les proprietes qui ont un NOM D'AFFICHAGE sont montrees (les
         // proprietes systeme sans libelle n'apparaissent pas non plus dans l'Explorateur).
@@ -1947,7 +1977,7 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         float cw2 = (g_info == 2 ? 360.0f : 320.0f) * dpi;
         if (cw2 > g_iw - 16.0f * dpi) cw2 = g_iw - 16.0f * dpi;
         float rh  = g_menu_font.line_height + 7.0f * dpi;       // hauteur d'une ligne
-        int   rows = (g_info == 1) ? 5 : g_meta_n;
+        int   rows = (g_info == 1) ? 5 : 5 + g_meta_n;
         float hd  = rh + 6.0f;                                   // en-tete de la carte
         float ch2 = hd + (float)rows * rh + 10.0f;
         float maxh = g_ih - (bar_y - g_iy) - 16.0f;
@@ -1983,15 +2013,22 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         // Lignes.
         float ry = icy + hd;
         float rx = icx + 6.0f, rw = icw - 12.0f;
-        if (g_info == 1) {
+        // Les cinq memes lignes dans les deux niveaux : la carte ne change pas de langue en
+        // s'agrandissant, et ces quatre-la nomment les memes attributs que les colonnes de la
+        // liste -- meme chaine, donc meme mot pour la meme chose d'un bout a l'autre.
+        {
             char szbuf[32];
             files_format_size(g_size, szbuf, sizeof(szbuf));
-            info_row(th, rx, ry, rw, rh, "Path",     g_path,     icx, icy, icw, ich); ry += rh;
-            info_row(th, rx, ry, rw, rh, "Type",     g_type,     icx, icy, icw, ich); ry += rh;
-            info_row(th, rx, ry, rw, rh, "Size",     szbuf,      icx, icy, icw, ich); ry += rh;
-            info_row(th, rx, ry, rw, rh, "Created",  g_created,  icx, icy, icw, ich); ry += rh;
-            info_row(th, rx, ry, rw, rh, "Modified", g_modified, icx, icy, icw, ich);
-        } else {
+            info_row(th, rx, ry, rw, rh, tr(STR_INSP_PATH),         g_path,     icx, icy, icw, ich); ry += rh;
+            info_row(th, rx, ry, rw, rh, tr(STR_COLH_TYPE),         g_type,     icx, icy, icw, ich); ry += rh;
+            info_row(th, rx, ry, rw, rh, tr(STR_COLH_SIZE),         szbuf,      icx, icy, icw, ich); ry += rh;
+            info_row(th, rx, ry, rw, rh, tr(STR_COLH_DATECREATED),  g_created,  icx, icy, icw, ich); ry += rh;
+            info_row(th, rx, ry, rw, rh, tr(STR_COLH_DATEMODIFIED), g_modified, icx, icy, icw, ich); ry += rh;
+        }
+        // Puis ce que le shell sait en PLUS. Ces libelles-la viennent de Windows et suivent la
+        // langue du SYSTEME : IPropertyDescription n'expose aucun moyen d'en demander une
+        // autre. Ils resteront donc dans la langue de Windows, quelle que soit la notre.
+        if (g_info == 2) {
             for (int i = 0; i < g_meta_n && ry + rh <= icy + ich; i++) {
                 info_row(th, rx, ry, rw, rh, g_meta_label[i], g_meta_value[i], icx, icy, icw, ich);
                 ry += rh;

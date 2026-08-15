@@ -72,6 +72,9 @@ typedef enum {
     // Infobulles de survol
     STR_TIP_NOTFOUND, STR_TIP_TYPE, STR_TIP_MODIFIED, STR_TIP_CREATED,
     STR_TIP_SIZE, STR_TIP_SUBFOLDERS, STR_TIP_SUBFILES, STR_TIP_CMD,
+    // Carte d'informations de l'apercu. Une seule chaine propre : ses quatre autres lignes
+    // nomment les memes attributs que les colonnes et reutilisent donc STR_COLH_*.
+    STR_INSP_PATH,
     STR_CMDA_SPLITV, STR_CMDA_SPLITH, STR_CMDA_CLOSEPANEL, STR_CMDA_NEWTAB, STR_CMDA_CLOSETAB,
     STR_CMDA_BACK, STR_CMDA_FORWARD, STR_CMDA_UP, STR_CMDA_INSPECTOR, STR_CMDA_COPYTEXT,
     STR_CMDA_THEME, STR_CMDA_BOOKMARK, STR_CMDA_REFRESH,
