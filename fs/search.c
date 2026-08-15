@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdint.h>
+#include <stddef.h>   // offsetof (table des arenes du panneau)
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -535,20 +536,60 @@ void request_search(Pane *pane, int idx) {
     LOG("request_search done in %.1f ms (gen=%d)", now_ms() - _t0, pane->search_gen);
 }
 
+// Les arenes que le PANNEAU garde d'une recherche a l'autre. Une seule table, parcourue par
+// la creation, la remise a zero et la liberation. Les enumerer a la main aux trois endroits a
+// deja coute une fuite : search_arena_t etait creee et reinitialisee, jamais rendue -- chaque
+// recherche en abandonnait donc une entiere, soit 8 octets par entree indexee.
+typedef struct { size_t off; size_t elem; } PaneArena;
+static const PaneArena PANE_ARENAS[] = {
+    { offsetof(Pane, search_arena_e),      sizeof(FileEntry)       },
+    { offsetof(Pane, search_arena_r),      sizeof(char *)          },
+    { offsetof(Pane, search_arena_kp),     sizeof(unsigned char *) },
+    { offsetof(Pane, search_arena_b),      sizeof(uint32_t)        },
+    { offsetof(Pane, search_arena_sorted), sizeof(int)             },
+    { offsetof(Pane, search_arena_f),      sizeof(int)             },
+    { offsetof(Pane, search_arena_fp),     sizeof(char *)          },
+    { offsetof(Pane, search_arena_t),      sizeof(uint64_t)        },
+};
+#define PANE_ARENA_N ((int)(sizeof(PANE_ARENAS) / sizeof(PANE_ARENAS[0])))
+
+static Arena *pane_arena(Pane *pn, int i) {
+    return (Arena *)((char *)pn + PANE_ARENAS[i].off);
+}
+static void pane_arenas_free(Pane *pn) {
+    for (int i = 0; i < PANE_ARENA_N; i++) {
+        Arena *a = pane_arena(pn, i);
+        if (a->base) arena_destroy(a);
+    }
+}
+
+// Rend un WorkerLocal et TOUTES ses arenes. Une arene deja ADOPTEE par le panneau a sa base
+// mise a NULL par l'adoption : c'est ce marquage, et lui seul, qui distingue "donnee au
+// panneau, encore lue" de "a rendre maintenant".
+//
+// Point unique de demontage, et il doit le rester. Il a existe deux listes ecrites a la main
+// -- une pour la fin normale, une pour l'annulation -- et elles avaient DIVERGE : la premiere
+// oubliait scratch_arena et le bloc lui-meme, la seconde oubliait tails_arena. Chaque
+// recherche laissait donc derriere elle une quarantaine de mega-octets par indexation d'un
+// gros volume, sans que rien ne le signale. Ajouter une arene a la structure sans l'ajouter
+// ici reste possible, mais il n'y a plus qu'un seul endroit ou y penser.
+static void worker_local_free(WorkerLocal *wl) {
+    if (!wl) return;
+    if (wl->entries_arena.base) arena_destroy(&wl->entries_arena);
+    if (wl->str_arena.base)     arena_destroy(&wl->str_arena);
+    if (wl->keys_arena.base)    arena_destroy(&wl->keys_arena);
+    if (wl->reldirp_arena.base) arena_destroy(&wl->reldirp_arena);
+    if (wl->keyp_arena.base)    arena_destroy(&wl->keyp_arena);
+    if (wl->foldp_arena.base)   arena_destroy(&wl->foldp_arena);
+    if (wl->bkeys_arena.base)   arena_destroy(&wl->bkeys_arena);
+    if (wl->tails_arena.base)   arena_destroy(&wl->tails_arena);
+    if (wl->scratch_arena.base) arena_destroy(&wl->scratch_arena);
+    free(wl);
+}
+
 // Libere un SearchShared + tous ses WorkerLocal. A appeler quand outstanding == 0.
 static void search_shared_free(SearchShared *sh) {
-    for (int w = 0; w < sh->worker_count; w++) {
-        WorkerLocal *wl = sh->workers[w];
-        if (wl->entries_arena.base) arena_destroy(&wl->entries_arena);
-        if (wl->str_arena.base)     arena_destroy(&wl->str_arena);
-        if (wl->keys_arena.base)    arena_destroy(&wl->keys_arena);
-        if (wl->reldirp_arena.base) arena_destroy(&wl->reldirp_arena);
-        if (wl->keyp_arena.base)    arena_destroy(&wl->keyp_arena);
-        if (wl->foldp_arena.base)   arena_destroy(&wl->foldp_arena);
-        if (wl->bkeys_arena.base)   arena_destroy(&wl->bkeys_arena);
-        if (wl->scratch_arena.base) arena_destroy(&wl->scratch_arena);
-        free(wl);
-    }
+    for (int w = 0; w < sh->worker_count; w++) worker_local_free(sh->workers[w]);
     DeleteCriticalSection(&sh->lock);
     free(sh);
 }
@@ -577,13 +618,7 @@ void cancel_search(Pane *pane, int idx) {
     }
 
     // Liberer les arenes du pane si un merge precedent les avait remplies.
-    if (pane->search_arena_e.base)      arena_destroy(&pane->search_arena_e);
-    if (pane->search_arena_r.base)      arena_destroy(&pane->search_arena_r);
-    if (pane->search_arena_kp.base)     arena_destroy(&pane->search_arena_kp);
-    if (pane->search_arena_b.base)      arena_destroy(&pane->search_arena_b);
-    if (pane->search_arena_sorted.base) arena_destroy(&pane->search_arena_sorted);
-    if (pane->search_arena_f.base)      arena_destroy(&pane->search_arena_f);
-    if (pane->search_arena_fp.base)     arena_destroy(&pane->search_arena_fp);
+    pane_arenas_free(pane);
 
     // Liberer les arenes str/keys ADOPTEES des workers du merge precedent.
     for (int i = 0; i < pane->search_worker_arenas_count; i++) {
@@ -669,23 +704,10 @@ static void final_merge(Pane *pn) {
 
     // 2. Allouer les arenes du pane (1ere fois) ou les reset (recherche suivante).
     if (!pn->search_arena_e.base) {
-        pn->search_arena_e      = arena_create((size_t)SEARCH_MAX * sizeof(FileEntry));
-        pn->search_arena_r      = arena_create((size_t)SEARCH_MAX * sizeof(char *));
-        pn->search_arena_kp     = arena_create((size_t)SEARCH_MAX * sizeof(unsigned char *));
-        pn->search_arena_b      = arena_create((size_t)SEARCH_MAX * sizeof(uint32_t));
-        pn->search_arena_sorted = arena_create((size_t)SEARCH_MAX * sizeof(int));
-        pn->search_arena_f      = arena_create((size_t)SEARCH_MAX * sizeof(int));
-        pn->search_arena_fp     = arena_create((size_t)SEARCH_MAX * sizeof(char *));
-        pn->search_arena_t      = arena_create((size_t)SEARCH_MAX * sizeof(uint64_t));
+        for (int i = 0; i < PANE_ARENA_N; i++)
+            *pane_arena(pn, i) = arena_create((size_t)SEARCH_MAX * PANE_ARENAS[i].elem);
     } else {
-        arena_reset(&pn->search_arena_e);
-        arena_reset(&pn->search_arena_r);
-        arena_reset(&pn->search_arena_kp);
-        arena_reset(&pn->search_arena_b);
-        arena_reset(&pn->search_arena_sorted);
-        arena_reset(&pn->search_arena_f);
-        arena_reset(&pn->search_arena_fp);
-        arena_reset(&pn->search_arena_t);
+        for (int i = 0; i < PANE_ARENA_N; i++) arena_reset(pane_arena(pn, i));
         // Liberer les arenes adoptees du merge precedent.
         for (int i = 0; i < pn->search_worker_arenas_count; i++) {
             if (pn->search_worker_arenas[i].base)
@@ -710,15 +732,9 @@ static void final_merge(Pane *pn) {
         int n = wl->entry_count;
         if (global_idx + n > total_entries) n = total_entries - global_idx;
         if (n <= 0) {
-            // Au-dela du plafond : libere quand meme les arenes du worker.
-            arena_destroy(&wl->entries_arena);
-            arena_destroy(&wl->str_arena);
-            arena_destroy(&wl->keys_arena);
-            arena_destroy(&wl->reldirp_arena);
-            arena_destroy(&wl->keyp_arena);
-            arena_destroy(&wl->foldp_arena);
-            arena_destroy(&wl->bkeys_arena);
-            arena_destroy(&wl->tails_arena);
+            // Au-dela du plafond : ce worker ne donne rien au panneau, tout lui revient.
+            worker_local_free(wl);
+            sh->workers[w] = NULL;
             continue;
         }
         FileEntry *e_dst = arena_push_array(&pn->search_arena_e, FileEntry, n);
@@ -742,14 +758,9 @@ static void final_merge(Pane *pn) {
             wl->str_arena.base = NULL;     // marque adoptee (ne pas re-detruire)
             wl->keys_arena.base = NULL;
         }
-        arena_destroy(&wl->entries_arena);
-        arena_destroy(&wl->reldirp_arena);
-        arena_destroy(&wl->keyp_arena);
-        arena_destroy(&wl->foldp_arena);
-        arena_destroy(&wl->bkeys_arena);
-        arena_destroy(&wl->tails_arena);
-        if (wl->str_arena.base)  arena_destroy(&wl->str_arena);
-        if (wl->keys_arena.base) arena_destroy(&wl->keys_arena);
+        // Tout ce qui n'a pas ete adopte juste au-dessus revient au worker.
+        worker_local_free(wl);
+        sh->workers[w] = NULL;
     }
     pn->search_files.count = global_idx;
 
