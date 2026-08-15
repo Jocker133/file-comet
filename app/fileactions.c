@@ -261,6 +261,7 @@ void menu_action(int action) {
     if (action >= ACT_NEWFROM_BASE) { create_new_from_template(action - ACT_NEWFROM_BASE); return; }
     if (action >= ACT_LANG_BASE && action < ACT_LANG_BASE + LANG_COUNT) {
         i18n_set_lang((Lang)(action - ACT_LANG_BASE));
+        g_lang_explicit = 1;
         places_init();
         g_dirty = 1;
         return;

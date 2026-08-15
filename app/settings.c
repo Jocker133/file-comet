@@ -295,7 +295,18 @@ void settings_load(void) {
         int th = json_get_int(g_sroot, "theme", -1);
         if (th >= 0 && th < g_theme_count) g_theme_idx = th;
         g_anim_enabled = json_get_int(g_sroot, "animations", 1);   // animations UI (defaut: ON)
-        g_sidebar_w    = (float)json_get_int(g_sroot, "sidebar_w", 180);   // largeur logique
+        // Defaut = SIDEBAR_W_DEFAULT (main.c), qui est deja dans g_sidebar_w : on ne le reecrit
+        // pas ici, sans quoi le changer d'un cote laisserait l'autre en arriere.
+        {
+            int def = (int)g_sidebar_w;
+            int w0  = json_get_int(g_sroot, "sidebar_w", def);
+            // La largeur est ecrite a CHAQUE enregistrement, meme si l'utilisateur n'y a jamais
+            // touche : un nouveau defaut ne toucherait donc jamais personne. Une valeur egale a
+            // l'ANCIEN defaut se lit comme "jamais choisie" et cede la place au nouveau. Le cas
+            // ne se presente qu'une fois -- des qu'on tire la barre, la valeur cesse d'etre 180.
+            if (w0 == 180) w0 = def;
+            g_sidebar_w = (float)w0;
+        }
         if (g_sidebar_w < 120.0f) g_sidebar_w = 120.0f;
         if (g_sidebar_w > 520.0f) g_sidebar_w = 520.0f;
         g_font_delta   = json_get_int(g_sroot, "font_delta", 0);    // taille de police UI (delta px)
@@ -550,7 +561,9 @@ void settings_save(HWND hwnd) {
     json_w_obj_begin(&w);
 
     json_w_kv_int(&w, "theme", g_theme_idx);
-    json_w_kv_int(&w, "lang",  (int)i18n_get_lang());
+    // "lang" n'est ecrit QUE si l'utilisateur a choisi. Tant qu'il ne l'a pas fait, la cle
+    // reste absente et l'application repart de la langue de Windows a chaque lancement.
+    if (g_lang_explicit) json_w_kv_int(&w, "lang", (int)i18n_get_lang());
     json_w_kv_int(&w, "animations", g_anim_enabled);
     json_w_kv_int(&w, "sidebar_w", (int)(g_sidebar_w + 0.5f));
     json_w_kv_int(&w, "font_delta", g_font_delta);

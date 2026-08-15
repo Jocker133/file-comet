@@ -217,7 +217,7 @@ static int       g_insp_txt_drag = 0;    // selection de texte dans l'inspector 
 #define SB_BTNZONE (90.0f * g_dpi_scale)
 #define TABS_LGAP  (8.0f * g_dpi_scale)   // ecart bord sidebar -> 1er onglet
 static int   g_sidebar_shown  = 1;        // etat LOGIQUE cible (affichee / masquee) ; bascule par le bouton de droite
-static float g_sidebar_w_anim = 180.0f;   // largeur ANIMEE (logique, avant dpi) : glisse vers 180 (ouverte) ou 0 (fermee)
+static float g_sidebar_w_anim = 250.0f;   // largeur ANIMEE (logique) : glisse vers g_sidebar_w (ouverte) ou 0 (fermee)
 
 // === Systeme d'ANIMATIONS (global) =========================================================
 // g_anim_enabled : option ON/OFF (persistee dans le JSON, voir settings.c). g_anim_dt : duree de
@@ -245,6 +245,11 @@ int          g_overscroll     = 0;        // autorise a defiler au-dela du derni
 int          g_dblclick_parent = 0;       // double-clic dans le vide = remonter au parent
 int          g_show_checkboxes = 1;       // cases a cocher de selection (survol / multi-selection)
 int          g_show_tooltips   = 1;       // infobulles au survol des boutons
+// L'utilisateur a-t-il CHOISI sa langue ? Sinon l'application suit celle de Windows -- a chaque
+// lancement, pas seulement au premier. Sans ce drapeau, la langue detectee etait enregistree comme
+// n'importe quel reglage, et devenait un choix qu'on n'avait jamais fait : passer Windows en
+// allemand ne changeait plus rien. Un choix explicite, lui, doit resister a Windows.
+int          g_lang_explicit   = 0;
 int          g_show_hidden     = 0;       // afficher les fichiers caches (attribut + noms en '.')
 int          g_show_system     = 0;       // afficher les fichiers systeme
 int          g_show_ext        = 1;       // afficher l'extension des fichiers
@@ -704,7 +709,16 @@ static float g_sb_maxscroll = 0.0f;                    // 0 = rien a defiler
 static float g_sb_x, g_sb_y, g_sb_w, g_sb_h;           // rect ecran, pour le test de la molette
 // Largeur de la barre laterale, en unites LOGIQUES (avant mise a l'echelle DPI) : c'est elle
 // qu'on persiste, pour qu'un reglage fait sur un ecran se retrouve identique sur un autre.
-float g_sidebar_w = 180.0f;
+// Largeur par DEFAUT de la barre laterale, en unites logiques. Elle etait a 180, ce qui ne
+// suffisait a personne : une entree indentee dispose de 180 - 32 (indentation) - 16 (icone) - 20
+// (marges) = 112 px pour son nom, et "Lokaler Datenträger (C:)" en demande 144. Le francais
+// passait de justesse, l'allemand non -- ce n'etait donc pas un probleme de langue mais une barre
+// trop etroite pour ce qu'on lui demande d'afficher.
+// 250 laisse de la marge a la plus longue des six langues, et se rapproche du volet de
+// l'Explorateur (mesure a 300 px sur cette machine). C'est un DEFAUT : la barre reste
+// redimensionnable au glisser, et sa largeur est persistee des qu'on y touche.
+#define SIDEBAR_W_DEFAULT 250
+float g_sidebar_w = (float)SIDEBAR_W_DEFAULT;
 #define SIDEBAR_W_MIN 120.0f
 #define SIDEBAR_W_MAX 520.0f
 static int g_sbdrag = 0;                               // frontiere en cours de glissement
@@ -5577,22 +5591,9 @@ static void ellide_menu(char *out, int cap, const char *src, float maxw) {
 #define SB_RES_NONE    (8.0f  * g_dpi_scale)
 #define SB_RES_WIDGET  (26.0f * g_dpi_scale)
 
-// De combien RECULER le contenu d'une ligne pour que son libelle rentre entier.
-//
-// L'indentation n'est qu'un rappel de hierarchie ; le nom, lui, est l'information. Quand les deux
-// ne tiennent pas ensemble, c'est l'indentation qui cede : lire "Lokaler Datenträger (C:)" en
-// entier vaut mieux que savoir d'un coup d'oeil qu'il est sous "Dieser PC" -- la ligne juste
-// au-dessus le dit deja. Tronquer obligeait a survoler chaque nom pour le lire ; le decalage ne
-// coute rien.
-// L'ICONE recule avec le texte : les decaler separement les ferait se chevaucher.
-static float sb_shift(const char *label, float text_x, float xmin, float row_right, float reserve) {
-    float over = font_text_width(&g_menu_font, label) - (row_right - reserve - text_x);
-    if (over <= 0.0f) return 0.0f;
-    float room = text_x - xmin;          // ce que l'indentation peut rendre
-    return over < room ? over : room;
-}
-// L'ellipse reste, mais en DERNIER recours : un nom qui deborde encore une fois l'indentation
-// rendue (barre laterale retrecie a la main) doit quand meme signaler qu'il est coupe.
+// Un nom qui ne rentre pas est TRONQUE, jamais decale : deplacer la ligne vers la gauche la
+// sortait de l'alignement de ses voisines, et une seule ligne de travers se voit bien plus
+// qu'une ellipse. L'infobulle rend le nom complet.
 static const char *sb_label(char *buf, int cap, const char *src, float x, float row_right, float reserve) {
     ellide_menu(buf, cap, src, row_right - reserve - x);
     return buf;
@@ -9323,7 +9324,7 @@ static void opt_activate_id(int id, int dir) {
             break;
         case OPT_LANG: { // langue (cycle) : retraduit tout a la frame suivante (immediate-mode)
             int l = ((int)i18n_get_lang() + (dir >= 0 ? 1 : LANG_COUNT - 1)) % LANG_COUNT;
-            i18n_set_lang((Lang)l);
+            i18n_set_lang((Lang)l); g_lang_explicit = 1;
             places_init();   // la sidebar fige ses libelles via tr() -> reconstruire
             settings_mark_dirty();
             break;
@@ -9843,7 +9844,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
                     g_font_rebuild_pending = 1;   // rebuild DIFFERE : les shapes referencent l'atlas
                     settings_mark_dirty();
                 }
-                else { i18n_set_lang((Lang)picked); places_init(); settings_mark_dirty(); }
+                else { i18n_set_lang((Lang)picked); g_lang_explicit = 1; places_init(); settings_mark_dirty(); }
             }
             g_opt_drop = -1;
             g_click = 0;
@@ -10963,7 +10964,6 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                         count += push_rect(&g_frame_arena, sx + t, sy + t, sw - 2.0f * t, row_h - 2.0f * t, COL(sb_fill), rr - t, scx, scy, scw, sch);
                     }
                     float rtx = sx + 6 + sb_indent, riy = sy + (row_h - ic) * 0.5f;   // INDENTES sous leur menu
-                    rtx -= sb_shift(label, rtx + ic + 6, sx + 6, sx + sw, SB_RES_NONE);
                     if (rtp) {   // icone shell NATIVE de "Ce PC" (celle de l'Explorateur)
                         float tu0, tv0, tu1, tv1; icons_get_thispc(&tu0, &tv0, &tu1, &tv1);
                         if (tu1 > tu0) count += push_icon(&g_frame_arena, rtx, riy, ic, tu0, tv0, tu1, tv1, scx, scy, scw, sch);
@@ -11026,7 +11026,6 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                         count += push_rect(&g_frame_arena, sx + t, sy + t, sw - 2.0f * t, row_h - 2.0f * t, COL(sb_fill), rr - t, scx, scy, scw, sch);
                     }
                     float btx = sx + 6 + sb_indent, biy = sy + (row_h - ic) * 0.5f;   // marque-pages INDENTES sous leur menu
-                    btx -= sb_shift(b->label, btx + ic + 6, sx + 6, sx + sw, SB_RES_WIDGET);
                     if (b->is_thispc) {   // icone shell NATIVE de "Ce PC"
                         float tu0, tv0, tu1, tv1; icons_get_thispc(&tu0, &tv0, &tu1, &tv1);
                         if (tu1 > tu0) count += push_icon(&g_frame_arena, btx, sy + (row_h - ic) * 0.5f, ic, tu0, tv0, tu1, tv1, scx, scy, scw, sch);
@@ -11187,7 +11186,6 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 float tx = sx + 6.0f;
                 if (!e->is_thispc) tx += sb_indent;
                 float res_p = (e->is_thispc || e->is_share) ? SB_RES_WIDGET : SB_RES_NONE;
-                tx -= sb_shift(e->label, tx + ic + 6, sx + 6.0f, sx + sw, res_p);
                 float iy = sy + (row_h - ic) * 0.5f + (e->is_drive ? DRIVE_LINE_DROP : 0.0f);
                 if (e->is_thispc) {   // icone shell NATIVE de "Ce PC" (celle de l'Explorateur)
                     float tu0, tv0, tu1, tv1; icons_get_thispc(&tu0, &tv0, &tu1, &tv1);
@@ -13216,12 +13214,25 @@ int main(int argc, char **argv) {
     renderer_set_thumbs(thumbs_atlas_tex());
     BOOT_STEP("miniatures");
 
-    // Langue : defaut = langue de Windows ; un choix sauvegarde (JSON) a la priorite.
+    // Langue : defaut = celle de Windows ; un choix sauvegarde (JSON) a la priorite.
     // A determiner AVANT places_init (la sidebar batit ses libelles via tr()).
-    i18n_set_lang(i18n_detect_default());
+    Lang sys = i18n_detect_default();
+    i18n_set_lang(sys);
     {
-        int lang = settings_get_lang();   // -1 si rien de sauvegarde
-        if (lang >= 0 && lang < LANG_COUNT) i18n_set_lang((Lang)lang);
+        int lang = settings_get_lang();   // -1 si la cle est absente
+        // La cle n'est plus ecrite que sur un choix DELIBERE : la trouver, c'est donc que
+        // l'utilisateur a demande cette langue-la, et elle prime sur Windows.
+        //
+        // Sauf pour les reglages ecrits AVANT cette regle, ou la cle etait posee a chaque
+        // sauvegarde : la valeur y vaut simplement la langue affichee, sans dire si elle a
+        // ete choisie ou seulement subie. On tranche par ce qu'elle contient -- egale a celle
+        // de Windows, elle ne prouve aucun choix et on la laisse tomber, ce qui rend le suivi
+        // de Windows aux installations existantes. Differente, elle ne peut venir que d'un
+        // choix, et on la garde.
+        if (lang >= 0 && lang < LANG_COUNT && (Lang)lang != sys) {
+            i18n_set_lang((Lang)lang);
+            g_lang_explicit = 1;
+        }
     }
 
     // SUSPECT PRINCIPAL d'un demarrage lent : places_init interroge l'espace libre de CHAQUE
