@@ -161,12 +161,29 @@ void undo_apply(HWND owner) {
             keep_for_redo = 0;   // cf. undo.h : refaire une copie ne redonne pas les memes noms
             break;
         }
+        case UNDO_DELETE: {
+            // `src` porte le chemin d'AVANT suppression : c'est la seule cle qui permet de
+            // retrouver l'element dans la corbeille, ou il ne porte plus son nom.
+            const char **orig = (const char **)malloc(sizeof(char *) * (size_t)e->n);
+            if (orig) {
+                for (int i = 0; i < e->n; i++) orig[i] = e->pairs[i].src;
+                FopCtx ctx;
+                memset(&ctx, 0, sizeof(ctx));
+                path_parent(e->pairs[0].src, ctx.dir, sizeof(ctx.dir));
+                ctx.no_journal = 1;
+                fileops_restore(orig, e->n, owner, &ctx);
+                free(orig);
+            }
+            keep_for_redo = 0;   // cf. undo.h : resupprimer creerait une autre entree
+            break;
+        }
         default: keep_for_redo = 0; break;
     }
     g_applying = 0;
 
     LOG("undo: %s de %d element(s)%s",
-        e->kind == UNDO_RENAME ? "renommage" : e->kind == UNDO_MOVE ? "deplacement" : "copie",
+        e->kind == UNDO_RENAME ? "renommage" : e->kind == UNDO_MOVE ? "deplacement" :
+        e->kind == UNDO_COPY   ? "copie"     : "suppression",
         e->n, keep_for_redo ? "" : " (sans retablissement)");
 
     if (keep_for_redo && stack_push(&g_redo, e->kind, e->pairs, e->n)) { /* transfere */ }

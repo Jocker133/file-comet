@@ -22,10 +22,12 @@
 //                  noms d'arrivee, et le journal designerait alors des fichiers qui ne sont pas
 //                  ceux qu'il croit. Recopier a la main est sans danger, pas ce raccourci-la.
 //
-// Ce qui n'est PAS couvert : la SUPPRESSION. Ses elements sont dans la corbeille, d'ou seul le
-// shell sait les faire revenir -- il faut enumerer la corbeille et invoquer son verbe de
-// restauration. C'est une etape a part entiere, pas un oubli.
-typedef enum { UNDO_NONE = 0, UNDO_RENAME, UNDO_MOVE, UNDO_COPY } UndoKind;
+//   - SUPPRESSION: annulable -- les elements reviennent de la corbeille (cf. fileops_restore).
+//                  Pas de retablissement : resupprimer creerait une AUTRE entree de corbeille,
+//                  et le journal ne saurait plus laquelle il designe. Ce qui est parti d'un
+//                  Maj+Suppr, ou d'un fichier trop gros pour la corbeille, n'y est jamais
+//                  entre : rien ne peut le rendre, et l'annulation ne fera simplement rien.
+typedef enum { UNDO_NONE = 0, UNDO_RENAME, UNDO_MOVE, UNDO_COPY, UNDO_DELETE } UndoKind;
 
 // Enregistre une operation reussie. `pairs[i].src` = etat AVANT, `.dst` = etat APRES.
 // Vide la pile de retablissement : une nouvelle action rend caduque toute reprise.

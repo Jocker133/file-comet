@@ -32,7 +32,7 @@ typedef struct {
 } FopCtx;
 
 typedef struct FopDone {
-    int  kind;        // 1 suppression | 2 copie | 3 deplacement | 4 collage-copie
+    int  kind;        // 1 suppression | 2 copie | 3 deplacement | 4 collage-copie | 5 restauration
     int  ok;          // 0 = echec OU annulation par l'utilisateur
     int  no_journal;  // recopie du FopCtx : ne pas enregistrer au journal d'annulation
     int  pane, gen, count;
@@ -74,6 +74,13 @@ int fileops_clipboard_set(const char *const *paths, int count, int cut, HWND own
 // SUITE (le differer verrait ce que l'utilisateur aura copie entre-temps), l'operation part au
 // worker. 1 = accepte, 0 = rien a coller.
 int fileops_paste(const char *dest_dir, HWND owner, const FopCtx *ctx);
+
+// Ramene depuis la CORBEILLE les elements dont le chemin d'ORIGINE est donne. Le shell est
+// seul a savoir le faire : dans la corbeille, l'element porte un nom interne et son chemin
+// d'avant suppression n'est plus qu'une propriete. Soumise au worker comme les autres.
+// Quand un meme chemin y figure plusieurs fois, c'est la suppression la plus RECENTE qui est
+// rendue.
+void fileops_restore(const char *const *orig_paths, int count, HWND owner, const FopCtx *ctx);
 
 // Deplace `count` elements vers `dest_dir` en IMPOSANT le nom d'arrivee de chacun (`names`,
 // noms simples sans dossier). Sert a l'ANNULATION d'un deplacement : un element que le shell a

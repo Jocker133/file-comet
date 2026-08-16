@@ -1,9 +1,12 @@
 #include "fileops.h"
 #include "zipfmt.h"   // ouvrir un fichier situe DANS une archive .zip
+#include "app.h"      // LOG
 #include <shellapi.h>   // DragQueryFileW, FOF_* (drapeaux partages avec IFileOperation)
 #include <shobjidl.h>   // IFileOperation, IShellItem, SHCreateItemFromParsingName
 #include <objbase.h>    // CoInitializeEx / CoCreateInstance
-#include <shlobj.h>     // struct DROPFILES
+#include <shlobj.h>     // struct DROPFILES, CSIDL_BITBUCKET, IEnumIDList
+#include <shlwapi.h>    // StrRetToBufW (nom d'une entree de corbeille)
+#include <oleauto.h>    // VariantChangeType (date de suppression)
 #include <stdlib.h>     // malloc / free
 #include <stdio.h>      // snprintf
 #include <string.h>     // strlen / memcpy / memcmp
@@ -13,6 +16,8 @@
 #pragma comment(lib, "user32.lib")   // presse-papier (Open/SetClipboardData...)
 #pragma comment(lib, "ole32.lib")    // COM : IFileOperation
 #pragma comment(lib, "uuid.lib")     // CLSID_FileOperation / IID_IFileOperation
+#pragma comment(lib, "shlwapi.lib")  // StrRetToBufW
+#pragma comment(lib, "oleaut32.lib") // VariantChangeType
 
 // Effet de presse-papier (memes valeurs que les DROPEFFECT d'OLE). On les definit
 // ici pour eviter d'inclure tout l'en-tete OLE juste pour deux constantes.
@@ -147,7 +152,18 @@ static HRESULT STDMETHODCALLTYPE ms_post4(IFileOperationProgressSink *t, DWORD f
     }
     return S_OK;
 }
-static HRESULT STDMETHODCALLTYPE ms_postdel(IFileOperationProgressSink *t, DWORD f, IShellItem *a, HRESULT h, IShellItem *c) { (void)t; (void)f; (void)a; (void)h; (void)c; return S_OK; }
+// PostDeleteItem : on note le chemin d'ORIGINE de ce qui est parti a la corbeille. C'est la
+// seule cle qui permettra de l'y retrouver -- dedans, l'element porte un nom interne. `dst`
+// reste vide : une suppression n'a pas de destination utilisable.
+static HRESULT STDMETHODCALLTYPE ms_postdel(IFileOperationProgressSink *t, DWORD f, IShellItem *a,
+                                            HRESULT h, IShellItem *c) {
+    (void)f; (void)c;
+    if (SUCCEEDED(h)) {
+        char src[1024];
+        if (shellitem_path8(a, src, sizeof(src))) movelog_add(((MoveSink *)t)->log, src, src);
+    }
+    return S_OK;
+}
 static HRESULT STDMETHODCALLTYPE ms_prenew(IFileOperationProgressSink *t, DWORD f, IShellItem *a, LPCWSTR n) { (void)t; (void)f; (void)a; (void)n; return S_OK; }
 static HRESULT STDMETHODCALLTYPE ms_postnew(IFileOperationProgressSink *t, DWORD f, IShellItem *a, LPCWSTR n, LPCWSTR tmpl, DWORD attr, HRESULT h, IShellItem *c) { (void)t; (void)f; (void)a; (void)n; (void)tmpl; (void)attr; (void)h; (void)c; return S_OK; }
 static HRESULT STDMETHODCALLTYPE ms_progress(IFileOperationProgressSink *t, UINT a, UINT b) { (void)t; (void)a; (void)b; return S_OK; }
@@ -183,7 +199,7 @@ static IFileOperationProgressSink *movesink_create(MoveLog *log) {
 
 // La file de travaux vit en BAS du fichier (elle a besoin des helpers definis entre-temps),
 // mais fileops_paste, plus haut, soumet deja. D'ou ces deux declarations avancees.
-typedef enum { FOPJ_DELETE = 1, FOPJ_COPY, FOPJ_MOVE, FOPJ_PASTE_COPY } FopJobKind;
+typedef enum { FOPJ_DELETE = 1, FOPJ_COPY, FOPJ_MOVE, FOPJ_PASTE_COPY, FOPJ_RESTORE } FopJobKind;
 static void fop_submit(FopJobKind kind, wchar_t **src, wchar_t **names, int count,
                        const char *dest8,
                        HWND owner, const FopCtx *ctx, int *sel, int sel_n);
@@ -651,6 +667,183 @@ static int nset_take(NameSet *ns, const char *s) {
 // un lot. L'essentiel de cet ecart n'est meme pas COM, c'est la machinerie de progression du
 // shell montee et demontee mille fois. C'est ce que decrivent les utilisateurs qui collent un
 // millier de photos et voient l'application "bloquee".
+// --- Restauration depuis la corbeille --------------------------------------------------------
+// Supprimer n'efface pas : l'element est DEPLACE dans la corbeille, ou il porte un nom interne
+// ($R......ext) et ou son emplacement d'origine n'est plus qu'une propriete. Aucune API de
+// fichiers ne le ramene donc -- IFileOperation ne sait pas ce que "restaurer" veut dire. Seul
+// le shell le sait, et il l'expose par le verbe "undelete", celui-la meme que declenche le
+// "Restaurer" de l'Explorateur.
+//
+// On enumere donc la corbeille, on reconnait nos elements a leur emplacement d'ORIGINE (le
+// chemin d'avant suppression), et on invoque le verbe sur le lot.
+//
+// Le meme chemin peut y figurer PLUSIEURS fois : supprimer, recreer, resupprimer laisse deux
+// entrees. On prend alors la plus RECENTE, en lisant la date de suppression que la corbeille
+// publie comme colonne. Restaurer au hasard ressusciterait une version ancienne sans le dire.
+
+// SHCOLUMNID de la corbeille (shlguid.h) : emplacement d'origine et date de suppression.
+static const GUID FOP_GUID_DISPLACED =
+    { 0x9B174B33, 0x40FF, 0x11D2, { 0xA2, 0x7E, 0x00, 0xC0, 0x4F, 0xC3, 0x08, 0x71 } };
+// Identifiants MESURES sur la corbeille de Windows 11, et non ceux de shlguid.h : celui-ci
+// annonce 1 et 2 (PID_DISPLACED_FROM / _DATE), qui ne rendent rien. Les proprietes vivantes
+// sont System.Recycle.DeletedFrom et System.Recycle.DateDeleted, aux rangs 2 et 3.
+#define FOP_PID_DISPLACED_FROM 2
+#define FOP_PID_DISPLACED_DATE 3
+
+// Chemin d'origine d'une entree de corbeille, reconstitue.
+//
+// SHGDN_FORPARSING ne le donne PAS : sur une entree de corbeille il rend l'emplacement INTERNE
+// ($R......ext dans $Recycle.Bin), qui ne ressemble en rien a ce qu'on cherche. L'emplacement
+// d'avant suppression est publie a part, comme colonne, et le nom d'origine est le nom affiche
+// de l'entree. On rassemble les deux.
+static int bin_origin_path(IShellFolder *psf, IShellFolder2 *psf2, LPCITEMIDLIST child,
+                           wchar_t *out, int cap) {
+    if (!psf2) return 0;
+    SHCOLUMNID scid;
+    scid.fmtid = FOP_GUID_DISPLACED;
+    scid.pid   = FOP_PID_DISPLACED_FROM;
+    VARIANT v;
+    VariantInit(&v);
+    wchar_t dir[1024] = L"";
+    if (SUCCEEDED(psf2->lpVtbl->GetDetailsEx(psf2, child, &scid, &v))) {
+        VARIANT sv;
+        VariantInit(&sv);
+        if (SUCCEEDED(VariantChangeType(&sv, &v, 0, VT_BSTR)) && sv.bstrVal)
+            _snwprintf_s(dir, 1024, _TRUNCATE, L"%ls", sv.bstrVal);
+        VariantClear(&sv);
+    }
+    VariantClear(&v);
+    if (!dir[0]) return 0;
+
+    STRRET sr;
+    memset(&sr, 0, sizeof(sr));
+    wchar_t leaf[512] = L"";
+    if (FAILED(psf->lpVtbl->GetDisplayNameOf(psf, child, SHGDN_INFOLDER, &sr)) ||
+        FAILED(StrRetToBufW(&sr, child, leaf, 512)) || !leaf[0]) return 0;
+
+    size_t dl = wcslen(dir);
+    if (dl > 0 && dir[dl - 1] == L'\\') dir[dl - 1] = 0;   // racine "C:\" comprise
+    _snwprintf_s(out, (size_t)cap, _TRUNCATE, L"%ls\\%ls", dir, leaf);
+    return 1;
+}
+
+// Date de suppression, en centiemes de jour depuis 1899 (le DATE de l'automation). 0 si absente :
+// une entree sans date perd alors face a n'importe quelle autre, ce qui est le bon defaut.
+static double bin_deleted_at(IShellFolder2 *psf2, LPCITEMIDLIST child) {
+    if (!psf2) return 0.0;
+    SHCOLUMNID scid;
+    scid.fmtid = FOP_GUID_DISPLACED;
+    scid.pid   = FOP_PID_DISPLACED_DATE;
+    VARIANT v;
+    VariantInit(&v);
+    double when = 0.0;
+    if (SUCCEEDED(psf2->lpVtbl->GetDetailsEx(psf2, child, &scid, &v))) {
+        VARIANT d;
+        VariantInit(&d);
+        if (SUCCEEDED(VariantChangeType(&d, &v, 0, VT_DATE))) when = d.date;
+        VariantClear(&d);
+    }
+    VariantClear(&v);
+    return when;
+}
+
+// Restaure les elements dont le chemin d'origine figure dans j->src. Renvoie 1 si au moins un
+// element a ete rendu.
+static int fop_restore(FopJob *j) {
+    // Le worker n'a pas d'appartement COM en propre : shell_op_w en ouvre un le temps de son
+    // appel et le referme. Il faut donc le notre. APARTMENTTHREADED parce qu'on va invoquer un
+    // VERBE de menu contextuel, et que les extensions du shell attendent une STA.
+    HRESULT hrco  = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    int     uninit = (hrco != RPC_E_CHANGED_MODE);
+
+    LPITEMIDLIST   pidl_bin = NULL;
+    IShellFolder  *desktop = NULL, *bin = NULL;
+    IShellFolder2 *bin2 = NULL;
+    IEnumIDList   *en = NULL;
+    int ok = 0;
+
+    if (FAILED(SHGetFolderLocation(NULL, CSIDL_BITBUCKET, NULL, 0, &pidl_bin)) || !pidl_bin) {
+        if (uninit) CoUninitialize();
+        return 0;
+    }
+    if (FAILED(SHGetDesktopFolder(&desktop)) || !desktop) {
+        CoTaskMemFree(pidl_bin);
+        if (uninit) CoUninitialize();
+        return 0;
+    }
+    if (FAILED(desktop->lpVtbl->BindToObject(desktop, pidl_bin, NULL, &IID_IShellFolder, (void **)&bin)) || !bin) {
+        desktop->lpVtbl->Release(desktop);
+        CoTaskMemFree(pidl_bin);
+        if (uninit) CoUninitialize();
+        return 0;
+    }
+    if (FAILED(bin->lpVtbl->QueryInterface(bin, &IID_IShellFolder2, (void **)&bin2))) bin2 = NULL;
+
+    // Meilleure entree trouvee pour chaque cible : celle dont la suppression est la plus recente.
+    LPITEMIDLIST *best = (LPITEMIDLIST *)calloc((size_t)j->count, sizeof(LPITEMIDLIST));
+    double       *when = (double *)calloc((size_t)j->count, sizeof(double));
+    if (!best || !when) { free(best); free(when); goto done; }
+
+    if (SUCCEEDED(bin->lpVtbl->EnumObjects(bin, NULL,
+            SHCONTF_FOLDERS | SHCONTF_NONFOLDERS | SHCONTF_INCLUDEHIDDEN, &en)) && en) {
+        LPITEMIDLIST child = NULL;
+        ULONG got = 0;
+        while (en->lpVtbl->Next(en, 1, &child, &got) == S_OK && got == 1) {
+            wchar_t orig[1024];
+            int matched = 0;
+            if (bin_origin_path(bin, bin2, child, orig, 1024)) {
+                for (int i = 0; i < j->count; i++) {
+                    if (_wcsicmp(orig, j->src[i]) != 0) continue;
+                    double t = bin_deleted_at(bin2, child);
+                    if (!best[i] || t >= when[i]) {
+                        if (best[i]) CoTaskMemFree(best[i]);
+                        best[i] = child; when[i] = t;
+                        matched = 1;                 // possession transferee
+                    }
+                    break;
+                }
+            }
+            if (!matched) CoTaskMemFree(child);
+            child = NULL; got = 0;
+        }
+        en->lpVtbl->Release(en);
+    }
+
+    // Un seul lot : le shell n'affiche alors qu'une progression, et les elements reviennent
+    // ensemble ou pas du tout.
+    int n = 0;
+    LPCITEMIDLIST *sel = (LPCITEMIDLIST *)calloc((size_t)j->count, sizeof(LPCITEMIDLIST));
+    if (sel) {
+        for (int i = 0; i < j->count; i++) if (best[i]) sel[n++] = best[i];
+        if (n > 0) {
+            IContextMenu *cm = NULL;
+            if (SUCCEEDED(bin->lpVtbl->GetUIObjectOf(bin, j->owner, (UINT)n, sel,
+                                                     &IID_IContextMenu, NULL, (void **)&cm)) && cm) {
+                CMINVOKECOMMANDINFO ci;
+                memset(&ci, 0, sizeof(ci));
+                ci.cbSize = sizeof(ci);
+                ci.hwnd   = j->owner;
+                ci.lpVerb = "undelete";     // le verbe du "Restaurer" de l'Explorateur
+                ci.nShow  = SW_SHOWNORMAL;
+                ok = SUCCEEDED(cm->lpVtbl->InvokeCommand(cm, &ci));
+                cm->lpVtbl->Release(cm);
+            }
+        }
+        free(sel);
+    }
+    for (int i = 0; i < j->count; i++) if (best[i]) CoTaskMemFree(best[i]);
+    free(best); free(when);
+
+done:
+    if (bin2) bin2->lpVtbl->Release(bin2);
+    bin->lpVtbl->Release(bin);
+    desktop->lpVtbl->Release(desktop);
+    CoTaskMemFree(pidl_bin);
+    if (uninit) CoUninitialize();
+    LOG("restauration: %d element(s) demande(s), verbe undelete -> %s", j->count, ok ? "ok" : "echec");
+    return ok;
+}
+
 static int fop_paste_copy(FopJob *j, MoveLog *log) {
     size_t ddl = strlen(j->dest8);
     int has_sep = ddl > 0 && (j->dest8[ddl - 1] == '\\' || j->dest8[ddl - 1] == '/');
@@ -736,7 +929,10 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
         MoveLog mlog = { NULL, 0, 0 };
         switch (j->kind) {
             case FOPJ_DELETE:
-                ok = shell_op_w(FOP_DELETE, (const wchar_t *const *)j->src, j->count, NULL, NULL, NULL, 0, j->owner, NULL);
+                ok = shell_op_w(FOP_DELETE, (const wchar_t *const *)j->src, j->count, NULL, NULL, NULL, 0, j->owner, &mlog);
+                break;
+            case FOPJ_RESTORE:
+                ok = fop_restore(j);
                 break;
             case FOPJ_COPY:
                 ok = shell_op_w(FOP_COPY, (const wchar_t *const *)j->src, j->count, j->wdest, NULL, NULL, 0, j->owner, &mlog);
@@ -864,6 +1060,23 @@ void fileops_delete(const char *const *paths, int count, HWND owner,
         if (s2) memcpy(s2, sel, sizeof(int) * (size_t)sel_n); else sel_n = 0;
     }
     fop_submit(FOPJ_DELETE, w, NULL, n, NULL, owner, ctx, s2, s2 ? sel_n : 0);
+}
+
+// Ramene depuis la corbeille les elements dont le chemin d'ORIGINE est donne.
+void fileops_restore(const char *const *orig_paths, int count, HWND owner, const FopCtx *ctx) {
+    if (count <= 0 || !orig_paths) return;
+    wchar_t **w = (wchar_t **)calloc((size_t)count, sizeof(wchar_t *));
+    if (!w) return;
+    int n = 0;
+    for (int i = 0; i < count; i++) {
+        if (!orig_paths[i] || !orig_paths[i][0]) continue;
+        wchar_t *q = (wchar_t *)malloc(sizeof(wchar_t) * 1024);
+        if (!q) continue;
+        if (MultiByteToWideChar(CP_UTF8, 0, orig_paths[i], -1, q, 1024) <= 0) { free(q); continue; }
+        w[n++] = q;
+    }
+    if (n <= 0) { free(w); return; }
+    fop_submit(FOPJ_RESTORE, w, NULL, n, NULL, owner, ctx, NULL, 0);
 }
 
 // Deplace `count` elements vers `dest_dir` en IMPOSANT a chacun son nom d'arrivee.

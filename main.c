@@ -12223,6 +12223,7 @@ static void fileops_pump(void) {
         if (!d.no_journal && d.moves_n > 0) {
             if      (d.kind == 3)                 undo_record(UNDO_MOVE, d.moves, d.moves_n);
             else if (d.kind == 2 || d.kind == 4)  undo_record(UNDO_COPY, d.moves, d.moves_n);
+            else if (d.kind == 1)                 undo_record(UNDO_DELETE, d.moves, d.moves_n);
         }
         // Le RANG, lui, ne suit pas : il decrit une place dans UN dossier, et l'element n'y est
         // plus. Le prochain scan du dossier d'origine l'y retire.
