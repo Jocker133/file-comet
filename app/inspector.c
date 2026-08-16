@@ -623,6 +623,10 @@ static int prop_is_redundant(const wchar_t *canon) {
         L"System.ItemTypeText", L"System.ItemType", L"System.FileExtension",
         L"System.Size", L"System.DateCreated", L"System.DateModified", L"System.DateAccessed",
         L"System.ComputerName",
+        // "Partagee : Non" et "Etat de partage : Non partage" disent la meme chose ; le
+        // second est le plus precis des deux, il reste. Aucun dommage collateral possible :
+        // System.IsShared n'apprend jamais rien que System.SharedWith ne dise deja.
+        L"System.IsShared",
     };
     for (int i = 0; i < (int)(sizeof(skip) / sizeof(skip[0])); i++)
         if (_wcsicmp(canon, skip[i]) == 0) return 1;
@@ -764,15 +768,64 @@ static void request_props(const wchar_t *wpath) {
     WakeConditionVariable(&g_prop_cv);
 }
 
-// (thread UI) Ramasse un resultat pret et le pose dans la carte.
+// Windows insere des marques de direction INVISIBLES dans les dates qu'il formate -- U+200E
+// devant chaque groupe de chiffres, U+200F avant l'heure -- pour qu'elles restent lisibles
+// quel que soit le sens d'ecriture du texte autour. Nos propres dates, passees par
+// GetDateFormatEx, n'en portent aucune. Deux dates identiques A L'OEIL differaient donc de
+// quatorze octets, et se comparer directement ne retirait rien.
+static int is_bidi_mark(const unsigned char *p, int *len) {
+    if (p[0] == 0xE2 && p[1] == 0x80) {                  // U+200E/U+200F, U+202A..U+202E
+        unsigned char c = p[2];
+        if (c == 0x8E || c == 0x8F || (c >= 0xAA && c <= 0xAE)) { *len = 3; return 1; }
+    }
+    if (p[0] == 0xD8 && p[1] == 0x9C) { *len = 2; return 1; }   // U+061C
+    return 0;
+}
+
+// Egalite de ce qui est REELLEMENT lu a l'ecran : les marques ci-dessus n'y dessinent rien.
+static int same_display_value(const char *a, const char *b) {
+    for (;;) {
+        int n;
+        while (*a && is_bidi_mark((const unsigned char *)a, &n)) a += n;
+        while (*b && is_bidi_mark((const unsigned char *)b, &n)) b += n;
+        if (*a != *b) return 0;
+        if (!*a)      return 1;
+        a++; b++;
+    }
+}
+
+// (thread UI) Ramasse un resultat pret et le pose dans la carte, sans les lignes qui
+// repeteraient une des cinq de tete.
+//
+// Le tri se fait ici sur la VALEUR, la ou la liste de noms canoniques ne pouvait pas trancher.
+// Windows expose plusieurs dates -- contenu cree, dernier enregistrement, date d'importation,
+// "Date" -- qui, sur un fichier sans metadonnees propres, valent toutes celle du systeme de
+// fichiers et qu'on vient d'afficher deux lignes plus haut. Les ecarter par leur nom les
+// perdrait aussi sur un document ou une photo, ou elles different vraiment et disent quelque
+// chose. Les ecarter par leur valeur ne les retire que quand elles n'apprennent rien.
+//
+// La comparaison ne porte QUE sur nos cinq lignes, jamais entre lignes du shell : deux
+// proprietes sans rapport qui partagent une valeur -- une largeur et une hauteur toutes deux a
+// 512 -- se mangeraient l'une l'autre.
 static void props_pump(void) {
     if (!g_prop_started) return;
     int got = 0;
     EnterCriticalSection(&g_prop_lock);
     if (g_prop_ready_gen >= 0 && g_prop_ready_gen == g_prop_gen) {
-        memcpy(g_meta_label, g_prop_res_label, sizeof(g_meta_label));
-        memcpy(g_meta_value, g_prop_res_value, sizeof(g_meta_value));
-        g_meta_n = g_prop_res_n;
+        char szbuf[32];
+        files_format_size(g_size, szbuf, sizeof(szbuf));
+        const char *head[] = { g_path, g_type, szbuf, g_created, g_modified };
+        int w = 0;
+        for (int i = 0; i < g_prop_res_n; i++) {
+            int dup = 0;
+            for (int k = 0; k < (int)(sizeof(head) / sizeof(head[0])) && !dup; k++)
+                if (head[k][0] && same_display_value(g_prop_res_value[i], head[k])) dup = 1;
+            if (dup) continue;
+            memcpy(g_meta_label[w], g_prop_res_label[i], sizeof(g_meta_label[0]));
+            memcpy(g_meta_value[w], g_prop_res_value[i], sizeof(g_meta_value[0]));
+            w++;
+        }
+        g_meta_n = w;
         g_prop_ready_gen = -1;
         got = 1;
     }
