@@ -19,6 +19,7 @@
 #include "tree.h"       // tree_rescan_path (rechargement d'une branche apres renommage)
 #include "labelcolor.h" // ACT_LABEL_* : couleur de reperage posee sur la selection
 #include "itemorder.h"  // le rang suit l'element renomme
+#include "undo.h"       // journal d'annulation
 #include "settings.h"   // settings_mark_dirty (la couleur est persistee)
 #include "arena.h"
 
@@ -162,6 +163,15 @@ void commit_rename(void) {
         labelcolor_rename(g_rename_path, newp);
         itemorder_rename(dir, leaf, g_rename_buf);
         settings_mark_dirty();
+        // Journal d'annulation. Un renommage est le seul cas ou les deux chemins sont connus
+        // AVANT d'appeler le shell : il n'y a pas de collision a resoudre, donc rien a
+        // apprendre de son sink.
+        {
+            struct FopMove mv;
+            snprintf(mv.src, sizeof(mv.src), "%s", g_rename_path);
+            snprintf(mv.dst, sizeof(mv.dst), "%s", newp);
+            undo_record(UNDO_RENAME, &mv, 1);
+        }
         // Le dossier qui CONTIENT l'element renomme peut etre une branche depliee de l'arbre,
         // dont la liste est en cache : refresh_current_dir ne la touche pas. Sans ce rechargement
         // l'ancien nom resterait affiche alors que le disque a change.

@@ -31,6 +31,9 @@ Command g_commands[] = {
     { "file.rename",  STR_MENU_RENAME,   0,         VK_F2,               cmd_app, CMDA_RENAME },
     { "file.newdir",  STR_MENU_NEWDIR,   MODK_CTRL | MODK_SHIFT, 'N',    cmd_app, CMDA_NEW_FOLDER },
     { "sel.all",      STR_CMDA_SELECTALL, MODK_CTRL, 'A',                cmd_app, CMDA_SELECT_ALL },
+    // Annulation : Ctrl+Z / Ctrl+Y, comme partout ailleurs.
+    { "edit.undo",    STR_CMDA_UNDO,     MODK_CTRL, 'Z',                 cmd_app, CMDA_UNDO },
+    { "edit.redo",    STR_CMDA_REDO,     MODK_CTRL, 'Y',                 cmd_app, CMDA_REDO },
     { "view.refresh", STR_CMDA_REFRESH,  0,         VK_F5,               cmd_app, CMDA_OP_REFRESH },
     // UI / popups / theme.
     { "ui.theme",     STR_CMDA_THEME,    MODK_CTRL, 'T',                 cmd_app, CMDA_THEME_NEXT },

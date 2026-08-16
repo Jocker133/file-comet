@@ -24,19 +24,26 @@ typedef struct {
     int  gen;         // generation de recherche au moment de la demande (0 hors recherche)
     char toast[192];  // message a afficher si l'operation reussit ("" = aucun)
     char dir[1024];   // dossier concerne
+    // 1 = cette operation VIENT du journal d'annulation. Elle revient par le meme chemin que
+    // les autres, et sans ce drapeau elle s'y enregistrerait a son tour : Ctrl+Z ferait alors
+    // un aller-retour sans fin. Un simple drapeau global ne suffirait pas -- le resultat
+    // arrive bien apres que l'annulation a rendu la main.
+    int  no_journal;
 } FopCtx;
 
 typedef struct FopDone {
     int  kind;        // 1 suppression | 2 copie | 3 deplacement | 4 collage-copie
     int  ok;          // 0 = echec OU annulation par l'utilisateur
+    int  no_journal;  // recopie du FopCtx : ne pas enregistrer au journal d'annulation
     int  pane, gen, count;
     char toast[192];
     char dir[1024];
     int *sel;         // indices de lignes de recherche a retirer -- A LIBERER par l'appelant
     int  sel_n;
-    // Deplacements REELLEMENT effectues, tels que le shell les a rapportes (nom d'arrivee compris
-    // quand il a fallu resoudre une collision). Vide sauf pour un deplacement. Sert a reclasser
-    // les marques posees par l'utilisateur, qui sont rangees par chemin.
+    // Ce que le shell a REELLEMENT fait, tel qu'il l'a rapporte (nom d'arrivee compris quand il
+    // a fallu resoudre une collision). Renseigne pour les DEPLACEMENTS et les COPIES. Sert a
+    // reclasser les marques posees par l'utilisateur, qui sont rangees par chemin, et a nourrir
+    // le journal d'annulation, qui a besoin des chemins reels et non de ceux demandes.
     // `moves` EST A LIBERER par l'appelant, comme `sel`.
     struct FopMove { char src[1024]; char dst[1024]; } *moves;
     int  moves_n;
@@ -67,6 +74,13 @@ int fileops_clipboard_set(const char *const *paths, int count, int cut, HWND own
 // SUITE (le differer verrait ce que l'utilisateur aura copie entre-temps), l'operation part au
 // worker. 1 = accepte, 0 = rien a coller.
 int fileops_paste(const char *dest_dir, HWND owner, const FopCtx *ctx);
+
+// Deplace `count` elements vers `dest_dir` en IMPOSANT le nom d'arrivee de chacun (`names`,
+// noms simples sans dossier). Sert a l'ANNULATION d'un deplacement : un element que le shell a
+// renomme pour resoudre une collision doit retrouver son nom d'origine, et pas celui qu'il
+// porte maintenant. Soumise au worker comme les autres, resultat par fileops_consume_done.
+void fileops_move_named(const char *const *paths, const char *const *names, int count,
+                        const char *dest_dir, HWND owner, const FopCtx *ctx);
 
 // Copie (move=0) ou deplace (move=1) `count` fichiers/dossiers (chemins UTF-8) vers `dest_dir`.
 // Boite de progression native (debit, pause, annulation). Soumise, pas executee ici.

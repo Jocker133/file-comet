@@ -75,6 +75,8 @@ typedef enum {
     // Carte d'informations de l'apercu. Une seule chaine propre : ses quatre autres lignes
     // nomment les memes attributs que les colonnes et reutilisent donc STR_COLH_*.
     STR_INSP_PATH,
+    // Journal d'annulation
+    STR_CMDA_UNDO, STR_CMDA_REDO, STR_CMDD_UNDO, STR_CMDD_REDO,
     STR_CMDA_SPLITV, STR_CMDA_SPLITH, STR_CMDA_CLOSEPANEL, STR_CMDA_NEWTAB, STR_CMDA_CLOSETAB,
     STR_CMDA_BACK, STR_CMDA_FORWARD, STR_CMDA_UP, STR_CMDA_INSPECTOR, STR_CMDA_COPYTEXT,
     STR_CMDA_THEME, STR_CMDA_BOOKMARK, STR_CMDA_REFRESH,

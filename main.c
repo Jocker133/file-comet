@@ -28,7 +28,8 @@
 #include "shellmenu.h"
 #include "bookmarks.h"
 #include "folderview.h" // reglages de vue figes par dossier (le cadenas)
-#include "labelcolor.h" // couleur de reperage posee sur un element (menu contextuel)
+#include "labelcolor.h"
+#include "undo.h"        // journal d'annulation des operations sur fichiers // couleur de reperage posee sur un element (menu contextuel)
 #include "itemorder.h"  // ordre manuel d'un dossier (Ctrl+fleches)
 #include "tooltip.h"    // infobulles de survol : service commun (app/tooltip.c)
 #include "app.h"        // types & etat partages : Pane, DispRow, ViewState, TreeDir, pool d'onglets
@@ -3887,6 +3888,8 @@ void command_app_action(int what) {
                 }
             }
             break;
+        case CMDA_UNDO:  undo_apply(g_hwnd); break;
+        case CMDA_REDO:  redo_apply(g_hwnd); break;
         case CMDA_THEME_NEXT:
             g_theme_idx = (g_theme_idx + 1) % g_theme_count;
             settings_mark_dirty();
@@ -8637,7 +8640,7 @@ enum {
     CA_VIEW_XL = 1, CA_VIEW_L, CA_VIEW_M, CA_VIEW_COL, CA_VIEW_LIST, CA_VIEW_DET, CA_TREE, CA_SIDEBAR,
     CA_SORT_NAME, CA_SORT_TYPE, CA_SORT_DATE, CA_SORT_SIZE, CA_SORT_REV, CA_DIRORDER,
     CA_COPY, CA_CUT, CA_PASTE, CA_DELETE, CA_NEWDIR, CA_REFRESH, CA_SELECTALL, CA_RENAME, CA_BOOKMARK,
-    CA_INSPECTOR, CA_SPLITV, CA_SPLITH, CA_CLOSEPANEL, CA_SAVELAYOUT, CA_NEWTAB, CA_CLOSETAB,
+    CA_INSPECTOR, CA_UNDO, CA_REDO, CA_SPLITV, CA_SPLITH, CA_CLOSEPANEL, CA_SAVELAYOUT, CA_NEWTAB, CA_CLOSETAB,
     CA_BACK, CA_FORWARD, CA_UP, CA_GOTO, CA_THEME, CA_COPYTEXT, CA_TIMELINE, CA_TREEMAP,
     CA_COPYOTHER, CA_MOVEOTHER
 };
@@ -8714,6 +8717,8 @@ static const CmdEntry g_cmdlist[] = {
     { CC_SORT, STR_CMDA_SORTREV, STR_CMDD_SORT_REV, "", CA_SORT_REV },
     { CC_SORT, STR_CMDA_DIRORDER, STR_CMDD_DIRORDER, "", CA_DIRORDER },
     { CC_INSPECTOR, STR_CMDA_INSPECTOR, STR_CMDD_INSPECTOR, "Espace", CA_INSPECTOR },
+    { CC_QUICK, STR_CMDA_UNDO, STR_CMDD_UNDO, "Ctrl+Z", CA_UNDO },
+    { CC_QUICK, STR_CMDA_REDO, STR_CMDD_REDO, "Ctrl+Y", CA_REDO },
     { CC_PANELS, STR_CMDA_SPLITV, STR_CMDD_SPLITV, "F6", CA_SPLITV },
     { CC_PANELS, STR_CMDA_SPLITH, STR_CMDD_SPLITH, "Maj+F6", CA_SPLITH },
     { CC_PANELS, STR_CMDA_CLOSEPANEL, STR_CMDD_CLOSEPANEL, "", CA_CLOSEPANEL },
@@ -8775,6 +8780,8 @@ static int cmd_run(int action, HWND hwnd) {
             break;
         case CA_BOOKMARK: if (P->dir[0]) { bookmark_toggle(P->dir); settings_mark_dirty(); } break;
         case CA_INSPECTOR: inspector_toggle(); break;
+        case CA_UNDO:      undo_apply(g_hwnd); break;
+        case CA_REDO:      redo_apply(g_hwnd); break;
         case CA_SPLITV: g_split_req = SPLIT_V; break;
         case CA_SPLITH: g_split_req = SPLIT_H; break;
         case CA_CLOSEPANEL: g_close_req = g_focus_leaf; break;
@@ -12201,10 +12208,21 @@ static void fileops_pump(void) {
         // QUE ce que le shell a rapporte comme fait -- pas ce qu'on avait demande. Hors de
         // `d.ok` : une operation partiellement annulee a quand meme deplace des elements, et
         // ceux-la doivent garder leur couleur.
-        if (d.moves_n > 0) {
+        // Le journal renseigne maintenant AUSSI les copies : la marque ne doit donc suivre que
+        // pour un DEPLACEMENT (kind 3). La deplacer sur une copie la retirerait de l'original,
+        // qui n'a pourtant pas bouge.
+        if (d.kind == 3 && d.moves_n > 0) {
             for (int i = 0; i < d.moves_n; i++)
                 labelcolor_rename(d.moves[i].src, d.moves[i].dst);
             settings_mark_dirty();
+        }
+        // Journal d'annulation. Hors de `d.ok` pour la meme raison que les marques : une
+        // operation interrompue en cours de route a quand meme bouge des elements, et c'est
+        // ceux-la qu'il faut pouvoir ramener. `no_journal` ecarte ce que l'annulation a
+        // elle-meme declenche -- sans quoi Ctrl+Z ferait un aller-retour sans fin.
+        if (!d.no_journal && d.moves_n > 0) {
+            if      (d.kind == 3)                 undo_record(UNDO_MOVE, d.moves, d.moves_n);
+            else if (d.kind == 2 || d.kind == 4)  undo_record(UNDO_COPY, d.moves, d.moves_n);
         }
         // Le RANG, lui, ne suit pas : il decrit une place dans UN dossier, et l'element n'y est
         // plus. Le prochain scan du dossier d'origine l'y retire.

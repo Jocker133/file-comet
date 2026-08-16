@@ -736,6 +736,11 @@ static void test_i18n_completeness_all(void) {
 // --- zipfmt (archives ZIP + inflate RFC 1951 maison) ---
 #include "zipfmt.h"
 
+// LOG vit dans main.c, que l'executable de tests ne lie pas. Les modules couverts qui
+// tracent (undo) ont quand meme besoin du symbole.
+void LOG(const char *fmt, ...);
+void LOG(const char *fmt, ...) { (void)fmt; }
+
 // inflate : bloc STORED forge a la main (bit final + type 00, LEN/~LEN, donnees brutes).
 static void test_zip_inflate_stored(void) {
     const unsigned char stream[] = { 0x01, 0x05, 0x00, 0xFA, 0xFF, 'H', 'e', 'l', 'l', 'o' };

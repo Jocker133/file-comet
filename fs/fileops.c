@@ -134,7 +134,19 @@ static HRESULT STDMETHODCALLTYPE ms_pre2(IFileOperationProgressSink *t, DWORD f,
 static HRESULT STDMETHODCALLTYPE ms_pre3(IFileOperationProgressSink *t, DWORD f, IShellItem *a, LPCWSTR n) { (void)t; (void)f; (void)a; (void)n; return S_OK; }
 static HRESULT STDMETHODCALLTYPE ms_pre4(IFileOperationProgressSink *t, DWORD f, IShellItem *a, IShellItem *b, LPCWSTR n) { (void)t; (void)f; (void)a; (void)b; (void)n; return S_OK; }
 static HRESULT STDMETHODCALLTYPE ms_post3(IFileOperationProgressSink *t, DWORD f, IShellItem *a, LPCWSTR n, HRESULT h, IShellItem *c) { (void)t; (void)f; (void)a; (void)n; (void)h; (void)c; return S_OK; }
-static HRESULT STDMETHODCALLTYPE ms_post4(IFileOperationProgressSink *t, DWORD f, IShellItem *a, IShellItem *b, LPCWSTR n, HRESULT h, IShellItem *c) { (void)t; (void)f; (void)a; (void)b; (void)n; (void)h; (void)c; return S_OK; }
+// PostCopyItem : meme besoin que pour un deplacement, et pour la meme raison -- c'est le shell
+// qui decide du nom d'arrivee quand il resout une collision, et l'annulation doit savoir QUELS
+// fichiers ont ete crees pour pouvoir les reprendre.
+static HRESULT STDMETHODCALLTYPE ms_post4(IFileOperationProgressSink *t, DWORD f, IShellItem *a,
+        IShellItem *b, LPCWSTR n, HRESULT h, IShellItem *c) {
+    (void)f; (void)b; (void)n;
+    if (SUCCEEDED(h) && c) {
+        char src[1024], dst[1024];
+        if (shellitem_path8(a, src, sizeof(src)) && shellitem_path8(c, dst, sizeof(dst)))
+            movelog_add(((MoveSink *)t)->log, src, dst);
+    }
+    return S_OK;
+}
 static HRESULT STDMETHODCALLTYPE ms_postdel(IFileOperationProgressSink *t, DWORD f, IShellItem *a, HRESULT h, IShellItem *c) { (void)t; (void)f; (void)a; (void)h; (void)c; return S_OK; }
 static HRESULT STDMETHODCALLTYPE ms_prenew(IFileOperationProgressSink *t, DWORD f, IShellItem *a, LPCWSTR n) { (void)t; (void)f; (void)a; (void)n; return S_OK; }
 static HRESULT STDMETHODCALLTYPE ms_postnew(IFileOperationProgressSink *t, DWORD f, IShellItem *a, LPCWSTR n, LPCWSTR tmpl, DWORD attr, HRESULT h, IShellItem *c) { (void)t; (void)f; (void)a; (void)n; (void)tmpl; (void)attr; (void)h; (void)c; return S_OK; }
@@ -172,7 +184,8 @@ static IFileOperationProgressSink *movesink_create(MoveLog *log) {
 // La file de travaux vit en BAS du fichier (elle a besoin des helpers definis entre-temps),
 // mais fileops_paste, plus haut, soumet deja. D'ou ces deux declarations avancees.
 typedef enum { FOPJ_DELETE = 1, FOPJ_COPY, FOPJ_MOVE, FOPJ_PASTE_COPY } FopJobKind;
-static void fop_submit(FopJobKind kind, wchar_t **src, int count, const char *dest8,
+static void fop_submit(FopJobKind kind, wchar_t **src, wchar_t **names, int count,
+                       const char *dest8,
                        HWND owner, const FopCtx *ctx, int *sel, int sel_n);
 
 // Coeur, en chemins LARGES : c'est la forme naturelle du shell, et celle que le collage a
@@ -242,7 +255,11 @@ static int shell_op_w(FopKind kind, const wchar_t *const *wpaths, int count,
         switch (kind) {
             case FOP_DELETE: h = op->lpVtbl->DeleteItem(op, src, NULL);            break;
             case FOP_COPY:   h = op->lpVtbl->CopyItem  (op, src, dest, nm_i, NULL); break;
-            case FOP_MOVE:   h = op->lpVtbl->MoveItem  (op, src, dest, NULL, NULL); break;
+            // MoveItem accepte un nom d'arrivee, et c'est ce qui rend l'ANNULATION exacte :
+            // un element que le shell a renomme pour resoudre une collision doit retrouver son
+            // nom d'origine, pas celui qu'il porte maintenant. nm_i vaut NULL en usage normal,
+            // et le shell garde alors le nom de depart.
+            case FOP_MOVE:   h = op->lpVtbl->MoveItem  (op, src, dest, nm_i, NULL); break;
             case FOP_RENAME: h = op->lpVtbl->RenameItem(op, src, wname, NULL);      break;
         }
         if (SUCCEEDED(h)) queued++;
@@ -372,7 +389,7 @@ int fileops_paste(const char *dest_dir, HWND owner, const FopCtx *ctx) {
     // Le DEPLACEMENT est un lot unique ; la COPIE se fait fichier par fichier vers un nom
     // unique calcule (style Explorateur), et ce calcul appartient au worker -- sur un gros
     // collage il fait un GetFileAttributes par candidat, ce qui n'a rien a faire ici.
-    fop_submit(is_move ? FOPJ_MOVE : FOPJ_PASTE_COPY, srcs, (int)n, dest_dir, owner, ctx, NULL, 0);
+    fop_submit(is_move ? FOPJ_MOVE : FOPJ_PASTE_COPY, srcs, NULL, (int)n, dest_dir, owner, ctx, NULL, 0);
     return 1;   // ACCEPTEE, pas "reussie" : le resultat arrivera par fileops_consume_done
 }
 
@@ -570,6 +587,8 @@ int fileops_paste_text(char *out, int cap) {
 typedef struct FopJob {
     FopJobKind      kind;
     wchar_t       **src;          // count pointeurs, chacun alloue
+    wchar_t       **names;        // nom d'arrivee impose par element (NULL en usage normal ;
+                                  // rempli par l'annulation d'un deplacement)
     int             count;
     wchar_t         wdest[1024];
     char            dest8[1024];  // le calcul des noms uniques travaille en UTF-8
@@ -591,6 +610,7 @@ static HWND               g_fop_wake;                // fenetre a reveiller a la
 static void fop_job_free(FopJob *j) {
     for (int i = 0; i < j->count; i++) free(j->src[i]);
     free(j->src);
+    if (j->names) { for (int i = 0; i < j->count; i++) free(j->names[i]); free(j->names); }
     free(j->sel);
     free(j);
 }
@@ -631,7 +651,7 @@ static int nset_take(NameSet *ns, const char *s) {
 // un lot. L'essentiel de cet ecart n'est meme pas COM, c'est la machinerie de progression du
 // shell montee et demontee mille fois. C'est ce que decrivent les utilisateurs qui collent un
 // millier de photos et voient l'application "bloquee".
-static int fop_paste_copy(FopJob *j) {
+static int fop_paste_copy(FopJob *j, MoveLog *log) {
     size_t ddl = strlen(j->dest8);
     int has_sep = ddl > 0 && (j->dest8[ddl - 1] == '\\' || j->dest8[ddl - 1] == '/');
     int ok = 1, n = 0;
@@ -683,7 +703,7 @@ static int fop_paste_copy(FopJob *j) {
     // l'occasion de s'exprimer. Reserve a CE chemin -- deplacer ou renommer sur un nom deja
     // pris doit continuer de poser la question.
     if (n > 0 && !shell_op_w(FOP_COPY, (const wchar_t *const *)srcs, n, j->wdest, NULL,
-                             (const wchar_t *const *)names, FOF_RENAMEONCOLLISION, j->owner, NULL)) ok = 0;
+                             (const wchar_t *const *)names, FOF_RENAMEONCOLLISION, j->owner, log)) ok = 0;
 
     for (int i = 0; i < n; i++) free(names[i]);
     // `ns.slot` peut etre nul (calloc rate) : nset_take le tolere deja en ne bloquant aucun
@@ -710,19 +730,23 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
         LeaveCriticalSection(&g_fop_lock);
 
         int ok = 0;
-        MoveLog mlog = { NULL, 0, 0 };   // rempli pour les seuls deplacements
+        // Journal de ce que le shell a REELLEMENT fait. Renseigne pour les deplacements comme
+        // pour les copies : c'est de la que l'annulation tire les chemins d'arrivee, noms
+        // resolus par le shell compris.
+        MoveLog mlog = { NULL, 0, 0 };
         switch (j->kind) {
             case FOPJ_DELETE:
                 ok = shell_op_w(FOP_DELETE, (const wchar_t *const *)j->src, j->count, NULL, NULL, NULL, 0, j->owner, NULL);
                 break;
             case FOPJ_COPY:
-                ok = shell_op_w(FOP_COPY, (const wchar_t *const *)j->src, j->count, j->wdest, NULL, NULL, 0, j->owner, NULL);
+                ok = shell_op_w(FOP_COPY, (const wchar_t *const *)j->src, j->count, j->wdest, NULL, NULL, 0, j->owner, &mlog);
                 break;
             case FOPJ_MOVE:
-                ok = shell_op_w(FOP_MOVE, (const wchar_t *const *)j->src, j->count, j->wdest, NULL, NULL, 0, j->owner, &mlog);
+                ok = shell_op_w(FOP_MOVE, (const wchar_t *const *)j->src, j->count, j->wdest, NULL,
+                                (const wchar_t *const *)j->names, 0, j->owner, &mlog);
                 break;
             case FOPJ_PASTE_COPY:
-                ok = fop_paste_copy(j);
+                ok = fop_paste_copy(j, &mlog);
                 break;
         }
 
@@ -730,6 +754,7 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
         if (d) {
             d->kind  = (int)j->kind;
             d->ok    = ok;
+            d->no_journal = j->ctx.no_journal;
             d->count = j->count;
             d->pane  = j->ctx.pane;
             d->gen   = j->ctx.gen;
@@ -757,22 +782,31 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
 
 // Empile un travail. `src` : tableau de `count` chemins larges DEJA alloues -- la file en prend
 // possession, y compris le tableau lui-meme.
-static void fop_submit(FopJobKind kind, wchar_t **src, int count, const char *dest8,
+static void fop_submit(FopJobKind kind, wchar_t **src, wchar_t **names, int count,
+                       const char *dest8,
                        HWND owner, const FopCtx *ctx, int *sel, int sel_n) {
     // Compactage : une allocation de chemin a pu echouer en amont, et shell_op_w
-    // dereferencerait le trou.
+    // dereferencerait le trou. Les noms suivent leur chemin, sinon ils se decaleraient.
     int w = 0;
-    for (int i = 0; i < count; i++) if (src && src[i]) src[w++] = src[i];
+    for (int i = 0; i < count; i++) {
+        if (!src || !src[i]) continue;
+        src[w] = src[i];
+        if (names) names[w] = names[i];
+        w++;
+    }
     count = w;
-    if (count <= 0) { free(src); free(sel); return; }
+    if (count <= 0) { free(src); free(names); free(sel); return; }
     FopJob *j = (FopJob *)calloc(1, sizeof(FopJob));
     if (!j) {
         for (int i = 0; i < count; i++) free(src[i]);
-        free(src); free(sel);
+        free(src);
+        if (names) { for (int i = 0; i < count; i++) free(names[i]); free(names); }
+        free(sel);
         return;
     }
     j->kind  = kind;
     j->src   = src;
+    j->names = names;
     j->count = count;
     j->owner = owner;
     j->sel   = sel;
@@ -829,7 +863,28 @@ void fileops_delete(const char *const *paths, int count, HWND owner,
         s2 = (int *)malloc(sizeof(int) * (size_t)sel_n);
         if (s2) memcpy(s2, sel, sizeof(int) * (size_t)sel_n); else sel_n = 0;
     }
-    fop_submit(FOPJ_DELETE, w, n, NULL, owner, ctx, s2, s2 ? sel_n : 0);
+    fop_submit(FOPJ_DELETE, w, NULL, n, NULL, owner, ctx, s2, s2 ? sel_n : 0);
+}
+
+// Deplace `count` elements vers `dest_dir` en IMPOSANT a chacun son nom d'arrivee.
+void fileops_move_named(const char *const *paths, const char *const *names, int count,
+                        const char *dest_dir, HWND owner, const FopCtx *ctx) {
+    if (count <= 0 || !paths || !names) return;
+    wchar_t **w = (wchar_t **)calloc((size_t)count, sizeof(wchar_t *));
+    wchar_t **nm = (wchar_t **)calloc((size_t)count, sizeof(wchar_t *));
+    if (!w || !nm) { free(w); free(nm); return; }
+    int n = 0;
+    for (int i = 0; i < count; i++) {
+        if (!paths[i] || !names[i]) continue;
+        wchar_t *p = (wchar_t *)malloc(sizeof(wchar_t) * 1024);
+        wchar_t *q = (wchar_t *)malloc(sizeof(wchar_t) * 260);
+        if (!p || !q) { free(p); free(q); continue; }
+        if (MultiByteToWideChar(CP_UTF8, 0, paths[i], -1, p, 1024) <= 0 ||
+            MultiByteToWideChar(CP_UTF8, 0, names[i], -1, q, 260) <= 0) { free(p); free(q); continue; }
+        w[n] = p; nm[n] = q; n++;
+    }
+    if (n <= 0) { free(w); free(nm); return; }
+    fop_submit(FOPJ_MOVE, w, nm, n, dest_dir, owner, ctx, NULL, 0);
 }
 
 void fileops_copy_move(const char *const *paths, int count, const char *dest_dir, int move,
@@ -837,7 +892,7 @@ void fileops_copy_move(const char *const *paths, int count, const char *dest_dir
     if (!dest_dir || !dest_dir[0]) return;
     int n = 0;
     wchar_t **w = fop_widen(paths, count, &n);
-    fop_submit(move ? FOPJ_MOVE : FOPJ_COPY, w, n, dest_dir, owner, ctx, NULL, 0);
+    fop_submit(move ? FOPJ_MOVE : FOPJ_COPY, w, NULL, n, dest_dir, owner, ctx, NULL, 0);
 }
 
 int fileops_consume_done(FopDone *out) {
