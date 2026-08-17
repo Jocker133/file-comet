@@ -9,12 +9,14 @@
 #include "app.h"        // LOG
 #include "fileops.h"
 #include "files.h"     // files_path_up : decoupe de chemin deja eprouvee
+#include "labelcolor.h" // la couleur d'un element doit revenir avec lui
 
 #define UNDO_DEPTH 32   // au-dela, la plus ancienne s'efface : personne ne remonte 32 gestes
 
 typedef struct {
     UndoKind        kind;
     struct FopMove *pairs;   // src = avant, dst = apres
+    unsigned       *colors;  // SUPPRESSION seulement : couleur de chaque element, 0 si aucune
     int             n;
 } UndoEntry;
 
@@ -33,7 +35,8 @@ static int g_applying = 0;
 // ------------------------------------------------------------------ piles
 static void entry_free(UndoEntry *e) {
     free(e->pairs);
-    e->pairs = NULL; e->n = 0; e->kind = UNDO_NONE;
+    free(e->colors);
+    e->pairs = NULL; e->colors = NULL; e->n = 0; e->kind = UNDO_NONE;
 }
 
 static void stack_clear(UndoStack *s) {
@@ -54,9 +57,18 @@ static int stack_push(UndoStack *s, UndoKind kind, const struct FopMove *pairs, 
         memmove(&s->v[0], &s->v[1], sizeof(UndoEntry) * (UNDO_DEPTH - 1));
         s->n--;
     }
-    s->v[s->n].kind  = kind;
-    s->v[s->n].pairs = cp;
-    s->v[s->n].n     = n;
+    // Couleurs : relevees MAINTENANT, tant qu'elles existent. Le re-scan qui suit la
+    // suppression elaguera celles des elements disparus, et il sera trop tard pour les lire.
+    unsigned *cols = NULL;
+    if (kind == UNDO_DELETE) {
+        cols = (unsigned *)calloc((size_t)n, sizeof(unsigned));
+        if (cols) for (int i = 0; i < n; i++) cols[i] = labelcolor_get(pairs[i].src);
+    }
+
+    s->v[s->n].kind   = kind;
+    s->v[s->n].pairs  = cp;
+    s->v[s->n].colors = cols;
+    s->v[s->n].n      = n;
     s->n++;
     return 1;
 }
@@ -71,6 +83,20 @@ void undo_reset(void) { stack_clear(&g_undo); stack_clear(&g_redo); }
 
 int undo_available(void) { return g_undo.n > 0; }
 int redo_available(void) { return g_redo.n > 0; }
+
+// ------------------------------------------------------------------ couleurs en attente
+// Reposees seulement quand la restauration a rendu les fichiers : avant, le re-scan les
+// elaguerait de nouveau, puisqu'il ne trouverait toujours rien a ces chemins-la.
+typedef struct { char path[1024]; unsigned argb; } PendingColor;
+static PendingColor *g_pend;
+static int           g_pend_n;
+
+void undo_restore_colors(void) {
+    for (int i = 0; i < g_pend_n; i++)
+        if (g_pend[i].argb) labelcolor_set(g_pend[i].path, g_pend[i].argb);
+    free(g_pend);
+    g_pend = NULL; g_pend_n = 0;
+}
 
 // ------------------------------------------------------------------ decoupage de chemins
 // Dossier parent d'un chemin. files_path_up sait deja le faire, s'arrete a la racine et est
@@ -164,6 +190,20 @@ void undo_apply(HWND owner) {
         case UNDO_DELETE: {
             // `src` porte le chemin d'AVANT suppression : c'est la seule cle qui permet de
             // retrouver l'element dans la corbeille, ou il ne porte plus son nom.
+            // Les couleurs partent en attente : elles seront reposees quand les fichiers
+            // seront revenus (cf. undo_restore_colors).
+            free(g_pend);
+            g_pend = NULL; g_pend_n = 0;
+            if (e->colors) {
+                g_pend = (PendingColor *)calloc((size_t)e->n, sizeof(PendingColor));
+                if (g_pend) {
+                    for (int i = 0; i < e->n; i++) {
+                        snprintf(g_pend[i].path, sizeof(g_pend[i].path), "%s", e->pairs[i].src);
+                        g_pend[i].argb = e->colors[i];
+                    }
+                    g_pend_n = e->n;
+                }
+            }
             const char **orig = (const char **)malloc(sizeof(char *) * (size_t)e->n);
             if (orig) {
                 for (int i = 0; i < e->n; i++) orig[i] = e->pairs[i].src;

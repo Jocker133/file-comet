@@ -12220,6 +12220,9 @@ static void fileops_pump(void) {
         // operation interrompue en cours de route a quand meme bouge des elements, et c'est
         // ceux-la qu'il faut pouvoir ramener. `no_journal` ecarte ce que l'annulation a
         // elle-meme declenche -- sans quoi Ctrl+Z ferait un aller-retour sans fin.
+        // Restauration terminee : les fichiers sont revenus, leurs couleurs peuvent l'etre
+        // aussi. Pas plus tot -- le re-scan suivant elaguerait ce qui ne serait pas encore la.
+        if (d.kind == 5 && d.ok) undo_restore_colors();
         if (!d.no_journal && d.moves_n > 0) {
             if      (d.kind == 3)                 undo_record(UNDO_MOVE, d.moves, d.moves_n);
             else if (d.kind == 2 || d.kind == 4)  undo_record(UNDO_COPY, d.moves, d.moves_n);

@@ -42,6 +42,17 @@ int redo_available(void);
 void undo_apply(HWND owner);
 void redo_apply(HWND owner);
 
+// Repose les couleurs de reperage des elements qu'on vient de ramener de la corbeille.
+//
+// Elles ne survivent pas toutes seules : une couleur est rangee par CHEMIN, et le re-scan qui
+// suit une suppression elague ce qu'il ne retrouve pas -- a raison, sans quoi les couleurs
+// s'accumuleraient indefiniment. Le journal les met donc de cote au moment ou il enregistre la
+// suppression, alors qu'elles existent encore.
+//
+// A appeler quand le resultat d'une restauration revient, et pas avant : les fichiers doivent
+// etre de retour pour que le re-scan suivant les retrouve, sinon il elaguerait a nouveau.
+void undo_restore_colors(void);
+
 // Vide les deux piles. A appeler quand les chemins memorises ne veulent plus rien dire.
 void undo_reset(void);
 
