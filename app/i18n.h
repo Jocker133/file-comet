@@ -77,6 +77,9 @@ typedef enum {
     STR_INSP_PATH,
     // Journal d'annulation
     STR_CMDA_UNDO, STR_CMDA_REDO, STR_CMDD_UNDO, STR_CMDD_REDO,
+    // Popup du cadenas : portee des reglages figes
+    STR_LOCKPOP_TITLE, STR_LOCKPOP_NONE, STR_LOCKPOP_FOLDER, STR_LOCKPOP_TREE,
+    STR_LOCKPOP_DEFAULT,
     STR_CMDA_SPLITV, STR_CMDA_SPLITH, STR_CMDA_CLOSEPANEL, STR_CMDA_NEWTAB, STR_CMDA_CLOSETAB,
     STR_CMDA_BACK, STR_CMDA_FORWARD, STR_CMDA_UP, STR_CMDA_INSPECTOR, STR_CMDA_COPYTEXT,
     STR_CMDA_THEME, STR_CMDA_BOOKMARK, STR_CMDA_REFRESH,
@@ -97,7 +100,6 @@ typedef enum {
     // basculer le cadenas ne changeait RIEN de visible a part sa propre forme -- rien ne
     // permettait de faire le lien. Il pourra disparaitre le jour ou le clic ouvrira un menu
     // dont les entrees sont du texte.
-    STR_LOCK_ON, STR_LOCK_OFF,
     STR_SEL_ITEMS, STR_SEL_FOLDERS, STR_SEL_FILES, STR_SEL_SORT_COUNT, STR_SEL_SORT_SIZE,
     STR_SEL_MORE,
     STR_OPT_THEME, STR_OPT_LANG, STR_OPT_ANIM, STR_OPT_FONTSIZE, STR_OPT_VSYNC, STR_OPT_FPSCAP, STR_OPT_RECENTS, STR_OPT_THUMBS,

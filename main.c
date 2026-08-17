@@ -605,6 +605,29 @@ static void dnd_reg_view(Pane *pane, float x, float y, float w, float h) {
 }
 static int   g_minimized = 0;   // 1 = fenetre reduite -> on ne rend pas (Present invisible tue le device)
 static int   g_hampop_open = 0; // popup du hamburger (menu d'application) ouvert ?
+
+// ============================ Popup du CADENAS ============================================
+// Le cadenas ne bascule plus : il ouvre ce choix. Verrouiller n'est pas un oui/non -- figer les
+// reglages d'UN dossier et les figer pour toute une arborescence sont deux gestes differents,
+// et un bouton a deux etats ne pouvait en exprimer qu'un. Les trois premieres lignes sont donc
+// exclusives (la portee), la derniere est une ACTION, d'ou son allure de bouton.
+//
+// C'est aussi ce qui retire le message fugitif d'autrefois : l'etat se lit dans le popup, il
+// n'a plus besoin d'etre annonce.
+enum { LKP_NONE = 0, LKP_FOLDER, LKP_TREE, LKP_DEFAULT, LKP_ROWS };
+
+static int   g_lockpop_open = 0;
+static float g_lockpop_x, g_lockpop_y, g_lockpop_w, g_lockpop_h;
+// Rectangle du bouton cadenas, releve au dessin : le popup s'y accroche, et un clic dessus ne
+// doit pas compter comme un clic "dehors" -- le bouton le referme deja lui-meme.
+static float g_lockbtn_x, g_lockbtn_y, g_lockbtn_w, g_lockbtn_h;
+
+static int mouse_over_lockpop(void) {
+    return g_lockpop_open && g_mouse_x >= g_lockpop_x && g_mouse_x < g_lockpop_x + g_lockpop_w &&
+           g_mouse_y >= g_lockpop_y && g_mouse_y < g_lockpop_y + g_lockpop_h;
+}
+
+
 // Popup SELECTEUR D'ONGLET (4e bouton) : etat + dessin extraits dans app/tabsw.c (voir tabsw.h,
 // inclus plus bas). main.c ne fait que router les evenements WM_* sur cet etat (facon tfpop).
 // Wrappers d'edition de champ texte (definis plus bas, appeles depuis les handlers WM_*).
@@ -1687,6 +1710,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             // Popup hamburger ouvert : clic HORS du popup -> on le ferme (modal, on consomme).
             // (Le clic SUR un item est traite dans build_frame_ui via g_click.)
+            // Popup du cadenas : clic hors de lui (et hors de son bouton, qui le referme
+            // lui-meme) -> on ferme et on consomme.
+            if (g_lockpop_open && !mouse_over_lockpop() &&
+                !(g_mouse_x >= (int)g_lockbtn_x && g_mouse_x < (int)(g_lockbtn_x + g_lockbtn_w) &&
+                  g_mouse_y >= (int)g_lockbtn_y && g_mouse_y < (int)(g_lockbtn_y + g_lockbtn_h))) {
+                g_lockpop_open = 0; g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             if (g_hampop_open && !mouse_over_hampop() && !mouse_over_goto()) {
                 g_hampop_open = 0; g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
@@ -3271,7 +3302,7 @@ static const char *display_name(const FileEntry *e, char *buf, int cap) {
 // Le verrou appartient au DOSSIER (cf. app/folderview.h) : un panneau est verrouille ssi son
 // dossier a une entree. Quitter le dossier puis y revenir retrouve donc l'etat, et deux panneaux
 // ouverts sur le meme dossier s'accordent sans avoir a se parler.
-static int pane_locked(const Pane *p) { return folderview_find(p->dir) >= 0; }
+static int pane_locked(const Pane *p) { return folderview_effective(p->dir) >= 0; }
 
 // Etat de vue COURANT d'un panneau, sous la forme rangee dans le store.
 static void fv_from_pane(const Pane *p, FolderView *v) {
@@ -3368,7 +3399,12 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
         // Dossier VERROUILLE : ses reglages figes reprennent la main. Applique APRES le cas
         // Telechargements, qui n'est qu'un defaut -- un choix explicite de l'utilisateur passe
         // avant une convention. Avant reset_view_to_all, qui trie d'apres ces valeurs.
-        { int fi = folderview_find(pane->dir); if (fi >= 0) fv_to_pane(pane, &g_fv[fi]); }
+        // Reglages figes du dossier, ou de l'ancetre qui les etend a sa descendance ; a defaut,
+        // les reglages par defaut s'il y en a. Un dossier qui n'est vise par rien garde la vue
+        // du panneau, comme avant.
+        { int fi = folderview_effective(pane->dir);
+          if (fi >= 0)             fv_to_pane(pane, &g_fv[fi]);
+          else if (g_fv_default_on) fv_to_pane(pane, &g_fv_default); }
         reset_view_to_all(pane);
         // Restaurer l'etat de vue. Priorite : remontee vers le parent -> re-selectionner le
         // sous-dossier qu'on vient de quitter (scroll vers lui). Sinon : cache par dossier
@@ -5378,6 +5414,129 @@ static int draw_lock_icon(float ccx, float ccy, int locked, Color ink,
         count += push_line(&g_frame_arena, p4[0], p4[1], p4[0], by0 + 0.4f, ta, COL(ink), cx0, cy0, cw0, ch0);
     return count;
 }
+
+// Ligne cochee actuellement : l'entree PROPRE du dossier, jamais celle dont il herite -- cocher
+// "ce dossier" sur un dossier qui ne fait qu'heriter serait un mensonge.
+static int lockpop_current(void) {
+    int fi = folderview_find(P->dir);
+    if (fi < 0) return LKP_NONE;
+    return (g_fv[fi].scope == FV_SCOPE_TREE) ? LKP_TREE : LKP_FOLDER;
+}
+
+static void lockpop_choose(int row) {
+    if (row == LKP_DEFAULT) {
+        fv_from_pane(P, &g_fv_default);
+        g_fv_default.scope = FV_SCOPE_FOLDER;
+        g_fv_default_on = 1;
+    } else if (row == LKP_NONE) {
+        folderview_clear(P->dir);
+    } else {
+        FolderView v;
+        fv_from_pane(P, &v);
+        v.scope = (row == LKP_TREE) ? FV_SCOPE_TREE : FV_SCOPE_FOLDER;
+        folderview_set(P->dir, &v);
+    }
+    settings_mark_dirty();
+}
+
+static int draw_lockpop(const Theme *th, int w, int h) {
+    if (!g_lockpop_open) return 0;
+    int   count = 0;
+    float dpi   = g_dpi_scale;
+    float pad   = 8.0f * dpi;
+    float rowh  = 30.0f * dpi;
+    float hdrh  = 26.0f * dpi;
+    float seph  = 7.0f * dpi;
+
+    // Largeur MESUREE sur le contenu : "Ce dossier et ses sous-dossiers" ne tient pas dans la
+    // meme place que "This folder and subfolders", et une largeur fixe collerait le libelle a
+    // la pastille dans une langue sur deux.
+    {
+        float lab = font_text_width(&g_font, tr(STR_LOCKPOP_TITLE));
+        const int ids[4] = { STR_LOCKPOP_NONE, STR_LOCKPOP_FOLDER, STR_LOCKPOP_TREE,
+                             STR_LOCKPOP_DEFAULT };
+        for (int i = 0; i < 4; i++) {
+            float ww = font_text_width(&g_font, tr(ids[i]));
+            if (ww > lab) lab = ww;
+        }
+        g_lockpop_w = pad + 30.0f * dpi + lab + 14.0f * dpi + 13.0f * dpi + pad;
+        if (g_lockpop_w < 230.0f * dpi) g_lockpop_w = 230.0f * dpi;
+    }
+    g_lockpop_h = pad + hdrh + 3.0f * rowh + seph + rowh + pad;
+    // Ouvre VERS LE HAUT, bord droit aligne sur le cadenas : il vit en bas de fenetre, un popup
+    // vers le bas sortirait de l'ecran.
+    g_lockpop_x = g_lockbtn_x + g_lockbtn_w - g_lockpop_w;
+    if (g_lockpop_x < 6.0f) g_lockpop_x = 6.0f;
+    g_lockpop_y = g_lockbtn_y - g_lockpop_h - 4.0f * dpi;
+    if (g_lockpop_y < 6.0f) g_lockpop_y = 6.0f;
+
+    float px = g_lockpop_x, py = g_lockpop_y, pw = g_lockpop_w, ph = g_lockpop_h;
+    Color brd = th->text_faint; brd.a = 0.45f;
+    count += push_shadow(&g_frame_arena, px, py + 3.0f, pw, ph, 6.0f, 16.0f, 0.24f, 0, 0, (float)w, (float)h);
+    count += push_rect(&g_frame_arena, px, py, pw, ph, COL(brd), 6.0f, 0, 0, (float)w, (float)h);
+    count += push_rect(&g_frame_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f,
+                       COL(th->menu_bg), 5.0f, 0, 0, (float)w, (float)h);
+
+    float y = py + pad;
+    count += font_emit_text(&g_frame_arena, &g_font, tr(STR_LOCKPOP_TITLE), px + pad + 2.0f * dpi,
+                            y + (hdrh - g_font.line_height) * 0.5f,
+                            COL(th->text_faint), px, py, pw, ph);
+    y += hdrh;
+
+    // Indexe par la ligne elle-meme : LKP_NONE vaut 0, donc pas de case a sauter en tete.
+    const int LBL[3] = { STR_LOCKPOP_NONE, STR_LOCKPOP_FOLDER, STR_LOCKPOP_TREE };
+    int cur = lockpop_current();
+
+    for (int r = LKP_NONE; r <= LKP_DEFAULT; r++) {
+        if (r == LKP_DEFAULT) {
+            // Separateur : ce qui suit n'est plus un choix de portee mais une action.
+            Color sep = th->text_faint; sep.a = 0.25f;
+            count += push_rect(&g_frame_arena, px + pad, y + seph * 0.5f, pw - 2.0f * pad, 1.0f,
+                               COL(sep), 0, px, py, pw, ph);
+            y += seph;
+        }
+        int hov = g_mouse_x >= (int)(px + 4.0f) && g_mouse_x < (int)(px + pw - 4.0f) &&
+                  g_mouse_y >= (int)y && g_mouse_y < (int)(y + rowh);
+        if (hov)
+            count += push_rect(&g_frame_arena, px + 4.0f, y + 1.0f, pw - 8.0f, rowh - 2.0f,
+                               COL(th->accent), 5.0f, px, py, pw, ph);
+
+        float icx = px + pad + 6.0f * dpi;
+        Color ink = hov ? (Color){ 1.0f, 1.0f, 1.0f, 1.0f } : th->text;
+        if (r != LKP_DEFAULT)
+            count += draw_lock_icon(icx + 7.0f * dpi, y + rowh * 0.5f, r != LKP_NONE, ink,
+                                    px, py, pw, ph);
+        count += font_emit_text(&g_frame_arena, &g_font,
+                                tr(r == LKP_DEFAULT ? STR_LOCKPOP_DEFAULT : LBL[r]),
+                                icx + 24.0f * dpi, y + (rowh - g_font.line_height) * 0.5f,
+                                COL(ink), px, py, pw, ph);
+
+        // PASTILLE radio : seulement pour les trois portees. La derniere ligne agit, elle ne
+        // decrit pas un etat -- lui mettre une pastille laisserait croire le contraire.
+        if (r != LKP_DEFAULT) {
+            float rs = 13.0f * dpi, rx = px + pw - pad - rs, ry = y + (rowh - rs) * 0.5f;
+            Color ring = hov ? (Color){ 1.0f, 1.0f, 1.0f, 0.95f } : th->text_faint;
+            count += push_ring4(&g_frame_arena, rx, ry, rs, rs, ring.r, ring.g, ring.b, ring.a,
+                                rs * 0.5f, rs * 0.5f, rs * 0.5f, rs * 0.5f, 1.0f, px, py, pw, ph);
+            if (cur == r) {
+                float ds = rs * 0.46f;
+                Color dot = hov ? (Color){ 1.0f, 1.0f, 1.0f, 1.0f } : th->accent;
+                count += push_rect(&g_frame_arena, rx + (rs - ds) * 0.5f, ry + (rs - ds) * 0.5f,
+                                   ds, ds, COL(dot), ds * 0.5f, px, py, pw, ph);
+            }
+        }
+
+        if (hov && (g_click || g_dblclick)) {
+            lockpop_choose(r);
+            g_click = g_dblclick = 0;
+            g_lockpop_open = 0;
+            g_dirty = 1;
+        }
+        y += rowh;
+    }
+    return count;
+}
+
 
 // Ruban de MARQUE-PAGE dessine maison, dessine au pixel (pas de glyphe Segoe correct).
 // (ccx,ccy) = centre de la cellule. `filled` : PLEIN (encoche courte decoupee dans `bg`) ou
@@ -10550,7 +10709,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // ligne cachee dessous s'allumerait a travers.
     int save_mx = g_mouse_x, save_my = g_mouse_y;
     if (g_bcpop_open || g_cmd_open || g_opt_open || g_dnd_active ||
-        (g_colpop_open && mouse_over_colmenu())) { g_mouse_x = -10000; g_mouse_y = -10000; }
+        (g_colpop_open && mouse_over_colmenu()) ||
+        (g_lockpop_open && mouse_over_lockpop())) { g_mouse_x = -10000; g_mouse_y = -10000; }
 
     // Creation d'entree demandee au clavier (Ctrl+Maj+N).
     if (g_new_request) { int d = g_new_request; g_new_request = 0; create_new_entry(d == 1); }
@@ -11502,11 +11662,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             count += draw_lock_icon(cx + ICN * 0.5f, cby + CLH * 0.5f, lk,
                                     lk ? th->accent : (lhov ? th->text : th->text_dim),
                                     0, cby, (float)w, CLH);
+            g_lockbtn_x = cx - 5; g_lockbtn_y = cby;
+            g_lockbtn_w = ICN + 10; g_lockbtn_h = CLH;
             if (lhov && (g_click || g_dblclick)) {
-                if (lk) { folderview_clear(P->dir); toast("%s", tr(STR_LOCK_OFF)); }
-                else    { FolderView v; fv_from_pane(P, &v); folderview_set(P->dir, &v);
-                          toast("%s", tr(STR_LOCK_ON)); }
-                settings_mark_dirty();
+                g_lockpop_open = !g_lockpop_open;
                 g_click = g_dblclick = 0;
                 g_dirty = 1;
             }
@@ -11949,6 +12108,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     }
 
     g_mouse_x = save_mx; g_mouse_y = save_my;   // les popups (ci-dessous) voient la vraie souris
+
+    // Popup du cadenas : APRES la restauration de la souris, comme tout popup -- avant, il ne
+    // verrait qu'un curseur teleporte hors ecran et ne reagirait a rien.
+    count += draw_lockpop(th, w, h);
 
     // Dropdown du fil d'Ariane : bande petite police, au-dessus du contenu.
     draw_bcpop(th, w, h);

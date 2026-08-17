@@ -426,7 +426,27 @@ void settings_load(void) {
             v.view_zoom  = json_get_int(e, "view_zoom",  0);
             v.group_date = json_get_int(e, "group_date", 0);
             v.treemap    = json_get_int(e, "treemap",    0);
+            // Les reglages d'avant la portee valent "ce dossier seul" : c'est ce qu'ils
+            // faisaient, et le defaut ne doit pas les etendre a une descendance a leur insu.
+            v.scope      = json_get_int(e, "scope",      FV_SCOPE_FOLDER);
             folderview_set(p, &v);
+        }
+
+        // Reglages par DEFAUT ("Mettre par defaut").
+        {
+            JsonValue *dv = json_obj_get(g_sroot, "defaultview");
+            if (dv && dv->type == JSON_OBJ) {
+                g_fv_default.path[0]  = 0;
+                g_fv_default.scope    = FV_SCOPE_FOLDER;
+                g_fv_default.sort_col   = json_get_int(dv, "sort_col",   0);
+                g_fv_default.sort_desc  = json_get_int(dv, "sort_desc",  0);
+                g_fv_default.dir_order  = json_get_int(dv, "dir_order",  0);
+                g_fv_default.view_mode  = json_get_int(dv, "view_mode",  0);
+                g_fv_default.view_zoom  = json_get_int(dv, "view_zoom",  0);
+                g_fv_default.group_date = json_get_int(dv, "group_date", 0);
+                g_fv_default.treemap    = json_get_int(dv, "treemap",    0);
+                g_fv_default_on = 1;
+            }
         }
 
         // Ordres manuels. Relus AVANT le premier scan, comme les dossiers verrouilles : un onglet
@@ -626,9 +646,25 @@ void settings_save(HWND hwnd) {
         json_w_kv_int(&w, "view_zoom",  g_fv[i].view_zoom);
         json_w_kv_int(&w, "group_date", g_fv[i].group_date);
         json_w_kv_int(&w, "treemap",    g_fv[i].treemap);
+        json_w_kv_int(&w, "scope",      g_fv[i].scope);
         json_w_obj_end(&w);
     }
     json_w_arr_end(&w);
+
+    // Reglages par DEFAUT. Ecrits seulement s'il y en a : une cle absente veut dire "aucun",
+    // et le panneau garde alors la vue qu'il avait en changeant de dossier.
+    if (g_fv_default_on) {
+        json_w_key(&w, "defaultview");
+        json_w_obj_begin(&w);
+        json_w_kv_int(&w, "sort_col",   g_fv_default.sort_col);
+        json_w_kv_int(&w, "sort_desc",  g_fv_default.sort_desc);
+        json_w_kv_int(&w, "dir_order",  g_fv_default.dir_order);
+        json_w_kv_int(&w, "view_mode",  g_fv_default.view_mode);
+        json_w_kv_int(&w, "view_zoom",  g_fv_default.view_zoom);
+        json_w_kv_int(&w, "group_date", g_fv_default.group_date);
+        json_w_kv_int(&w, "treemap",    g_fv_default.treemap);
+        json_w_obj_end(&w);
+    }
 
     // Couleurs de reperage posees sur des elements. On parcourt les emplacements de la table de
     // hachage : les vides rendent NULL, et l'ordre du fichier n'a pas d'importance puisque la
