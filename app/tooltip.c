@@ -76,6 +76,23 @@ double tooltip_due_in_ms(void) {
     return left > 0.0 ? left : 0.0;
 }
 
+// Couleur des VALEURS. Le libelle et la valeur etaient a peu pres aussi clairs (mesure : 42
+// niveaux d'ecart), et la carte se lisait comme un bloc gris uniforme qu'il fallait dechiffrer
+// pour trier. En reculant la valeur vers le fond -- environ 110 niveaux d'ecart -- les deux
+// colonnes se distinguent au premier coup d'oeil.
+//
+// Melange vers le FOND plutot qu'une couleur fixe : la carte suit ainsi le theme au lieu de
+// n'etre juste que sur celui d'aujourd'hui.
+static Color tip_value_color(const Theme *th) {
+    const float k = 0.42f;   // 0 = le fond, 1 = la couleur du libelle
+    Color c;
+    c.r = th->menu_bg.r + (th->text.r - th->menu_bg.r) * k;
+    c.g = th->menu_bg.g + (th->text.g - th->menu_bg.g) * k;
+    c.b = th->menu_bg.b + (th->text.b - th->menu_bg.b) * k;
+    c.a = 1.0f;
+    return c;
+}
+
 int tooltip_emit(const Theme *th, Font *f, int w, int h) {
     if (!g_tt_seen) {   // plus rien sous le pointeur : on oublie, delai compris
         g_tt_key[0] = 0; g_tt_shown = 0; g_tt_t0 = 0;
@@ -126,7 +143,11 @@ int tooltip_emit(const Theme *th, Font *f, int w, int h) {
     int cnt = 0;
     Color sh = { 0.0f, 0.0f, 0.0f, 0.18f };
     cnt += push_rect(&g_frame_arena, x - 1.0f, y + 2.0f, cardw + 2.0f, cardh + 2.0f, COL(sh), 8.0f * dpi, 0, 0, (float)w, (float)h);
-    Color brd = th->text_faint; brd.a = 0.50f;
+    cnt += push_shadow(&g_frame_arena, x, y + 4.0f * dpi, cardw, cardh, 7.0f * dpi, 20.0f * dpi,
+                       0.45f, 0, 0, (float)w, (float)h);
+    // Bordure BEAUCOUP plus proche du fond : a 0.50 elle ressortait de plus de 60 niveaux et
+    // cernait la carte d'un trait dur. C'est l'ombre qui doit la detacher, pas un contour.
+    Color brd = th->text_faint; brd.a = 0.16f;
     cnt += push_rect(&g_frame_arena, x, y, cardw, cardh, COL(brd), 7.0f * dpi, 0, 0, (float)w, (float)h);
     cnt += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, cardw - 2.0f, cardh - 2.0f, COL(th->menu_bg), 6.0f * dpi, 0, 0, (float)w, (float)h);
 
@@ -136,7 +157,7 @@ int tooltip_emit(const Theme *th, Font *f, int w, int h) {
         TtRow *r = &g_tt_rows[i];
         float ry = y + pady + (float)i * lh;
         cnt += font_emit_text(&g_frame_arena, f, r->label, x + padx, ry, COL(th->text), x, y, cardw, cardh);
-        Color vc = r->warn ? (Color){ 0.90f, 0.35f, 0.35f, 1.0f } : th->text_dim;
+        Color vc = r->warn ? (Color){ 0.90f, 0.35f, 0.35f, 1.0f } : tip_value_color(th);
         cnt += font_emit_text(&g_frame_arena, f, r->value, x + valx, ry, COL(vc), x, y, cardw, cardh);
         float cx = x + valx + font_text_width(f, r->value);
         for (int c = 0; c < r->nchip; c++) {

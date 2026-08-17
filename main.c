@@ -5458,7 +5458,7 @@ static int draw_lockpop(const Theme *th, int w, int h) {
     int   count = 0;
     float dpi   = g_dpi_scale;
     float pad   = 8.0f * dpi;
-    float rowh  = 30.0f * dpi;
+    float rowh  = 25.0f * dpi;   // resserre : 30 px pour une ligne d'une seule ligne de texte respirait trop
     float hdrh  = 26.0f * dpi;
     float seph  = 7.0f * dpi;
 
@@ -5471,8 +5471,8 @@ static int draw_lockpop(const Theme *th, int w, int h) {
             float ww = font_text_width(&g_font, tr(lockpop_label(r)));
             if (ww > lab) lab = ww;
         }
-        g_lockpop_w = pad + 30.0f * dpi + lab + 14.0f * dpi + 13.0f * dpi + pad;
-        if (g_lockpop_w < 230.0f * dpi) g_lockpop_w = 230.0f * dpi;
+        g_lockpop_w = pad + 26.0f * dpi + lab + 12.0f * dpi + 13.0f * dpi + pad;
+        if (g_lockpop_w < 210.0f * dpi) g_lockpop_w = 210.0f * dpi;
     }
     // La ligne "effacer" n'apparait que s'il y a un defaut : proposer d'effacer ce qui n'existe
     // pas encombrerait le popup en permanence pour un cas qui, lui, est rare.
@@ -5486,8 +5486,12 @@ static int draw_lockpop(const Theme *th, int w, int h) {
     if (g_lockpop_y < 6.0f) g_lockpop_y = 6.0f;
 
     float px = g_lockpop_x, py = g_lockpop_y, pw = g_lockpop_w, ph = g_lockpop_h;
-    Color brd = th->text_faint; brd.a = 0.45f;
-    count += push_shadow(&g_frame_arena, px, py + 3.0f, pw, ph, 6.0f, 16.0f, 0.24f, 0, 0, (float)w, (float)h);
+    // Bordure DISCRETE et ombre PROFONDE, et non l'inverse. Un panneau se detache par ce qu'il
+    // projette, pas par un trait qui le cerne : a 0.45 la bordure ressortait de 63 niveaux sur
+    // le fond, ce qui donnait l'air d'une boite posee a plat.
+    Color brd = th->text_faint; brd.a = 0.16f;
+    count += push_shadow(&g_frame_arena, px, py + 4.0f * dpi, pw, ph, 6.0f, 20.0f * dpi, 0.45f,
+                         0, 0, (float)w, (float)h);
     count += push_rect(&g_frame_arena, px, py, pw, ph, COL(brd), 6.0f, 0, 0, (float)w, (float)h);
     count += push_rect(&g_frame_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f,
                        COL(th->menu_bg), 5.0f, 0, 0, (float)w, (float)h);
@@ -5504,22 +5508,46 @@ static int draw_lockpop(const Theme *th, int w, int h) {
         if (r == LKP_CLEARDEF && !show_clear) continue;
         if (r == LKP_DEFAULT) {
             // Separateur : ce qui suit n'est plus un choix de portee mais une action.
-            Color sep = th->text_faint; sep.a = 0.25f;
+            // Presque invisible : le separateur doit se sentir, pas se voir. A 0.25 il coupait
+            // le panneau en deux d'un trait aussi marque que la bordure.
+            Color sep = th->text_faint; sep.a = 0.07f;
             count += push_rect(&g_frame_arena, px + pad, y + seph * 0.5f, pw - 2.0f * pad, 1.0f,
                                COL(sep), 0, px, py, pw, ph);
             y += seph;
         }
         int hov = g_mouse_x >= (int)(px + 4.0f) && g_mouse_x < (int)(px + pw - 4.0f) &&
                   g_mouse_y >= (int)y && g_mouse_y < (int)(y + rowh);
-        if (hov)
-            count += push_rect(&g_frame_arena, px + 4.0f, y + 1.0f, pw - 8.0f, rowh - 2.0f,
+        // La ligne COURANTE est peinte, au meme titre qu'une ligne survolee. Ne la marquer que
+        // par sa pastille obligeait l'oeil a aller la chercher a droite ; une barre pleine se
+        // trouve sans etre cherchee. Survol et selection partagent le meme fond : ce sont deux
+        // facons de dire "c'est de cette ligne qu'on parle".
+        int paint = hov || (r < LKP_DEFAULT && cur == r);
+        if (paint)
+            count += push_rect(&g_frame_arena, px + 5.0f * dpi, y + 1.0f, pw - 10.0f * dpi, rowh - 2.0f,
                                COL(th->accent), 5.0f, px, py, pw, ph);
 
-        float icx = px + pad + 6.0f * dpi;
-        Color ink = hov ? (Color){ 1.0f, 1.0f, 1.0f, 1.0f } : th->text;
-        if (r < LKP_DEFAULT)
+        float icx = px + pad + 4.0f * dpi;
+        Color ink = paint ? (Color){ 1.0f, 1.0f, 1.0f, 1.0f } : th->text;
+        // Une icone par ligne, et distincte. Le meme cadenas ferme sur "ce dossier" et sur "ce
+        // dossier et ses sous-dossiers" ne disait pas ce qui les separe ; la fleche vers le bas
+        // dit la descendance. Les deux actions en ont une aussi : une ligne sans icone au milieu
+        // de lignes qui en ont a l'air inachevee.
+        if (r < LKP_DEFAULT) {
             count += draw_lock_icon(icx + 7.0f * dpi, y + rowh * 0.5f, r != LKP_NONE, ink,
                                     px, py, pw, ph);
+            // La fleche se pose SOUS le cadenas, decalee a droite : posee dessus elle se lisait
+            // comme une virgule accrochee au dessin.
+            if (r == LKP_TREE)
+                count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_CHEVRON_DOWN,
+                                              icx + 11.0f * dpi, y + rowh * 0.5f + 1.0f * dpi,
+                                              8.0f * dpi, rowh * 0.5f, 7.0f, COL(ink),
+                                              px, py, pw, ph);
+        } else {
+            count += font_emit_icon_sized(&g_frame_arena, &g_font,
+                                          r == LKP_DEFAULT ? ICON_MONITOR : ICON_CANCEL,
+                                          icx, y, 14.0f * dpi, rowh, 14.0f, COL(ink),
+                                          px, py, pw, ph);
+        }
         count += font_emit_text(&g_frame_arena, &g_font, tr(lockpop_label(r)),
                                 icx + 24.0f * dpi, y + (rowh - g_font.line_height) * 0.5f,
                                 COL(ink), px, py, pw, ph);
@@ -5528,12 +5556,12 @@ static int draw_lockpop(const Theme *th, int w, int h) {
         // ne decrivent pas un etat -- leur mettre une pastille laisserait croire le contraire.
         if (r < LKP_DEFAULT) {
             float rs = 13.0f * dpi, rx = px + pw - pad - rs, ry = y + (rowh - rs) * 0.5f;
-            Color ring = hov ? (Color){ 1.0f, 1.0f, 1.0f, 0.95f } : th->text_faint;
+            Color ring = paint ? (Color){ 1.0f, 1.0f, 1.0f, 0.95f } : th->text_faint;
             count += push_ring4(&g_frame_arena, rx, ry, rs, rs, ring.r, ring.g, ring.b, ring.a,
                                 rs * 0.5f, rs * 0.5f, rs * 0.5f, rs * 0.5f, 1.0f, px, py, pw, ph);
             if (cur == r) {
                 float ds = rs * 0.46f;
-                Color dot = hov ? (Color){ 1.0f, 1.0f, 1.0f, 1.0f } : th->accent;
+                Color dot = paint ? (Color){ 1.0f, 1.0f, 1.0f, 1.0f } : th->accent;
                 count += push_rect(&g_frame_arena, rx + (rs - ds) * 0.5f, ry + (rs - ds) * 0.5f,
                                    ds, ds, COL(dot), ds * 0.5f, px, py, pw, ph);
             }

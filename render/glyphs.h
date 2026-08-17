@@ -42,6 +42,10 @@
 // Rotation de l'apercu. Paire MIROIR voisine de l'icone de recadrage dans la police : les
 // concepteurs y ont groupe les outils d'image, contrairement aux fleches courbes de la plage
 // E10x qui vivent parmi les icones d'historique.
+// Ecran : "mettre par defaut", c'est valoir pour l'application entiere et non pour ce dossier.
+// L'icone de la vue Details disait "liste detaillee", ce qui n'est pas du tout la meme chose.
+#define ICON_MONITOR 0xE7F4   // moniteur / affichage
+
 #define ICON_I_ROT_R 0xE7A6   // quart de tour horaire
 #define ICON_I_ROT_L 0xE7A7   // quart de tour antihoraire
 
