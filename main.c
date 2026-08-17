@@ -614,7 +614,7 @@ static int   g_hampop_open = 0; // popup du hamburger (menu d'application) ouver
 //
 // C'est aussi ce qui retire le message fugitif d'autrefois : l'etat se lit dans le popup, il
 // n'a plus besoin d'etre annonce.
-enum { LKP_NONE = 0, LKP_FOLDER, LKP_TREE, LKP_DEFAULT, LKP_ROWS };
+enum { LKP_NONE = 0, LKP_FOLDER, LKP_TREE, LKP_DEFAULT, LKP_CLEARDEF, LKP_ROWS };
 
 static int   g_lockpop_open = 0;
 static float g_lockpop_x, g_lockpop_y, g_lockpop_w, g_lockpop_h;
@@ -5423,8 +5423,22 @@ static int lockpop_current(void) {
     return (g_fv[fi].scope == FV_SCOPE_TREE) ? LKP_TREE : LKP_FOLDER;
 }
 
+static int lockpop_label(int row) {
+    switch (row) {
+        case LKP_NONE:   return STR_LOCKPOP_NONE;
+        case LKP_FOLDER: return STR_LOCKPOP_FOLDER;
+        case LKP_TREE:   return STR_LOCKPOP_TREE;
+        case LKP_DEFAULT:return STR_LOCKPOP_DEFAULT;
+        default:         return STR_LOCKPOP_CLEARDEF;
+    }
+}
+
 static void lockpop_choose(int row) {
-    if (row == LKP_DEFAULT) {
+    if (row == LKP_CLEARDEF) {
+        // Retirer le defaut n'est pas "revenir a Details" : c'est retirer la REGLE. Sans elle,
+        // un dossier que rien ne reclame garde la vue du panneau au lieu d'en reprendre une.
+        g_fv_default_on = 0;
+    } else if (row == LKP_DEFAULT) {
         fv_from_pane(P, &g_fv_default);
         g_fv_default.scope = FV_SCOPE_FOLDER;
         g_fv_default_on = 1;
@@ -5453,16 +5467,17 @@ static int draw_lockpop(const Theme *th, int w, int h) {
     // la pastille dans une langue sur deux.
     {
         float lab = font_text_width(&g_font, tr(STR_LOCKPOP_TITLE));
-        const int ids[4] = { STR_LOCKPOP_NONE, STR_LOCKPOP_FOLDER, STR_LOCKPOP_TREE,
-                             STR_LOCKPOP_DEFAULT };
-        for (int i = 0; i < 4; i++) {
-            float ww = font_text_width(&g_font, tr(ids[i]));
+        for (int r = LKP_NONE; r <= LKP_CLEARDEF; r++) {
+            float ww = font_text_width(&g_font, tr(lockpop_label(r)));
             if (ww > lab) lab = ww;
         }
         g_lockpop_w = pad + 30.0f * dpi + lab + 14.0f * dpi + 13.0f * dpi + pad;
         if (g_lockpop_w < 230.0f * dpi) g_lockpop_w = 230.0f * dpi;
     }
-    g_lockpop_h = pad + hdrh + 3.0f * rowh + seph + rowh + pad;
+    // La ligne "effacer" n'apparait que s'il y a un defaut : proposer d'effacer ce qui n'existe
+    // pas encombrerait le popup en permanence pour un cas qui, lui, est rare.
+    int show_clear = g_fv_default_on;
+    g_lockpop_h = pad + hdrh + 3.0f * rowh + seph + rowh + (show_clear ? rowh : 0.0f) + pad;
     // Ouvre VERS LE HAUT, bord droit aligne sur le cadenas : il vit en bas de fenetre, un popup
     // vers le bas sortirait de l'ecran.
     g_lockpop_x = g_lockbtn_x + g_lockbtn_w - g_lockpop_w;
@@ -5483,11 +5498,10 @@ static int draw_lockpop(const Theme *th, int w, int h) {
                             COL(th->text_faint), px, py, pw, ph);
     y += hdrh;
 
-    // Indexe par la ligne elle-meme : LKP_NONE vaut 0, donc pas de case a sauter en tete.
-    const int LBL[3] = { STR_LOCKPOP_NONE, STR_LOCKPOP_FOLDER, STR_LOCKPOP_TREE };
     int cur = lockpop_current();
 
-    for (int r = LKP_NONE; r <= LKP_DEFAULT; r++) {
+    for (int r = LKP_NONE; r <= LKP_CLEARDEF; r++) {
+        if (r == LKP_CLEARDEF && !show_clear) continue;
         if (r == LKP_DEFAULT) {
             // Separateur : ce qui suit n'est plus un choix de portee mais une action.
             Color sep = th->text_faint; sep.a = 0.25f;
@@ -5503,17 +5517,16 @@ static int draw_lockpop(const Theme *th, int w, int h) {
 
         float icx = px + pad + 6.0f * dpi;
         Color ink = hov ? (Color){ 1.0f, 1.0f, 1.0f, 1.0f } : th->text;
-        if (r != LKP_DEFAULT)
+        if (r < LKP_DEFAULT)
             count += draw_lock_icon(icx + 7.0f * dpi, y + rowh * 0.5f, r != LKP_NONE, ink,
                                     px, py, pw, ph);
-        count += font_emit_text(&g_frame_arena, &g_font,
-                                tr(r == LKP_DEFAULT ? STR_LOCKPOP_DEFAULT : LBL[r]),
+        count += font_emit_text(&g_frame_arena, &g_font, tr(lockpop_label(r)),
                                 icx + 24.0f * dpi, y + (rowh - g_font.line_height) * 0.5f,
                                 COL(ink), px, py, pw, ph);
 
-        // PASTILLE radio : seulement pour les trois portees. La derniere ligne agit, elle ne
-        // decrit pas un etat -- lui mettre une pastille laisserait croire le contraire.
-        if (r != LKP_DEFAULT) {
+        // PASTILLE radio : seulement pour les trois portees. Les lignes du bas AGISSENT, elles
+        // ne decrivent pas un etat -- leur mettre une pastille laisserait croire le contraire.
+        if (r < LKP_DEFAULT) {
             float rs = 13.0f * dpi, rx = px + pw - pad - rs, ry = y + (rowh - rs) * 0.5f;
             Color ring = hov ? (Color){ 1.0f, 1.0f, 1.0f, 0.95f } : th->text_faint;
             count += push_ring4(&g_frame_arena, rx, ry, rs, rs, ring.r, ring.g, ring.b, ring.a,
