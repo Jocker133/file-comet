@@ -1,4 +1,4 @@
-#define WIN32_LEAN_AND_MEAN
+﻿#define WIN32_LEAN_AND_MEAN
 #include <windows.h>          // GDI (DIB du render target) ; le GPU passe par renderer.h
 #include "font.h"
 #include "utf8.h"
@@ -23,12 +23,17 @@
 #define RT_H 256
 #define GLYPH_MARGIN 8       // marge autour du glyphe (ascendantes / bearings negatifs)
 
-// Parametres de rendu DirectWrite. REGLABLES a l'oeil :
-//   gamma            : correction du blending (1.8 ~ sRGB). Plus haut = texte plus leger.
-//   enhancedContrast : accentue les traits fins (0 = aucun).
+// Parametres de rendu DirectWrite. A regler a la MESURE et non a l'oeil : l'epaisseur moyenne
+// d'un trait, relevee sur une capture, dit ce qu'une impression ne sait pas trancher.
+//
+//   gamma            : sur fond SOMBRE (texte clair), plus haut = texte plus GRAS. Mesure sur
+//                      une meme ligne : 1.0 -> 2.82 px de trait, 1.8 -> 3.44, 2.2 -> 4.22.
+//                      (Le sens s'inverse sur fond clair -- ce commentaire a longtemps annonce
+//                      le contraire, decrivant l'autre cas.)
+//   enhancedContrast : epaissit les traits fins par construction. 0 = aucun.
 //   clearTypeLevel   : 0 = niveaux de gris (pas de franges colorees), 1 = ClearType plein.
-#define DW_GAMMA             1.8f
-#define DW_ENHANCED_CONTRAST 0.5f
+#define DW_GAMMA             1.0f
+#define DW_ENHANCED_CONTRAST 0.0f
 #define DW_CLEARTYPE_LEVEL   0.0f
 
 static unsigned char g_tight[RT_W * RT_H];   // couverture R8 d'un glyphe (a uploader)
@@ -198,7 +203,7 @@ void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
 
     // Atlas GPU (texture R8 remplie a la demande par glTexSubImage2D). Taille selon la
     // police : a fort DPI les glyphes sont plus gros, on double l'atlas pour garder la
-    // meme capacite en nombre de glyphes (4 Mo en R8 2048², negligeable).
+    // meme capacite en nombre de glyphes (4 Mo en R8 2048Â², negligeable).
     f->atlas_w = (pixel_height > 20) ? 2048 : 1024;
     f->atlas_h = f->atlas_w;
     f->atlas_tex = renderer_texture_create(f->atlas_w, f->atlas_h, RTEX_R8);
