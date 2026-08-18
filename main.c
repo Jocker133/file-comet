@@ -626,6 +626,13 @@ static float g_lockpop_x, g_lockpop_y, g_lockpop_w, g_lockpop_h;
 // doit pas compter comme un clic "dehors" -- le bouton le referme deja lui-meme.
 static float g_lockbtn_x, g_lockbtn_y, g_lockbtn_w, g_lockbtn_h;
 
+// Clic en cours dans la bande titre, popup ouvert : on ne saura qu'au relache si c'etait un CLIC
+// (qui ferme) ou un GLISSER de fenetre (qui garde). On retient l'origine de la fenetre a l'appui ;
+// si elle a bouge, c'etait un glisser. Le test porte sur la FENETRE et non sur le curseur : un
+// tremblement de deux pixels pendant un clic ne deplace rien, et ne doit donc rien changer.
+static int   g_lockpop_hdr = 0;
+static POINT g_lockpop_hdr_org;
+
 static int mouse_over_lockpop(void) {
     return g_lockpop_open && g_mouse_x >= g_lockpop_x && g_mouse_x < g_lockpop_x + g_lockpop_w &&
            g_mouse_y >= g_lockpop_y && g_mouse_y < g_lockpop_y + g_lockpop_h;
@@ -1143,6 +1150,18 @@ int             g_theme_idx = 0; // index du theme courant (non-static : extern 
 
 static void render_frame(HWND hwnd);   // defini plus bas ; appele aussi pendant le resize
 static void dpi_rebuild_fonts(void);   // defini plus bas (pres de ROW_H) ; appele par WM_DPICHANGED
+
+// Verdict differe du clic dans la bande titre : la fenetre a-t-elle bouge depuis l'appui ? Non,
+// c'etait un clic -> le popup du cadenas se ferme. Oui, c'etait un glisser -> il reste.
+static void lockpop_hdr_resolve(HWND hwnd) {
+    if (!g_lockpop_hdr) return;
+    g_lockpop_hdr = 0;
+    RECT rw; GetWindowRect(hwnd, &rw);
+    if (rw.left == g_lockpop_hdr_org.x && rw.top == g_lockpop_hdr_org.y && g_lockpop_open) {
+        g_lockpop_open = 0;
+        g_dirty = 1; if (g_ready) render_frame(hwnd);
+    }
+}
 // start_rename / commit_rename / create_new_entry / collect_selected_paths -> app/fileactions.c.
 // pane_at / divider_at / leaf_strip_at -> declarees dans tabs.h.
 // settings_save / settings_load / restore_window -> declarees dans settings.h.
@@ -1716,14 +1735,21 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // (Le clic SUR un item est traite dans build_frame_ui via g_click.)
             // Popup du cadenas : clic hors de lui (et hors de son bouton, qui le referme
             // lui-meme) -> on ferme et on consomme.
-            // EXCEPTION : le HEADER (barre d'onglets) reste utilisable SANS fermer le popup. On y
-            // attrape la fenetre pour la deplacer ; perdre le popup en la bougeant reviendrait a
-            // interdire de le lire ailleurs sur l'ecran.
-            if (g_lockpop_open && !mouse_over_lockpop() && g_mouse_y >= (int)LEAF_TAB_H &&
+            // EXCEPTION : dans le HEADER on suspend le jugement. On y attrape la fenetre pour la
+            // deplacer, et perdre le popup en la bougeant reviendrait a interdire de le lire
+            // ailleurs sur l'ecran ; mais un simple clic, lui, doit bien le fermer. La reponse
+            // n'arrive qu'au relache (lockpop_hdr_resolve).
+            if (g_lockpop_open && !mouse_over_lockpop() &&
                 !(g_mouse_x >= (int)g_lockbtn_x && g_mouse_x < (int)(g_lockbtn_x + g_lockbtn_w) &&
                   g_mouse_y >= (int)g_lockbtn_y && g_mouse_y < (int)(g_lockbtn_y + g_lockbtn_h))) {
-                g_lockpop_open = 0; g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
+                if (g_mouse_y < (int)LEAF_TAB_H) {
+                    RECT rw; GetWindowRect(hwnd, &rw);
+                    g_lockpop_hdr_org.x = rw.left; g_lockpop_hdr_org.y = rw.top;
+                    g_lockpop_hdr = 1;
+                } else {
+                    g_lockpop_open = 0; g_dirty = 1; if (g_ready) render_frame(hwnd);
+                    return 0;
+                }
             }
             if (g_hampop_open && !mouse_over_hampop() && !mouse_over_goto()) {
                 g_hampop_open = 0; g_dirty = 1; if (g_ready) render_frame(hwnd);
@@ -1859,6 +1885,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 if (is_dbl) { ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE); return 0; }  // double-clic titre = agrandir/restaurer
                 ReleaseCapture();
                 SendMessageA(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, lparam);   // BLOQUE jusqu'au relache
+                lockpop_hdr_resolve(hwnd);   // ce chemin AVALE le relache : c'est ici qu'on tranche
                 if (g_bcpop_hdr_t) {   // popup du fil d'Ariane ouvert : clic rapide = fermer, maintien = garder
                     if (GetTickCount64() - g_bcpop_hdr_t < 250) g_bcpop_open = 0;
                     g_bcpop_hdr_t = 0;
@@ -1932,6 +1959,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                             if (is_dbl) { ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE); return 0; }  // double-clic = agrandir/restaurer
                             ReleaseCapture();
                             SendMessageA(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, lparam);   // BLOQUE jusqu'au relache
+                            lockpop_hdr_resolve(hwnd);   // ce chemin AVALE le relache : c'est ici qu'on tranche
                             if (g_bcpop_hdr_t) {   // popup du fil d'Ariane ouvert : clic rapide = fermer, maintien = garder
                                 if (GetTickCount64() - g_bcpop_hdr_t < 250) g_bcpop_open = 0;
                                 g_bcpop_hdr_t = 0;
@@ -1960,6 +1988,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         }
 
         case WM_LBUTTONUP:
+            lockpop_hdr_resolve(hwnd);   // clic dans le header qui n'a pas pris la fenetre (onglets)
             g_fdrag_arm = 0;   // press sur une ligne relache sans mouvement : simple clic
             if (g_cbsweep_on) {   // fin du balayage de selection (la selection est deja posee)
                 cbsweep_end();
