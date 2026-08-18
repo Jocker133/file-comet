@@ -1,5 +1,6 @@
 #include "fileops.h"
 #include "zipfmt.h"   // ouvrir un fichier situe DANS une archive .zip
+#include "files.h"    // files_long_wpath : chemin "\\?\" (renommage sans normalisation)
 #include "app.h"      // LOG
 #include <shellapi.h>   // DragQueryFileW, FOF_* (drapeaux partages avec IFileOperation)
 #include <shobjidl.h>   // IFileOperation, IShellItem, SHCreateItemFromParsingName
@@ -263,7 +264,13 @@ static int shell_op_w(FopKind kind, const wchar_t *const *wpaths, int count,
     for (int i = 0; i < count; i++) {
         IShellItem *src = NULL;
         if (FAILED(SHCreateItemFromParsingName(wpaths[i], NULL, &IID_IShellItem, (void **)&src))
-            || !src) continue;                       // chemin disparu entre-temps : on l'ignore
+            || !src) {
+            // Chemin disparu entre-temps -- ou nom que le shell ne sait pas DESIGNER : il refuse
+            // ceux qui se terminent par un espace ou un point. On l'ecrit : sans cette trace,
+            // l'operation ne fait rien et rien nulle part ne dit pourquoi.
+            LOG("shell: source inaccessible, ecartee de l'operation -- \"%ls\"", wpaths[i]);
+            continue;
+        }
         HRESULT h = E_FAIL;
         // Nom de destination : celui de l'element s'il y en a un, sinon le nom unique global,
         // sinon rien (le shell garde le nom d'origine).
@@ -409,6 +416,10 @@ int fileops_paste(const char *dest_dir, HWND owner, const FopCtx *ctx) {
     return 1;   // ACCEPTEE, pas "reussie" : le resultat arrivera par fileops_consume_done
 }
 
+// Cause du dernier renommage refuse, pour que l'appelant puisse la DIRE.
+static DWORD g_ren_err = 0;
+DWORD fileops_rename_last_error(void) { return g_ren_err; }
+
 int fileops_rename(const char *old_path, const char *new_path, HWND owner) {
     if (!old_path || !new_path) return 0;
     // RenameItem attend un NOM, pas un chemin -- c'est la difference de contrat avec l'ancien
@@ -417,9 +428,41 @@ int fileops_rename(const char *old_path, const char *new_path, HWND owner) {
     for (const char *p = new_path; *p; p++)
         if (*p == '\\' || *p == '/') leaf = p + 1;
     if (!leaf[0]) return 0;
+    g_ren_err = 0;
 
+    // Renommage par l'API FICHIER, en chemin etendu "\\?\". Le parseur du shell replie les
+    // espaces de tete et les points finaux AVANT de comparer : il tenait " test" et "test" pour
+    // le meme nom et refusait le renommage ("les noms source et destination sont identiques"),
+    // et il ne sait meme pas designer un nom qui se termine par un espace. Le prefixe etendu ne
+    // normalise rien -- le nom pose sur le disque est celui qu'on a tape.
+    //
+    // Le shell n'apportait rien d'autre ICI : un renommage connait ses deux chemins d'avance,
+    // il n'a donc pas de collision a resoudre, et notre journal refait le trajet inverse
+    // lui-meme. On lui repasse la main sur le seul point ou il nous depasse : l'ELEVATION,
+    // quand le dossier est protege.
+    wchar_t wold[1024], wnew[1024];
+    if (files_long_wpath(old_path, wold, 1024) && files_long_wpath(new_path, wnew, 1024)) {
+        if (MoveFileExW(wold, wnew, 0)) {
+            // Prevenir le shell NOUS-MEMES : MoveFileEx ne notifie personne, et les autres
+            // applications resteraient sur l'ancien nom.
+            wchar_t po[1024], pn[1024];
+            if (MultiByteToWideChar(CP_UTF8, 0, old_path, -1, po, 1024) > 0 &&
+                MultiByteToWideChar(CP_UTF8, 0, new_path, -1, pn, 1024) > 0) {
+                DWORD att = GetFileAttributesW(wnew);
+                LONG  ev  = (att != INVALID_FILE_ATTRIBUTES && (att & FILE_ATTRIBUTE_DIRECTORY))
+                            ? SHCNE_RENAMEFOLDER : SHCNE_RENAMEITEM;
+                SHChangeNotify(ev, SHCNF_PATHW, po, pn);
+            }
+            return 1;
+        }
+        g_ren_err = GetLastError();
+        if (g_ren_err != ERROR_ACCESS_DENIED) return 0;
+        LOG("renommage refuse par l'API fichier (acces), on repasse par le shell : \"%s\"", old_path);
+    }
     const char *one[1] = { old_path };
-    return shell_op(FOP_RENAME, one, 1, NULL, leaf, owner);
+    int ok = shell_op(FOP_RENAME, one, 1, NULL, leaf, owner);
+    if (ok) g_ren_err = 0;
+    return ok;
 }
 
 // Fichier situe DANS une archive .zip : extrait vers %TEMP%\FileComet-Zip\<nom> puis

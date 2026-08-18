@@ -190,6 +190,10 @@ extern int  g_active;            // index pool de l'onglet actif
 extern Pane *P;                  // = &g_tabs[g_active]
 extern HWND g_hwnd;              // fenetre principale (reveil UI depuis un worker via PostMessage)
 
+// Message ephemere en bas de fenetre (printf-style). Defini dans main.c. Expose ici pour que
+// les modules puissent DIRE pourquoi une action n'a rien fait, au lieu d'echouer en silence.
+void app_toast(const char *fmt, ...);
+
 // Arbre de panneaux (definis dans main.c) + index du theme courant.
 extern PaneNode  g_nodes[MAX_NODES];   // pool de noeuds
 extern PaneNode *g_root;               // racine de l'arbre de layout

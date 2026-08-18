@@ -95,7 +95,13 @@ void fileops_copy_move(const char *const *paths, int count, const char *dest_dir
                        HWND owner, const FopCtx *ctx);
 
 // Renomme `old_path` en `new_path` (chemins UTF-8, meme dossier). 1 si succes.
+// Passe par l'API FICHIER en chemin etendu, et non par le shell : celui-ci replie les espaces
+// de tete et les points finaux, et refusait donc de renommer " test" en "test".
 int fileops_rename(const char *old_path, const char *new_path, HWND owner);
+
+// Cause du dernier renommage refuse : code ERROR_* de MoveFileEx, 0 si le dernier appel a
+// reussi. A lire IMMEDIATEMENT apres un fileops_rename qui a renvoye 0.
+DWORD fileops_rename_last_error(void);
 
 // Ouvre `path` (UTF-8) avec l'application par defaut (comme un double-clic dans
 // l'Explorateur) via ShellExecuteW. 1 si succes.

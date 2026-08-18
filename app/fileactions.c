@@ -156,7 +156,20 @@ void commit_rename(void) {
 
     char newp[1024];
     files_path_join(newp, sizeof(newp), dir, g_rename_buf);
-    if (fileops_rename(g_rename_path, newp, g_hwnd)) {
+    if (!fileops_rename(g_rename_path, newp, g_hwnd)) {
+        // DIRE pourquoi. Le shell affichait sa propre boite de dialogue ; en renommant nous-memes
+        // c'est a nous de parler, sans quoi la touche Entree n'aurait tout simplement aucun effet.
+        DWORD e = fileops_rename_last_error();
+        const char *why = (e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS) ? tr(STR_RENAME_EXISTS)
+                        : (e == ERROR_ACCESS_DENIED)                            ? tr(STR_OPEN_DENIED)
+                        : (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? tr(STR_OPEN_NOTFOUND)
+                        : NULL;
+        if (why) app_toast("%s \xC2\xAB\xC2\xA0%s\xC2\xA0\xC2\xBB : %s", tr(STR_RENAME_FAIL),
+                           g_rename_buf, why);
+        if (e) LOG("renommage refuse : \"%s\" -> \"%s\" (code %lu)", g_rename_path, newp, (unsigned long)e);
+        return;
+    }
+    {
         // Les marques posees par l'utilisateur suivent l'element : renommer ne fait pas de lui un
         // autre fichier. A faire AVANT le re-scan -- celui-ci elague ce qu'il ne retrouve pas, et
         // trouverait justement l'ancien nom absent.

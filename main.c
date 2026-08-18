@@ -869,6 +869,16 @@ static void toast(const char *fmt, ...) {
     g_dirty = 1;
 }
 
+// Meme chose, accessible aux modules (declare dans app.h).
+void app_toast(const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_toast_text, sizeof(g_toast_text), fmt, ap);
+    va_end(ap);
+    g_toast_t0 = now_ms();
+    g_dirty = 1;
+}
+
 // Ouvre un fichier et, en cas d'echec, DIT pourquoi. Un double-clic sans effet ni message ne
 // permet pas de distinguer un fichier abime d'une application qui ne demarre pas -- c'est le
 // defaut rapporte. Tous les sites d'ouverture passent par ici.
