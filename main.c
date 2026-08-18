@@ -8542,7 +8542,13 @@ static int goto_build(GotoRow *out, int cap) {
                 int fl = (int)strlen(fullp) + 1;
                 if (pp + fl > (int)sizeof(ipool)) break;
                 memcpy(ipool + pp, fullp, (size_t)fl);
-                irows[irn] = (GotoRow){ ihits[k].name, ipool + pp, 0, 0, 0, 0,
+                // L'etiquette pointe dans NOTRE copie, pas dans le pool de l'index : le dernier
+                // segment du chemin reconstruit EST le nom de l'entree, donc ca ne coute pas un
+                // octet. Garder ihits[k].name ferait survivre un pointeur d'index a la frame qui
+                // l'a lu, et interdirait a jamais de rendre la generation qui le porte.
+                const char *lbl = ipool + pp;
+                { const char *bs = strrchr(lbl, '\\'); if (bs) lbl = bs + 1; }
+                irows[irn] = (GotoRow){ lbl, ipool + pp, 0, 0, 0, 0,
                                         0, 0, -1, 0, ihits[k].isdir ? 0 : 1 };
                 irn++; pp += fl;
             }
@@ -12867,6 +12873,7 @@ static void render_frame(HWND hwnd) {
         dpi_rebuild_fonts();
     }
     thumbs_pump();   // miniatures arrivees du worker -> upload atlas (contexte D3D = thread UI)
+    nameindex_collect();   // generation d'index delaissee : ICI, avant toute lecture de la frame
 
     // On rend a la taille du BACKBUFFER (g_surf_w/h), maintenue au fil de l'eau par
     // WM_SIZE (y compris pendant un drag de resize : buffers redimensionnes en continu).

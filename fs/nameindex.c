@@ -7,8 +7,13 @@
 //   2. Une entree n'est visible qu'apres publication du compteur (InterlockedIncrement =
 //      barriere memoire complete) ; les lecteurs bornent leur balayage a ce compteur.
 //   3. DEUX GENERATIONS : au lancement, le CACHE disque est recharge dans la gen 0 (resultats
-//      instantanes) pendant que le re-scan construit la gen 1 en silence ; a la fin, g_active
-//      bascule (les 2 gens restent allouees -> aucun pointeur lecteur n'est jamais libere).
+//      instantanes) pendant que le re-scan construit la gen 1 en silence ; a la fin, g_idx_active
+//      bascule. La gen delaissee n'est pas liberee par l'ecrivain -- il ne sait pas ou en est
+//      le lecteur -- mais MARQUEE, et c'est le thread UI qui la ramasse entre deux frames
+//      (nameindex_collect). Cela suppose l'invariant du point 4.
+//   4. Aucun pointeur rendu par nameindex_search ne survit a la frame qui l'a lu. Les appelants
+//      recopient ce dont ils ont besoin. Sans cet invariant il faudrait garder les deux
+//      generations a vie, soit le double de la plus grosse allocation de l'application.
 // Le scan saute les points de reparse (liens symboliques/jonctions) pour eviter les cycles,
 // mais indexe quand meme leur entree.
 
@@ -18,6 +23,7 @@
 #include <stdio.h>
 #include <intrin.h>   // _BitScanForward : parcours du bitmap de survivants
 #include "nameindex.h"
+#include "app.h"      // g_hwnd (reveil de la boucle UI : c'est elle qui ramasse)
 
 #define EBLOCK_SHIFT 16                      // 65536 entrees par bloc
 #define EBLOCK_SIZE  (1u << EBLOCK_SHIFT)
@@ -51,7 +57,11 @@ typedef struct {
 } IdxGen;
 
 static IdxGen        g_gens[2];
-static volatile LONG g_active = 0;           // generation servie aux lecteurs
+static volatile LONG g_idx_active = 0;           // generation servie aux lecteurs
+// Generation qui n'est PLUS servie et attend d'etre rendue (-1 = aucune). Elle n'est pas liberee
+// sur place : le thread d'index ne sait pas si le thread UI est en plein balayage. C'est l'UI
+// elle-meme qui la ramasse, entre deux frames, la ou aucune lecture n'est en cours.
+static volatile LONG g_idx_retire = -1;
 static volatile LONG g_busy = 0;
 static LONG          g_started = 0;
 
@@ -183,6 +193,18 @@ static void idx_ntab_grow(IdxGen *g) {
 static void idx_ntab_free(IdxGen *g) {
     if (g->ntab) HeapFree(GetProcessHeap(), 0, g->ntab);
     g->ntab = NULL; g->ntab_mask = 0; g->ntab_used = 0;
+}
+
+// Generation RETIREE : on rend tout, entrees et pool de noms. Le compteur tombe EN PREMIER --
+// c'est lui que tout lecteur consulte avant d'indexer quoi que ce soit, si bien qu'un appel
+// tardif sur cette generation ne trouve plus rien a lire au lieu de lire du vide.
+static void idx_gen_free(IdxGen *g) {
+    InterlockedExchange(&g->count, 0);
+    for (int i = 0; i < EBLOCK_MAX; i++)
+        if (g->eblk[i]) { HeapFree(GetProcessHeap(), 0, g->eblk[i]); g->eblk[i] = NULL; }
+    for (int i = 0; i < SBLOCK_MAX; i++)
+        if (g->sblk[i]) { HeapFree(GetProcessHeap(), 0, g->sblk[i]); g->sblk[i] = NULL; }
+    g->scur = -1; g->spos = SBLOCK_SIZE;
 }
 
 // Ajoute un nom (UTF-8) au pool de `g`, ou REND l'offset d'un nom identique deja present ;
@@ -521,7 +543,7 @@ static DWORD WINAPI idx_thread(void *arg) {
     // Priorite FOND (CPU + E/S) : le scan ne doit affamer ni l'UI ni le disque pour l'app.
     SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
     // 1) Cache disque -> gen 0 : resultats INSTANTANES des le lancement (publication au fil
-    //    de l'eau, g_active vaut deja 0).
+    //    de l'eau, g_idx_active vaut deja 0).
     int cached = idx_load(&g_gens[0]);
     // Gen 0 close des lors que le re-scan ira dans la gen 1 : sa table ne sert plus a rien.
     if (cached) idx_ntab_free(&g_gens[0]);
@@ -530,15 +552,24 @@ static DWORD WINAPI idx_thread(void *arg) {
     IdxGen *fresh = cached ? &g_gens[1] : &g_gens[0];
     idx_scan_drives(fresh);
     idx_ntab_free(fresh);                    // generation complete : plus rien a interner
-    if (cached && fresh->count > 0)
-        InterlockedExchange(&g_active, 1);   // bascule vers l'index FRAIS (gen 0 reste allouee :
-                                             // un lecteur en plein balayage ne crashe jamais)
+    if (cached && fresh->count > 0) {
+        InterlockedExchange(&g_idx_active, 1);   // bascule vers l'index FRAIS
+        InterlockedExchange(&g_idx_retire, 0);   // la gen 0 ne sert plus : elle attend le ramassage
+    } else if (cached) {
+        // Le re-scan n'a rien donne : on reste sur le cache, et c'est la gen FRAICHE qui est
+        // morte-nee. Ses blocs partiels ne seront jamais lus (g_idx_active vaut toujours 0).
+        InterlockedExchange(&g_idx_retire, 1);
+    }
+    // Reveil de la boucle UI : le ramassage a lieu dans sa frame, et sans message elle dort
+    // indefiniment. Sans ce reveil, une application laissee tranquille apres son demarrage
+    // garderait la generation morte jusqu'a ce qu'on la touche.
+    if (g_hwnd) PostMessageA(g_hwnd, WM_APP, 0, 0);
     if (fresh->count > 0) idx_save(fresh);   // nouveau cache pour le prochain lancement
     InterlockedExchange(&g_busy, 0);
 
     // 3) Le thread NE MEURT PAS : il devient le service de synchronisation. C'est ce qui
     //    garde la regle d'un ecrivain unique -- l'UI ne fait que deposer un chemin.
-    IdxGen *live = &g_gens[g_active];
+    IdxGen *live = &g_gens[g_idx_active];
     for (;;) {
         WaitForSingleObject(g_sync_ev, INFINITE);
         char dir[1024];
@@ -558,8 +589,14 @@ void nameindex_start(void) {
     else   InterlockedExchange(&g_busy, 0);
 }
 
-int nameindex_count(void) { return (int)g_gens[g_active].count; }
+int nameindex_count(void) { return (int)g_gens[g_idx_active].count; }
 int nameindex_busy(void)  { return (int)g_busy; }
+
+void nameindex_collect(void) {
+    LONG r = InterlockedExchange(&g_idx_retire, -1);   // une seule fois, meme appele a chaque frame
+    if (r < 0) return;
+    idx_gen_free(&g_gens[r & 1]);
+}
 
 // Sous-chaine ASCII casse-ignoree, `needle` DEJA en minuscules (pre-calcule une fois par
 // recherche) ; renvoie 1 + la position du match (pour "prefixe d'abord").
@@ -638,7 +675,7 @@ int nameindex_search(const char *needle, NameHit *out, int cap) {
             low[i] = (needle[i] >= 'A' && needle[i] <= 'Z') ? (char)(needle[i] + 32) : needle[i];
         low[i] = 0; }
     int K = cap < 512 ? cap : 512;
-    int gen = (int)g_active;                  // SNAPSHOT : hits et chemins sur la meme generation
+    int gen = (int)g_idx_active;                  // SNAPSHOT : hits et chemins sur la meme generation
     const IdxGen *g = &g_gens[gen];
     int total = (int)g->count;                // borne publiee (barriere via Interlocked cote ecrivain)
     unsigned short qm = idx_mask(low);        // lettres exigees par la requete

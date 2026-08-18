@@ -26,6 +26,12 @@ void nameindex_start(void);    // lance chargement du cache + re-scan en arriere
 int  nameindex_count(void);    // nb d'entrees VISIBLES (cache ou scan en cours)
 int  nameindex_busy(void);     // 1 = scan/rafraichissement encore en cours
 
+// Rend la generation que la bascule a mise hors service. A appeler depuis le thread UI ENTRE
+// deux frames : c'est le seul instant ou l'on sait qu'aucune lecture n'est en cours. Sans point
+// d'appel, les deux generations restent allouees a vie -- une de trop, et c'est la plus grosse
+// allocation de l'application. Idempotent : les appels suivants ne font rien.
+void nameindex_collect(void);
+
 // Remplit `out` (max cap) avec les meilleures entrees dont le NOM contient `needle`
 // (casse ignoree), classees par pertinence. Renvoie le nombre. Thread UI uniquement.
 int  nameindex_search(const char *needle, NameHit *out, int cap);
