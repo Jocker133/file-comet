@@ -5380,40 +5380,63 @@ static void bcpop_activate(int idx) {   // idx = index BRUT dans g_bcpop_names
 // pale et flou). 10x12 ancre au pixel entier : corps 10x8 a traits nets, trou de serrure 2x3,
 // anse en poly-arc. `locked` : arc complet + 2 montants ; sinon l'arc s'arrete a 45 degres
 // cote droit (anse OUVERTE) et seul le montant gauche plonge dans le corps.
-static int draw_lock_icon(float ccx, float ccy, int locked, Color ink,
+// Cadenas. `locked` : anse fermee ou ouverte. `sub` : ajoute la fleche de descendance, qui
+// fait partie du dessin -- accrocher un chevron a cote depuis l'appelant donnait une virgule
+// posee contre le cadenas, pas une icone.
+static int draw_lock_icon(float ccx, float ccy, int locked, int sub, Color ink,
                           float clx, float cly, float clw, float clh) {
     int count = 0;
     (void)clx; (void)cly; (void)clw; (void)clh;
-    float iw = 10.0f, ih = 12.0f, t = 0.7f, ta = 0.8f;
+    // Traits FINS : a 0.7/0.8 le dessin etait deux fois trop epais,
+    // et c'est ce qui l'alourdissait le plus.
+    float iw = 10.0f, ih = 12.0f, t = 0.5f, ta = 0.55f;
     float ix = (float)(int)(ccx - iw * 0.5f + 0.5f);
     float iy = (float)(int)(ccy - ih * 0.5f + 0.5f);
-    float cx0 = ix - 3.0f, cy0 = iy - 3.0f, cw0 = iw + 6.0f, ch0 = ih + 5.0f;   // clip large (AA libre)
+    float cx0 = ix - 4.0f, cy0 = iy - 4.0f, cw0 = iw + 9.0f, ch0 = ih + 8.0f;   // clip large (AA libre)
     float by0 = iy + 4.0f, byB = iy + ih;            // corps : 10 x 8
     float ncx = ix + iw * 0.5f;
-    // Corps : cadre net en 4 segments.
-    count += push_line(&g_frame_arena, ix + 0.5f, by0 + 0.5f, ix + iw - 0.5f, by0 + 0.5f, t, COL(ink), cx0, cy0, cw0, ch0);
-    count += push_line(&g_frame_arena, ix + 0.5f, byB - 0.5f, ix + iw - 0.5f, byB - 0.5f, t, COL(ink), cx0, cy0, cw0, ch0);
-    count += push_line(&g_frame_arena, ix + 0.5f, by0 + 0.5f, ix + 0.5f, byB - 0.5f, t, COL(ink), cx0, cy0, cw0, ch0);
-    count += push_line(&g_frame_arena, ix + iw - 0.5f, by0 + 0.5f, ix + iw - 0.5f, byB - 0.5f, t, COL(ink), cx0, cy0, cw0, ch0);
-    // Trou de serrure : pave 2x3 au centre du corps.
-    count += push_rect(&g_frame_arena, ncx - 1.0f, (by0 + byB) * 0.5f - 1.5f, 2.0f, 3.0f, COL(ink), 0.8f, cx0, cy0, cw0, ch0);
-    // Anse (grille) = "U inverse" : flancs VERTICAUX a +/-3 du centre + arc sommital
-    // aplati en 4 cordes. Ouvert : le flanc droit est COURT (s'arrete au-dessus du corps).
-    float ax = 3.2f;                                  // demi-ecart des flancs
-    float ayb = by0 - 2.6f;                           // ou les flancs rejoignent l'arc
-    float p0[2] = { ncx - ax, ayb },        p1[2] = { ncx - 2.3f, by0 - 4.0f };
-    float p2[2] = { ncx, by0 - 4.4f },      p3[2] = { ncx + 2.3f, by0 - 4.0f };
+
+    // Corps : rectangle a coins ARRONDIS, en un seul trace. Quatre segments droits donnaient
+    // quatre angles vifs, la ou l'icone doit paraitre adoucie.
+    count += push_ring4(&g_frame_arena, ix, by0, iw, byB - by0, ink.r, ink.g, ink.b, ink.a,
+                        1.8f, 1.8f, 1.8f, 1.8f, t, cx0, cy0, cw0, ch0);
+    // Trou de serrure : un POINT rond. Le pave 2x3 d'avant faisait une tache carree de plus
+    // dans un dessin qui n'en manquait pas.
+    float kd = 2.4f;
+    count += push_rect(&g_frame_arena, ncx - kd * 0.5f, (by0 + byB) * 0.5f - kd * 0.5f,
+                       kd, kd, COL(ink), kd * 0.5f, cx0, cy0, cw0, ch0);
+
+    // Anse : arc aplati en cordes. OUVERTE, elle est portee plus HAUT et son extremite droite
+    // s'arrete au sommet du virage : l'ouverture fait alors toute la hauteur de l'anse, au lieu
+    // de l'encoche de 2 px qu'on lisait comme un cadenas ferme mal dessine.
+    float lift = locked ? 0.0f : 1.2f;
+    float ax = 3.2f;
+    float ayb = by0 - 2.6f - lift;
+    float apex = by0 - 4.8f - lift;
+    float p0[2] = { ncx - ax, ayb },        p1[2] = { ncx - 2.3f, apex + 0.4f };
+    float p2[2] = { ncx, apex },            p3[2] = { ncx + 2.3f, apex + 0.4f };
     float p4[2] = { ncx + ax, ayb };
     count += push_line(&g_frame_arena, p0[0], p0[1], p1[0], p1[1], ta, COL(ink), cx0, cy0, cw0, ch0);
     count += push_line(&g_frame_arena, p1[0], p1[1], p2[0], p2[1], ta, COL(ink), cx0, cy0, cw0, ch0);
     count += push_line(&g_frame_arena, p2[0], p2[1], p3[0], p3[1], ta, COL(ink), cx0, cy0, cw0, ch0);
-    count += push_line(&g_frame_arena, p3[0], p3[1], p4[0], p4[1], ta, COL(ink), cx0, cy0, cw0, ch0);
-    count += push_line(&g_frame_arena, p0[0], p0[1], p0[0], by0 + 0.4f, ta, COL(ink), cx0, cy0, cw0, ch0);   // flanc gauche : plonge
-    if (locked)   // ferme : le flanc droit plonge aussi ; OUVERT : l'arc s'arrete a la sortie du
-                  // virage (p4), PAS de flanc droit -> ouverture nette de ~3px (grille)
+    count += push_line(&g_frame_arena, p0[0], p0[1], p0[0], by0 + 0.4f, ta, COL(ink), cx0, cy0, cw0, ch0);
+    if (locked) {   // FERME : l'arc redescend et le flanc droit plonge dans le corps.
+        count += push_line(&g_frame_arena, p3[0], p3[1], p4[0], p4[1], ta, COL(ink), cx0, cy0, cw0, ch0);
         count += push_line(&g_frame_arena, p4[0], p4[1], p4[0], by0 + 0.4f, ta, COL(ink), cx0, cy0, cw0, ch0);
+    }
+
+    // Fleche de DESCENDANCE, au coin bas-droit du corps : hampe + pointe en V. Dessinee ici,
+    // elle partage l'encre et l'alignement du cadenas.
+    if (sub) {
+        float axc = ix + iw + 1.6f, ay0 = byB - 3.4f, ay1 = byB + 1.4f;
+        count += push_line(&g_frame_arena, axc, ay0, axc, ay1, ta, COL(ink), cx0, cy0, cw0, ch0);
+        count += push_line(&g_frame_arena, axc - 1.7f, ay1 - 1.8f, axc, ay1, ta, COL(ink), cx0, cy0, cw0, ch0);
+        count += push_line(&g_frame_arena, axc + 1.7f, ay1 - 1.8f, axc, ay1, ta, COL(ink), cx0, cy0, cw0, ch0);
+    }
     return count;
 }
+
+
 
 // Ligne cochee actuellement : l'entree PROPRE du dossier, jamais celle dont il herite -- cocher
 // "ce dossier" sur un dossier qui ne fait qu'heriter serait un mensonge.
@@ -5490,11 +5513,14 @@ static int draw_lockpop(const Theme *th, int w, int h) {
     // projette, pas par un trait qui le cerne : a 0.45 la bordure ressortait de 63 niveaux sur
     // le fond, ce qui donnait l'air d'une boite posee a plat.
     Color brd = th->text_faint; brd.a = 0.16f;
-    count += push_shadow(&g_frame_arena, px, py + 4.0f * dpi, pw, ph, 6.0f, 20.0f * dpi, 0.45f,
+    // Coins nettement plus ronds : le coin doit se refermer sur 8 lignes ;
+    // le notre le faisait sur 3, d'ou son air de rectangle a peine adouci.
+    const float RAD = 9.0f * dpi;
+    count += push_shadow(&g_frame_arena, px, py + 4.0f * dpi, pw, ph, RAD, 20.0f * dpi, 0.45f,
                          0, 0, (float)w, (float)h);
-    count += push_rect(&g_frame_arena, px, py, pw, ph, COL(brd), 6.0f, 0, 0, (float)w, (float)h);
+    count += push_rect(&g_frame_arena, px, py, pw, ph, COL(brd), RAD, 0, 0, (float)w, (float)h);
     count += push_rect(&g_frame_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f,
-                       COL(th->menu_bg), 5.0f, 0, 0, (float)w, (float)h);
+                       COL(th->menu_bg), RAD - 1.0f, 0, 0, (float)w, (float)h);
 
     float y = py + pad;
     count += font_emit_text(&g_frame_arena, &g_font, tr(STR_LOCKPOP_TITLE), px + pad + 2.0f * dpi,
@@ -5533,15 +5559,8 @@ static int draw_lockpop(const Theme *th, int w, int h) {
         // dit la descendance. Les deux actions en ont une aussi : une ligne sans icone au milieu
         // de lignes qui en ont a l'air inachevee.
         if (r < LKP_DEFAULT) {
-            count += draw_lock_icon(icx + 7.0f * dpi, y + rowh * 0.5f, r != LKP_NONE, ink,
-                                    px, py, pw, ph);
-            // La fleche se pose SOUS le cadenas, decalee a droite : posee dessus elle se lisait
-            // comme une virgule accrochee au dessin.
-            if (r == LKP_TREE)
-                count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_CHEVRON_DOWN,
-                                              icx + 11.0f * dpi, y + rowh * 0.5f + 1.0f * dpi,
-                                              8.0f * dpi, rowh * 0.5f, 7.0f, COL(ink),
-                                              px, py, pw, ph);
+            count += draw_lock_icon(icx + 7.0f * dpi, y + rowh * 0.5f, r != LKP_NONE,
+                                    r == LKP_TREE, ink, px, py, pw, ph);
         } else {
             count += font_emit_icon_sized(&g_frame_arena, &g_font,
                                           r == LKP_DEFAULT ? ICON_MONITOR : ICON_CANCEL,
@@ -11700,7 +11719,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             if (lhov)
                 count += push_rect(&g_frame_arena, cx - 5, cby + 4, ICN + 10, CLH - 8,
                                    COL(th->hover), 6, 0, 0, (float)w, (float)h);
-            count += draw_lock_icon(cx + ICN * 0.5f, cby + CLH * 0.5f, lk,
+            count += draw_lock_icon(cx + ICN * 0.5f, cby + CLH * 0.5f, lk, 0,
                                     lk ? th->accent : (lhov ? th->text : th->text_dim),
                                     0, cby, (float)w, CLH);
             g_lockbtn_x = cx - 5; g_lockbtn_y = cby;

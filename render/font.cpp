@@ -130,7 +130,10 @@ void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
     IDWriteFontFamily *family = NULL;
     coll->GetFontFamily(famIndex, &family);
     IDWriteFont *font = NULL;
-    family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+    // SEMILIGHT et non NORMAL : a taille egale, nos lettres portaient un trait de 2,8 px, trop
+    // epais : 2,1 suffit. Le gamma etant deja a son plancher (1.0), c'est la GRAISSE de la
+    // fonte qui restait a corriger -- pas sa taille, deja juste.
+    family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_SEMI_LIGHT, DWRITE_FONT_STRETCH_NORMAL,
                                  DWRITE_FONT_STYLE_NORMAL, &font);
     IDWriteFontFace *face = NULL;
     font->CreateFontFace(&face);
