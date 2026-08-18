@@ -617,6 +617,10 @@ static int   g_hampop_open = 0; // popup du hamburger (menu d'application) ouver
 enum { LKP_NONE = 0, LKP_FOLDER, LKP_TREE, LKP_DEFAULT, LKP_CLEARDEF, LKP_ROWS };
 
 static int   g_lockpop_open = 0;
+// Derniere ligne DESIGNEE, qui n'est pas la derniere ligne survolee : le curseur qui ressort du
+// popup ne desdesigne rien. Sinon la barre revenait a la ligne courante des qu'on effleurait le
+// bord, et le menu clignotait entre deux etats pendant qu'on visait.
+static int   g_lockpop_hov  = -1;
 static float g_lockpop_x, g_lockpop_y, g_lockpop_w, g_lockpop_h;
 // Rectangle du bouton cadenas, releve au dessin : le popup s'y accroche, et un clic dessus ne
 // doit pas compter comme un clic "dehors" -- le bouton le referme deja lui-meme.
@@ -1712,7 +1716,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // (Le clic SUR un item est traite dans build_frame_ui via g_click.)
             // Popup du cadenas : clic hors de lui (et hors de son bouton, qui le referme
             // lui-meme) -> on ferme et on consomme.
-            if (g_lockpop_open && !mouse_over_lockpop() &&
+            // EXCEPTION : le HEADER (barre d'onglets) reste utilisable SANS fermer le popup. On y
+            // attrape la fenetre pour la deplacer ; perdre le popup en la bougeant reviendrait a
+            // interdire de le lire ailleurs sur l'ecran.
+            if (g_lockpop_open && !mouse_over_lockpop() && g_mouse_y >= (int)LEAF_TAB_H &&
                 !(g_mouse_x >= (int)g_lockbtn_x && g_mouse_x < (int)(g_lockbtn_x + g_lockbtn_w) &&
                   g_mouse_y >= (int)g_lockbtn_y && g_mouse_y < (int)(g_lockbtn_y + g_lockbtn_h))) {
                 g_lockpop_open = 0; g_dirty = 1; if (g_ready) render_frame(hwnd);
@@ -5533,21 +5540,25 @@ static int draw_lockpop(const Theme *th, int w, int h) {
 
     int cur = lockpop_current();
 
-    // Quelle ligne est survolee ? Il faut le savoir AVANT de dessiner la premiere : la barre
-    // suit le curseur, et ne se pose sur la ligne courante que lorsque le curseur n'est sur
-    // aucune. Peindre les deux en meme temps -- ce qu'on faisait -- donnait deux barres bleues
+    // Quelle ligne est sous le curseur ? Il faut le savoir AVANT de dessiner la premiere : la
+    // barre suit le curseur, et ne se pose sur la ligne courante que tant qu'il n'a designe
+    // personne. Peindre les deux en meme temps -- ce qu'on faisait -- donnait deux barres bleues
     // dans un menu de quatre lignes, et on ne savait plus laquelle etait designee.
-    int hov_row = -1;
+    int hit_row = -1;
     {
         float ty = y;
         for (int r = LKP_NONE; r <= LKP_CLEARDEF; r++) {
             if (r == LKP_CLEARDEF && !show_clear) continue;
             if (r == LKP_DEFAULT) ty += seph;
             if (g_mouse_x >= (int)(px + 4.0f) && g_mouse_x < (int)(px + pw - 4.0f) &&
-                g_mouse_y >= (int)ty && g_mouse_y < (int)(ty + rowh)) { hov_row = r; break; }
+                g_mouse_y >= (int)ty && g_mouse_y < (int)(ty + rowh)) { hit_row = r; break; }
             ty += rowh;
         }
     }
+    // La designation TIENT : elle ne se defait pas quand le curseur sort, seulement quand il se
+    // pose ailleurs. Le clic, lui, reste sur ce qui est reellement sous le curseur.
+    if (hit_row >= 0) g_lockpop_hov = hit_row;
+    int hov_row = g_lockpop_hov;
 
     for (int r = LKP_NONE; r <= LKP_CLEARDEF; r++) {
         if (r == LKP_CLEARDEF && !show_clear) continue;
@@ -5560,8 +5571,8 @@ static int draw_lockpop(const Theme *th, int w, int h) {
                                COL(sep), 0, px, py, pw, ph);
             y += seph;
         }
-        int hov   = (r == hov_row);
-        int paint = (hov_row >= 0) ? hov : (r < LKP_DEFAULT && cur == r);
+        int hov   = (r == hit_row);
+        int paint = (hov_row >= 0) ? (r == hov_row) : (r < LKP_DEFAULT && cur == r);
         if (paint)
             count += push_rect(&g_frame_arena, px + 5.0f * dpi, y + 1.0f, pw - 10.0f * dpi, rowh - 2.0f,
                                COL(th->accent), 5.0f, px, py, pw, ph);
@@ -5591,21 +5602,20 @@ static int draw_lockpop(const Theme *th, int w, int h) {
             // Reculee du bord : a 6 px du cote interieur elle frolait l'arrondi du coin et
             // durcissait l'angle. A 11, elle respire.
             float rs = 13.0f * dpi, rx = px + pw - pad - 4.0f * dpi - rs, ry = y + (rowh - rs) * 0.5f;
-            if (cur == r && !paint) {
-                // COURANTE mais pas sous le curseur : disque PLEIN. Sans la barre pour la
-                // designer, la pastille porte seule la reponse "c'est celle-la" ; un anneau
-                // avec un point dedans se confond a distance avec un anneau vide.
+            // COURANTE et pas designee : c'est l'ANNEAU entre le point et le contour qui se
+            // remplit. Le point blanc ne bouge pas et le contour reste : la pastille garde sa
+            // forme, elle change seulement de charge. Un disque uniformement bleu, qu'on avait
+            // essaye, effacait le point et faisait un autre objet.
+            if (cur == r && !paint)
                 count += push_rect(&g_frame_arena, rx, ry, rs, rs, COL(th->accent),
                                    rs * 0.5f, px, py, pw, ph);
-            } else {
-                Color ring = paint ? (Color){ 1.0f, 1.0f, 1.0f, 0.95f } : th->text_faint;
-                count += push_ring4(&g_frame_arena, rx, ry, rs, rs, ring.r, ring.g, ring.b, ring.a,
-                                    rs * 0.5f, rs * 0.5f, rs * 0.5f, rs * 0.5f, 1.0f, px, py, pw, ph);
-                if (cur == r) {
-                    float ds = rs * 0.46f;
-                    count += push_rect(&g_frame_arena, rx + (rs - ds) * 0.5f, ry + (rs - ds) * 0.5f,
-                                       ds, ds, 1.0f, 1.0f, 1.0f, 1.0f, ds * 0.5f, px, py, pw, ph);
-                }
+            Color ring = paint ? (Color){ 1.0f, 1.0f, 1.0f, 0.95f } : th->text_faint;
+            count += push_ring4(&g_frame_arena, rx, ry, rs, rs, ring.r, ring.g, ring.b, ring.a,
+                                rs * 0.5f, rs * 0.5f, rs * 0.5f, rs * 0.5f, 1.0f, px, py, pw, ph);
+            if (cur == r) {
+                float ds = rs * 0.46f;
+                count += push_rect(&g_frame_arena, rx + (rs - ds) * 0.5f, ry + (rs - ds) * 0.5f,
+                                   ds, ds, 1.0f, 1.0f, 1.0f, 1.0f, ds * 0.5f, px, py, pw, ph);
             }
         }
 
@@ -11739,16 +11749,21 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             int lk = pane_locked(P);
             int lhov = g_mouse_x >= cx - 5 && g_mouse_x < cx + ICN + 5 &&
                        g_mouse_y >= cby && g_mouse_y < cby + CLH;
-            if (lhov)
+            // Le bouton reste ALLUME tant que son popup vit : c'est ce qui rattache le panneau
+            // flottant a l'endroit d'ou il sort. Eteint pendant qu'on parcourt les lignes, il
+            // laissait un panneau pose au hasard au-dessus de la barre.
+            int lpaint = lhov || g_lockpop_open;
+            if (lpaint)
                 count += push_rect(&g_frame_arena, cx - 5, cby + 4, ICN + 10, CLH - 8,
                                    COL(th->hover), 6, 0, 0, (float)w, (float)h);
             count += draw_lock_icon(cx + ICN * 0.5f, cby + CLH * 0.5f, lk, 0,
-                                    lk ? th->accent : (lhov ? th->text : th->text_dim),
+                                    lk ? th->accent : (lpaint ? th->text : th->text_dim),
                                     0, cby, (float)w, CLH);
             g_lockbtn_x = cx - 5; g_lockbtn_y = cby;
             g_lockbtn_w = ICN + 10; g_lockbtn_h = CLH;
             if (lhov && (g_click || g_dblclick)) {
                 g_lockpop_open = !g_lockpop_open;
+                g_lockpop_hov  = -1;   // chaque ouverture repart sans ligne designee
                 g_click = g_dblclick = 0;
                 g_dirty = 1;
             }
