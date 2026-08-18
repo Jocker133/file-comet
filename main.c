@@ -5482,7 +5482,10 @@ static int draw_lockpop(const Theme *th, int w, int h) {
     float dpi   = g_dpi_scale;
     float pad   = 8.0f * dpi;
     float rowh  = 25.0f * dpi;   // resserre : 30 px pour une ligne d'une seule ligne de texte respirait trop
-    float hdrh  = 26.0f * dpi;
+    // En-tete PLUS HAUT dans sa boite et plus d'air en dessous : 14 px
+    // au-dessus du titre, 10 en-dessous ; on avait 17 et 5, d'ou un titre qui semblait colle
+    // a la premiere ligne.
+    float hdrh  = 30.0f * dpi;
     float seph  = 7.0f * dpi;
 
     // Largeur MESUREE sur le contenu : "Ce dossier et ses sous-dossiers" ne tient pas dans la
@@ -5494,7 +5497,7 @@ static int draw_lockpop(const Theme *th, int w, int h) {
             float ww = font_text_width(&g_font, tr(lockpop_label(r)));
             if (ww > lab) lab = ww;
         }
-        g_lockpop_w = pad + 26.0f * dpi + lab + 12.0f * dpi + 13.0f * dpi + pad;
+        g_lockpop_w = pad + 26.0f * dpi + lab + 12.0f * dpi + 13.0f * dpi + 4.0f * dpi + pad;
         if (g_lockpop_w < 210.0f * dpi) g_lockpop_w = 210.0f * dpi;
     }
     // La ligne "effacer" n'apparait que s'il y a un defaut : proposer d'effacer ce qui n'existe
@@ -5524,11 +5527,27 @@ static int draw_lockpop(const Theme *th, int w, int h) {
 
     float y = py + pad;
     count += font_emit_text(&g_frame_arena, &g_font, tr(STR_LOCKPOP_TITLE), px + pad + 2.0f * dpi,
-                            y + (hdrh - g_font.line_height) * 0.5f,
+                            y + (hdrh - g_font.line_height) * 0.5f - 3.0f * dpi,
                             COL(th->text_faint), px, py, pw, ph);
     y += hdrh;
 
     int cur = lockpop_current();
+
+    // Quelle ligne est survolee ? Il faut le savoir AVANT de dessiner la premiere : la barre
+    // suit le curseur, et ne se pose sur la ligne courante que lorsque le curseur n'est sur
+    // aucune. Peindre les deux en meme temps -- ce qu'on faisait -- donnait deux barres bleues
+    // dans un menu de quatre lignes, et on ne savait plus laquelle etait designee.
+    int hov_row = -1;
+    {
+        float ty = y;
+        for (int r = LKP_NONE; r <= LKP_CLEARDEF; r++) {
+            if (r == LKP_CLEARDEF && !show_clear) continue;
+            if (r == LKP_DEFAULT) ty += seph;
+            if (g_mouse_x >= (int)(px + 4.0f) && g_mouse_x < (int)(px + pw - 4.0f) &&
+                g_mouse_y >= (int)ty && g_mouse_y < (int)(ty + rowh)) { hov_row = r; break; }
+            ty += rowh;
+        }
+    }
 
     for (int r = LKP_NONE; r <= LKP_CLEARDEF; r++) {
         if (r == LKP_CLEARDEF && !show_clear) continue;
@@ -5541,13 +5560,8 @@ static int draw_lockpop(const Theme *th, int w, int h) {
                                COL(sep), 0, px, py, pw, ph);
             y += seph;
         }
-        int hov = g_mouse_x >= (int)(px + 4.0f) && g_mouse_x < (int)(px + pw - 4.0f) &&
-                  g_mouse_y >= (int)y && g_mouse_y < (int)(y + rowh);
-        // La ligne COURANTE est peinte, au meme titre qu'une ligne survolee. Ne la marquer que
-        // par sa pastille obligeait l'oeil a aller la chercher a droite ; une barre pleine se
-        // trouve sans etre cherchee. Survol et selection partagent le meme fond : ce sont deux
-        // facons de dire "c'est de cette ligne qu'on parle".
-        int paint = hov || (r < LKP_DEFAULT && cur == r);
+        int hov   = (r == hov_row);
+        int paint = (hov_row >= 0) ? hov : (r < LKP_DEFAULT && cur == r);
         if (paint)
             count += push_rect(&g_frame_arena, px + 5.0f * dpi, y + 1.0f, pw - 10.0f * dpi, rowh - 2.0f,
                                COL(th->accent), 5.0f, px, py, pw, ph);
@@ -5574,15 +5588,24 @@ static int draw_lockpop(const Theme *th, int w, int h) {
         // PASTILLE radio : seulement pour les trois portees. Les lignes du bas AGISSENT, elles
         // ne decrivent pas un etat -- leur mettre une pastille laisserait croire le contraire.
         if (r < LKP_DEFAULT) {
-            float rs = 13.0f * dpi, rx = px + pw - pad - rs, ry = y + (rowh - rs) * 0.5f;
-            Color ring = paint ? (Color){ 1.0f, 1.0f, 1.0f, 0.95f } : th->text_faint;
-            count += push_ring4(&g_frame_arena, rx, ry, rs, rs, ring.r, ring.g, ring.b, ring.a,
-                                rs * 0.5f, rs * 0.5f, rs * 0.5f, rs * 0.5f, 1.0f, px, py, pw, ph);
-            if (cur == r) {
-                float ds = rs * 0.46f;
-                Color dot = paint ? (Color){ 1.0f, 1.0f, 1.0f, 1.0f } : th->accent;
-                count += push_rect(&g_frame_arena, rx + (rs - ds) * 0.5f, ry + (rs - ds) * 0.5f,
-                                   ds, ds, COL(dot), ds * 0.5f, px, py, pw, ph);
+            // Reculee du bord : a 6 px du cote interieur elle frolait l'arrondi du coin et
+            // durcissait l'angle. A 11, elle respire.
+            float rs = 13.0f * dpi, rx = px + pw - pad - 4.0f * dpi - rs, ry = y + (rowh - rs) * 0.5f;
+            if (cur == r && !paint) {
+                // COURANTE mais pas sous le curseur : disque PLEIN. Sans la barre pour la
+                // designer, la pastille porte seule la reponse "c'est celle-la" ; un anneau
+                // avec un point dedans se confond a distance avec un anneau vide.
+                count += push_rect(&g_frame_arena, rx, ry, rs, rs, COL(th->accent),
+                                   rs * 0.5f, px, py, pw, ph);
+            } else {
+                Color ring = paint ? (Color){ 1.0f, 1.0f, 1.0f, 0.95f } : th->text_faint;
+                count += push_ring4(&g_frame_arena, rx, ry, rs, rs, ring.r, ring.g, ring.b, ring.a,
+                                    rs * 0.5f, rs * 0.5f, rs * 0.5f, rs * 0.5f, 1.0f, px, py, pw, ph);
+                if (cur == r) {
+                    float ds = rs * 0.46f;
+                    count += push_rect(&g_frame_arena, rx + (rs - ds) * 0.5f, ry + (rs - ds) * 0.5f,
+                                       ds, ds, 1.0f, 1.0f, 1.0f, 1.0f, ds * 0.5f, px, py, pw, ph);
+                }
             }
         }
 
