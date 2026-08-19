@@ -293,7 +293,17 @@ static void renderer_init_pipeline(void) {
     glBindVertexArray(0);
 }
 
+// Meme contrat que le backend D3D11 : un echec ici laisse l'application sans fenetre, donc sans
+// moyen de dire quoi que ce soit. On garde l'etape et le code du systeme pour l'appelant.
+static char s_err[256] = "";
+const char *renderer_last_error(void) { return s_err; }
+
+static void rerr(const char *stage) {
+    _snprintf_s(s_err, sizeof(s_err), _TRUNCATE, "%s (0x%08lX)", stage, (unsigned long)GetLastError());
+}
+
 int renderer_create(void *hwnd) {
+    s_err[0] = 0;
     g_hwnd_r = (HWND)hwnd;
     g_hdc    = GetDC(g_hwnd_r);
 
@@ -305,11 +315,11 @@ int renderer_create(void *hwnd) {
     pfd.cColorBits = 32;
 
     int pf = ChoosePixelFormat(g_hdc, &pfd);
-    if (pf == 0) return 0;
+    if (pf == 0) { rerr("choix du format de pixel OpenGL"); return 0; }
     SetPixelFormat(g_hdc, pf, &pfd);
 
     g_glrc = wglCreateContext(g_hdc);
-    if (!g_glrc) return 0;
+    if (!g_glrc) { rerr("creation du contexte OpenGL"); return 0; }
     wglMakeCurrent(g_hdc, g_glrc);
 
     printf("OpenGL pret : %s\n", (const char *)glGetString(GL_VERSION));

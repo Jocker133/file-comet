@@ -34,6 +34,11 @@ typedef struct Shape {
 // `hwnd` est un HWND (void* pour ne pas trainer windows.h ici).
 int  renderer_create(void *hwnd);
 
+// Cause du dernier renderer_create rate : etape atteinte + code du systeme, en clair. "" si le
+// dernier appel a reussi. Un echec ici laisse l'application SANS fenetre : c'est le seul moment
+// ou l'on ne peut RIEN afficher soi-meme, donc le seul ou taire la raison la rend introuvable.
+const char *renderer_last_error(void);
+
 // La fenetre a change de taille (WM_SIZE) : redimensionne les buffers de presentation.
 void renderer_resize(int w, int h);
 

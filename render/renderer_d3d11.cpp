@@ -221,7 +221,19 @@ static int create_rtv(void) {
     return SUCCEEDED(hr);
 }
 
+// Raison du dernier echec de creation. Un echec ici laisse l'application sans fenetre : les
+// printf de ce fichier ne vont nulle part (application fenetree, pas de console) et il ne reste
+// rien a lire. On garde donc l'etape ET le code du systeme, pour l'appelant qui, lui, sait
+// encore parler a l'utilisateur.
+static char s_err[256] = "";
+const char *renderer_last_error(void) { return s_err; }
+
+static void rerr(const char *stage, HRESULT hr) {
+    _snprintf_s(s_err, sizeof(s_err), _TRUNCATE, "%s (0x%08lX)", stage, (unsigned long)hr);
+}
+
 int renderer_create(void *hwnd) {
+    s_err[0] = 0;
     D3D_FEATURE_LEVEL flevels[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
     D3D_FEATURE_LEVEL got = D3D_FEATURE_LEVEL_11_0;
 
@@ -235,7 +247,7 @@ int renderer_create(void *hwnd) {
                                flevels, 2, D3D11_SDK_VERSION, &g_dev, &got, &g_ctx);
         driver = "WARP (logiciel)";
     }
-    if (FAILED(hr)) return 0;
+    if (FAILED(hr)) { rerr("creation du device D3D11 (materiel et WARP)", hr); return 0; }
     printf("Direct3D 11 pret : %s (feature level %x)\n", driver, (unsigned)got);
 
     // Swap chain "flip model" creee par l'API moderne (CreateSwapChainForHwnd) pour
@@ -255,8 +267,10 @@ int renderer_create(void *hwnd) {
     {
         IDXGIDevice   *dxdev = NULL;
         IDXGIAdapter  *adap  = NULL;
-        if (FAILED(g_dev->QueryInterface(__uuidof(IDXGIDevice), (void **)&dxdev)) || !dxdev) return 0;
-        if (FAILED(dxdev->GetAdapter(&adap)) || !adap) { dxdev->Release(); return 0; }
+        HRESULT hq = g_dev->QueryInterface(__uuidof(IDXGIDevice), (void **)&dxdev);
+        if (FAILED(hq) || !dxdev) { rerr("acces a l'interface DXGI du device", hq); return 0; }
+        HRESULT ha = dxdev->GetAdapter(&adap);
+        if (FAILED(ha) || !adap) { rerr("acces a l'adaptateur graphique", ha); dxdev->Release(); return 0; }
 
         const char *model = NULL;
 
@@ -339,17 +353,21 @@ int renderer_create(void *hwnd) {
         }
         adap->Release();
         dxdev->Release();
-        if (!g_swap) return 0;
+        if (!g_swap) {
+            // Les trois paliers ont echoue : on garde le code du DERNIER essai tente.
+            rerr("creation de la chaine de presentation (flip et bitblt)", hr);
+            return 0;
+        }
         printf("Presentation : %s\n", model);
     }
 
-    if (!create_rtv()) return 0;
+    if (!create_rtv()) { rerr("creation de la cible de rendu", E_FAIL); return 0; }
 
     // Shaders + input layout (le miroir du VAO GL : slot 0 = coin per-vertex,
     // slot 1 = la Shape entiere per-instance, decoupee en 6 attributs).
     ID3DBlob *vsb = compile_hlsl("vs_main", "vs_4_0");
     ID3DBlob *psb = compile_hlsl("ps_main", "ps_4_0");
-    if (!vsb || !psb) return 0;
+    if (!vsb || !psb) { rerr("compilation des nuanceurs", E_FAIL); return 0; }
     g_dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), NULL, &g_vs);
     g_dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), NULL, &g_ps);
 
@@ -365,7 +383,7 @@ int renderer_create(void *hwnd) {
     g_dev->CreateInputLayout(layout, 7, vsb->GetBufferPointer(), vsb->GetBufferSize(), &g_layout);
     vsb->Release();
     psb->Release();
-    if (!g_vs || !g_ps || !g_layout) return 0;
+    if (!g_vs || !g_ps || !g_layout) { rerr("creation des nuanceurs et du format de sommet", E_FAIL); return 0; }
 
     // Quad unite (6 sommets), immuable.
     {

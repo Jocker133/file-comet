@@ -13628,7 +13628,18 @@ int main(int argc, char **argv) {
       if (is) SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)is); }
 
     if (!renderer_create(hwnd)) {   // device GPU + presentation + vsync + pipeline
-        MessageBoxA(NULL, "Impossible d'initialiser le rendu GPU.", "File Comet", MB_ICONERROR);
+        // C'est le SEUL echec ou l'on n'a pas de fenetre pour s'expliquer. Une boite qui dit
+        // seulement "ca n'a pas marche" laisse l'utilisateur sans prise : ni cause, ni trace, ni
+        // rien a rapporter. On nomme donc l'etape et le code, et on l'ecrit aussi au journal --
+        // qui, lui, survit a la fermeture de la boite.
+        const char *why = renderer_last_error();
+        LOG("rendu GPU indisponible : %s", why[0] ? why : "cause inconnue");
+        char msg[512];
+        snprintf(msg, sizeof(msg),
+                 "Impossible d'initialiser le rendu GPU.\n\n%s\n\n"
+                 "Detail ecrit dans fc_debug.log, a cote de l'executable.",
+                 why[0] ? why : "Cause inconnue.");
+        MessageBoxA(NULL, msg, "File Comet", MB_ICONERROR);
         return 1;
     }
     {   // taille initiale du backbuffer (la swap chain a ete creee a la taille client)
