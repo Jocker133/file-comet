@@ -334,6 +334,23 @@ void menu_action(int action) {
             }
             break;
         }
+        case ACT_DELETE_PERM:
+            // Maj+Suppr : tout part, sans corbeille. On ne fait que DEMANDER -- la question se
+            // pose hors frame, et c'est elle qui soumettra.
+            n = collect_selected_paths(&paths);
+            if (n > 0) {
+                int *sel = NULL, sel_n = 0;
+                if (P->search_mode) {
+                    sel = (int *)malloc(sizeof(int) * (size_t)P->search_filtered_count);
+                    if (sel)
+                        for (int i = 0; i < P->search_filtered_count; i++)
+                            if (P->search_files.entries[P->search_filtered[i]].selected)
+                                sel[sel_n++] = i;
+                }
+                delperm_request(paths, n, 0, sel, sel_n);
+                free(sel);
+            }
+            break;
         case ACT_DELETE:
             n = collect_selected_paths(&paths);
             if (n > 0) {
@@ -354,7 +371,31 @@ void menu_action(int action) {
                             if (P->search_files.entries[P->search_filtered[i]].selected)
                                 sel[sel_n++] = i;
                 }
-                fileops_delete(paths, n, g_hwnd, &c, sel, sel_n);
+                // PARTITION. La corbeille pour ce que le shell sait designer ; pour le reste elle
+                // est hors d'atteinte -- lui seul sait y envoyer -- donc on POSE LA QUESTION au
+                // lieu d'ecarter en silence. Les deux tableaux avancent du meme pas : `sel` est
+                // bati dans l'ordre exact ou collect_selected_paths a pose les chemins.
+                const char **keep = (const char **)malloc(sizeof(char *) * (size_t)n);
+                const char **hard = (const char **)malloc(sizeof(char *) * (size_t)n);
+                int *ksel = (sel_n > 0) ? (int *)malloc(sizeof(int) * (size_t)n) : NULL;
+                int *hsel = (sel_n > 0) ? (int *)malloc(sizeof(int) * (size_t)n) : NULL;
+                if (keep && hard) {
+                    int kn = 0, hn = 0;
+                    for (int i = 0; i < n; i++) {
+                        int bad = files_name_shell_hostile(paths[i]);
+                        int   *dn  = bad ? &hn   : &kn;
+                        const char **dst = bad ? hard : keep;
+                        int   *ds  = bad ? hsel : ksel;
+                        dst[*dn] = paths[i];
+                        if (ds && i < sel_n) ds[*dn] = sel[i];
+                        (*dn)++;
+                    }
+                    if (kn > 0) fileops_delete(keep, kn, g_hwnd, &c, ksel, ksel ? kn : 0);
+                    if (hn > 0) delperm_request(hard, hn, 1, hsel, hsel ? hn : 0);
+                } else {
+                    fileops_delete(paths, n, g_hwnd, &c, sel, sel_n);   // repli : rien de trie
+                }
+                free(keep); free(hard); free(ksel); free(hsel);
                 free(sel);
             }
             break;

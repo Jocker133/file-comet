@@ -33,6 +33,7 @@ typedef struct {
 
 typedef struct FopDone {
     int  kind;        // 1 suppression | 2 copie | 3 deplacement | 4 collage-copie | 5 restauration
+                      // | 6 suppression DEFINITIVE (rien a annuler, rien a restaurer)
     int  ok;          // 0 = echec OU annulation par l'utilisateur
     int  no_journal;  // recopie du FopCtx : ne pas enregistrer au journal d'annulation
     int  pane, gen, count;
@@ -62,6 +63,13 @@ void fileops_start(HWND wake);
 // d'une vue de recherche, que rien ne rafraichit toute seule.
 void fileops_delete(const char *const *paths, int count, HWND owner,
                     const FopCtx *ctx, const int *sel, int sel_n);
+
+// Supprime DEFINITIVEMENT (aucun passage par la corbeille, aucune annulation possible). Deux
+// usages : Maj+Suppr, et les noms que le shell ne sait pas designer -- pour eux la corbeille est
+// hors d'atteinte, lui seul sachant y envoyer. L'APPELANT doit avoir fait confirmer.
+// A l'arrivee, FopDone.count vaut ce qui est REELLEMENT parti, pas ce qui a ete demande.
+void fileops_delete_permanent(const char *const *paths, int count, HWND owner,
+                              const FopCtx *ctx, const int *sel, int sel_n);
 
 // 1 si un resultat attendait (il est retire de la file). Liberer `out->sel` apres usage.
 int fileops_consume_done(FopDone *out);

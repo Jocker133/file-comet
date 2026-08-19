@@ -28,6 +28,12 @@ Command g_commands[] = {
     { "file.cut",     STR_MENU_CUT,      MODK_CTRL, 'X',                 cmd_app, CMDA_OP_CUT },
     { "file.paste",   STR_MENU_PASTE,    MODK_CTRL, 'V',                 cmd_app, CMDA_OP_PASTE },
     { "file.delete",  STR_MENU_DELETE,   0,         VK_DELETE,           cmd_app, CMDA_OP_DELETE },
+    // Maj+Suppr : suppression DEFINITIVE, comme l'Explorateur d'aujourd'hui. Cette
+    // combinaison portait "Couper" -- l'alias des annees 90 (Ctrl+Inser / Maj+Inser /
+    // Maj+Suppr). Trente ans plus tard elle veut dire "effacer sans corbeille" pour a peu
+    // pres tout le monde, et un utilisateur qui l'attend ne doit pas se retrouver a couper.
+    // Les deux autres alias historiques restent : eux n'entrent en conflit avec rien.
+    { "file.delete_perm", STR_DELPERM_TITLE, MODK_SHIFT, VK_DELETE,      cmd_app, CMDA_OP_DELETE_PERM },
     { "file.rename",  STR_MENU_RENAME,   0,         VK_F2,               cmd_app, CMDA_RENAME },
     { "file.newdir",  STR_MENU_NEWDIR,   MODK_CTRL | MODK_SHIFT, 'N',    cmd_app, CMDA_NEW_FOLDER },
     { "sel.all",      STR_CMDA_SELECTALL, MODK_CTRL, 'A',                cmd_app, CMDA_SELECT_ALL },
@@ -67,7 +73,6 @@ Command g_commands[] = {
 static const CommandAlias g_aliases[] = {
     { MODK_CTRL,  VK_INSERT, CMDA_OP_COPY },
     { MODK_SHIFT, VK_INSERT, CMDA_OP_PASTE },
-    { MODK_SHIFT, VK_DELETE, CMDA_OP_CUT },
     { MODK_CTRL,  'R',       CMDA_OP_REFRESH },
 };
 #define N_ALIASES ((int)(sizeof(g_aliases) / sizeof(g_aliases[0])))

@@ -869,6 +869,87 @@ static void toast(const char *fmt, ...) {
     g_dirty = 1;
 }
 
+// --- Suppression DEFINITIVE en attente de confirmation ---------------------------------------
+// La question se pose HORS frame. Une boite modale ouverte pendant l'emission pomperait des
+// messages, donc des frames, et l'arene serait recyclee sous les chemins qu'on tient -- exactement
+// le piege du glisser sortant. D'ou la copie hors arene, et le traitement en fin de boucle.
+static char **g_dp_paths = NULL;
+static int    g_dp_n = 0;
+static int    g_dp_reason = 0;
+static int   *g_dp_sel = NULL;
+static int    g_dp_sel_n = 0;
+static int    g_dp_pane = -1, g_dp_gen = 0;
+static char   g_dp_dir[1024] = "";
+
+static void delperm_clear(void) {
+    for (int i = 0; i < g_dp_n; i++) free(g_dp_paths[i]);
+    free(g_dp_paths); g_dp_paths = NULL; g_dp_n = 0;
+    free(g_dp_sel);   g_dp_sel = NULL;   g_dp_sel_n = 0;
+}
+
+void delperm_request(const char *const *paths, int n, int reason,
+                     const int *sel, int sel_n) {
+    if (n <= 0 || !paths) return;
+    delperm_clear();                       // une demande chasse l'autre : jamais deux en vol
+    g_dp_paths = (char **)calloc((size_t)n, sizeof(char *));
+    if (!g_dp_paths) return;
+    for (int i = 0; i < n; i++) {
+        if (!paths[i]) continue;
+        size_t len = strlen(paths[i]) + 1;
+        g_dp_paths[g_dp_n] = (char *)malloc(len);
+        if (g_dp_paths[g_dp_n]) { memcpy(g_dp_paths[g_dp_n], paths[i], len); g_dp_n++; }
+    }
+    if (sel && sel_n > 0) {
+        g_dp_sel = (int *)malloc(sizeof(int) * (size_t)sel_n);
+        if (g_dp_sel) { memcpy(g_dp_sel, sel, sizeof(int) * (size_t)sel_n); g_dp_sel_n = sel_n; }
+    }
+    g_dp_reason = reason;
+    g_dp_pane   = g_active;
+    g_dp_gen    = P->search_mode ? P->search_gen : 0;
+    snprintf(g_dp_dir, sizeof(g_dp_dir), "%s", P->dir);
+}
+
+// Pose la question et, si oui, soumet. Appelee depuis la boucle, JAMAIS pendant une frame.
+static void delperm_flush(HWND hwnd) {
+    if (g_dp_n <= 0) return;
+    // On prend la liste et on la vide TOUT DE SUITE : la boite pompe, une frame peut passer, et
+    // une demande qui survivrait a sa propre question se reposerait indefiniment.
+    char **paths = g_dp_paths; int n = g_dp_n;
+    int   *sel   = g_dp_sel;   int sel_n = g_dp_sel_n;
+    int reason = g_dp_reason, pane = g_dp_pane, gen = g_dp_gen;
+    char dir[1024]; snprintf(dir, sizeof(dir), "%s", g_dp_dir);
+    g_dp_paths = NULL; g_dp_n = 0; g_dp_sel = NULL; g_dp_sel_n = 0;
+
+    wchar_t msg[1024], title[128];
+    char body[512];
+    const char *lead = (reason == 1) ? tr(STR_DELPERM_NOBIN) : tr(STR_DELPERM_ASK);
+    if (n == 1) {
+        const char *nm = strrchr(paths[0], '\\');
+        nm = nm ? nm + 1 : paths[0];
+        snprintf(body, sizeof(body), "%s\n\n\xC2\xAB\xC2\xA0%s\xC2\xA0\xC2\xBB\n\n%s",
+                 lead, nm, tr(STR_DELPERM_WARN));
+    } else {
+        snprintf(body, sizeof(body), "%s (%d)\n\n%s", lead, n, tr(STR_DELPERM_WARN));
+    }
+    MultiByteToWideChar(CP_UTF8, 0, body, -1, msg, 1024);
+    MultiByteToWideChar(CP_UTF8, 0, tr(STR_DELPERM_TITLE), -1, title, 128);
+
+    // Boite NATIVE, et defaut sur NON. Un effacement sans retour merite l'avertissement que le
+    // systeme sait poser, et le bouton sur lequel on tombe en tapant Entree ne doit pas detruire.
+    int yes = MessageBoxW(hwnd, msg, title,
+                          MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TASKMODAL) == IDYES;
+    if (yes) {
+        FopCtx c = {0};
+        c.pane = pane; c.gen = gen;
+        c.no_journal = 1;                  // rien a annuler : il n'y a plus rien a ramener
+        snprintf(c.dir, sizeof(c.dir), "%s", dir);
+        fileops_delete_permanent((const char *const *)paths, n, hwnd, &c, sel, sel_n);
+    }
+    for (int i = 0; i < n; i++) free(paths[i]);
+    free(paths); free(sel);
+    g_dirty = 1;
+}
+
 // Meme chose, accessible aux modules (declare dans app.h).
 void app_toast(const char *fmt, ...) {
     va_list ap;
@@ -3942,6 +4023,7 @@ void command_app_action(int what) {
         case CMDA_OP_CUT:    g_op_request = ACT_CUT;    break;
         case CMDA_OP_PASTE:  g_op_request = ACT_PASTE;  break;
         case CMDA_OP_DELETE: g_op_request = ACT_DELETE; break;
+        case CMDA_OP_DELETE_PERM: g_op_request = ACT_DELETE_PERM; break;
         case CMDA_OP_REFRESH:
             if (P->search_mode) {                 // en recherche : re-indexer
                 cancel_search(P, g_active);
@@ -12540,6 +12622,9 @@ static void fileops_pump(void) {
         // le message de reussite, et que l'operation ait abouti ou non -- une suppression qui
         // ne supprime rien se terminait jusqu'ici sans un mot.
         if (d.skipped > 0) toast(tr(STR_OP_SKIPPED), d.skipped);
+        // Suppression definitive : on annonce ce qui est REELLEMENT parti. Le dire meme quand
+        // rien n'a abouti -- une action irreversible ne se termine pas sans un mot.
+        if (d.kind == 6) toast(tr(STR_DELPERM_DONE), d.count);
         if (d.ok) {
             if (d.toast[0] && d.skipped == 0) toast("%s", d.toast);
 
@@ -13714,6 +13799,9 @@ int main(int argc, char **argv) {
                 g_dirty = 0;
                 render_frame(hwnd);
                 _last_render = _loop_now;
+                // Question posee ICI, la frame terminee : la boite pompe des messages, donc des
+                // frames, et l'arene ou vivent les chemins serait recyclee sous nos pieds.
+                delperm_flush(hwnd);
             } else {
                 // Trop tot : on DORT le reste de la frame (Sleep rend la main au CPU).
                 // PAS de MsgWaitForMultipleObjectsEx(MWMO_INPUTAVAILABLE) ici : il

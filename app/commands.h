@@ -41,7 +41,8 @@ int  command_count(void);                                     // nb d'entrees de
 // (implementee dans main.c, qui seule connait les etats internes -- popups, requetes
 // differees). La table de commands.c les reference via le wrapper cmd_app.
 enum {
-    CMDA_OP_COPY = 1, CMDA_OP_CUT, CMDA_OP_PASTE, CMDA_OP_DELETE, CMDA_OP_REFRESH,
+    CMDA_OP_COPY = 1, CMDA_OP_CUT, CMDA_OP_PASTE, CMDA_OP_DELETE, CMDA_OP_DELETE_PERM,
+    CMDA_OP_REFRESH,
     CMDA_SELECT_ALL, CMDA_NEW_FOLDER, CMDA_RENAME, CMDA_THEME_NEXT,
     CMDA_OPEN_OPTIONS, CMDA_OPEN_PALETTE, CMDA_OPEN_GOTO,
     CMDA_SPLIT_V, CMDA_SPLIT_H,

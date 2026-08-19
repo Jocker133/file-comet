@@ -649,7 +649,7 @@ int menu_activate(int it, int w) {
 // d'un menu allemand. On les DEMANDE a la table des commandes par identifiant stable, et les noms
 // de touches en sortent traduits ("Strg + Entf" et non "Ctrl + Suppr").
 // Tampons statiques : MNode et MenuItem ne gardent qu'un pointeur, la chaine doit leur survivre.
-static char sc_cut[64], sc_copy[64], sc_paste[64], sc_ren[64], sc_del[64];
+static char sc_cut[64], sc_copy[64], sc_paste[64], sc_ren[64], sc_del[64], sc_delperm[64];
 static char sc_props[64], sc_refresh[64], sc_paste_bg[64], sc_newdir[64], sc_view[6][64];
 static void menu_fill_shortcuts(void) {
     command_shortcut_id("file.cut",    sc_cut,      sizeof(sc_cut));
@@ -657,6 +657,7 @@ static void menu_fill_shortcuts(void) {
     command_shortcut_id("file.paste",  sc_paste,    sizeof(sc_paste));
     command_shortcut_id("file.rename", sc_ren,      sizeof(sc_ren));
     command_shortcut_id("file.delete", sc_del,      sizeof(sc_del));
+    command_shortcut_id("file.delete_perm", sc_delperm, sizeof(sc_delperm));
     command_shortcut_id("view.refresh", sc_refresh, sizeof(sc_refresh));
     command_shortcut_id("file.paste",  sc_paste_bg, sizeof(sc_paste_bg));
     command_shortcut_id("file.newdir", sc_newdir,   sizeof(sc_newdir));
@@ -698,8 +699,10 @@ void menu_open_for_item(int ei, int w, int h) {
     if (!P->search_mode)
         last = mroot_add(tr(STR_MENU_RENAME), ACT_RENAME, ICON_M_RENAME, sc_ren);
     last->sep_after = 1;
-    // Groupe 3 : Supprimer.
+    // Groupe 3 : Supprimer. La suppression DEFINITIVE est ecrite a cote plutot que cachee
+    // derriere Maj : une action sans retour se choisit, elle ne se decouvre pas par hasard.
     last = mroot_add(tr(STR_MENU_DELETE), ACT_DELETE, ICON_M_DELETE, sc_del);
+    last = mroot_add(tr(STR_DELPERM_TITLE), ACT_DELETE_PERM, ICON_M_DELETE, sc_delperm);
     last->sep_after = 1;
     // Groupe : rangement manuel. Present seulement la ou une position VEUT dire quelque chose --
     // pas en recherche (les lignes viennent de dossiers differents), pas en chronologie (les

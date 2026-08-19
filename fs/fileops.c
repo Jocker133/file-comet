@@ -200,7 +200,8 @@ static IFileOperationProgressSink *movesink_create(MoveLog *log) {
 
 // La file de travaux vit en BAS du fichier (elle a besoin des helpers definis entre-temps),
 // mais fileops_paste, plus haut, soumet deja. D'ou ces deux declarations avancees.
-typedef enum { FOPJ_DELETE = 1, FOPJ_COPY, FOPJ_MOVE, FOPJ_PASTE_COPY, FOPJ_RESTORE } FopJobKind;
+typedef enum { FOPJ_DELETE = 1, FOPJ_COPY, FOPJ_MOVE, FOPJ_PASTE_COPY, FOPJ_RESTORE,
+               FOPJ_DELETE_PERM } FopJobKind;
 static void fop_submit(FopJobKind kind, wchar_t **src, wchar_t **names, int count,
                        const char *dest8,
                        HWND owner, const FopCtx *ctx, int *sel, int sel_n);
@@ -960,6 +961,9 @@ static int fop_paste_copy(FopJob *j, MoveLog *log, int *out_skipped) {
     return ok;
 }
 
+// Definie plus bas, avec le reste de la suppression definitive.
+static int fop_delete_perm(FopJob *j, int *out_done);
+
 static DWORD WINAPI fop_worker(LPVOID arg) {
     (void)arg;
     // Appartement CLOISONNE : c'est celui qu'attendent les extensions du shell qui s'inserent
@@ -978,6 +982,7 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
 
         int ok = 0;
         int skipped = 0;   // sources ecartees faute d'un nom que le shell sache designer
+        int done_perm = 0; // elements REELLEMENT effaces par la suppression definitive
         // Journal de ce que le shell a REELLEMENT fait. Renseigne pour les deplacements comme
         // pour les copies : c'est de la que l'annulation tire les chemins d'arrivee, noms
         // resolus par le shell compris.
@@ -999,6 +1004,11 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
             case FOPJ_PASTE_COPY:
                 ok = fop_paste_copy(j, &mlog, &skipped);
                 break;
+            case FOPJ_DELETE_PERM:
+                // Rien a journaliser : il n'y a plus rien a ramener. `mlog` reste vide, donc
+                // l'appelant n'enregistrera pas d'annulation -- et c'est la verite.
+                ok = fop_delete_perm(j, &done_perm);
+                break;
         }
 
         FopDone *d = (FopDone *)calloc(1, sizeof(FopDone));
@@ -1007,7 +1017,10 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
             d->ok    = ok;
             d->no_journal = j->ctx.no_journal;
             d->skipped = skipped;
-            d->count = j->count;
+            // Pour une suppression definitive, `count` dit ce qui est REELLEMENT parti, et non ce
+            // qu'on avait demande : c'est le seul cas irreversible, annoncer un chiffre trop haut
+            // ferait croire a une perte qui n'a pas eu lieu.
+            d->count = (j->kind == FOPJ_DELETE_PERM) ? done_perm : j->count;
             d->pane  = j->ctx.pane;
             d->gen   = j->ctx.gen;
             snprintf(d->toast, sizeof(d->toast), "%s", j->ctx.toast);
@@ -1104,6 +1117,109 @@ void fileops_start(HWND wake) {
     InitializeConditionVariable(&g_fop_cv);
     HANDLE t = CreateThread(NULL, 0, fop_worker, NULL, 0, NULL);
     if (t) CloseHandle(t);
+}
+
+// --- Suppression DEFINITIVE, par l'API fichier ------------------------------------------------
+// Le shell n'intervient pas. C'est la seule voie pour les noms qu'il ne sait pas designer -- et
+// pour eux la corbeille est de toute facon hors d'atteinte, puisque lui seul sait y envoyer.
+//
+// Trois regles, chacune pour un degat precis :
+//   1. On ne SUIT PAS les points de reparse. Descendre dans une jonction effacerait le contenu
+//      du dossier qu'elle designe, ailleurs sur le disque. On retire le lien, jamais sa cible.
+//   2. L'attribut LECTURE SEULE est leve avant d'essayer. L'utilisateur vient de confirmer une
+//      suppression definitive ; buter sur un drapeau reposerait une question deja tranchee.
+//   3. Le chemin se batit EN PLACE dans un tampon partage. Une copie par niveau ferait payer la
+//      profondeur deux fois -- en pile et en recopie.
+//
+// La recursion porte un WIN32_FIND_DATAW par niveau, soit pres de 600 octets de pile : passe le
+// millier de niveaux on menacerait la pile du worker. On s'arrete a FOP_DEPTH_MAX et on le DIT.
+// Un arbre aussi profond ne s'obtient pas par les moyens ordinaires, et l'effacer a moitie en
+// silence serait pire que de refuser.
+#define FOP_DEPTH_MAX 512
+
+static int fop_delete_tree_w(wchar_t *wpath, int len, int cap, int depth) {
+    DWORD att = GetFileAttributesW(wpath);
+    if (att == INVALID_FILE_ATTRIBUTES) return 0;
+    if (att & FILE_ATTRIBUTE_READONLY)
+        SetFileAttributesW(wpath, att & ~(DWORD)FILE_ATTRIBUTE_READONLY);
+
+    if (!(att & FILE_ATTRIBUTE_DIRECTORY)) return DeleteFileW(wpath) != 0;
+    // Jonction ou lien : c'est LUI qu'on retire. RemoveDirectory ne touche pas la cible.
+    if (att & FILE_ATTRIBUTE_REPARSE_POINT) return RemoveDirectoryW(wpath) != 0;
+    if (depth >= FOP_DEPTH_MAX) {
+        LOG("suppression definitive: arbre trop profond (%d niveaux), arret -- \"%ls\"",
+            FOP_DEPTH_MAX, wpath);
+        return 0;
+    }
+    if (len + 3 >= cap) return 0;
+
+    wpath[len] = L'\\'; wpath[len + 1] = L'*'; wpath[len + 2] = 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileExW(wpath, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, 0);
+    int ok = 1;
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.cFileName[0] == L'.' &&
+                (fd.cFileName[1] == 0 || (fd.cFileName[1] == L'.' && fd.cFileName[2] == 0))) continue;
+            int nl = len;
+            wpath[nl++] = L'\\';
+            int k = 0;
+            while (fd.cFileName[k] && nl < cap - 1) wpath[nl++] = fd.cFileName[k++];
+            if (fd.cFileName[k]) { ok = 0; continue; }   // ne tient pas : on n'invente pas un nom
+            wpath[nl] = 0;
+            if (!fop_delete_tree_w(wpath, nl, cap, depth + 1)) ok = 0;
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    wpath[len] = 0;                       // le tampon redevient le chemin du dossier
+    if (!RemoveDirectoryW(wpath)) ok = 0;
+    return ok;
+}
+
+// Prefixe "\\?\" un chemin DEJA large. files_long_wpath part d'UTF-8 ; ici la source vient de
+// fop_widen, on ne va pas repasser par une conversion pour ajouter quatre caracteres.
+static int fop_ext_w(const wchar_t *src, wchar_t *out, int cap) {
+    if (!src || !src[0] || cap < 8) return 0;
+    const wchar_t *pre = L"";
+    const wchar_t *body = src;
+    if (src[0] == L'\\' && src[1] == L'\\' && src[2] == L'?' && src[3] == L'\\') pre = L"";
+    else if (src[0] == L'\\' && src[1] == L'\\') { pre = L"\\\\?\\UNC\\"; body = src + 2; }
+    else if (src[0] && src[1] == L':')           { pre = L"\\\\?\\"; }
+    else return 0;                        // chemin relatif : on ne devine pas la base
+    int i = 0;
+    while (*pre && i < cap - 1) out[i++] = *pre++;
+    while (*body && i < cap - 1) out[i++] = *body++;
+    if (*body) return 0;                  // tronque : on prefere ne rien supprimer
+    out[i] = 0;
+    return i;
+}
+
+static int fop_delete_perm(FopJob *j, int *out_done) {
+    int cap = 32768;
+    wchar_t *buf = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)cap);
+    if (!buf) return 0;
+    int ok = 1, done = 0;
+    for (int i = 0; i < j->count; i++) {
+        int len = fop_ext_w(j->src[i], buf, cap);
+        if (len <= 0) { ok = 0; continue; }
+        if (fop_delete_tree_w(buf, len, cap, 0)) done++;
+        else { ok = 0; LOG("suppression definitive refusee -- \"%ls\"", j->src[i]); }
+    }
+    free(buf);
+    if (out_done) *out_done = done;
+    return ok;
+}
+
+void fileops_delete_permanent(const char *const *paths, int count, HWND owner,
+                              const FopCtx *ctx, const int *sel, int sel_n) {
+    int n = 0;
+    wchar_t **w = fop_widen(paths, count, &n);
+    int *s2 = NULL;
+    if (sel && sel_n > 0) {
+        s2 = (int *)malloc(sizeof(int) * (size_t)sel_n);
+        if (s2) memcpy(s2, sel, sizeof(int) * (size_t)sel_n); else sel_n = 0;
+    }
+    fop_submit(FOPJ_DELETE_PERM, w, NULL, n, NULL, owner, ctx, s2, s2 ? sel_n : 0);
 }
 
 void fileops_delete(const char *const *paths, int count, HWND owner,

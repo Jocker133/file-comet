@@ -194,6 +194,14 @@ extern HWND g_hwnd;              // fenetre principale (reveil UI depuis un work
 // les modules puissent DIRE pourquoi une action n'a rien fait, au lieu d'echouer en silence.
 void app_toast(const char *fmt, ...);
 
+// Demande une suppression DEFINITIVE, a confirmer. Elle n'est PAS executee ici : la question se
+// pose hors frame (cf. delperm_flush dans main.c), parce qu'une boite modale ouverte pendant
+// l'emission pomperait des messages, donc des frames, et recyclerait l'arene sous nos pieds.
+// Les chemins sont COPIES : ils viennent justement de cette arene.
+// `reason` : 0 = l'utilisateur l'a demandee | 1 = la corbeille est hors d'atteinte pour ces noms.
+void delperm_request(const char *const *paths, int n, int reason,
+                     const int *sel, int sel_n);
+
 // Arbre de panneaux (definis dans main.c) + index du theme courant.
 extern PaneNode  g_nodes[MAX_NODES];   // pool de noeuds
 extern PaneNode *g_root;               // racine de l'arbre de layout
