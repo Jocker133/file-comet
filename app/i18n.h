@@ -91,7 +91,7 @@ typedef enum {
     STR_TL_THISMONTH, STR_TL_LASTMONTH, STR_TL_EARLIER, STR_TREEMAP,
     // Popup Options (titres de lignes ; les descriptions sont inline bilingues, comme la palette)
     STR_OPEN_FAIL, STR_OPEN_NOTFOUND, STR_OPEN_DENIED, STR_OPEN_INUSE, STR_OPEN_BADFILE,
-    STR_RENAME_FAIL, STR_RENAME_EXISTS,
+    STR_RENAME_FAIL, STR_RENAME_EXISTS, STR_OP_SKIPPED, STR_NAME_BAD,
     // Etat d'une liste vide : la cause, puis l'action qui en sort. Une liste sans ligne ne dit
     // rien par elle-meme -- cf. ScanStatus.
     STR_EMPTY_DIR, STR_EMPTY_GONE, STR_EMPTY_DENIED, STR_EMPTY_UNAVAIL,

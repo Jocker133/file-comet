@@ -18,6 +18,9 @@
 #include <string.h>
 #include "dragdrop.h"
 #include "fileops.h"
+#include "files.h"   // files_name_shell_hostile : nom que le shell ne sait pas designer
+#include "app.h"     // app_toast
+#include "i18n.h"    // tr / STR_OP_SKIPPED
 
 #pragma comment(lib, "ole32.lib")
 
@@ -365,13 +368,18 @@ static const GUID s_BHID_DataObject =
 static IDataObject *ds_make_dataobject(const char *const *paths, int count) {
     LPITEMIDLIST *pidls = (LPITEMIDLIST *)calloc((size_t)count, sizeof(LPITEMIDLIST));
     if (!pidls) return NULL;
-    int n = 0;
+    int n = 0, skipped = 0;
     for (int i = 0; i < count; i++) {
         wchar_t w[1024];
         if (MultiByteToWideChar(CP_UTF8, 0, paths[i], -1, w, 1024) <= 0) continue;
         LPITEMIDLIST p = NULL;
-        if (SUCCEEDED(SHParseDisplayName(w, NULL, &p, 0, NULL)) && p) pidls[n++] = p;
+        if (SUCCEEDED(SHParseDisplayName(w, NULL, &p, 0, NULL)) && p) { pidls[n++] = p; continue; }
+        // Nom que le shell ne sait pas designer : l'element ne peut PAS faire partie du lot.
+        // Sans ce compte, on partait avec une charge amputee et l'utilisateur croyait avoir
+        // depose ce qu'il avait pris.
+        if (files_name_shell_hostile(paths[i])) skipped++;
     }
+    if (skipped > 0) app_toast(tr(STR_OP_SKIPPED), skipped);
     IDataObject *dobj = NULL;
     if (n > 0) {
         IShellItemArray *sia = NULL;

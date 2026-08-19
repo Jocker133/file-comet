@@ -295,6 +295,43 @@ void files_path_up(char *path) {
     else                  *last   = '\0';
 }
 
+// --- Noms que le shell ne sait pas DESIGNER --------------------------------------------------
+// Le parseur de chemins du shell replie les espaces et les points de FIN avant de resoudre : un
+// element dont le nom se termine ainsi lui est litteralement inatteignable
+// (SHParseDisplayName et SHCreateItemFromParsingName rendent 0x80070002 dessus). Toute action
+// qui passe par lui -- suppression, copie, deplacement, glisser sortant, menu contextuel,
+// proprietes -- ecarte donc l'element. L'API FICHIER, elle, les manipule sans broncher : c'est
+// par la que passe notre renommage, et c'est la sortie qu'on propose a l'utilisateur.
+//
+// La regle porte sur le DERNIER segment seulement : mesure faite, "C:\sub \fichier.txt" se
+// resout, alors que le dossier "C:\sub " lui-meme echoue. Un parent malade n'empeche pas
+// d'atteindre ses enfants.
+//
+// Fonction PURE (aucun acces disque) : elle decide avant l'operation, sans payer un aller-retour
+// COM par element -- sur une suppression de dix mille fichiers, ce serait le prix du dixieme.
+static int name_hostile_end(unsigned last) { return last == ' ' || last == '.'; }
+
+int files_name_shell_hostile(const char *path) {
+    if (!path || !path[0]) return 0;
+    int n = (int)strlen(path);
+    while (n > 0 && (path[n - 1] == '\\' || path[n - 1] == '/')) n--;   // "C:\dir \" -> "C:\dir "
+    int start = 0;
+    for (int i = 0; i < n; i++) if (path[i] == '\\' || path[i] == '/') start = i + 1;
+    if (start >= n) return 0;                                          // racine "C:\" : rien a juger
+    // Octet de fin sur du UTF-8 : sans ambiguite, une continuation vaut toujours >= 0x80.
+    return name_hostile_end((unsigned char)path[n - 1]);
+}
+
+int files_name_shell_hostile_w(const wchar_t *path) {
+    if (!path || !path[0]) return 0;
+    int n = (int)wcslen(path);
+    while (n > 0 && (path[n - 1] == L'\\' || path[n - 1] == L'/')) n--;
+    int start = 0;
+    for (int i = 0; i < n; i++) if (path[i] == L'\\' || path[i] == L'/') start = i + 1;
+    if (start >= n) return 0;
+    return name_hostile_end((unsigned)path[n - 1]);
+}
+
 // Prefixe "\\?\" un chemin UTF-8 absolu et le convertit en wide (debride MAX_PATH). Pur.
 int files_long_wpath(const char *utf8_dir, wchar_t *out, int out_cap) {
     if (out_cap <= 1) { if (out_cap > 0) out[0] = 0; return 0; }

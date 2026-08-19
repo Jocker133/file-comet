@@ -337,6 +337,27 @@ static void test_long_wpath(void) {
     CHECK(wcscmp(wp, L"\\\\?\\C:\\already") == 0);
 }
 
+// Noms que le parseur du shell ne sait pas resoudre (logique pure, sans disque).
+static void test_shell_hostile(void) {
+    CHECK_EQ(files_name_shell_hostile("C:\\d\\normal"),   0);
+    CHECK_EQ(files_name_shell_hostile("C:\\d\\ test"),    0);   // espace de TETE : le shell resout
+    CHECK_EQ(files_name_shell_hostile("C:\\d\\trail "),   1);
+    CHECK_EQ(files_name_shell_hostile("C:\\d\\dot."),     1);
+    CHECK_EQ(files_name_shell_hostile("C:\\d\\a.txt"),    0);   // le point n'est fatal qu'a la FIN
+    CHECK_EQ(files_name_shell_hostile("C:\\d\\   "),      1);   // que des espaces
+    // Seul le DERNIER segment compte : un parent malade n'empeche pas d'atteindre ses enfants.
+    CHECK_EQ(files_name_shell_hostile("C:\\sub \\inner"), 0);
+    CHECK_EQ(files_name_shell_hostile("C:\\sub \\"),      1);   // antislash final ignore
+    CHECK_EQ(files_name_shell_hostile("C:\\"),            0);   // racine : rien a juger
+    CHECK_EQ(files_name_shell_hostile(""),                0);
+    CHECK_EQ(files_name_shell_hostile(NULL),              0);
+    // Un octet de continuation UTF-8 vaut >= 0x80 : jamais confondu avec ' ' ni '.'.
+    CHECK_EQ(files_name_shell_hostile("C:\\d\\caf\xC3\xA9"), 0);
+    CHECK_EQ(files_name_shell_hostile_w(L"C:\\d\\trail "),   1);
+    CHECK_EQ(files_name_shell_hostile_w(L"C:\\d\\normal"),   0);
+    CHECK_EQ(files_name_shell_hostile_w(L"\\\\?\\C:\\d\\x."), 1);
+}
+
 static void test_filter_relation(void) {
     CHECK_EQ(filter_relation("doc",  "doc"),   FILTER_IDENTICAL);
     CHECK_EQ(filter_relation("doc",  "docu"),  FILTER_EXTENSION);
@@ -1519,6 +1540,7 @@ int main(void) {
     RUN_TEST(test_path_join);
     RUN_TEST(test_path_up);
     RUN_TEST(test_long_wpath);
+    RUN_TEST(test_shell_hostile);
 
     RUN_TEST(test_filter_relation);
     RUN_TEST(test_filter_match);

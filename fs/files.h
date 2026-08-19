@@ -114,6 +114,13 @@ void files_path_join(char *out, int out_size, const char *dir, const char *name)
 // Remonte d'un cran dans le chemin (modifie `path` en place). S'arrete a la racine.
 void files_path_up(char *path);
 
+// 1 si le DERNIER segment du chemin se termine par un espace ou un point -- un nom que le
+// parseur du shell ne sait pas resoudre, et donc qu'aucune operation shell ne peut atteindre.
+// L'API fichier, elle, le manipule : c'est par la que passe notre renommage. Pures (aucun
+// acces disque), testables sans le moindre fichier.
+int files_name_shell_hostile(const char *path);
+int files_name_shell_hostile_w(const wchar_t *path);
+
 // Convertit un chemin UTF-8 absolu en chemin wide PREFIXE "\\?\" (debride la limite
 // MAX_PATH=260 -> jusqu'a ~32767 caracteres). "C:\x" -> "\\?\C:\x" ; "\\srv\p" ->
 // "\\?\UNC\srv\p". Deja prefixe -> inchange. Renvoie le nb de wchar ecrits (hors '\0'),

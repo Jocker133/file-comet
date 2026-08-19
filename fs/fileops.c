@@ -215,10 +215,13 @@ static void fop_submit(FopJobKind kind, wchar_t **src, wchar_t **names, int coun
 // UNIQUEMENT sur le collage par copie : voir fop_paste_copy. Ailleurs il doit rester nul --
 // deplacer ou renommer sur un nom deja pris doit POSER LA QUESTION, pas renommer en silence.
 // `log` (facultatif) : journal des deplacements reellement effectues, rempli par le sink.
+// `out_skipped` (optionnel) recoit le nombre de sources que le shell n'a pas su DESIGNER a
+// cause de leur nom. C'est un compte a REMONTER, pas a ignorer : sans lui l'operation se termine
+// en annoncant un succes qui ne porte que sur une partie de ce qu'on lui a confie.
 static int shell_op_w(FopKind kind, const wchar_t *const *wpaths, int count,
                       const wchar_t *wdest, const wchar_t *wname,
                       const wchar_t *const *wnames, DWORD extra_flags, HWND owner,
-                      MoveLog *log) {
+                      MoveLog *log, int *out_skipped) {
     if (count <= 0) return 0;
 
     // Le thread UI est deja en appartement cloisonne, mais on ne le suppose pas : S_FALSE
@@ -265,10 +268,16 @@ static int shell_op_w(FopKind kind, const wchar_t *const *wpaths, int count,
         IShellItem *src = NULL;
         if (FAILED(SHCreateItemFromParsingName(wpaths[i], NULL, &IID_IShellItem, (void **)&src))
             || !src) {
-            // Chemin disparu entre-temps -- ou nom que le shell ne sait pas DESIGNER : il refuse
-            // ceux qui se terminent par un espace ou un point. On l'ecrit : sans cette trace,
-            // l'operation ne fait rien et rien nulle part ne dit pourquoi.
-            LOG("shell: source inaccessible, ecartee de l'operation -- \"%ls\"", wpaths[i]);
+            // Deux causes possibles, qu'on ne confond pas. Le nom se termine par un espace ou
+            // un point : le shell ne sait pas le designer, l'element est bel et bien la et
+            // l'utilisateur doit l'apprendre. Sinon, le chemin a disparu entre-temps -- le
+            // prochain rafraichissement le dira mieux qu'un message.
+            if (files_name_shell_hostile_w(wpaths[i])) {
+                if (out_skipped) (*out_skipped)++;
+                LOG("shell: nom indesignable, element ecarte de l'operation -- \"%ls\"", wpaths[i]);
+            } else {
+                LOG("shell: source disparue, ecartee de l'operation -- \"%ls\"", wpaths[i]);
+            }
             continue;
         }
         HRESULT h = E_FAIL;
@@ -306,7 +315,7 @@ static int shell_op_w(FopKind kind, const wchar_t *const *wpaths, int count,
 
 // Meme chose depuis des chemins UTF-8 (le format interne de l'application).
 static int shell_op(FopKind kind, const char *const *paths, int count,
-                    const char *dest, const char *name, HWND owner) {
+                    const char *dest, const char *name, HWND owner, int *out_skipped) {
     if (count <= 0) return 0;
     wchar_t  *flat = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)count * 1024);
     wchar_t **wp   = (wchar_t **)malloc(sizeof(wchar_t *) * (size_t)count);
@@ -324,7 +333,8 @@ static int shell_op(FopKind kind, const char *const *paths, int count,
     if (name && name[0]) MultiByteToWideChar(CP_UTF8, 0, name, -1, wname, 520);
 
     int ok = shell_op_w(kind, (const wchar_t *const *)wp, n,
-                        wdest[0] ? wdest : NULL, wname[0] ? wname : NULL, NULL, 0, owner, NULL);
+                        wdest[0] ? wdest : NULL, wname[0] ? wname : NULL, NULL, 0, owner,
+                        NULL, out_skipped);
     free(flat); free(wp);
     return ok;
 }
@@ -460,7 +470,7 @@ int fileops_rename(const char *old_path, const char *new_path, HWND owner) {
         LOG("renommage refuse par l'API fichier (acces), on repasse par le shell : \"%s\"", old_path);
     }
     const char *one[1] = { old_path };
-    int ok = shell_op(FOP_RENAME, one, 1, NULL, leaf, owner);
+    int ok = shell_op(FOP_RENAME, one, 1, NULL, leaf, owner, NULL);
     if (ok) g_ren_err = 0;
     return ok;
 }
@@ -887,7 +897,7 @@ done:
     return ok;
 }
 
-static int fop_paste_copy(FopJob *j, MoveLog *log) {
+static int fop_paste_copy(FopJob *j, MoveLog *log, int *out_skipped) {
     size_t ddl = strlen(j->dest8);
     int has_sep = ddl > 0 && (j->dest8[ddl - 1] == '\\' || j->dest8[ddl - 1] == '/');
     int ok = 1, n = 0;
@@ -939,7 +949,8 @@ static int fop_paste_copy(FopJob *j, MoveLog *log) {
     // l'occasion de s'exprimer. Reserve a CE chemin -- deplacer ou renommer sur un nom deja
     // pris doit continuer de poser la question.
     if (n > 0 && !shell_op_w(FOP_COPY, (const wchar_t *const *)srcs, n, j->wdest, NULL,
-                             (const wchar_t *const *)names, FOF_RENAMEONCOLLISION, j->owner, log)) ok = 0;
+                             (const wchar_t *const *)names, FOF_RENAMEONCOLLISION, j->owner,
+                             log, out_skipped)) ok = 0;
 
     for (int i = 0; i < n; i++) free(names[i]);
     // `ns.slot` peut etre nul (calloc rate) : nset_take le tolere deja en ne bloquant aucun
@@ -966,26 +977,27 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
         LeaveCriticalSection(&g_fop_lock);
 
         int ok = 0;
+        int skipped = 0;   // sources ecartees faute d'un nom que le shell sache designer
         // Journal de ce que le shell a REELLEMENT fait. Renseigne pour les deplacements comme
         // pour les copies : c'est de la que l'annulation tire les chemins d'arrivee, noms
         // resolus par le shell compris.
         MoveLog mlog = { NULL, 0, 0 };
         switch (j->kind) {
             case FOPJ_DELETE:
-                ok = shell_op_w(FOP_DELETE, (const wchar_t *const *)j->src, j->count, NULL, NULL, NULL, 0, j->owner, &mlog);
+                ok = shell_op_w(FOP_DELETE, (const wchar_t *const *)j->src, j->count, NULL, NULL, NULL, 0, j->owner, &mlog, &skipped);
                 break;
             case FOPJ_RESTORE:
                 ok = fop_restore(j);
                 break;
             case FOPJ_COPY:
-                ok = shell_op_w(FOP_COPY, (const wchar_t *const *)j->src, j->count, j->wdest, NULL, NULL, 0, j->owner, &mlog);
+                ok = shell_op_w(FOP_COPY, (const wchar_t *const *)j->src, j->count, j->wdest, NULL, NULL, 0, j->owner, &mlog, &skipped);
                 break;
             case FOPJ_MOVE:
                 ok = shell_op_w(FOP_MOVE, (const wchar_t *const *)j->src, j->count, j->wdest, NULL,
-                                (const wchar_t *const *)j->names, 0, j->owner, &mlog);
+                                (const wchar_t *const *)j->names, 0, j->owner, &mlog, &skipped);
                 break;
             case FOPJ_PASTE_COPY:
-                ok = fop_paste_copy(j, &mlog);
+                ok = fop_paste_copy(j, &mlog, &skipped);
                 break;
         }
 
@@ -994,6 +1006,7 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
             d->kind  = (int)j->kind;
             d->ok    = ok;
             d->no_journal = j->ctx.no_journal;
+            d->skipped = skipped;
             d->count = j->count;
             d->pane  = j->ctx.pane;
             d->gen   = j->ctx.gen;

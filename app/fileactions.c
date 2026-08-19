@@ -134,6 +134,14 @@ void start_rename_path(const char *abs_path) {
     g_menu_open = 0;
 }
 
+// Proprietes du shell, et DIT pourquoi si elles ne s'ouvrent pas. Le shell ne sait pas designer
+// un nom qui finit par un espace ou un point : l'item de menu semblait simplement mort.
+static void properties_reported(const char *path) {
+    if (fileops_properties(path, g_hwnd)) return;
+    if (files_name_shell_hostile(path)) app_toast("%s", tr(STR_NAME_BAD));
+    LOG("proprietes indisponibles : \"%s\"", path);
+}
+
 // Valide le renommage : applique le nouveau nom au fichier puis re-scanne.
 void commit_rename(void) {
     if (!g_rename_active) return;
@@ -374,10 +382,10 @@ void menu_action(int action) {
         case ACT_PROPERTIES: {
             // Menu du FOND (target < 0) : proprietes du DOSSIER COURANT (g_menu_path), meme si
             // des lignes sont encore selectionnees --/l'Explorateur.
-            if (t < 0 && !g_menu_tree && g_menu_path[0]) { fileops_properties(g_menu_path, g_hwnd); break; }
+            if (t < 0 && !g_menu_tree && g_menu_path[0]) { properties_reported(g_menu_path); break; }
             n = collect_selected_paths(&paths);
-            if (n > 0) fileops_properties(paths[0], g_hwnd);
-            else if (g_menu_path[0]) fileops_properties(g_menu_path, g_hwnd);  // pas de selection (vue "Ce PC") -> proprietes du chemin
+            if (n > 0) properties_reported(paths[0]);
+            else if (g_menu_path[0]) properties_reported(g_menu_path);  // pas de selection (vue "Ce PC") -> proprietes du chemin
             break;
         }
         case ACT_OPENTARGET: {   // .lnk : resoudre la CIBLE, aller a son dossier, l'y selectionner

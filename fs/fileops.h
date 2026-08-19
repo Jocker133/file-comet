@@ -36,6 +36,10 @@ typedef struct FopDone {
     int  ok;          // 0 = echec OU annulation par l'utilisateur
     int  no_journal;  // recopie du FopCtx : ne pas enregistrer au journal d'annulation
     int  pane, gen, count;
+    // Elements que le shell n'a pas su DESIGNER (nom finissant par un espace ou un point). Ils
+    // n'ont PAS ete traites : sans ce compte, l'operation se solderait par un succes muet qui
+    // ne porte que sur une partie de ce qu'on lui a confie.
+    int  skipped;
     char toast[192];
     char dir[1024];
     int *sel;         // indices de lignes de recherche a retirer -- A LIBERER par l'appelant

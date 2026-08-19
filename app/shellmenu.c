@@ -384,7 +384,14 @@ static int shellmenu_build_impl(const char *path, ShellMenuItem *items, int cap)
 
     // 1) Chemin -> PIDL absolu, puis bind au dossier PARENT + PIDL relatif de l'enfant.
     PIDLIST_ABSOLUTE pidl = NULL;
-    if (FAILED(SHParseDisplayName(wpath, NULL, &pidl, 0, NULL)) || !pidl) return 0;
+    if (FAILED(SHParseDisplayName(wpath, NULL, &pidl, 0, NULL)) || !pidl) {
+        // Un nom finissant par un espace ou un point est INATTEIGNABLE pour le shell : le menu
+        // s'ouvrira quand meme, mais ampute de tous ses verbes. Degradation visible et
+        // inexplicable sans cette trace -- on ne toaste pas ici, un message a chaque clic droit
+        // couterait plus qu'il ne rapporte.
+        LOG("shellmenu: nom indesignable, menu sans les verbes du shell -- \"%s\"", path);
+        return 0;
+    }
 
     IShellFolder    *psf   = NULL;
     PCUITEMID_CHILD  child = NULL;

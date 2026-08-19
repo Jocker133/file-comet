@@ -12536,8 +12536,12 @@ static void fileops_pump(void) {
         }
         // Le RANG, lui, ne suit pas : il decrit une place dans UN dossier, et l'element n'y est
         // plus. Le prochain scan du dossier d'origine l'y retire.
+        // Elements que le shell n'a pas su designer : ils n'ont PAS ete traites. A dire AVANT
+        // le message de reussite, et que l'operation ait abouti ou non -- une suppression qui
+        // ne supprime rien se terminait jusqu'ici sans un mot.
+        if (d.skipped > 0) toast(tr(STR_OP_SKIPPED), d.skipped);
         if (d.ok) {
-            if (d.toast[0]) toast("%s", d.toast);
+            if (d.toast[0] && d.skipped == 0) toast("%s", d.toast);
 
             // Vue de RECHERCHE : rien ne la rafraichit tout seul (re-indexer coute une passe
             // complete), on retire donc les lignes visees. Seulement si la recherche n'a pas
