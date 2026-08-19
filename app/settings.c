@@ -295,6 +295,7 @@ void settings_load(void) {
         int th = json_get_int(g_sroot, "theme", -1);
         if (th >= 0 && th < g_theme_count) g_theme_idx = th;
         g_anim_enabled = json_get_int(g_sroot, "animations", 1);   // animations UI (defaut: ON)
+        g_attach_existing = json_get_int(g_sroot, "attach_existing", 1);   // defaut: ON
         // Defaut = SIDEBAR_W_DEFAULT (main.c), qui est deja dans g_sidebar_w : on ne le reecrit
         // pas ici, sans quoi le changer d'un cote laisserait l'autre en arriere.
         {
@@ -585,6 +586,7 @@ void settings_save(HWND hwnd) {
     // reste absente et l'application repart de la langue de Windows a chaque lancement.
     if (g_lang_explicit) json_w_kv_int(&w, "lang", (int)i18n_get_lang());
     json_w_kv_int(&w, "animations", g_anim_enabled);
+    json_w_kv_int(&w, "attach_existing", g_attach_existing);
     json_w_kv_int(&w, "sidebar_w", (int)(g_sidebar_w + 0.5f));
     json_w_kv_int(&w, "font_delta", g_font_delta);
     json_w_kv_int(&w, "vsync", g_vsync_on);

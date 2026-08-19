@@ -229,6 +229,10 @@ static float g_sidebar_w_anim = 250.0f;   // largeur ANIMEE (logique) : glisse v
 // tant que ca bouge -> l'appelant pose g_dirty=1 pour la frame suivante (animation auto-entretenue
 // par la boucle de rendu, qui vide g_dirty AVANT de rendre). Animations OFF -> saut instantane.
 int          g_anim_enabled = 1;          // non-static : lu/ecrit par settings.c (extern dans app.h)
+// Rattachement : un dossier ouvert depuis l'exterieur atterrit dans un ONGLET de la fenetre
+// deja ouverte, au lieu d'une fenetre de plus. Defaut ON -- c'est le defaut inverse qui est
+// la plainte ; qui veut plusieurs fenetres le demande, avec ce reglage ou --new-window.
+int          g_attach_existing = 1;       // non-static : lu/ecrit par settings.c
 int          g_font_delta   = 0;          // delta de taille de police UI (px), persiste (settings.c)
 int          g_vsync_on     = 1;          // vsync, persiste (settings.c) ; applique via renderer_set_vsync
 int          g_recents_track = 1;         // suivi des dossiers recents (Options ; persiste)
@@ -302,6 +306,11 @@ static int       g_tabclose_pos  = -1;   // ...a cette position dans la feuille
 // la feuille sous les yeux de la frame en cours.
 static PaneNode *g_tabbg_leaf = NULL;
 static char      g_tabbg_dir[1024] = "";
+// Chemin confie par une instance qui vient de se lancer (WM_COPYDATA). Traite hors emission.
+// Le nombre marque NOS messages : WM_COPYDATA est ouvert a tout le monde, et une donnee venue
+// d'ailleurs ne doit pas etre prise pour un chemin.
+#define FC_COPY_MAGIC 0xFC01DE12u
+static char      g_extopen_dir[1024] = "";
 static int       g_tabactivate   = -1;   // activer cet onglet (index pool) dans sa feuille
 
 // Menu contextuel des ONGLETS (clic droit sur la bande) : etat du popup + actions differees.
@@ -2247,6 +2256,22 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         // Clic MILIEU : raccourci annonce par le menu de colonne ("Clic milieu" en face de
         // "Fermer la colonne"). Traite en differe dans pane_build, qui seul connait la colonne
         // sous le curseur. Si le clic n'est pas sur un en-tete, la demande est simplement ignoree.
+        // Une instance vient de naitre et nous confie son chemin (cf. fc_handoff). On repond 1
+        // si on le prend, 0 si le reglage est coupe -- l'autre ouvrira alors sa propre fenetre.
+        // Les donnees ne valent QUE pendant l'appel : on recopie avant de rendre la main, et
+        // l'ouverture est differee hors emission comme toute mutation d'onglets.
+        case WM_COPYDATA: {
+            COPYDATASTRUCT *cd = (COPYDATASTRUCT *)lparam;
+            if (!cd || cd->dwData != FC_COPY_MAGIC || !cd->lpData || cd->cbData == 0) return 0;
+            if (!g_attach_existing) return 0;
+            int n = (int)cd->cbData;
+            if (n > (int)sizeof(g_extopen_dir)) n = (int)sizeof(g_extopen_dir);
+            memcpy(g_extopen_dir, cd->lpData, (size_t)n);
+            g_extopen_dir[n - 1] = 0;
+            g_dirty = 1; if (g_ready) render_frame(hwnd);
+            return 1;
+        }
+
         case WM_MBUTTONDOWN:
             g_mouse_x = (int)(short)LOWORD(lparam);
             g_mouse_y = (int)(short)HIWORD(lparam);
@@ -9551,6 +9576,7 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
 // une entree ici + une entree dans g_optrows + un case dans opt_activate/opt_toggle_state.
 enum {
     OPT_THEME = 0, OPT_LANG, OPT_ANIM, OPT_FONTSIZE, OPT_VSYNC, OPT_FPSCAP, OPT_RECENTS, OPT_THUMBS,
+    OPT_ATTACH,
     // --- pas encore branches (affichage seul) ---
     OPT_FONT, OPT_SPACING, OPT_ROUNDCORNERS, OPT_SYSSCHEME, OPT_SCHEME_LIGHT, OPT_SCHEME_DARK,
     OPT_ALTROWS, OPT_INACTIVE_OPACITY, OPT_SHOW_EXT, OPT_LONGPATHS, OPT_COMPACT_PATHS,
@@ -9583,6 +9609,7 @@ static const OptRow g_optrows[] = {
     { OPT_FPSCAP, STR_OPT_FPSCAP, STR_OPTD_FPSCAP, 2, 1, 0, 0, 0 },
     { OPT_RECENTS, STR_OPT_RECENTS, STR_OPTD_RECENTS, 0, 1, 0, 0, 0 },
     { OPT_THUMBS, STR_OPT_THUMBS, STR_OPTD_THUMBS, 0, 1, 0, 0, 0 },
+    { OPT_ATTACH, STR_OPT_ATTACH, STR_OPTD_ATTACH, 0, 1, 0, 0, 0 },
 
     // --- Apparence & polices (affichage seul pour l'instant) ---
     { OPT_FONT, STR_OPTL_FONT, STR_OPTD_FONT, 1, 1, "Segoe UI", 0, 0 },
@@ -9658,6 +9685,7 @@ static int opt_toggle_state(int id) {
         case OPT_VSYNC:   return g_vsync_on;
         case OPT_RECENTS: return g_recents_track;
         case OPT_THUMBS:  return g_thumbs_on;
+        case OPT_ATTACH:  return g_attach_existing;
         case OPT_REVERSE_SCROLL:   return g_reverse_scroll;
         case OPT_ALTROWS:          return g_alt_rows;
         case OPT_HOVER_UNDERLINE:  return g_hover_underline;
@@ -9761,6 +9789,10 @@ static void opt_activate_id(int id, int dir) {
             settings_mark_dirty();
             break;
         }
+        case OPT_ATTACH:   // rattachement a la fenetre existante
+            g_attach_existing = !g_attach_existing;
+            settings_mark_dirty();
+            break;
         case OPT_ANIM:   // animations
             g_anim_enabled = !g_anim_enabled;
             settings_mark_dirty();
@@ -13239,6 +13271,21 @@ static void render_frame(HWND hwnd) {
     if (g_tabnew_leaf)   { PaneNode *l = g_tabnew_leaf;   g_tabnew_leaf = NULL;   leaf_new_tab(l); }
     if (g_tabbg_leaf)    { PaneNode *l = g_tabbg_leaf;    g_tabbg_leaf = NULL;
                            leaf_new_tab_bg(l, g_tabbg_dir); g_tabbg_dir[0] = 0; }
+    // Dossier confie par une instance qui vient de se lancer. Contrairement au clic milieu,
+    // l'onglet passe AU PREMIER PLAN et la fenetre se montre : quelqu'un vient de demander a
+    // VOIR ce dossier depuis une autre application, une reponse invisible ne repondrait pas.
+    if (g_extopen_dir[0]) {
+        PaneNode *l = g_focus_leaf;
+        if (l && l->kind == NODE_LEAF && l->ntabs < MAX_TABS) {
+            int nt = tab_alloc(g_extopen_dir);
+            if (nt >= 0) { l->tabs[l->ntabs++] = nt; l->active = l->ntabs - 1; focus_leaf_set(l); }
+        }
+        LOG("rattachement : \"%s\" ouvert dans un onglet", g_extopen_dir);
+        g_extopen_dir[0] = 0;
+        if (IsIconic(g_hwnd)) ShowWindow(g_hwnd, SW_RESTORE);
+        SetForegroundWindow(g_hwnd);
+        g_dirty = 1;
+    }
     if (g_tabclose_leaf) { PaneNode *l = g_tabclose_leaf; int p = g_tabclose_pos;
                            g_tabclose_leaf = NULL; g_tabclose_pos = -1; leaf_close_tab(l, p); }
     if (g_tabxclose_leaf) {   // fermetures MULTIPLES (menu des onglets). De la fin vers le
@@ -13555,16 +13602,76 @@ static DWORD WINAPI shell_prewarm_thread(void *arg) {
     return 0;
 }
 
+// --- RATTACHEMENT a une instance deja lancee --------------------------------------------------
+// Quand le systeme nous lance pour montrer un dossier (Win+E, double-clic depuis l'Explorateur,
+// un "afficher dans le dossier" d'une autre application), il cree un PROCESSUS de plus, donc une
+// FENETRE de plus. Repete, l'usage ordinaire fabrique des fenetres que personne n'a demandees.
+// Le processus qui vient de naitre confie donc son chemin a celui qui tourne deja, et s'efface.
+//
+// C'est la FENETRE qu'on cherche, pas un mutex : s'il n'y a pas de fenetre, il n'y a personne a
+// qui parler -- la condition qu'on teste est exactement celle qui nous interesse.
+//
+// Et c'est l'instance RECEVEUSE qui tranche, pas nous : le reglage vit chez elle, deja charge.
+// Le nouveau processus n'a donc aucune configuration a lire avant de savoir quoi faire, ce qui
+// lui evite de toucher au disque -- et surtout au journal, qu'il TRONQUE en l'ouvrant.
+
+static BOOL CALLBACK fc_find_window_cb(HWND h, LPARAM lp) {
+    char cls[64];
+    if (IsWindowVisible(h) && GetClassNameA(h, cls, (int)sizeof(cls)) &&
+        strcmp(cls, "FileCometWindow") == 0) { *(HWND *)lp = h; return FALSE; }
+    return TRUE;
+}
+
+// 1 si le chemin a ete pris en charge ailleurs (il n'y a alors plus rien a faire ici).
+static int fc_handoff(const char *dir) {
+    HWND target = NULL;
+    // EnumWindows rend les fenetres dans l'ordre de PROFONDEUR : la premiere des notres est
+    // celle du dessus, donc la derniere utilisee. C'est la plus proche de "celle que
+    // l'utilisateur regarde", et ca ne demande de tenir aucun etat.
+    EnumWindows(fc_find_window_cb, (LPARAM)&target);
+    if (!target) return 0;
+
+    // L'autorisation de passer devant se DONNE, elle ne se prend pas : sans elle le receveur
+    // ne pourrait que clignoter dans la barre des taches.
+    DWORD pid = 0;
+    GetWindowThreadProcessId(target, &pid);
+    if (pid) AllowSetForegroundWindow(pid);
+
+    COPYDATASTRUCT cd;
+    cd.dwData = FC_COPY_MAGIC;
+    cd.cbData = (DWORD)strlen(dir) + 1;
+    cd.lpData = (void *)dir;
+    DWORD_PTR res = 0;
+    // Delai borne : une instance figee ne doit pas nous figer a notre tour. L'appel echoue
+    // aussi quand l'elevation differe -- UIPI bloque le message entre niveaux d'integrite.
+    // Dans tous ces cas on repart sur notre propre fenetre : refuser en silence serait pire.
+    if (!SendMessageTimeoutA(target, WM_COPYDATA, 0, (LPARAM)&cd,
+                             SMTO_ABORTIFHUNG | SMTO_BLOCK, 3000, &res))
+        return 0;
+    return res != 0;   // 0 = le receveur a REFUSE (reglage desactive) : on ouvre notre fenetre
+}
+
 int main(int argc, char **argv) {
     // Un DOSSIER peut etre passe en argument : c'est ainsi que "Ouvrir dans une nouvelle
     // fenetre" (popup du chemin) fait viser le bon dossier a la seconde instance. Sans lui,
     // elle rouvrirait la session enregistree. On ne fait que le MEMORISER ici : il est
     // applique apres settings_load, sinon la restauration de disposition l'ecraserait.
-    if (argc > 1 && argv[1] && argv[1][0]) {
-        DWORD att = GetFileAttributesA(argv[1]);
+    int want_new_window = 0;
+    for (int a = 1; a < argc; a++) {
+        if (!argv[a] || !argv[a][0]) continue;
+        // "--new-window" : demander une fenetre est une action EXPLICITE. C'est le renversement
+        // que le rattachement opere -- avant, on en obtenait une sans l'avoir demandee.
+        if (strcmp(argv[a], "--new-window") == 0) { want_new_window = 1; continue; }
+        if (g_cli_dir[0]) continue;
+        DWORD att = GetFileAttributesA(argv[a]);
         if (att != INVALID_FILE_ATTRIBUTES && (att & FILE_ATTRIBUTE_DIRECTORY))
-            snprintf(g_cli_dir, sizeof(g_cli_dir), "%s", argv[1]);
+            snprintf(g_cli_dir, sizeof(g_cli_dir), "%s", argv[a]);
     }
+    // AVANT tout le reste, et en particulier avant d'ouvrir le journal : on l'ouvre en ecriture,
+    // ce qui le TRONQUE. Un processus qui ne fait que passer le relais effacerait le journal de
+    // celui qui travaille. Avant, aussi, parce qu'un demarrage entame pour rien se voit --
+    // notre boot fait ~270 ms, de quoi faire clignoter la barre des taches.
+    if (g_cli_dir[0] && !want_new_window && fc_handoff(g_cli_dir)) return 0;
     // OLE (et donc COM STA) sur le thread UI : requis par les extensions de menu contextuel
     // du shell (IContextMenu), les icones shell, ET le drag-and-drop OLE (RegisterDragDrop).
     OleInitialize(NULL);
