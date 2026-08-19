@@ -281,6 +281,19 @@ void leaf_new_tab(PaneNode *leaf) {
     focus_leaf_set(leaf);
 }
 
+void leaf_new_tab_bg(PaneNode *leaf, const char *dir) {
+    if (!leaf_alive(leaf) || leaf->kind != NODE_LEAF || leaf->ntabs >= MAX_TABS) return;
+    if (!dir || !dir[0]) return;
+    // Copie locale : tab_alloc interdit qu'on lui passe un g_tabs[].dir, et l'appelant tient
+    // souvent un chemin bati dans l'arene de frame.
+    char start[1024];
+    snprintf(start, sizeof(start), "%s", dir);
+    int nt = tab_alloc(start);
+    if (nt < 0) return;
+    leaf->tabs[leaf->ntabs++] = nt;
+    // `active` et le focus ne bougent pas : c'est toute la difference avec leaf_new_tab.
+}
+
 // Active l'onglet en position `pos` du panneau `leaf` (et lui donne le focus).
 void leaf_activate_tab(PaneNode *leaf, int pos) {
     if (!leaf_alive(leaf) || pos < 0 || pos >= leaf->ntabs) return;

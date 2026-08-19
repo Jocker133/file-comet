@@ -29,6 +29,10 @@ void  focus_split(SplitDir dir);                         // scinde le focus en c
 // Dossier d'ouverture d'un nouvel onglet selon le reglage (courant / personnel / Ce PC).
 void  newtab_start_dir(const char *current, char *out, int cap);
 void  leaf_new_tab(PaneNode *leaf);                      // ouvre un nouvel onglet (clone) dans `leaf`
+// Ouvre `dir` dans un nouvel onglet de `leaf` SANS y aller : ni l'onglet actif ni le focus ne
+// bougent. C'est ce que fait le clic milieu -- le geste sert a mettre de cote, pas a naviguer ;
+// basculer dessus ferait perdre sa place dans la liste qu'on est en train de parcourir.
+void  leaf_new_tab_bg(PaneNode *leaf, const char *dir);
 void  leaf_activate_tab(PaneNode *leaf, int pos);        // active l'onglet `pos` de `leaf`
 void  leaf_close_tab(PaneNode *leaf, int pos);           // ferme l'onglet `pos` de `leaf`
 Pane *pane_at(int mx, int my);                           // panneau sous la souris (sinon le focus)

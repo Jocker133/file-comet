@@ -297,6 +297,11 @@ static int anim_approach(float *v, float target, float speed) {
 static PaneNode *g_tabnew_leaf   = NULL; // ajouter un onglet a ce panneau
 static PaneNode *g_tabclose_leaf = NULL; // fermer un onglet...
 static int       g_tabclose_pos  = -1;   // ...a cette position dans la feuille
+// Clic MILIEU sur un dossier : l'ouvrir dans un onglet d'ARRIERE-PLAN. Differe comme les autres
+// mutations d'onglets -- creer un onglet pendant l'emission remanierait g_tabs et le tableau de
+// la feuille sous les yeux de la frame en cours.
+static PaneNode *g_tabbg_leaf = NULL;
+static char      g_tabbg_dir[1024] = "";
 static int       g_tabactivate   = -1;   // activer cet onglet (index pool) dans sa feuille
 
 // Menu contextuel des ONGLETS (clic droit sur la bande) : etat du popup + actions differees.
@@ -958,6 +963,18 @@ void app_toast(const char *fmt, ...) {
     va_end(ap);
     g_toast_t0 = now_ms();
     g_dirty = 1;
+}
+
+// Clic MILIEU sur une entree. Un DOSSIER part dans un onglet d'arriere-plan ; sur un fichier le
+// geste ne fait rien -- ouvrir un fichier "dans un onglet" n'a pas de sens, et le laisser agir
+// ferait du clic milieu un double-clic deguise, avec un bouton qu'on presse justement pour ne PAS
+// quitter des yeux ce qu'on regarde.
+static void mclick_open_bg(Pane *pane, const char *path, int is_dir) {
+    if (!is_dir || !path || !path[0]) return;
+    PaneNode *leaf = leaf_with_tab(g_root, (int)(pane - g_tabs));
+    if (!leaf) return;
+    g_tabbg_leaf = leaf;
+    snprintf(g_tabbg_dir, sizeof(g_tabbg_dir), "%s", path);
 }
 
 // Ouvre un fichier et, en cas d'echec, DIT pourquoi. Un double-clic sans effet ni message ne
@@ -4743,6 +4760,8 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
                                 g_rdrag_arm = 1; g_rdrag_x0 = g_mouse_x; g_rdrag_y0 = g_mouse_y;   // arme le drag droit
                                 g_rpress = 0; }
                 if (gesture_opens(gfl->entries[ei].is_dir)) g_nav_into = ei;
+                if (g_mclick) { char mp[1024]; entry_abs_path(pane, ei, mp, sizeof(mp));
+                                mclick_open_bg(pane, mp, gfl->entries[ei].is_dir); g_mclick = 0; }
                 if (g_rclick) { if (!gfl->entries[ei].selected) apply_selection(pane, di, 0, 0);
                                 g_menu_tree = 0; entry_abs_path(pane, ei, g_menu_path, sizeof(g_menu_path));
                                 menu_open_for_item(ei, w, h); grclick_on = 1; }
@@ -4913,12 +4932,13 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
                  g_mouse_y >= colhead_y && g_mouse_y < colhead_y + ROW_H;
     // Clic MILIEU sur un en-tete = fermer cette colonne (le raccourci que le menu annonce).
     // La colonne Nom est verrouillee : on ignore, sinon la vue n'aurait plus aucune colonne.
-    if (g_mclick) {
-        if (colhead_hit && !pane->search_mode) {
-            int rep = colseg_at(vncol, vcol_id, vcol_x, x_name, list_x + row_w, (float)g_mouse_x, NULL, NULL);
-            if (rep != COL_NAME) { cols_toggle((ColId)rep); settings_mark_dirty(); }
-        }
-        g_mclick = 0;   // consomme quoi qu'il arrive (un clic milieu ailleurs ne fait rien)
+    // Ne consomme QUE ce qui le concerne : le meme bouton ouvre desormais un dossier dans un
+    // onglet d'arriere-plan, et avaler le clic ici prive les lignes de leur geste. Le drapeau est
+    // remis a zero en fin de frame, avec les autres boutons.
+    if (g_mclick && colhead_hit && !pane->search_mode) {
+        int rep = colseg_at(vncol, vcol_id, vcol_x, x_name, list_x + row_w, (float)g_mouse_x, NULL, NULL);
+        if (rep != COL_NAME) { cols_toggle((ColId)rep); settings_mark_dirty(); }
+        g_mclick = 0;
     }
     // Tri DIFFERE pose par WM_LBUTTONUP : press sur un titre relache SANS drag = simple clic de
     // tri (le press, lui, n'avait fait qu'armer le drag potentiel de reordonnancement).
@@ -5292,6 +5312,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
                     g_nav_into = flt[di];                       // (recherche) dossier -> entrer ; fichier -> ouvrir
                 }
             }
+            if (g_mclick) { mclick_open_bg(pane, r_path, r_is_dir); g_mclick = 0; }
             if (g_rclick) {   // menu contextuel sur une entree (marche AUSSI en recherche)
                 if (!e->selected) apply_selection(pane, di, 0, 0);
                 if (pane->disp_active) {
@@ -5873,6 +5894,8 @@ static int tm_cell(const Theme *th, Pane *pane, int di, float rx, float ry, floa
 
     if (hov && g_click)    { apply_selection(pane, di, g_click_ctrl, g_click_shift); g_click = 0; }
     if (hov && gesture_opens(fl->entries[flt[di]].is_dir)) { g_nav_into = flt[di]; g_dblclick = 0; }   // dossier -> entrer ; fichier -> ouvrir
+    if (hov && g_mclick)   { char mp[1024]; entry_abs_path(pane, flt[di], mp, sizeof(mp));
+                             mclick_open_bg(pane, mp, e->is_dir); g_mclick = 0; }
     if (hov && g_rclick)   {
         if (!e->selected) apply_selection(pane, di, 0, 0);
         g_menu_tree = 0;
@@ -7790,6 +7813,10 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
                                           COL(xcol), cxx, sy, 18.0f, LEAF_TAB_H);
             if (g_click && chov) { g_tabclose_leaf = n; g_tabclose_pos = i; }
         }
+        // Clic MILIEU sur l'onglet : le ferme, ou qu'on tombe dessus -- pas seulement sur la
+        // croix, qui n'apparait meme pas sur un onglet inactif non survole. C'est le pendant du
+        // clic milieu qui OUVRE un onglet depuis un dossier : le meme geste pose et retire.
+        if (g_mclick && thov) { g_tabclose_leaf = n; g_tabclose_pos = i; g_mclick = 0; }
     }
 
     // Bouton "+" (nouvel onglet dans CE panneau). CLAMPE avant les boutons fenetre : si le
@@ -13196,6 +13223,7 @@ static void render_frame(HWND hwnd) {
     g_dblclick = 0;
     g_rclick = 0;
     g_rpress = 0;
+    g_mclick = 0;   // manquait ici : l'en-tete de colonne, seul preneur, devait l'avaler lui-meme
 
     // Go To : Ctrl+Entree/Ctrl+clic -> ouvrir le chemin dans un NOUVEL onglet du panneau focalise.
     if (g_goto_newtab[0]) {
@@ -13209,6 +13237,8 @@ static void render_frame(HWND hwnd) {
 
     // Actions de barre d'onglets (par panneau), traitees avant la navigation.
     if (g_tabnew_leaf)   { PaneNode *l = g_tabnew_leaf;   g_tabnew_leaf = NULL;   leaf_new_tab(l); }
+    if (g_tabbg_leaf)    { PaneNode *l = g_tabbg_leaf;    g_tabbg_leaf = NULL;
+                           leaf_new_tab_bg(l, g_tabbg_dir); g_tabbg_dir[0] = 0; }
     if (g_tabclose_leaf) { PaneNode *l = g_tabclose_leaf; int p = g_tabclose_pos;
                            g_tabclose_leaf = NULL; g_tabclose_pos = -1; leaf_close_tab(l, p); }
     if (g_tabxclose_leaf) {   // fermetures MULTIPLES (menu des onglets). De la fin vers le
