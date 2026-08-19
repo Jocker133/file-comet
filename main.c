@@ -3505,6 +3505,7 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
     }
 
     if (!pane->preserve_next) {                 // NAVIGATION : remise a zero complete
+        pane->rename_from[0] = pane->rename_to[0] = 0;   // on change de dossier : sans objet
         // L'entree de sidebar reste "selectionnee" (bleue) seulement tant qu'on est PILE dessus.
         // Des qu'on aboutit ailleurs (sous-dossier, retour, fil d'Ariane...), on repasse en grise.
         if (idx == g_active && g_sb_sel_path[0] && _stricmp(pane->dir, g_sb_sel_path) != 0)
@@ -3594,12 +3595,16 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
     pane->filtered_count = w;
     sort_listing(pane);
 
-    // Restaurer la selection par NOM (les entrees ont change d'adresse/d'index).
+    // Restaurer la selection par NOM (les entrees ont change d'adresse/d'index). Un element
+    // RENOMME depuis le dernier scan porte encore son ancien nom dans `old` : on le traduit,
+    // sans quoi on le croirait disparu. Renommer ne fait pas d'un fichier un autre fichier.
+    #define XLATE(nm) ((pane->rename_from[0] && strcmp((nm), pane->rename_from) == 0) \
+                       ? pane->rename_to : (nm))
     g_sel_gen++;   // ecriture directe sur une liste neuve : cf. l'invariant de g_sel_gen
     for (int i = 0; i < nl.count; i++) nl.entries[i].selected = 0;
     for (int oi = 0; oi < old.count; oi++) {
         if (!old.entries[oi].selected) continue;
-        const char *nm = old.entries[oi].name;
+        const char *nm = XLATE(old.entries[oi].name);
         for (int i = 0; i < nl.count; i++)
             if (strcmp(nl.entries[i].name, nm) == 0) { nl.entries[i].selected = 1; break; }
     }
@@ -3614,7 +3619,7 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
         const char **on = (const char **)malloc(sizeof(char *) * (size_t)(old_fc > 0 ? old_fc : 1));
         const char **nn = (const char **)malloc(sizeof(char *) * (size_t)(pane->filtered_count > 0 ? pane->filtered_count : 1));
         if (on && nn) {
-            for (int i = 0; i < old_fc; i++)               on[i] = old.entries[old_filt[i]].name;
+            for (int i = 0; i < old_fc; i++)               on[i] = XLATE(old.entries[old_filt[i]].name);
             for (int i = 0; i < pane->filtered_count; i++) nn[i] = nl.entries[pane->filtered[i]].name;
             pane->selected = files_refocus(on, old_fc, old_sel, nn, pane->filtered_count);
         }
@@ -3623,6 +3628,9 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
         // pane->scroll_y conserve ; il sera borne dans pane_build (ui_clamp_scroll).
     }
 
+    #undef XLATE
+    pane->rename_from[0] = pane->rename_to[0] = 0;   // traduction consommee : elle ne vaut que
+                                                     // pour CE rafraichissement
     arena_destroy(&old_arena);   // maintenant qu'on a fini de lire l'ancienne liste
     arena_destroy(&old_str);     // (et ses noms)
     kick_size_jobs(pane, idx, 1);   // refresh (F5 / watcher) -> recalcul force (contenu change)

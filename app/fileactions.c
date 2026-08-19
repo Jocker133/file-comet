@@ -184,6 +184,14 @@ void commit_rename(void) {
         labelcolor_rename(g_rename_path, newp);
         itemorder_rename(dir, leaf, g_rename_buf);
         settings_mark_dirty();
+        // Le rafraichissement qui suit va chercher chaque ligne par son NOM. On lui dit lequel a
+        // change, sinon il conclura a une disparition. Seulement si l'element est dans le dossier
+        // du panneau : en vue arbre il peut etre bien plus bas, et la traduction ne s'y applique
+        // pas -- c'est le chemin, non le nom, qui y designe une ligne.
+        if (strcmp(dir, P->dir) == 0) {
+            snprintf(P->rename_from, sizeof(P->rename_from), "%s", leaf);
+            snprintf(P->rename_to,   sizeof(P->rename_to),   "%s", g_rename_buf);
+        }
         // Journal d'annulation. Un renommage est le seul cas ou les deux chemins sont connus
         // AVANT d'appeler le shell : il n'y a pas de collision a resoudre, donc rien a
         // apprendre de son sink.
