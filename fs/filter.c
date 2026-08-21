@@ -1,5 +1,6 @@
 #include "filter.h"
 #include "search_match.h"
+#include "query.h"
 #include <string.h>
 
 static int has_non_ascii(const char *s) {
@@ -40,4 +41,21 @@ int filter_match(const char *name, const char *filter) {
         ready = 1;
     }
     return smatch_test(&q, name);
+}
+
+// Meme mise en cache PAR THREAD, mais sur une requete ANALYSEE : les mots-cles ne sont relus
+// qu'au changement de texte, chaque entree ne paie que le test. La requete est un peu plus
+// couteuse a preparer qu'une aiguille seule -- raison de plus pour ne la preparer qu'une fois
+// par passe de filtrage, et non par entree.
+int filter_match_entry(const char *name, int is_dir, const char *filter) {
+    if (filter[0] == 0) return 1;
+    static __declspec(thread) Query qq;
+    static __declspec(thread) char  qlast[300] = { 1, 0 };   // sentinelle != "" : force le 1er parse
+    static __declspec(thread) int   qready = 0;
+    if (!qready || strcmp(qlast, filter) != 0) {
+        int i = 0; for (; filter[i] && i < 299; i++) qlast[i] = filter[i]; qlast[i] = 0;
+        query_parse(&qq, filter);
+        qready = 1;
+    }
+    return query_match(&qq, name, is_dir);
 }

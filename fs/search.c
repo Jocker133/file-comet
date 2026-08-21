@@ -16,6 +16,7 @@
 #include "files.h"
 #include "filter.h"
 #include "search_match.h"
+#include "query.h"
 #include "pool.h"
 #include "zipfmt.h"   // recherche DANS une archive .zip (index depuis le repertoire central)
 
@@ -856,19 +857,33 @@ void apply_search_filter(Pane *pane, const char *newq) {
     if (strcmp(pane->search_query, newq) == 0) return;
     double _t0 = now_ms();
     FilterRelation rel = filter_relation(pane->search_query, newq);
+    // Le RETRECISSEMENT en place (FILTER_EXTENSION) suppose qu'ajouter des caracteres ne peut
+    // que retirer des resultats. Vrai pour des termes de nom -- un terme exige de plus ne fait
+    // qu'enlever. FAUX des qu'un mot-cle entre en jeu : en tapant "type:ima" puis "type:image",
+    // le jeton passe de terme litteral (qui ne matche rien) a filtre reconnu, et le resultat
+    // doit s'ELARGIR. Partir d'un jeu deja vide le garderait vide.
+    // On s'interdit donc le raccourci des qu'un ':' ou un '-' apparait d'un cote ou de l'autre :
+    // ce sont les deux caracteres qui peuvent changer la NATURE d'un jeton.
+    if (rel == FILTER_EXTENSION &&
+        (strchr(pane->search_query, ':') || strchr(newq, ':') ||
+         strchr(pane->search_query, '-') || strchr(newq, '-')))
+        rel = FILTER_DISJOINT;
     int w = 0, mf = 0, mfi = 0;
     LOG("apply_search_filter old=\"%s\" new=\"%s\"", pane->search_query, newq);
 
-    // Aiguille repliee UNE fois ; on matche ensuite par strstr sur les noms PRE-REPLIES
-    // (search_foldn) -> zero appel systeme par entree, meme sur des millions de noms accentues.
-    SMatchNeedle q; smatch_prepare(&q, newq);
+    // Requete analysee UNE fois ; on matche ensuite sur les noms PRE-REPLIES (search_foldn)
+    // -> zero appel systeme par entree, meme sur des millions de noms accentues. Le nom BRUT
+    // reste passe a cote : c'est lui qui porte l'extension.
+    Query q; query_parse(&q, newq);
 
     if (rel == FILTER_EXTENSION) {
         // newq etend oldq : on tightening en place sur search_filtered.
         int prev = pane->search_filtered_count;
         for (int i = 0; i < prev; i++) {
             int idx = pane->search_filtered[i];
-            if (smatch_test_folded(&q, pane->search_foldn[idx])) {
+            if (query_match_folded(&q, pane->search_files.entries[idx].name,
+                                   pane->search_foldn[idx],
+                                   pane->search_files.entries[idx].is_dir)) {
                 pane->search_filtered[w++] = idx;
                 if (pane->search_files.entries[idx].is_dir) mf++; else mfi++;
             }
@@ -880,7 +895,9 @@ void apply_search_filter(Pane *pane, const char *newq) {
         pane->search_filtered = f_dst;
         for (int i = 0; i < pane->search_sorted_count; i++) {
             int idx = pane->search_sorted[i];
-            if (smatch_test_folded(&q, pane->search_foldn[idx])) {
+            if (query_match_folded(&q, pane->search_files.entries[idx].name,
+                                   pane->search_foldn[idx],
+                                   pane->search_files.entries[idx].is_dir)) {
                 f_dst[w++] = idx;
                 if (pane->search_files.entries[idx].is_dir) mf++; else mfi++;
             }

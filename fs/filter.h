@@ -13,8 +13,13 @@ typedef enum FilterRelation {
 // Classe la relation entre l'ancien et le nouveau filtre.
 FilterRelation filter_relation(const char *old_f, const char *new_f);
 
-// 1 si `filter` est une sous-chaine de `name` (insensible a la casse).
-// Un filtre vide correspond a tout.
+// 1 si `filter` est une sous-chaine de `name` (insensible a la casse et aux accents).
+// Un filtre vide correspond a tout. Test de TEXTE pur : c'est ce qu'il faut pour chercher dans
+// des libelles (popup des types) ou des noms de dossiers, la ou les mots-cles n'ont pas de sens.
 int filter_match(const char *name, const char *filter);
+
+// Idem pour une entree de LISTING, ou le texte tape peut porter des mots-cles ("type:image",
+// "ext:pdf", "-brouillon") en plus des termes de nom. Voir fs/query.h.
+int filter_match_entry(const char *name, int is_dir, const char *filter);
 
 #endif // FILTER_H

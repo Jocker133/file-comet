@@ -4,6 +4,7 @@
 #include "files.h"
 #include "filter.h"
 #include "search_match.h"
+#include "query.h"
 #include "utf8.h"
 #include "fileops.h"
 #include "i18n.h"
@@ -356,6 +357,106 @@ static void test_shell_hostile(void) {
     CHECK_EQ(files_name_shell_hostile_w(L"C:\\d\\trail "),   1);
     CHECK_EQ(files_name_shell_hostile_w(L"C:\\d\\normal"),   0);
     CHECK_EQ(files_name_shell_hostile_w(L"\\\\?\\C:\\d\\x."), 1);
+}
+
+// query_parse / query_match : la requete tapee par l'utilisateur. Fonction PURE -- ni disque,
+// ni interface. Le cas qui compte est qu'un mot NON reconnu reste un terme de recherche : ce
+// que l'utilisateur a tape ne doit jamais disparaitre en silence.
+static void test_query(void) {
+    Query q;
+
+    // --- termes simples et cumul (ET) ---
+    query_parse(&q, "rapport");
+    CHECK_EQ(q.inc_n, 1); CHECK_EQ(q.exc_n, 0); CHECK_EQ((int)q.kinds, 0);
+    CHECK_EQ(query_match(&q, "Rapport final.pdf", 0), 1);
+    CHECK_EQ(query_match(&q, "notes.txt", 0), 0);
+
+    query_parse(&q, "rapport 2024");                   // les DEUX, dans n'importe quel ordre
+    CHECK_EQ(q.inc_n, 2);
+    CHECK_EQ(query_match(&q, "rapport 2024.pdf", 0), 1);
+    CHECK_EQ(query_match(&q, "2024 rapport.pdf", 0), 1);
+    CHECK_EQ(query_match(&q, "rapport 2023.pdf", 0), 0);
+
+    // --- accents et casse : herite de smatch ---
+    query_parse(&q, "CAFE");
+    CHECK_EQ(query_match(&q, "caf\xC3\xA9 du coin.txt", 0), 1);
+
+    // --- exclusion ---
+    query_parse(&q, "rapport -brouillon");
+    CHECK_EQ(q.inc_n, 1); CHECK_EQ(q.exc_n, 1);
+    CHECK_EQ(query_match(&q, "rapport final.pdf", 0), 1);
+    CHECK_EQ(query_match(&q, "rapport brouillon.pdf", 0), 0);
+    query_parse(&q, "-");                              // un tiret seul reste un terme
+    CHECK_EQ(q.exc_n, 0); CHECK_EQ(q.inc_n, 1);
+
+    // --- nature ---
+    query_parse(&q, "type:dossier");
+    CHECK_EQ(q.keywords, 1); CHECK_EQ(q.inc_n, 0);
+    CHECK_EQ(query_match(&q, "Projets", 1), 1);
+    CHECK_EQ(query_match(&q, "Projets", 0), 0);
+    query_parse(&q, "type:file");                      // forme canonique anglaise
+    CHECK_EQ(query_match(&q, "note.txt", 0), 1);
+    CHECK_EQ(query_match(&q, "note", 1), 0);
+
+    // --- categories ---
+    query_parse(&q, "type:image");
+    CHECK_EQ(query_match(&q, "photo.PNG", 0), 1);      // casse de l'extension ignoree
+    CHECK_EQ(query_match(&q, "photo.txt", 0), 0);
+    CHECK_EQ(query_match(&q, "photo.png", 1), 0);      // un DOSSIER nomme photo.png n'est pas une image
+    query_parse(&q, "type:image,video");                // plusieurs valeurs = OU
+    CHECK_EQ(query_match(&q, "clip.mp4", 0), 1);
+    CHECK_EQ(query_match(&q, "photo.png", 0), 1);
+    CHECK_EQ(query_match(&q, "note.txt", 0), 0);
+
+    // --- extension explicite ---
+    query_parse(&q, "ext:pdf");
+    CHECK_EQ(query_match(&q, "rapport.pdf", 0), 1);
+    CHECK_EQ(query_match(&q, "rapport.pdfx", 0), 0);   // pas un prefixe : l'extension ENTIERE
+    CHECK_EQ(query_match(&q, "rapport", 1), 0);
+    query_parse(&q, "ext:pdf,docx");
+    CHECK_EQ(q.ext_n, 2);
+    CHECK_EQ(query_match(&q, "a.docx", 0), 1);
+    query_parse(&q, "ext:.pdf");                        // point tolere
+    CHECK_EQ(q.ext_n, 1); CHECK_EQ(query_match(&q, "a.pdf", 0), 1);
+
+    // --- combinaison complete ---
+    query_parse(&q, "rapport type:file ext:pdf -vieux");
+    CHECK_EQ(q.keywords, 2); CHECK_EQ(q.inc_n, 1); CHECK_EQ(q.exc_n, 1);
+    CHECK_EQ(query_match(&q, "rapport 2024.pdf", 0), 1);
+    CHECK_EQ(query_match(&q, "rapport vieux.pdf", 0), 0);
+    CHECK_EQ(query_match(&q, "rapport 2024.docx", 0), 0);
+
+    // --- ce qui n'est PAS un mot-cle reste un terme (regle centrale) ---
+    query_parse(&q, "type:banane");                     // valeur inconnue
+    CHECK_EQ(q.keywords, 0); CHECK_EQ(q.inc_n, 1); CHECK_EQ((int)q.kinds, 0);
+    CHECK_EQ(query_match(&q, "type:banane.txt", 0), 1);
+    query_parse(&q, "note:2024");                       // cle inconnue
+    CHECK_EQ(q.keywords, 0); CHECK_EQ(q.inc_n, 1);
+    query_parse(&q, "type:");                           // valeur vide
+    CHECK_EQ(q.keywords, 0); CHECK_EQ(q.inc_n, 1);
+    query_parse(&q, "C:");                              // une lettre de lecteur reste cherchable
+    CHECK_EQ(q.inc_n, 1);
+
+    // --- points d'entree degeneres ---
+    query_parse(&q, "");        CHECK_EQ(query_empty(&q), 1);
+    query_parse(&q, "   ");     CHECK_EQ(query_empty(&q), 1);
+    query_parse(&q, NULL);      CHECK_EQ(query_empty(&q), 1);
+    query_parse(&q, "  a   b  ");  CHECK_EQ(q.inc_n, 2);   // espaces multiples
+    CHECK_EQ(query_empty(&q), 0);
+
+    // --- extensions : cas limites du nom ---
+    query_parse(&q, "ext:gitignore");
+    CHECK_EQ(query_match(&q, ".gitignore", 0), 0);       // point de TETE : pas une extension
+    query_parse(&q, "type:code");
+    CHECK_EQ(query_match(&q, "main.c", 0), 1);
+    CHECK_EQ(query_match(&q, "sans_extension", 0), 0);
+
+    // --- la voie repliee donne le meme verdict que la voie brute ---
+    query_parse(&q, "rapport type:image");
+    { char f[512]; smatch_fold("Rapport PHOTO.png", f, (int)sizeof(f));
+      CHECK_EQ(query_match_folded(&q, "Rapport PHOTO.png", f, 0),
+               query_match(&q, "Rapport PHOTO.png", 0));
+      CHECK_EQ(query_match_folded(&q, "Rapport PHOTO.png", f, 0), 1); }
 }
 
 static void test_filter_relation(void) {
@@ -1541,6 +1642,7 @@ int main(void) {
     RUN_TEST(test_path_up);
     RUN_TEST(test_long_wpath);
     RUN_TEST(test_shell_hostile);
+    RUN_TEST(test_query);
 
     RUN_TEST(test_filter_relation);
     RUN_TEST(test_filter_match);

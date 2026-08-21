@@ -136,7 +136,7 @@ void tree_collapse_path(Pane *p, const char *path) { tree_collapse(p, path); }
 
 // L'entree passe-t-elle les filtres qui, eux, sont tri-etats (texte et type) ?
 static int tree_entry_matches(Pane *p, const FileEntry *e) {
-    if (p->filter[0] && !filter_match(e->name, p->filter)) return 0;
+    if (p->filter[0] && !filter_match_entry(e->name, e->is_dir, p->filter)) return 0;
     if (type_is_hidden(p, e)) return 0;
     return 1;
 }

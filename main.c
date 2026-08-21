@@ -3631,7 +3631,7 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
     pane->filtered = arena_push_array(&pane->data_arena, int, nl.count > 0 ? nl.count : 1);
     int w = 0;
     for (int i = 0; i < nl.count; i++)
-        if ((pane->filter[0] == 0 || filter_match(nl.entries[i].name, pane->filter)) &&
+        if ((pane->filter[0] == 0 || filter_match_entry(nl.entries[i].name, nl.entries[i].is_dir, pane->filter)) &&
             !entry_hidden(pane, &nl.entries[i]))
             pane->filtered[w++] = i;
     pane->filtered_count = w;
@@ -3730,13 +3730,13 @@ static void filter_update(const char *newf) {
         // Plus restrictif : on ne refiltre QUE le resultat courant (sous-ensemble).
         for (int k = 0; k < P->filtered_count; k++) {
             int idx = P->filtered[k];
-            if (filter_match(P->files.entries[idx].name, newf) &&
+            if (filter_match_entry(P->files.entries[idx].name, P->files.entries[idx].is_dir, newf) &&
                 !entry_hidden(P, &P->files.entries[idx])) P->filtered[w++] = idx;
         }
     } else {
         // Reduction ou disjoint : on refiltre toute la liste.
         for (int i = 0; i < P->files.count; i++) {
-            if (filter_match(P->files.entries[i].name, newf) &&
+            if (filter_match_entry(P->files.entries[i].name, P->files.entries[i].is_dir, newf) &&
                 !entry_hidden(P, &P->files.entries[i])) P->filtered[w++] = i;
         }
     }
@@ -3949,7 +3949,7 @@ void tfilter_rebuild(Pane *p) {
     int w = 0;
     for (int i = 0; i < p->files.count; i++) {
         FileEntry *e = &p->files.entries[i];
-        if (p->filter[0] && !filter_match(e->name, p->filter)) continue;
+        if (p->filter[0] && !filter_match_entry(e->name, e->is_dir, p->filter)) continue;
         if (entry_hidden(p, e)) continue;
         p->filtered[w++] = i;
     }

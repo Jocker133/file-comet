@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <intrin.h>   // _BitScanForward : parcours du bitmap de survivants
 #include "nameindex.h"
+#include "query.h"
 #include "app.h"      // g_hwnd (reveil de la boucle UI : c'est elle qui ramasse)
 
 #define EBLOCK_SHIFT 16                      // 65536 entrees par bloc
@@ -638,7 +639,7 @@ static void idx_heap_down(IdxCand *h, int n, int i) {   // tas MAX sur score (pi
 
 // Examine l'entree `i` et, si son nom contient la requete, la classe dans le top-K.
 // Renvoie 1 si elle correspond. Utilisee par les trois parcours (retreci, extension, complet).
-static int idx_try(const IdxGen *g, int i, const char *low, unsigned short qm,
+static int idx_try(const IdxGen *g, int i, const Query *q, unsigned short qm,
                    IdxCand *hp, int K, int *hn) {
     const IdxEntry *e = idx_get(g, i);
     if (e->depth & IDX_DEAD) return 0;     // disparue du disque depuis le scan
@@ -646,8 +647,13 @@ static int idx_try(const IdxGen *g, int i, const char *low, unsigned short qm,
     // la contenir. C'est ce test qui evite le saut de pointeur vers le pool.
     if ((e->mask & qm) != qm) return 0;
     const char *nm = idx_name(g, e->name);
-    int lo;
-    if (!idx_ci_find(nm, low, &lo)) return 0;
+    // Le PREMIER terme donne la position du match, qui sert au classement (un nom qui COMMENCE
+    // par la requete passe devant). Les suivants ne font que confirmer.
+    int lo = 0;
+    if (q->inc_n > 0 && !idx_ci_find(nm, q->inc_raw[0], &lo)) return 0;
+    for (int t = 1; t < q->inc_n; t++) { int d; if (!idx_ci_find(nm, q->inc_raw[t], &d)) return 0; }
+    for (int t = 0; t < q->exc_n; t++) { int d; if ( idx_ci_find(nm, q->exc_raw[t], &d)) return 0; }
+    if (!query_shape_ok(q, nm, e->isdir)) return 0;
     int sc = idx_score(e, nm, lo);
     if (*hn < K) {
         hp[*hn].id = i; hp[*hn].score = sc; (*hn)++;
@@ -678,12 +684,24 @@ int nameindex_search(const char *needle, NameHit *out, int cap) {
     int gen = (int)g_idx_active;                  // SNAPSHOT : hits et chemins sur la meme generation
     const IdxGen *g = &g_gens[gen];
     int total = (int)g->count;                // borne publiee (barriere via Interlocked cote ecrivain)
-    unsigned short qm = idx_mask(low);        // lettres exigees par la requete
+    Query q; query_parse(&q, needle);
+    if (query_empty(&q)) return 0;
+    // Le masque de lettres est un pre-filtre : le nom doit porter toutes les lettres EXIGEES.
+    // Seuls les termes inclus y contribuent -- un mot-cle ("type:image") ne dit rien des lettres
+    // du nom, et l'y verser rejetterait tout ce qui ne contient pas "t", "y", "p"...
+    unsigned short qm = 0;
+    for (int t = 0; t < q.inc_n; t++) qm |= idx_mask(q.inc_raw[t]);
 
     // La frappe PROLONGE-t-elle la precedente ? Alors les survivants connus suffisent.
     size_t ql = strlen(g_bmq);
     int narrow = (g_bm_ok && g_bm != NULL && g_bm_gen == gen &&
                   ql > 0 && strncmp(low, g_bmq, ql) == 0);
+    // Le retrecissement suppose qu'allonger la requete ne peut que RETIRER des resultats. Vrai
+    // pour des termes de nom ; faux des qu'un mot-cle se complete : "type:ima" ne matche rien
+    // (terme litteral), "type:image" matche les images -- le jeu doit s'ELARGIR. Les deux
+    // caracteres capables de changer la nature d'un jeton sont ':' et '-'.
+    if (narrow && (strchr(low, ':') || strchr(g_bmq, ':') ||
+                   strchr(low, '-') || strchr(g_bmq, '-'))) narrow = 0;
     if (!bm_reserve(total)) narrow = 0;        // pas de memoire : on balaie, sans garder d'etat
 
     int hn = 0;
@@ -698,17 +716,17 @@ int nameindex_search(const char *needle, NameHit *out, int cap) {
                 bits &= bits - 1;              // eteint le bit de poids faible deja traite
                 int i = (w << 5) + (int)b;
                 if (i >= g_bm_upto) break;
-                if (!idx_try(g, i, low, qm, hp, K, &hn)) keep &= ~(1u << b);
+                if (!idx_try(g, i, &q, qm, hp, K, &hn)) keep &= ~(1u << b);
             }
             g_bm[w] = keep;
         }
         // 2) Entrees publiees DEPUIS la derniere frappe : jamais examinees, on les balaie.
         for (int i = g_bm_upto; i < total; i++)
-            if (idx_try(g, i, low, qm, hp, K, &hn)) g_bm[i >> 5] |= (1u << (i & 31));
+            if (idx_try(g, i, &q, qm, hp, K, &hn)) g_bm[i >> 5] |= (1u << (i & 31));
     } else {
         if (g_bm) memset(g_bm, 0, ((size_t)total + 31) / 32 * sizeof(unsigned));
         for (int i = 0; i < total; i++)
-            if (idx_try(g, i, low, qm, hp, K, &hn) && g_bm) g_bm[i >> 5] |= (1u << (i & 31));
+            if (idx_try(g, i, &q, qm, hp, K, &hn) && g_bm) g_bm[i >> 5] |= (1u << (i & 31));
     }
     if (g_bm) {
         g_bm_upto = total; g_bm_gen = gen; g_bm_ok = 1;
