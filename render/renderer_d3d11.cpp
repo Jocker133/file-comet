@@ -203,6 +203,48 @@ static ID3DBlob *compile_hlsl(const char *entry, const char *target) {
     return code;
 }
 
+// --- PRECHAUFFAGE ------------------------------------------------------------------------
+// Mesure : D3D11CreateDevice coute ~130 ms et la compilation HLSL ~24 ms, soit 60 % du
+// demarrage. Or ni l'un ni l'autre ne depend de la FENETRE : le device s'obtient sans HWND (seule
+// la chaine de presentation en veut une), et D3DCompile ne parle meme pas au GPU. L'essentiel de
+// ces 154 ms est du chargement de DLL -- le pilote graphique, puis d3dcompiler.
+//
+// On les lance donc des la premiere ligne du programme, sur un thread, pendant que le thread
+// principal cree la fenetre, enumere les lecteurs et charge les reglages. renderer_create ne fait
+// plus que recuperer le resultat. Le gain est borne par ce que le thread principal a d'autre a
+// faire : on ne supprime pas le cout, on le met en regard d'un temps deja paye.
+//
+// Un device D3D11 est utilisable depuis n'importe quel thread (on ne demande PAS
+// D3D11_CREATE_DEVICE_SINGLETHREADED) : le fabriquer ici et s'en servir ailleurs est legitime.
+static HANDLE               s_warm      = NULL;
+static ID3D11Device        *s_warm_dev  = NULL;
+static ID3D11DeviceContext *s_warm_ctx  = NULL;
+static D3D_FEATURE_LEVEL    s_warm_fl   = D3D_FEATURE_LEVEL_11_0;
+static const char          *s_warm_drv  = "GPU materiel";
+static ID3DBlob            *s_warm_vs   = NULL;
+static ID3DBlob            *s_warm_ps   = NULL;
+
+static DWORD WINAPI warm_run(LPVOID) {
+    D3D_FEATURE_LEVEL fl[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
+    HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0,
+                                   fl, 2, D3D11_SDK_VERSION, &s_warm_dev, &s_warm_fl, &s_warm_ctx);
+    if (FAILED(hr)) {   // meme repli qu'avant : WARP quand aucun pilote materiel ne repond
+        hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0,
+                               fl, 2, D3D11_SDK_VERSION, &s_warm_dev, &s_warm_fl, &s_warm_ctx);
+        s_warm_drv = "WARP (logiciel)";
+    }
+    if (FAILED(hr)) { s_warm_dev = NULL; s_warm_ctx = NULL; }
+    // Les nuanceurs n'attendent pas le device : D3DCompile est purement logiciel.
+    s_warm_vs = compile_hlsl("vs_main", "vs_4_0");
+    s_warm_ps = compile_hlsl("ps_main", "ps_4_0");
+    return 0;
+}
+
+extern "C" void renderer_prewarm(void) {
+    if (s_warm) return;                       // deja lance : une seule fois par processus
+    s_warm = CreateThread(NULL, 0, warm_run, NULL, 0, NULL);
+}
+
 // (Re)cree la vue de rendu sur le backbuffer courant de la swap chain.
 // sRGB : le flip model n'accepte pas un backbuffer _SRGB, mais on peut creer la VUE en
 // _SRGB sur un backbuffer UNORM -- c'est la vue qui active la conversion materielle.
@@ -232,23 +274,45 @@ static void rerr(const char *stage, HRESULT hr) {
     _snprintf_s(s_err, sizeof(s_err), _TRUNCATE, "%s (0x%08lX)", stage, (unsigned long)hr);
 }
 
+// Chronometrage des etapes de creation, ecrit au journal. C'est ce decoupage qui a montre que
+// 60 % du demarrage tenait dans deux appels sans rapport avec la fenetre -- sans lui, on ne
+// voyait qu'un bloc opaque de 160 ms.
+extern "C" void LOG(const char *fmt, ...);
+static double rp_now(void) {
+    LARGE_INTEGER f, c; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c);
+    return (double)c.QuadPart * 1000.0 / (double)f.QuadPart;
+}
+static double rp_t;
+#define RP(nm) do { double _n = rp_now(); LOG("  gpu: %-22s %6.1f ms", nm, _n - rp_t); rp_t = _n; } while (0)
+
 int renderer_create(void *hwnd) {
+    rp_t = rp_now();
     s_err[0] = 0;
     D3D_FEATURE_LEVEL flevels[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
     D3D_FEATURE_LEVEL got = D3D_FEATURE_LEVEL_11_0;
 
     // GPU materiel d'abord ; sinon WARP (rasterizer LOGICIEL integre a Windows) : l'app
     // tourne meme sans driver GPU -- machine virtuelle, Bureau a distance, driver casse.
-    HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0,
-                                   flevels, 2, D3D11_SDK_VERSION, &g_dev, &got, &g_ctx);
+    HRESULT hr = S_OK;
     const char *driver = "GPU materiel";
-    if (FAILED(hr)) {
-        hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0,
+    if (s_warm) {   // prechauffe : on attend sa fin, deja largement entamee voire terminee
+        WaitForSingleObject(s_warm, INFINITE);
+        CloseHandle(s_warm); s_warm = NULL;
+        g_dev = s_warm_dev; g_ctx = s_warm_ctx; got = s_warm_fl; driver = s_warm_drv;
+        s_warm_dev = NULL; s_warm_ctx = NULL;
+        if (!g_dev) hr = E_FAIL;
+    } else {        // pas de prechauffage (appel direct, ou re-creation apres perte du device)
+        hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0,
                                flevels, 2, D3D11_SDK_VERSION, &g_dev, &got, &g_ctx);
-        driver = "WARP (logiciel)";
+        if (FAILED(hr)) {
+            hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0,
+                                   flevels, 2, D3D11_SDK_VERSION, &g_dev, &got, &g_ctx);
+            driver = "WARP (logiciel)";
+        }
     }
-    if (FAILED(hr)) { rerr("creation du device D3D11 (materiel et WARP)", hr); return 0; }
+    if (FAILED(hr) || !g_dev) { rerr("creation du device D3D11 (materiel et WARP)", hr); return 0; }
     printf("Direct3D 11 pret : %s (feature level %x)\n", driver, (unsigned)got);
+    RP("D3D11CreateDevice");
 
     // Swap chain "flip model" creee par l'API moderne (CreateSwapChainForHwnd) pour
     // controler le SCALING. DXGI_SCALING_NONE : le buffer est compose au PIXEL PRES (ancre
@@ -359,15 +423,20 @@ int renderer_create(void *hwnd) {
             return 0;
         }
         printf("Presentation : %s\n", model);
+        RP("chaine de presentation");
     }
 
     if (!create_rtv()) { rerr("creation de la cible de rendu", E_FAIL); return 0; }
+    RP("cible de rendu");
 
     // Shaders + input layout (le miroir du VAO GL : slot 0 = coin per-vertex,
     // slot 1 = la Shape entiere per-instance, decoupee en 6 attributs).
-    ID3DBlob *vsb = compile_hlsl("vs_main", "vs_4_0");
-    ID3DBlob *psb = compile_hlsl("ps_main", "ps_4_0");
+    // Deja compiles par le prechauffage, sauf si celui-ci n'a pas eu lieu.
+    ID3DBlob *vsb = s_warm_vs ? s_warm_vs : compile_hlsl("vs_main", "vs_4_0");
+    ID3DBlob *psb = s_warm_ps ? s_warm_ps : compile_hlsl("ps_main", "ps_4_0");
+    s_warm_vs = NULL; s_warm_ps = NULL;
     if (!vsb || !psb) { rerr("compilation des nuanceurs", E_FAIL); return 0; }
+    RP("compilation HLSL");
     g_dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), NULL, &g_vs);
     g_dev->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), NULL, &g_ps);
 
@@ -384,6 +453,7 @@ int renderer_create(void *hwnd) {
     vsb->Release();
     psb->Release();
     if (!g_vs || !g_ps || !g_layout) { rerr("creation des nuanceurs et du format de sommet", E_FAIL); return 0; }
+    RP("nuanceurs + layout");
 
     // Quad unite (6 sommets), immuable.
     {

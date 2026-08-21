@@ -13672,6 +13672,12 @@ int main(int argc, char **argv) {
     // celui qui travaille. Avant, aussi, parce qu'un demarrage entame pour rien se voit --
     // notre boot fait ~270 ms, de quoi faire clignoter la barre des taches.
     if (g_cli_dir[0] && !want_new_window && fc_handoff(g_cli_dir)) return 0;
+    // Le pilote graphique met ~130 ms a se charger, et d3dcompiler ~24. Mesure : 60 % du
+    // demarrage, pour un travail qui n'a besoin ni de la fenetre ni de rien d'autre ici. On le
+    // lance MAINTENANT, en fond ; tout ce que le thread principal fait ensuite -- fenetre, OLE,
+    // lecteurs, reglages -- se paie desormais en meme temps.
+    renderer_prewarm();
+
     // OLE (et donc COM STA) sur le thread UI : requis par les extensions de menu contextuel
     // du shell (IContextMenu), les icones shell, ET le drag-and-drop OLE (RegisterDragDrop).
     OleInitialize(NULL);
@@ -13737,14 +13743,17 @@ int main(int argc, char **argv) {
         (int)(1600.0f * g_dpi_scale), (int)(950.0f * g_dpi_scale),   // taille de design scalee
         NULL, NULL, inst, NULL);
     assert(hwnd != NULL && "CreateWindowEx a echoue");
+    BOOT_STEP("  .classe + fenetre");
 
     // Index global des noms (recherche "tout le disque" du popup chemin) : thread en
     // priorite FOND, demarre tout de suite pour etre pret quand l'utilisateur cherchera.
     nameindex_start();
+    BOOT_STEP("  .index de noms");
 
     // Cible de drag-and-drop OLE : la fenetre accepte les fichiers venus d'ailleurs
     // (Explorateur...). Les hooks dnd_* (plus haut) resolvent le panneau vise.
     dragdrop_register(hwnd);
+    BOOT_STEP("  .glisser-deposer OLE");
 
     // Frame CUSTOM (barre de titre retiree, cf. WM_NCCALCSIZE) : 1px de cadre etendu par DWM
     // pour recuperer l'OMBRE portee + le rendu fluide au resize. Puis SWP_FRAMECHANGED force
@@ -13758,11 +13767,13 @@ int main(int argc, char **argv) {
     if (pGetDpiForWindow) g_dpi_scale = (float)pGetDpiForWindow(hwnd) / 96.0f;
 
     LOG("DPI scale initial : %.2f", g_dpi_scale);
+    BOOT_STEP("  .cadre + DPI");
 
     // Icone "comete" de la fenetre (barre de titre + barre des taches), generee en code.
     { HICON ib = make_comet_icon(32), is = make_comet_icon(16);
       if (ib) SendMessageA(hwnd, WM_SETICON, ICON_BIG,   (LPARAM)ib);
       if (is) SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)is); }
+    BOOT_STEP("  .icone");
 
     if (!renderer_create(hwnd)) {   // device GPU + presentation + vsync + pipeline
         // C'est le SEUL echec ou l'on n'a pas de fenetre pour s'expliquer. Une boite qui dit
@@ -13785,6 +13796,7 @@ int main(int argc, char **argv) {
         g_surf_w = rc.right - rc.left;
         g_surf_h = rc.bottom - rc.top;
     }
+    BOOT_STEP("  .device GPU");
     BOOT_STEP("fenetre + rendu");
     renderer_set_vsync(g_vsync_on);   // preference persistee (Options)
     dpi_rebuild_fonts();   // polices a la taille physique du DPI + ROW_H + atlas courant

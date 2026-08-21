@@ -302,6 +302,10 @@ static void rerr(const char *stage) {
     _snprintf_s(s_err, sizeof(s_err), _TRUNCATE, "%s (0x%08lX)", stage, (unsigned long)GetLastError());
 }
 
+// Rien a prechauffer ici : un contexte WGL exige le HDC de la fenetre, donc la fenetre. Le
+// contrat existe quand meme, pour que les deux backends s'appellent pareil.
+void renderer_prewarm(void) { }
+
 int renderer_create(void *hwnd) {
     s_err[0] = 0;
     g_hwnd_r = (HWND)hwnd;

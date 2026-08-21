@@ -30,6 +30,11 @@ typedef struct Shape {
 
 // --- Cycle de vie / presentation (le renderer POSSEDE le device et la presentation) ---
 
+// Lance en ARRIERE-PLAN ce que la creation du renderer peut faire SANS la fenetre. A appeler le
+// plus tot possible : le cout ainsi mis en parallele est du temps que le demarrage payait seul.
+// Facultatif -- renderer_create marche sans, il fait alors le travail lui-meme.
+void renderer_prewarm(void);
+
 // Cree le device GPU + la chaine de presentation sur la fenetre. Renvoie 1 si OK.
 // `hwnd` est un HWND (void* pour ne pas trainer windows.h ici).
 int  renderer_create(void *hwnd);
