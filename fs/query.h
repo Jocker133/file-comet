@@ -89,4 +89,19 @@ int  query_token_has(const char *text, const char *key, const char *value);
 // Ajoute le jeton s'il manque, le retire s'il est present. 1 si `text` a change.
 int  query_token_toggle(char *text, int cap, const char *key, const char *value);
 
+// Retire TOUS les jetons portant cette cle. 1 si `text` a change.
+// Sert au clic EXCLUSIF : cliquer une pastille veut dire "celle-ci et rien d'autre", ce qui
+// suppose d'effacer les precedentes avant d'ecrire la nouvelle.
+int  query_key_clear(char *text, int cap, const char *key);
+
+// Nombre de jetons portant cette cle. Le clic exclusif s'en sert pour savoir si la pastille
+// cliquee etait DEJA la seule -- auquel cas il faut l'eteindre, pas la reposer.
+int  query_key_count(const char *text, const char *key);
+
+// Extensions couvertes par une valeur de "type:", separees par des espaces, ou NULL si la valeur
+// n'est pas une categorie (fichier, dossier) ou n'existe pas.
+// Un bouton "Documents" ne dit pas de lui-meme si un .csv en fait partie : la carte de survol
+// repond a la question au lieu de laisser essayer.
+const char *query_cat_exts(const char *value);
+
 #endif // QUERY_H

@@ -277,6 +277,56 @@ int query_token_toggle(char *text, int cap, const char *key, const char *value) 
     return 1;
 }
 
+const char *query_cat_exts(const char *value) {
+    if (!value) return NULL;
+    unsigned bit = 0;
+    for (int i = 0; i < TYPES_N; i++) if (eq_ci(value, TYPES[i].word)) { bit = TYPES[i].bit; break; }
+    if (!bit) return NULL;
+    for (int i = 0; i < CATS_N; i++) if (CATS[i].bit == bit) return CATS[i].exts;
+    return NULL;   // "file" / "folder" : une nature, pas une liste d'extensions
+}
+
+// Le jeton commence-t-il par "cle:" ? (comparaison de cle ENTIERE : "type:" ne se reconnait
+// pas dans "montype:image".)
+static int tok_has_key(const char *tok, int len, const char *key, int klen) {
+    return len > klen && tok[klen] == ':' && strncmp(tok, key, (size_t)klen) == 0;
+}
+
+int query_key_count(const char *text, const char *key) {
+    if (!text || !key) return 0;
+    int klen = (int)strlen(key), n = 0;
+    for (int i = 0; text[i]; ) {
+        while (text[i] == ' ' || text[i] == '\t') i++;
+        if (!text[i]) break;
+        int s = i;
+        while (text[i] && text[i] != ' ' && text[i] != '\t') i++;
+        if (tok_has_key(text + s, i - s, key, klen)) n++;
+    }
+    return n;
+}
+
+int query_key_clear(char *text, int cap, const char *key) {
+    (void)cap;
+    if (!text || !key) return 0;
+    int klen = (int)strlen(key), changed = 0;
+    for (int i = 0; text[i]; ) {
+        while (text[i] == ' ' || text[i] == '\t') i++;
+        if (!text[i]) break;
+        int s = i;
+        while (text[i] && text[i] != ' ' && text[i] != '\t') i++;
+        if (!tok_has_key(text + s, i - s, key, klen)) continue;
+        int from = s, to = i;
+        if (text[to] == ' ' || text[to] == '\t') to++;
+        else while (from > 0 && (text[from - 1] == ' ' || text[from - 1] == '\t')) from--;
+        memmove(text + from, text + to, strlen(text + to) + 1);
+        i = from;                       // le texte a glisse : on reprend a la meme place
+        changed = 1;
+    }
+    int n = (int)strlen(text);
+    while (n > 0 && (text[n - 1] == ' ' || text[n - 1] == '\t')) text[--n] = 0;
+    return changed;
+}
+
 int query_match_folded(const Query *q, const char *raw, const char *folded, int is_dir) {
     if (!match_shape(q, raw, is_dir)) return 0;
     for (int i = 0; i < q->inc_n; i++) if (!smatch_test_folded(&q->inc[i], folded)) return 0;

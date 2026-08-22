@@ -1829,6 +1829,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                             }
                         }
                         else if (row >= 0 && row < g_bcpop_visn) bcpop_activate(g_bcpop_vis[row]);
+                    } else {
+                        // Reste du popup : le bandeau de filtres. Il connait sa propre mise en
+                        // page, donc c'est lui qui decide -- on lui passe le clic.
+                        g_click = 1;
+                        g_click_ctrl = (wparam & MK_CONTROL) ? 1 : 0;
                     }
                     g_dirty = 1; if (g_ready) render_frame(hwnd);
                     return 0;
@@ -8259,6 +8264,103 @@ static void emit_text_hl(Font *f, const char *s, float x, float ty, Color base, 
         font_emit_text(&g_small_arena, f, s, x, ty, COL(base), cx, cy, cw, ch);
 }
 
+// --- Bandeau de PASTILLES de filtre -----------------------------------------------------------
+// Les pastilles n'ont pas d'etat a elles : elles LISENT la requete pour savoir si elles sont
+// enfoncees, et l'ECRIVENT quand on les presse. Il n'y a donc rien d'autre a consulter que le
+// texte affiche -- un filtre actif ne peut jamais rester invisible, et la touche Retour arriere
+// le defait comme le reste de la frappe.
+//
+// Clic = EXCLUSIF (cette categorie SEULE), Ctrl+clic = cumul. C'est le geste le plus frequent :
+// on veut presque toujours une categorie a la fois, et devoir d'abord DECOCHER la precedente
+// double le nombre de gestes pour rien. Recliquer la pastille deja seule allumee l'eteint --
+// l'aller-retour se fait au meme endroit, sans chercher un bouton "tout".
+typedef struct { const char *val; StrId lbl; float gap; } FiltPill;
+static const FiltPill FPILLS[] = {
+    { "file",     STR_FQ_FILES,     6.0f },   // nature...
+    { "folder",   STR_FQ_FOLDERS,  16.0f },   // ...puis un blanc : la categorie est une autre question
+    { "image",    STR_FQ_IMAGES,    6.0f },
+    { "video",    STR_FQ_VIDEOS,    6.0f },
+    { "audio",    STR_FQ_AUDIO,     6.0f },
+    { "document", STR_FQ_DOCS,      6.0f },
+    { "archive",  STR_FQ_ARCHIVES,  6.0f },
+    { "code",     STR_FQ_CODE,      6.0f },
+};
+#define FPILLS_N ((int)(sizeof(FPILLS) / sizeof(FPILLS[0])))
+
+// Hauteur du bandeau, marges comprises. Les deux popups la reservent avant de placer leur liste.
+static float filter_pills_h(void) { return 34.0f * g_dpi_scale; }
+
+// Dessine le bandeau et traite le clic. `query` est modifie SUR PLACE ; `*changed` passe a 1 si
+// la requete a bouge (l'appelant rejoue alors sa recherche et rembobine sa liste). `click` dit
+// si un clic gauche est a consommer cette image -- les deux popups ne l'apprennent pas au meme
+// moment, l'un le traite pendant le dessin, l'autre le recoit de la boucle de messages.
+static int draw_filter_pills(const Theme *th, char *query, int qcap, float bx, float by,
+                             float bw, float ao, int click, int ctrl, int *changed) {
+    int   cnt = 0;
+    float dpi = g_dpi_scale, lh = g_menu_font.line_height;
+    float bh = filter_pills_h();
+    float ph = 22.0f * dpi, py = by + (bh - ph) * 0.5f;
+    float x  = bx;
+    for (int i = 0; i < FPILLS_N; i++) {
+        const char *txt = tr(FPILLS[i].lbl);
+        float tw = font_text_width(&g_menu_font, txt);
+        float pw = tw + 18.0f * dpi;
+        if (x + pw > bx + bw) break;              // bandeau trop etroit : on s'arrete net
+        int on  = query_token_has(query, "type", FPILLS[i].val);
+        int hov = g_mouse_x >= (int)x && g_mouse_x < (int)(x + pw) &&
+                  g_mouse_y >= (int)py && g_mouse_y < (int)(py + ph);
+
+        Color bg = on ? th->accent : th->hover;
+        if (!on) bg.a *= hov ? 0.95f : 0.40f;
+        else if (hov) { bg.r += (1.0f - bg.r) * 0.18f; bg.g += (1.0f - bg.g) * 0.18f; bg.b += (1.0f - bg.b) * 0.18f; }
+        bg.a *= ao;
+        cnt += push_rect(&g_small_arena, x, py, pw, ph, COL(bg), ph * 0.5f, bx, by, bw, bh);
+
+        Color tc = on ? (Color){ 1, 1, 1, 1 } : th->text;
+        if (!on && !hov) tc.a *= 0.80f;
+        tc.a *= ao;
+        cnt += font_emit_text(&g_small_arena, &g_menu_font, txt, x + (pw - tw) * 0.5f,
+                              py + (ph - lh) * 0.5f, COL(tc), bx, by, bw, bh);
+
+        if (hov) {
+            // Ce que la categorie couvre VRAIMENT, en clair. La liste est coupee en lignes pour
+            // que la carte reste plus haute que large.
+            const char *ex = query_cat_exts(FPILLS[i].val);
+            if (ex && tooltip_hover(FPILLS[i].val, x, py + ph + 4.0f * dpi, TT_BELOW)) {
+                char line[64]; int ln = 0, first = 1;
+                for (const char *q = ex; ; ) {
+                    while (*q == ' ') q++;
+                    const char *s = q; while (*q && *q != ' ') q++;
+                    int wl = (int)(q - s);
+                    if (wl > 0 && ln && ln + 1 + wl >= (int)sizeof(line)) {
+                        line[ln] = 0; tooltip_row(first ? txt : "", line); first = 0; ln = 0;
+                    }
+                    if (wl > 0) {
+                        if (ln) line[ln++] = ' ';
+                        memcpy(line + ln, s, (size_t)wl); ln += wl;
+                    }
+                    if (!*q) break;
+                }
+                if (ln) { line[ln] = 0; tooltip_row(first ? txt : "", line); }
+            }
+            if (click) {
+                if (ctrl) query_token_toggle(query, qcap, "type", FPILLS[i].val);
+                else {
+                    // EXCLUSIF : on efface la cle avant de reposer la valeur -- sauf si cette
+                    // pastille etait deja la seule allumee, auquel cas le clic l'eteint.
+                    int alone = on && query_key_count(query, "type") == 1;
+                    query_key_clear(query, qcap, "type");
+                    if (!alone) query_token_toggle(query, qcap, "type", FPILLS[i].val);
+                }
+                *changed = 1; g_dirty = 1;
+            }
+        }
+        x += pw + FPILLS[i].gap * dpi;
+    }
+    if (click) g_click = 0;   // consomme : le clic ne doit pas retomber sur la liste en dessous
+    return cnt;
+}
+
 static void draw_bcpop(const Theme *th, int w, int h) {
     if (!g_bcpop_open) return;
     Font *f = &g_menu_font;
@@ -8307,11 +8409,16 @@ static void draw_bcpop(const Theme *th, int w, int h) {
     float fieldh = g_bcpop_path_mode ? 33.0f * dpi : lh + 14.0f * dpi;
     float footh = g_bcpop_path_mode ? lh + 14.0f * dpi : 0.0f;
     float rowh = 24.0f * dpi, padv = 5.0f * dpi;
+    // Le bandeau de filtres ne s'affiche qu'en mode RECHERCHE (mode chemin, sans separateur dans
+    // la frappe). Les deux autres modes n'ont nulle part ou l'ecrire : en completion de chemin le
+    // champ contient un chemin, et y glisser "type:image" le romprait ; en mode filtre la liste
+    // ne contient de toute facon que les dossiers voisins.
+    float pillsh = (g_bcpop_path_mode && gmode) ? filter_pills_h() : 0.0f;
     int   maxvis = g_bcpop_path_mode ? 24 : 14;   // mode chemin : grande liste (~24 lignes)
     int   shown = n < maxvis ? n : maxvis;
     float listh = (n == 0 ? 1 : shown) * rowh;
     float busyh = (g_bcpop_path_mode && nameindex_busy()) ? rowh : 0.0f;   // ligne temoin d'indexation
-    float ph = padv + fieldh + 1.0f + 4.0f * dpi + listh + busyh + padv + footh;
+    float ph = padv + fieldh + 1.0f + pillsh + 4.0f * dpi + listh + busyh + padv + footh;
     float px = g_bcpop_ax - 6.0f * dpi, py = g_bcpop_ay;
     if (pw > (float)w - 8.0f) pw = (float)w - 8.0f;
     if (px + pw > (float)w - 4.0f) px = (float)w - 4.0f - pw;
@@ -8438,6 +8545,22 @@ static void draw_bcpop(const Theme *th, int w, int h) {
     { Color sep = th->text_faint; sep.a = 0.30f;
       push_rect(&g_small_arena, px + 1.0f, fy + fieldh, pw - 2.0f, 1.0f, COL(sep), 0, px, py, pw, ph); }
 
+    if (pillsh > 0.0f) {
+        int qch = 0;
+        draw_filter_pills(th, g_bcpop_query, (int)sizeof(g_bcpop_query), px + 10.0f * dpi,
+                          fy + fieldh + 1.0f, pw - 20.0f * dpi, 1.0f, g_click, g_click_ctrl, &qch);
+        // La requete a change sous la liste deja construite pour CETTE image : on rembobine et on
+        // laisse l'image suivante rebatir. Garder la selection n'aurait aucun sens -- elle
+        // designerait une ligne d'un autre resultat.
+        // Le curseur suit le jeton qu'on vient d'ecrire : sans ca il resterait plante au milieu
+        // de la frappe, et la touche suivante s'insererait AVANT le mot-cle.
+        if (qch) {
+            ef_end(&g_bcpop_ef, g_bcpop_query, 0);
+            g_bcpop_sel = 0; g_bcpop_scroll = 0.0f;
+            return;
+        }
+    }
+
     if (g_bcpop_path_mode) {   // pied : aides clavier (memes keycaps que le Go To)
         float footy0 = py + ph - footh;
         { Color sl = th->text_faint; sl.a = 0.22f;
@@ -8479,14 +8602,14 @@ static void draw_bcpop(const Theme *th, int w, int h) {
         if (nameindex_busy()) {
             char ib[80];
             snprintf(ib, sizeof(ib), "indexation du disque en cours... (%d)", nameindex_count());
-            float iby = fy + fieldh + 1.0f + 4.0f * dpi + listh + (rowh - lh) * 0.5f;
+            float iby = fy + fieldh + 1.0f + pillsh + 4.0f * dpi + listh + (rowh - lh) * 0.5f;
             font_emit_text(&g_small_arena, f, ib, px + 14.0f * dpi, iby, COL(th->text_faint), px, py, pw, ph);
             g_dirty = 1;
         }
     }
 
     // Liste (dossiers d'abord) : icone + nom ; selection = bande accent + texte blanc.
-    float y = fy + fieldh + 1.0f + 4.0f * dpi; g_bcpop_listy = y;
+    float y = fy + fieldh + 1.0f + pillsh + 4.0f * dpi; g_bcpop_listy = y;
     if (n == 0) {
         font_emit_text(&g_small_arena, f, "â", px + 14.0f * dpi, y + (rowh - lh) * 0.5f,   // tiret cadratin : aucun resultat
                        COL(th->text_faint), px, py, pw, ph);
@@ -8738,9 +8861,22 @@ static int goto_ci_find(const char *hay, const char *needle, int *lo, int *hi) {
 // non selectionnable, repliable) suivi de ses items. Une section REPLIEE n'emet que son
 // en-tete. Quand un filtre est actif, on APLATIT (aucun en-tete, juste les resultats). Une
 // section sans aucun item voit son en-tete retire. Renvoie le nombre de lignes.
+// Une ligne LOCALE (recent, marque-page, lecteur, emplacement) survit-elle a la requete ?
+// Ces lignes sont TOUTES des dossiers : un filtre de categorie les ecarte donc en bloc, et c'est
+// bien ce qu'on veut -- demander les images ne doit pas laisser trainer des lecteurs au milieu.
+static int goto_q_keep(const Query *q, const char *label, const char *path) {
+    if (!query_shape_ok(q, label, 1)) return 0;
+    for (int t = 0; t < q->inc_n; t++)
+        if (!goto_ci_contains(label, q->inc_raw[t]) && !goto_ci_contains(path, q->inc_raw[t])) return 0;
+    for (int t = 0; t < q->exc_n; t++)
+        if (goto_ci_contains(label, q->exc_raw[t]) || goto_ci_contains(path, q->exc_raw[t])) return 0;
+    return 1;
+}
+
 static int goto_build(GotoRow *out, int cap) {
     int n = 0;
     int filtering = g_goto_query[0] != 0;
+    Query gq; query_parse(&gq, g_goto_query);
 
     // --- Section "Recents" (dossiers recemment ouverts, plus recent en tete) ---
     {
@@ -8753,8 +8889,7 @@ static int goto_build(GotoRow *out, int cap) {
             const char *label = (bs && bs[1]) ? bs + 1 : p;     // nom du dossier (ou chemin si racine)
             int tp = (_stricmp(p, THISPC_PATH) == 0);           // recent "Ce PC" : libelle traduit + glyphe
             if (tp) label = tr(STR_SIDEBAR_DRIVES);
-            if (filtering && !goto_ci_contains(label, g_goto_query) &&
-                             !goto_ci_contains(p, g_goto_query)) continue;
+            if (filtering && !goto_q_keep(&gq, label, p)) continue;
             float u0 = 0, v0 = 0, u1 = 0, v1 = 0;
             if (!tp) icons_get_path(p, &u0, &v0, &u1, &v1);
             out[n++] = (GotoRow){ label, p, u0, v0, u1, v1, tp, 0, -1, 0 };
@@ -8768,8 +8903,7 @@ static int goto_build(GotoRow *out, int cap) {
         if (!filtering && n < cap) { hdr = n; out[n++] = (GotoRow){ tr(STR_SIDEBAR_BOOKMARKS), "", 0,0,0,0, 0, 1, GS_BOOKMARKS, ICON_BOOKMARK }; }
         if (filtering || !coll)
         for (int i = 0; i < g_bm_n && n < cap; i++) {
-            if (filtering && !goto_ci_contains(g_bm[i].label, g_goto_query) &&
-                             !goto_ci_contains(g_bm[i].path, g_goto_query)) continue;
+            if (filtering && !goto_q_keep(&gq, g_bm[i].label, g_bm[i].path)) continue;
             out[n++] = (GotoRow){ g_bm[i].label, g_bm[i].path, g_bm[i].u0, g_bm[i].v0, g_bm[i].u1, g_bm[i].v1, g_bm[i].is_thispc, 0, -1, 0 };
         }
         if (hdr >= 0 && g_bm_n == 0) out[hdr].dim = 1;   // vide -> en-tete grisee (, plus retiree)
@@ -8784,8 +8918,7 @@ static int goto_build(GotoRow *out, int cap) {
         if (filtering || !coll)
         for (int i = 0; i < np && n < cap; i++) {
             if (!pl[i].is_drive || !pl[i].path[0]) continue;
-            if (filtering && !goto_ci_contains(pl[i].label, g_goto_query) &&
-                             !goto_ci_contains(pl[i].path, g_goto_query)) continue;
+            if (filtering && !goto_q_keep(&gq, pl[i].label, pl[i].path)) continue;
             // La JAUGE n'a de sens que dans la section "Stockage", ou l'on vient justement voir
             // l'etat des lecteurs. En resultat de RECHERCHE, la ligne repond a "ou veux-tu
             // aller ?" : le taux de remplissage n'est pas la reponse, et il forcait un lecteur a
@@ -8806,8 +8939,7 @@ static int goto_build(GotoRow *out, int cap) {
         if (filtering || !coll)
         for (int i = 0; i < np && n < cap; i++) {
             if (pl[i].is_header || pl[i].is_drive || pl[i].is_netadd || !pl[i].path[0]) continue;
-            if (filtering && !goto_ci_contains(pl[i].label, g_goto_query) &&
-                             !goto_ci_contains(pl[i].path, g_goto_query)) continue;
+            if (filtering && !goto_q_keep(&gq, pl[i].label, pl[i].path)) continue;
             out[n++] = (GotoRow){ pl[i].label, pl[i].path, pl[i].u0, pl[i].v0, pl[i].u1, pl[i].v1, pl[i].is_thispc, 0, -1, 0 };
         }
         if (hdr >= 0) { int has = 0; for (int i = 0; i < np; i++) if (!pl[i].is_header && !pl[i].is_drive && !pl[i].is_netadd && pl[i].path[0]) { has = 1; break; }
@@ -8912,7 +9044,8 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
 
     // Hauteur CIBLE = contenu exact, bornee a l'ecran. La hauteur reelle GLISSE vers la cible
     // (animation de fermeture/ouverture du bas du popup).
-    float contentH = searchh + listgap + (float)nrows * rowh + 6.0f * dpi + footh;
+    float pillsh = filter_pills_h();
+    float contentH = searchh + pillsh + listgap + (float)nrows * rowh + 6.0f * dpi + footh;
     float maxH = (float)h - py - 16.0f * dpi;
     float targetH = contentH; if (targetH > maxH) targetH = maxH; if (targetH < 150.0f * dpi) targetH = 150.0f * dpi;
     if (g_goto_h <= 0.0f) g_goto_h = targetH;          // (re)ouverture : pas d'animation, on part a la bonne taille
@@ -9000,8 +9133,17 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
     { Color sl = th->text_faint; sl.a = 0.25f;   // separateur sous le champ
       cnt += push_rect(&g_small_arena, sx, sy + searchh, sw, 1.0f, COL(goa(sl, ao)), 0, px, py, pw, ph); }
 
+    {   int qch = 0;
+        cnt += draw_filter_pills(th, g_goto_query, (int)sizeof(g_goto_query), sx, sy + searchh + 1.0f,
+                                 sw, ao, g_click, g_click_ctrl, &qch);
+        // La requete a change sous la liste deja construite pour CETTE image : on rembobine et on
+        // laisse l'image suivante rebatir, plutot que de garder une selection qui designerait une
+        // ligne d'un autre resultat.
+        if (qch) { g_goto_sel = 0; g_goto_scroll = 0.0f; g_goto_fresh = 1; return cnt; }
+    }
+
     // Liste (groupee en sections) -- les lignes sont deja construites en haut (rows/nrows).
-    float listy = sy + searchh + listgap;
+    float listy = sy + searchh + pillsh + listgap;
     float listh = py + ph - footh - listy;
     int   nvis  = (int)(listh / rowh) + 1;
     // Defilement : garde la selection visible quand ELLE bouge (clavier) -- pas a chaque

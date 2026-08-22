@@ -528,6 +528,51 @@ static void test_query_token(void) {
     CHECK_EQ(query_match(&q, "note.txt", 0), 0);
 }
 
+// query_key_clear / query_key_count : ce dont le clic EXCLUSIF se sert. Cliquer une pastille
+// veut dire "celle-ci et rien d'autre" -- donc effacer les precedentes avant d'ecrire.
+static void test_query_key(void) {
+    char t[256];
+
+    snprintf(t, sizeof(t), "%s", "rapport type:image type:video ext:pdf");
+    CHECK_EQ(query_key_count(t, "type"), 2);
+    CHECK_EQ(query_key_count(t, "ext"), 1);
+    CHECK_EQ(query_key_count(t, "taille"), 0);
+
+    // On efface UNE cle, les autres jetons et les termes restent intacts.
+    CHECK_EQ(query_key_clear(t, sizeof(t), "type"), 1);
+    CHECK_STR(t, "rapport ext:pdf");
+    CHECK_EQ(query_key_clear(t, sizeof(t), "type"), 0);   // deja vide : rien a faire
+
+    // Jetons ADJACENTS : le glissement du texte ne doit pas en sauter un.
+    snprintf(t, sizeof(t), "%s", "type:image type:video type:audio");
+    CHECK_EQ(query_key_clear(t, sizeof(t), "type"), 1);
+    CHECK_STR(t, "");
+
+    // En tete, au milieu, en fin -- un seul espace subsiste entre les voisins.
+    snprintf(t, sizeof(t), "%s", "type:image a b");
+    query_key_clear(t, sizeof(t), "type"); CHECK_STR(t, "a b");
+    snprintf(t, sizeof(t), "%s", "a type:image b");
+    query_key_clear(t, sizeof(t), "type"); CHECK_STR(t, "a b");
+    snprintf(t, sizeof(t), "%s", "a b type:image");
+    query_key_clear(t, sizeof(t), "type"); CHECK_STR(t, "a b");
+
+    // CLE ENTIERE : "type" ne se reconnait pas dans "montype", ni dans un terme sans deux-points.
+    snprintf(t, sizeof(t), "%s", "montype:image typex:a type");
+    CHECK_EQ(query_key_count(t, "type"), 0);
+    CHECK_EQ(query_key_clear(t, sizeof(t), "type"), 0);
+    CHECK_STR(t, "montype:image typex:a type");
+
+    // Le geste EXCLUSIF au complet : effacer la cle, puis poser une seule valeur.
+    snprintf(t, sizeof(t), "%s", "rapport type:image type:video");
+    query_key_clear(t, sizeof(t), "type");
+    query_token_toggle(t, sizeof(t), "type", "audio");
+    CHECK_STR(t, "rapport type:audio");
+    CHECK_EQ(query_key_count(t, "type"), 1);
+
+    CHECK_EQ(query_key_count(NULL, "type"), 0);
+    CHECK_EQ(query_key_clear(NULL, 0, "type"), 0);
+}
+
 static void test_filter_relation(void) {
     CHECK_EQ(filter_relation("doc",  "doc"),   FILTER_IDENTICAL);
     CHECK_EQ(filter_relation("doc",  "docu"),  FILTER_EXTENSION);
@@ -1713,6 +1758,7 @@ int main(void) {
     RUN_TEST(test_shell_hostile);
     RUN_TEST(test_query);
     RUN_TEST(test_query_token);
+    RUN_TEST(test_query_key);
 
     RUN_TEST(test_filter_relation);
     RUN_TEST(test_filter_match);
