@@ -8371,16 +8371,18 @@ static void draw_bcpop(const Theme *th, int w, int h) {
         // croix sont DESSINEES (draw_nav_arrow / draw_cross_icon), pas prises dans la police.
         for (int b = 0; b < 4; b++) {
             float bx2 = clusterx + (float)b * btnw;
-            int bhov = g_mouse_x >= (int)bx2 && g_mouse_x < (int)(bx2 + btnw) &&
+            // Un bouton INDISPONIBLE ne repond a rien. L'etat se calcule donc AVANT le survol,
+            // et le survol en depend : sinon la fleche grisee prenait un fond, son trait
+            // foncait comme s'il etait cliquable, et le clic partait quand meme. Une commande
+            // qui s'allume sous le curseur promet une action -- elle doit la tenir.
+            int ben = (b == 0) ? (P->back_n > 0) : (b == 1) ? (P->fwd_n > 0) :
+                      (b == 2) ? (!P->is_thispc && (int)strlen(P->dir) > 3) : 1;
+            int bhov = ben && g_mouse_x >= (int)bx2 && g_mouse_x < (int)(bx2 + btnw) &&
                        (float)g_mouse_y >= fy && (float)g_mouse_y < fy + fieldh;
             if (bhov) {
                 Color hb = (b == 3) ? (Color){ 0.85f, 0.30f, 0.25f, 0.85f } : th->hover;   // X = rouge au survol
                 push_rect(&g_small_arena, bx2 + 2.0f, fy + 2.0f, btnw - 4.0f, fieldh - 4.0f, COL(hb), 5.0f, px, py, pw, ph);
             }
-            // Etats : precedent/suivant selon l'historique du panneau actif, parent
-            // selon le dossier ; un bouton INDISPONIBLE est tres clair.
-            int ben = (b == 0) ? (P->back_n > 0) : (b == 1) ? (P->fwd_n > 0) :
-                      (b == 2) ? (!P->is_thispc && (int)strlen(P->dir) > 3) : 1;
             // Gris clair si indisponible, gris a peine plus fonce si cliquable (jamais noir).
             Color gen = { th->text_faint.r * 0.7f + th->text.r * 0.3f, th->text_faint.g * 0.7f + th->text.g * 0.3f,
                           th->text_faint.b * 0.7f + th->text.b * 0.3f, 1.0f };
@@ -8948,15 +8950,18 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
         // Fleches et croix DESSINEES (draw_nav_arrow / draw_cross_icon), pas des glyphes.
         for (int b = 0; b < 4; b++) {
             float bx = clusterx + (float)b * btnw;
-            int bhov = g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + btnw) &&
+            // Un bouton INDISPONIBLE ne repond a rien. L'etat se calcule donc AVANT le survol,
+            // et le survol en depend : sinon la fleche grisee prenait un fond, son trait
+            // foncait comme s'il etait cliquable, et le clic partait quand meme. Une commande
+            // qui s'allume sous le curseur promet une action -- elle doit la tenir.
+            int ben = (b == 0) ? (P->back_n > 0) : (b == 1) ? (P->fwd_n > 0) :
+                      (b == 2) ? (!P->is_thispc && (int)strlen(P->dir) > 3) : 1;
+            int bhov = ben && g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + btnw) &&
                        g_mouse_y >= (int)sy && g_mouse_y < (int)(sy + searchh);
             if (bhov) {
                 Color hb = (b == 3) ? (Color){ 0.85f, 0.30f, 0.25f, 0.85f } : th->hover;   // X = rouge au survol
                 cnt += push_rect(&g_small_arena, bx + 2.0f, sy + 4.0f, btnw - 4.0f, searchh - 8.0f, COL(goa(hb, ao)), 5.0f, sx, sy, sw, searchh);
             }
-            // Fleches en gris clair, croix un peu plus FONCEE ; glyphes plus grands (nets).
-            int ben = (b == 0) ? (P->back_n > 0) : (b == 1) ? (P->fwd_n > 0) :
-                      (b == 2) ? (!P->is_thispc && (int)strlen(P->dir) > 3) : 1;
             // Gris clair si indisponible, gris a peine plus fonce si cliquable (jamais noir).
             Color gen = { th->text_faint.r * 0.7f + th->text.r * 0.3f, th->text_faint.g * 0.7f + th->text.g * 0.3f,
                           th->text_faint.b * 0.7f + th->text.b * 0.3f, 1.0f };
