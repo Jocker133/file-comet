@@ -277,6 +277,11 @@ int query_token_toggle(char *text, int cap, const char *key, const char *value) 
     return 1;
 }
 
+unsigned query_name_cats(const char *name) {
+    char e[Q_EXTLEN]; ext_of(name, e, Q_EXTLEN);
+    return cat_bits(e);
+}
+
 const char *query_cat_exts(const char *value) {
     if (!value) return NULL;
     unsigned bit = 0;

@@ -671,6 +671,7 @@ static int   g_bcpop_open = 0;
 static char  g_bcpop_dir[1024];             // dossier liste
 static float g_bcpop_ax = 0, g_bcpop_ay = 0;   // ancre (pastille du segment / sous la toolbar)
 static char  g_bcpop_query[1024] = "";      // filtre (mode chevron) OU chemin complet (mode segment actif)
+static char  g_bcpop_ftags[96] = "";        // jetons des pastilles (cf. g_goto_ftags)
 static int   g_bcpop_path_mode = 0;         // 1 = popup "segment actif" : champ chemin + boutons nav + pied keycaps
 static EditField g_bcpop_ef;
 static int   g_bcpop_sel = 0;               // ligne selectionnee (liste filtree)
@@ -725,6 +726,13 @@ static int   goto_ci_find(const char *hay, const char *needle, int *lo, int *hi)
 // (marque-pages + raccourcis), navigation clavier. Etat lu par window_proc (clavier modal).
 static int   g_goto_open = 0;
 static char  g_goto_query[128] = "";
+// Jetons ECRITS PAR LES PASTILLES, tenus a l'ecart de la frappe. Ils vivaient dans le champ, ou
+// ils encombraient la lecture et, surtout, se collaient a la lettre suivante : taper "n" apres
+// avoir clique Documents donnait "type:documentn", qui ne veut plus rien dire. Le bandeau montre
+// deja l'etat des filtres juste sous le champ -- les cacher du texte ne les rend pas invisibles.
+// Une requete TAPEE a la main ("type:image") continue de marcher : les deux sources sont
+// concatenees avant l'analyse.
+static char  g_goto_ftags[96] = "";
 static int   g_goto_caret = 0;          // curseur dans le champ (offset d'octet)
 static int   g_goto_sel = 0;            // index selectionne (dans la liste filtree)
 static int   g_goto_count = 0;          // nb d'entrees filtrees (pose a la frame)
@@ -4126,7 +4134,7 @@ void command_app_action(int what) {
             break;
         case CMDA_OPEN_GOTO:
             g_hampop_open = 0;
-            g_goto_open = 1; g_goto_query[0] = 0; g_goto_caret = 0; g_goto_sel = 0;
+            g_goto_open = 1; g_goto_query[0] = 0; g_goto_ftags[0] = 0; g_goto_caret = 0; g_goto_sel = 0;
             g_goto_scroll = 0.0f; g_goto_h = 0.0f; g_goto_open_t = 0.0f; g_goto_fresh = 1;
             break;
         case CMDA_SPLIT_V: g_split_req = SPLIT_V; break;
@@ -5529,7 +5537,7 @@ static void bcpop_scan(const char *dir) {
 static void bcpop_open_for(const char *dir, float ax, float ay) {
     bcpop_scan(dir);
     g_bcpop_ax = ax; g_bcpop_ay = ay;
-    g_bcpop_open = 1; g_bcpop_path_mode = 0; g_bcpop_query[0] = 0; ef_reset(&g_bcpop_ef);
+    g_bcpop_open = 1; g_bcpop_path_mode = 0; g_bcpop_query[0] = 0; g_bcpop_ftags[0] = 0; ef_reset(&g_bcpop_ef);
     g_bcpop_sel = 0; g_bcpop_scroll = 0;
     g_dirty = 1;
 }
@@ -5540,7 +5548,7 @@ static void bcpop_open_path(const char *dir, float ax, float ay) {
     snprintf(g_bcpop_query, sizeof(g_bcpop_query), (dl && dir[dl - 1] == '\\') ? "%s" : "%s\\", dir);
     bcpop_scan(g_bcpop_query);   // g_bcpop_dir = forme AVEC '\' final (== partie dossier du champ)
     g_bcpop_ax = ax; g_bcpop_ay = ay;
-    g_bcpop_open = 1; g_bcpop_path_mode = 1;
+    g_bcpop_open = 1; g_bcpop_path_mode = 1; g_bcpop_ftags[0] = 0;
     ef_select_all(&g_bcpop_ef, g_bcpop_query);
     g_bcpop_sel = -1; g_bcpop_scroll = 0;   // aucune ligne focalisee a l'ouverture
     g_dirty = 1;
@@ -8136,10 +8144,14 @@ static void emit_text_hl(Font *f, const char *s, float x, float ty, Color base, 
 }
 
 // --- Bandeau de PASTILLES de filtre -----------------------------------------------------------
-// Les pastilles n'ont pas d'etat a elles : elles LISENT la requete pour savoir si elles sont
-// enfoncees, et l'ECRIVENT quand on les presse. Il n'y a donc rien d'autre a consulter que le
-// texte affiche -- un filtre actif ne peut jamais rester invisible, et la touche Retour arriere
-// le defait comme le reste de la frappe.
+// Les pastilles n'ont pas d'etat a elles : elles lisent et ecrivent une petite chaine de jetons
+// ("type:image type:video") tenue A COTE de la frappe. Elle a d'abord vecu DANS le champ, ce qui
+// paraissait plus honnete -- le filtre s'y lisait en clair. Mais le champ sert a taper : le jeton
+// s'y collait a la lettre suivante ("type:documentn"), et il fallait avoir remarque qu'un espace
+// manquait pour comprendre pourquoi la recherche ne rendait plus rien. Le bandeau, lui, montre
+// deja l'etat des filtres a l'endroit exact ou on les a poses : les sortir du texte ne les rend
+// pas invisibles, ca leur donne juste leur propre place. Une requete tapee a la main marche
+// toujours -- les deux sources sont concatenees avant l'analyse.
 //
 // Clic = EXCLUSIF (cette categorie SEULE), Ctrl+clic = cumul. C'est le geste le plus frequent :
 // on veut presque toujours une categorie a la fois, et devoir d'abord DECOCHER la precedente
@@ -8256,11 +8268,14 @@ static void draw_bcpop(const Theme *th, int w, int h) {
     int n = 0;
     if (gmode) {
         // Reutilise goto_build (il lit g_goto_query) : on lui prete notre filtre le temps de l'appel.
-        char qsave[128];
+        char qsave[128], tsave[96];
         snprintf(qsave, sizeof(qsave), "%s", g_goto_query);
+        snprintf(tsave, sizeof(tsave), "%s", g_goto_ftags);
         snprintf(g_goto_query, sizeof(g_goto_query), "%s", g_bcpop_query);
+        snprintf(g_goto_ftags, sizeof(g_goto_ftags), "%s", g_bcpop_ftags);
         n = goto_build(g_bcpop_grows, (int)(sizeof(g_bcpop_grows) / sizeof(g_bcpop_grows[0])));
         snprintf(g_goto_query, sizeof(g_goto_query), "%s", qsave);
+        snprintf(g_goto_ftags, sizeof(g_goto_ftags), "%s", tsave);
         g_bcpop_visn = 0;
     } else {
         for (int k = 0; k < g_bcpop_n; k++) {
@@ -8418,15 +8433,12 @@ static void draw_bcpop(const Theme *th, int w, int h) {
 
     if (pillsh > 0.0f) {
         int qch = 0;
-        draw_filter_pills(th, g_bcpop_query, (int)sizeof(g_bcpop_query), px + 10.0f * dpi,
+        draw_filter_pills(th, g_bcpop_ftags, (int)sizeof(g_bcpop_ftags), px + 10.0f * dpi,
                           fy + fieldh + 1.0f, pw - 20.0f * dpi, 1.0f, g_click, g_click_ctrl, &qch);
         // La requete a change sous la liste deja construite pour CETTE image : on rembobine et on
         // laisse l'image suivante rebatir. Garder la selection n'aurait aucun sens -- elle
         // designerait une ligne d'un autre resultat.
-        // Le curseur suit le jeton qu'on vient d'ecrire : sans ca il resterait plante au milieu
-        // de la frappe, et la touche suivante s'insererait AVANT le mot-cle.
         if (qch) {
-            ef_end(&g_bcpop_ef, g_bcpop_query, 0);
             g_bcpop_sel = 0; g_bcpop_scroll = 0.0f;
             return;
         }
@@ -8670,7 +8682,7 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
         switch (clicked) {
             case HACT_SAVELAYOUT: settings_save(g_hwnd); break;   // sauvegarde immediate de la disposition
             case HACT_GOTO:                                       // ouvre le popup central "Aller a..."
-                g_goto_open = 1; g_goto_query[0] = 0; g_goto_caret = 0; g_goto_sel = 0; g_goto_scroll = 0.0f; g_goto_h = 0.0f; g_goto_open_t = 0.0f; g_goto_fresh = 1;
+                g_goto_open = 1; g_goto_query[0] = 0; g_goto_ftags[0] = 0; g_goto_caret = 0; g_goto_sel = 0; g_goto_scroll = 0.0f; g_goto_h = 0.0f; g_goto_open_t = 0.0f; g_goto_fresh = 1;
                 break;
             case HACT_COMMANDS:                                   // ouvre la palette de commandes
                 g_cmd_open = 1; g_cmd_query[0] = 0; g_cmd_caret = 0; g_cmd_sel = 0; g_cmd_cat = -1; g_cmd_scroll = 0.0f; g_cmd_h = 0.0f; g_cmd_open_t = 0.0f; g_cmd_fresh = 1;
@@ -8746,8 +8758,12 @@ static int goto_q_keep(const Query *q, const char *label, const char *path) {
 
 static int goto_build(GotoRow *out, int cap) {
     int n = 0;
-    int filtering = g_goto_query[0] != 0;
-    Query gq; query_parse(&gq, g_goto_query);
+    // Ce sur quoi on cherche vraiment : ce qui est tape, plus ce que les pastilles ont pose.
+    char effq[224];
+    if (g_goto_query[0] && g_goto_ftags[0]) snprintf(effq, sizeof(effq), "%s %s", g_goto_query, g_goto_ftags);
+    else snprintf(effq, sizeof(effq), "%s", g_goto_ftags[0] ? g_goto_ftags : g_goto_query);
+    int filtering = effq[0] != 0;
+    Query gq; query_parse(&gq, effq);
 
     // --- Section "Recents" (dossiers recemment ouverts, plus recent en tete) ---
     {
@@ -8825,14 +8841,14 @@ static int goto_build(GotoRow *out, int cap) {
         static NameHit ihits[300];
         static GotoRow irows[300];
         static char    ipool[300 * 300];   // chemins reconstruits (stables entre frames)
-        static char    lastq[128] = "";
+        static char    lastq[224] = "";
         static int     lastcount = -1, irn = 0;
         static double  lastt = 0.0;
         int idxcount = nameindex_count();
         double nowt = now_ms();
-        if (strcmp(lastq, g_goto_query) != 0 || (idxcount != lastcount && nowt - lastt > 400.0)) {
-            int hn = nameindex_search(g_goto_query, ihits, 300);
-            snprintf(lastq, sizeof(lastq), "%s", g_goto_query);
+        if (strcmp(lastq, effq) != 0 || (idxcount != lastcount && nowt - lastt > 400.0)) {
+            int hn = nameindex_search(g_goto_query, g_goto_ftags, ihits, 300);
+            snprintf(lastq, sizeof(lastq), "%s", effq);
             lastcount = idxcount; lastt = nowt;
             irn = 0;
             int pp = 0;
@@ -9005,7 +9021,7 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
       cnt += push_rect(&g_small_arena, sx, sy + searchh, sw, 1.0f, COL(goa(sl, ao)), 0, px, py, pw, ph); }
 
     {   int qch = 0;
-        cnt += draw_filter_pills(th, g_goto_query, (int)sizeof(g_goto_query), sx, sy + searchh + 1.0f,
+        cnt += draw_filter_pills(th, g_goto_ftags, (int)sizeof(g_goto_ftags), sx, sy + searchh + 1.0f,
                                  sw, ao, g_click, g_click_ctrl, &qch);
         // La requete a change sous la liste deja construite pour CETTE image : on rembobine et on
         // laisse l'image suivante rebatir, plutot que de garder une selection qui designerait une
@@ -9394,7 +9410,7 @@ static int cmd_run(int action, HWND hwnd) {
         case CA_FORWARD: g_nav_forward = 1; break;
         case CA_UP: g_nav_up = 1; break;
         case CA_GOTO:
-            g_goto_open = 1; g_goto_query[0] = 0; g_goto_caret = 0; g_goto_sel = 0;
+            g_goto_open = 1; g_goto_query[0] = 0; g_goto_ftags[0] = 0; g_goto_caret = 0; g_goto_sel = 0;
             g_goto_scroll = 0.0f; g_goto_h = 0.0f; g_goto_open_t = 0.0f; g_goto_fresh = 1;
             break;
         case CA_THEME: g_theme_idx = (g_theme_idx + 1) % g_theme_count; settings_mark_dirty(); break;

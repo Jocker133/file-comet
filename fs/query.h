@@ -98,6 +98,12 @@ int  query_key_clear(char *text, int cap, const char *key);
 // cliquee etait DEJA la seule -- auquel cas il faut l'eteindre, pas la reposer.
 int  query_key_count(const char *text, const char *key);
 
+// Bits de categorie (QC_*) d'un nom de fichier, d'apres son extension ; 0 si aucune.
+// L'index de noms s'en sert pour CACHER la categorie dans l'entree au moment de l'indexation :
+// filtrer sur "type:document" n'a alors plus a suivre le pointeur vers le pool de noms, ni a
+// chercher l'extension dans une liste, pour chaque entree du disque.
+unsigned query_name_cats(const char *name);
+
 // Extensions couvertes par une valeur de "type:", separees par des espaces, ou NULL si la valeur
 // n'est pas une categorie (fichier, dossier) ou n'existe pas.
 // Un bouton "Documents" ne dit pas de lui-meme si un .csv en fait partie : la carte de survol

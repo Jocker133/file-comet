@@ -35,10 +35,20 @@
 #define SBLOCK_MASK  (SBLOCK_SIZE - 1)
 #define SBLOCK_MAX   4096
 
+// L'octet `flags` : la nature, puis la CATEGORIE deduite de l'extension, calculee UNE FOIS a
+// l'indexation. Sans elle, filtrer sur "type:document" obligeait a suivre le pointeur vers le
+// pool de noms pour chacune des millions d'entrees du disque, puis a chercher l'extension dans
+// une liste de mots -- soit un defaut de cache et un balayage de chaine par entree, pour n'en
+// garder que quelques pour cent. Cachee ici, la question se tranche par un ET binaire, sans
+// jamais toucher au nom. L'octet existait deja et ne servait qu'a dire "dossier".
+#define IDX_ISDIR   0x80u
+#define IDX_CATMASK 0x3Fu       // QC_IMAGE..QC_CODE, decales de 2 (cf. query.h)
+#define IDX_CATSHIFT 2
+
 typedef struct {
     unsigned name;          // offset encode du nom : (bloc << 20) | position
     int parent;             // index de l'entree parente ; -1 = racine de lecteur
-    unsigned char isdir;
+    unsigned char flags;    // IDX_ISDIR + categorie du nom, cf. plus bas
     unsigned char depth;    // profondeur (racine = 0), CACHEE ici : le score n'a plus a remonter
     unsigned short mask;    // lettres presentes dans le nom (cf. idx_mask) -- LOGE DANS LE
                             // REMPLISSAGE : l'entree faisait deja 12 octets pour 10 utiles.
@@ -121,7 +131,8 @@ static size_t    g_bm_cap  = 0;               // capacite, en mots de 32 bits
 static int       g_bm_upto = 0;               // nombre d'entrees couvertes par le bitmap
 static int       g_bm_gen  = -1;
 static int       g_bm_ok   = 0;
-static char      g_bmq[128] = "";             // requete (minuscules) a laquelle il repond
+static char      g_bmq[128] = "";             // partie TAPEE (minuscules) a laquelle il repond
+static char      g_bmtags[96] = "";           // et mots-cles qui l'accompagnaient
 
 // Capacite pour `n` entrees. HEAP_ZERO_MEMORY ne met a zero que l'EXTENSION lors d'un
 // reagrandissement : les bits deja calcules sont conserves, ce qui est exactement voulu.
@@ -261,7 +272,9 @@ static int idx_add(IdxGen *g, const char *name_utf8, int parent, int isdir) {
     unsigned off = idx_addname(g, name_utf8);
     if (off == ~0u) return -1;
     IdxEntry *e = &g->eblk[i >> EBLOCK_SHIFT][i & EBLOCK_MASK];
-    e->name = off; e->parent = parent; e->isdir = (unsigned char)isdir;
+    e->name = off; e->parent = parent;
+    e->flags = (unsigned char)(isdir ? IDX_ISDIR
+                                     : ((query_name_cats(name_utf8) >> IDX_CATSHIFT) & IDX_CATMASK));
     e->mask = idx_mask(name_utf8);
     e->depth = (parent >= 0) ? (unsigned char)(idx_get(g, parent)->depth + (idx_get(g, parent)->depth < 255)) : 0;
     InterlockedIncrement(&g->count);         // l'entree devient visible ICI
@@ -292,7 +305,8 @@ static void idx_save(const IdxGen *g) {
         const IdxEntry *e = idx_get(g, i);
         const char *nm = idx_name(g, e->name);
         fwrite(&e->parent, 4, 1, f);
-        fwrite(&e->isdir, 1, 1, f);
+        { unsigned char d = (unsigned char)((e->flags & IDX_ISDIR) ? 1 : 0);
+          fwrite(&d, 1, 1, f); }   // la categorie se recalcule au chargement, elle ne se stocke pas
         fwrite(nm, strlen(nm) + 1, 1, f);
     }
     fclose(f);
@@ -510,7 +524,7 @@ static void idx_sync_dir(IdxGen *g, const char *dir) {
         IdxEntry *e = &g->eblk[kid[k] >> EBLOCK_SHIFT][kid[k] & EBLOCK_MASK];
         if (e->depth & IDX_DEAD) continue;
         e->depth |= (unsigned char)IDX_DEAD;
-        if (e->isdir) idx_kill_subtree(g, kid[k]);
+        if (e->flags & IDX_ISDIR) idx_kill_subtree(g, kid[k]);
     }
 }
 
@@ -646,6 +660,16 @@ static int idx_try(const IdxGen *g, int i, const Query *q, unsigned short qm,
     // Rejet SANS toucher au nom : une lettre de la requete manque a ce nom, il ne peut donc pas
     // la contenir. C'est ce test qui evite le saut de pointeur vers le pool.
     if ((e->mask & qm) != qm) return 0;
+    // Nature et categorie : tranchees elles aussi sans toucher au nom (cf. IDX_ISDIR). C'est ce
+    // test qui rend "type:document" instantane -- il ecarte la grande majorite des entrees avant
+    // le saut vers le pool de noms, la ou il fallait auparavant lire chaque nom du disque et y
+    // chercher une extension pour n'en retenir que quelques pour cent.
+    if (q->kinds) {
+        unsigned bits = (e->flags & IDX_ISDIR)
+                      ? QK_DIR
+                      : (QK_FILE | (((unsigned)e->flags & IDX_CATMASK) << IDX_CATSHIFT));
+        if (!(bits & q->kinds)) return 0;
+    }
     const char *nm = idx_name(g, e->name);
     // Le PREMIER terme donne la position du match, qui sert au classement (un nom qui COMMENCE
     // par la requete passe devant). Les suivants ne font que confirmer.
@@ -653,7 +677,8 @@ static int idx_try(const IdxGen *g, int i, const Query *q, unsigned short qm,
     if (q->inc_n > 0 && !idx_ci_find(nm, q->inc_raw[0], &lo)) return 0;
     for (int t = 1; t < q->inc_n; t++) { int d; if (!idx_ci_find(nm, q->inc_raw[t], &d)) return 0; }
     for (int t = 0; t < q->exc_n; t++) { int d; if ( idx_ci_find(nm, q->exc_raw[t], &d)) return 0; }
-    if (!query_shape_ok(q, nm, e->isdir)) return 0;
+    // La forme complete ne sert plus qu'a "ext:" : la nature vient d'etre tranchee sur les bits.
+    if (q->ext_n && !query_shape_ok(q, nm, (e->flags & IDX_ISDIR) ? 1 : 0)) return 0;
     int sc = idx_score(e, nm, lo);
     if (*hn < K) {
         hp[*hn].id = i; hp[*hn].score = sc; (*hn)++;
@@ -672,8 +697,10 @@ static int idx_cand_cmp(const void *a, const void *b) {
     return x->id - y->id;                     // egalite : l'entree la plus HAUTE du scan d'abord
 }
 
-int nameindex_search(const char *needle, NameHit *out, int cap) {
-    if (!needle || !needle[0] || cap <= 0) return 0;
+int nameindex_search(const char *needle, const char *tags, NameHit *out, int cap) {
+    if (!needle) needle = "";
+    if (!tags)   tags   = "";
+    if (cap <= 0 || (!needle[0] && !tags[0])) return 0;
     static IdxCand hp[512];                   // top-K candidats (thread UI uniquement)
     char low[128];                            // needle en minuscules, UNE fois
     {   int i = 0;
@@ -684,7 +711,11 @@ int nameindex_search(const char *needle, NameHit *out, int cap) {
     int gen = (int)g_idx_active;                  // SNAPSHOT : hits et chemins sur la meme generation
     const IdxGen *g = &g_gens[gen];
     int total = (int)g->count;                // borne publiee (barriere via Interlocked cote ecrivain)
-    Query q; query_parse(&q, needle);
+    // La requete complete est la reunion des deux ; le SOUVENIR, lui, les distingue.
+    char full[224];
+    if (needle[0] && tags[0]) snprintf(full, sizeof(full), "%s %s", needle, tags);
+    else                      snprintf(full, sizeof(full), "%s", needle[0] ? needle : tags);
+    Query q; query_parse(&q, full);
     if (query_empty(&q)) return 0;
     // Le masque de lettres est un pre-filtre : le nom doit porter toutes les lettres EXIGEES.
     // Seuls les termes inclus y contribuent -- un mot-cle ("type:image") ne dit rien des lettres
@@ -693,13 +724,16 @@ int nameindex_search(const char *needle, NameHit *out, int cap) {
     for (int t = 0; t < q.inc_n; t++) qm |= idx_mask(q.inc_raw[t]);
 
     // La frappe PROLONGE-t-elle la precedente ? Alors les survivants connus suffisent.
+    // Les mots-cles doivent etre les MEMES : ils se cumulent en OU ("type:image type:video"
+    // cherche les deux), donc en ajouter un ELARGIT le jeu et le souvenir ne vaut plus rien.
+    // A mots-cles constants, en revanche, allonger la frappe ne peut que retirer des resultats
+    // -- meme quand un filtre est actif, ce qui etait justement le cas perdu jusqu'ici.
     size_t ql = strlen(g_bmq);
     int narrow = (g_bm_ok && g_bm != NULL && g_bm_gen == gen &&
-                  ql > 0 && strncmp(low, g_bmq, ql) == 0);
-    // Le retrecissement suppose qu'allonger la requete ne peut que RETIRER des resultats. Vrai
-    // pour des termes de nom ; faux des qu'un mot-cle se complete : "type:ima" ne matche rien
-    // (terme litteral), "type:image" matche les images -- le jeu doit s'ELARGIR. Les deux
-    // caracteres capables de changer la nature d'un jeton sont ':' et '-'.
+                  strcmp(g_bmtags, tags) == 0 && strncmp(low, g_bmq, ql) == 0);
+    // Meme a mots-cles constants, la FRAPPE peut porter un mot-cle en cours de saisie : "type:ima"
+    // ne matche rien (terme litteral), "type:image" matche les images -- le jeu s'elargit. Les
+    // deux caracteres capables de changer la nature d'un jeton sont ':' et '-'.
     if (narrow && (strchr(low, ':') || strchr(g_bmq, ':') ||
                    strchr(low, '-') || strchr(g_bmq, '-'))) narrow = 0;
     if (!bm_reserve(total)) narrow = 0;        // pas de memoire : on balaie, sans garder d'etat
@@ -731,6 +765,7 @@ int nameindex_search(const char *needle, NameHit *out, int cap) {
     if (g_bm) {
         g_bm_upto = total; g_bm_gen = gen; g_bm_ok = 1;
         snprintf(g_bmq, sizeof(g_bmq), "%s", low);
+        snprintf(g_bmtags, sizeof(g_bmtags), "%s", tags);
     }
 
     qsort(hp, (size_t)hn, sizeof(IdxCand), idx_cand_cmp);
@@ -738,7 +773,7 @@ int nameindex_search(const char *needle, NameHit *out, int cap) {
     for (int k = 0; k < n; k++) {
         const IdxEntry *e = idx_get(g, hp[k].id);
         out[k].name = idx_name(g, e->name);
-        out[k].isdir = e->isdir;
+        out[k].isdir = (e->flags & IDX_ISDIR) ? 1 : 0;
         out[k].id = hp[k].id;
         out[k].gen = gen;
     }

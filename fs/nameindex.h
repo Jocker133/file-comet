@@ -34,7 +34,15 @@ void nameindex_collect(void);
 
 // Remplit `out` (max cap) avec les meilleures entrees dont le NOM contient `needle`
 // (casse ignoree), classees par pertinence. Renvoie le nombre. Thread UI uniquement.
-int  nameindex_search(const char *needle, NameHit *out, int cap);
+//
+// `tags` porte les mots-cles poses par l'interface ("type:image"), separement de ce qui est TAPE.
+// La separation n'est pas cosmetique : le parcours se souvient des survivants de la frappe
+// precedente pour ne rejouer que sur eux, ce qui n'est valable que si la requete a RETRECI.
+// Ajouter "type:video" a "type:image" l'ELARGIT ; allonger un terme de nom, non. Melanger les
+// deux dans une seule chaine obligeait a renoncer au souvenir des qu'un ':' apparaissait --
+// c'est-a-dire a rebalayer le disque entier a chaque lettre tant qu'un filtre etait actif.
+// `tags` peut etre NULL ou vide.
+int  nameindex_search(const char *needle, const char *tags, NameHit *out, int cap);
 
 // Reconstruit le chemin complet ("C:\...") de l'entree `id` de la generation `gen`.
 int  nameindex_path(int gen, int id, char *out, int cap);
