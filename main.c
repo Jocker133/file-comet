@@ -6463,10 +6463,13 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
 
         // Champ de filtre (recherche) aligne a droite de la barre d'outils ; le fil
         // d'Ariane s'arrete avant lui.
-        float fb_w = header->w * 0.30f;
-        if (fb_w > 240.0f * g_dpi_scale) fb_w = 240.0f * g_dpi_scale;
-        if (fb_w < 90.0f * g_dpi_scale)  fb_w = 90.0f * g_dpi_scale;
-        float fb_h = field_h;   // meme hauteur que le conteneur du fil d'Ariane
+        // Champ de recherche DIMENSIONNE COMME UNE ZONE DE SAISIE, pas comme un bouton. Il etait
+        // cale sur la hauteur du fil d'Ariane, donc aussi plat que lui : on ne voyait pas qu'on
+        // pouvait y ecrire. Plus large et plus haut, il se lit comme ce qu'il est.
+        float fb_w = header->w * 0.34f;
+        if (fb_w > 320.0f * g_dpi_scale) fb_w = 320.0f * g_dpi_scale;
+        if (fb_w < 110.0f * g_dpi_scale) fb_w = 110.0f * g_dpi_scale;
+        float fb_h = field_h + 6.0f * g_dpi_scale;
         float fb_x = header->x + header->w - fb_w - 3.0f;   // petit espace a droite
         float fb_y = tb_y + (tb_h - fb_h) * 0.5f;
 
@@ -6685,11 +6688,12 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         float tby  = fb_y + (fb_h - tbtn) * 0.5f;
         int thov = g_mouse_x >= tbx && g_mouse_x < tbx + tbtn &&
                    g_mouse_y >= tby && g_mouse_y < tby + tbtn;
-        // Bouton des FILTRES, juste a gauche de la bascule. Il ouvre le popup qui ECRIT les
-        // mots-cles dans le champ -- il ne garde aucun etat, tout vit dans le texte.
-        float qbx  = tbx - tbtn - 2.0f;
-        int   qhov = g_mouse_x >= qbx && g_mouse_x < qbx + tbtn &&
-                     g_mouse_y >= tby && g_mouse_y < tby + tbtn;
+        // Pas de bouton de filtres ICI : ce champ filtre ce qui est deja a l'ecran, et il n'a
+        // pas la place d'exposer des options sans devenir illisible. Les filtres vivent la ou il
+        // y a de l'espace et ou la recherche est le sujet -- le panneau Aller a, et le popup du
+        // fil d'Ariane. Les mots-cles tapes a la main, eux, marchent partout.
+        float qbx  = tbx;   // le champ s'arrete au meme endroit qu'avant le bouton
+        int   qhov = 0;
 
         int fhov = g_mouse_x >= fb_x && g_mouse_x < fb_x + fb_w &&
                    g_mouse_y >= fb_y && g_mouse_y < fb_y + fb_h;
@@ -6738,35 +6742,17 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 snprintf(fph, sizeof(fph), tr(STR_FILTER_PLACEHOLDER), pane->files.count);
                 phs = fph;
             }
+            // Decale d'un cran : le curseur se posait PILE sur la premiere lettre, et
+            // "Filtrer" se lisait "|iltrer". Le decalage vaut en permanence -- un texte qui
+            // sauterait de 4 px a la prise de focus attirerait l'oeil pour rien.
             font_emit_text(&g_small_arena, &g_menu_font, phs,
-                           ftx, fcy, COL(th->text_faint), ftx, fb_y, fcw, fb_h);
+                           ftx + 4.0f * g_dpi_scale, fcy, COL(th->text_faint),
+                           ftx, fb_y, fcw, fb_h);
         }
         if (fediting) {                    // curseur : FIN (1px), un peu plus haut que le texte
             float caretx = ftx + tx_prefix_width(&g_menu_font, pane->filter_input, g_filter_ef.caret);
             count += push_rect(&g_frame_arena, caretx + 1.0f, fb_y + 3.0f, 1.0f, fb_h - 6.0f,
                                COL(th->text), 0, ftx, fb_y, fcw, fb_h);
-        }
-
-        {   // Bouton des filtres : allume des qu'un mot-cle est actif, pour qu'on voie d'un
-            // coup d'oeil que la recherche est restreinte.
-            Query fq; query_parse(&fq, pane->filter_input);
-            int active_kw = fq.keywords > 0;
-            if (active_kw || qhov || g_fqpop_open) {
-                Color qb = (active_kw || g_fqpop_open) ? th->accent_dim : th->hover;
-                count += push_rect(&g_frame_arena, qbx, tby, tbtn, tbtn, COL(qb), 4.0f, clx, cly, clw, clh);
-            }
-            Color qic = (active_kw || g_fqpop_open) ? th->accent : th->text_faint;
-            float qisz = tbtn * 0.58f;
-            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_FILTER, qbx, tby, tbtn, tbtn,
-                                          qisz, COL(qic), clx, cly, clw, clh);
-            if (g_click && qhov) {
-                g_fqpop_open = !g_fqpop_open;
-                g_fqpop_pane = (int)(pane - g_tabs);
-                g_fqpop_anchor_x = qbx + tbtn;      // aligne a DROITE du bouton
-                g_fqpop_anchor_y = tby + tbtn;
-                g_click = 0;
-                g_dirty = 1;
-            }
         }
 
         // Dessin du bouton bascule (fond si actif/survole, icone arborescence).
