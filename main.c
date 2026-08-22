@@ -631,19 +631,6 @@ static int   g_hampop_open = 0; // popup du hamburger (menu d'application) ouver
 // n'a plus besoin d'etre annonce.
 enum { LKP_NONE = 0, LKP_FOLDER, LKP_TREE, LKP_DEFAULT, LKP_CLEARDEF, LKP_ROWS };
 
-// Popup des FILTRES de recherche. Il n'a aucun etat a lui : chaque ligne lit la requete pour
-// savoir si elle est cochee, et l'ecrit quand on la clique. C'est ce qui garantit qu'il ne peut
-// jamais mentir sur ce qui filtre -- il n'y a rien d'autre a consulter que le texte affiche.
-static int   g_fqpop_open = 0;
-static int   g_fqpop_pane = -1;
-static float g_fqpop_x, g_fqpop_y, g_fqpop_w, g_fqpop_h;
-static float g_fqpop_anchor_x, g_fqpop_anchor_y;   // coin bas-droit du bouton qui l'ouvre
-
-static int mouse_over_fqpop(void) {
-    return g_fqpop_open && g_mouse_x >= g_fqpop_x && g_mouse_x < g_fqpop_x + g_fqpop_w &&
-           g_mouse_y >= g_fqpop_y && g_mouse_y < g_fqpop_y + g_fqpop_h;
-}
-
 static int   g_lockpop_open = 0;
 // Derniere ligne DESIGNEE, qui n'est pas la derniere ligne survolee : le curseur qui ressort du
 // popup ne desdesigne rien. Sinon la barre revenait a la ligne courante des qu'on effleurait le
@@ -1887,12 +1874,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     return 0;
                 }
             }
-            if (g_fqpop_open && !mouse_over_fqpop() &&
-                !(g_mouse_x >= (int)g_fqpop_anchor_x - 26 && g_mouse_x < (int)g_fqpop_anchor_x &&
-                  g_mouse_y >= (int)g_fqpop_anchor_y - 26 && g_mouse_y < (int)g_fqpop_anchor_y)) {
-                g_fqpop_open = 0; g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
-            }
             if (g_hampop_open && !mouse_over_hampop() && !mouse_over_goto()) {
                 g_hampop_open = 0; g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
@@ -2660,14 +2641,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             if (g_colpop_open) {   // menu d'en-tete de colonne : Echap ferme, le reste est avale
                 if (wparam == VK_ESCAPE) g_colpop_open = 0;
-                g_dirty = 1;
-                return 0;
-            }
-            // Popup des filtres : Echap ferme. Mais on n'avale PAS le reste -- la frappe doit
-            // continuer d'alimenter le champ de recherche juste au-dessus, qui est le sujet meme
-            // du popup. Le fermer pour taper serait un aller-retour absurde.
-            if (g_fqpop_open && wparam == VK_ESCAPE) {
-                g_fqpop_open = 0;
                 g_dirty = 1;
                 return 0;
             }
@@ -5689,108 +5662,6 @@ static void lockpop_choose(int row) {
         folderview_set(P->dir, &v);
     }
     settings_mark_dirty();
-}
-
-// Lignes du popup : une valeur de "type:", son libelle traduit. L'ordre suit l'usage -- la
-// nature d'abord (la question la plus frequente), les categories ensuite.
-typedef struct { const char *val; StrId lbl; int sep_after; } FqRow;
-static const FqRow FQROWS[] = {
-    { "file",     STR_FQ_FILES,    0 },
-    { "folder",   STR_FQ_FOLDERS,  1 },
-    { "image",    STR_FQ_IMAGES,   0 },
-    { "video",    STR_FQ_VIDEOS,   0 },
-    { "audio",    STR_FQ_AUDIO,    0 },
-    { "document", STR_FQ_DOCS,     0 },
-    { "archive",  STR_FQ_ARCHIVES, 0 },
-    { "code",     STR_FQ_CODE,     0 },
-};
-#define FQROWS_N ((int)(sizeof(FQROWS) / sizeof(FQROWS[0])))
-
-static int draw_fqpop(const Theme *th, int w, int h) {
-    if (!g_fqpop_open) return 0;
-    if (g_fqpop_pane < 0 || g_fqpop_pane >= MAX_TABS || !g_tab_used[g_fqpop_pane]) {
-        g_fqpop_open = 0; return 0;
-    }
-    Pane *pane = &g_tabs[g_fqpop_pane];
-    int   count = 0;
-    float dpi   = g_dpi_scale;
-    float pad   = 8.0f * dpi;
-    float rowh  = 25.0f * dpi;
-    float seph  = 7.0f * dpi;
-
-    float lab = 0.0f;
-    for (int r = 0; r < FQROWS_N; r++) {
-        float ww = font_text_width(&g_font, tr(FQROWS[r].lbl));
-        if (ww > lab) lab = ww;
-    }
-    g_fqpop_w = pad + 22.0f * dpi + lab + 14.0f * dpi + pad;
-    if (g_fqpop_w < 190.0f * dpi) g_fqpop_w = 190.0f * dpi;
-    g_fqpop_h = pad * 2.0f + FQROWS_N * rowh + seph;
-
-    // Ancre sous le bouton, aligne a DROITE dessus : il vit au bord droit du champ, un popup
-    // aligne a gauche sortirait de la fenetre.
-    g_fqpop_x = g_fqpop_anchor_x - g_fqpop_w;
-    if (g_fqpop_x < 6.0f) g_fqpop_x = 6.0f;
-    g_fqpop_y = g_fqpop_anchor_y + 4.0f * dpi;
-    if (g_fqpop_y + g_fqpop_h > (float)h - 6.0f) g_fqpop_y = (float)h - 6.0f - g_fqpop_h;
-
-    float px = g_fqpop_x, py = g_fqpop_y, pw = g_fqpop_w, ph = g_fqpop_h;
-    Color brd = th->text_faint; brd.a = 0.16f;
-    const float RAD = 9.0f * dpi;
-    count += push_shadow(&g_frame_arena, px, py + 4.0f * dpi, pw, ph, RAD, 20.0f * dpi, 0.45f,
-                         0, 0, (float)w, (float)h);
-    count += push_rect(&g_frame_arena, px, py, pw, ph, COL(brd), RAD, 0, 0, (float)w, (float)h);
-    count += push_rect(&g_frame_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f,
-                       COL(th->menu_bg), RAD - 1.0f, 0, 0, (float)w, (float)h);
-
-    float y = py + pad;
-    int   toggled = -1;
-    for (int r = 0; r < FQROWS_N; r++) {
-        int on  = query_token_has(pane->filter_input, "type", FQROWS[r].val);
-        int hov = g_mouse_x >= (int)(px + 4.0f) && g_mouse_x < (int)(px + pw - 4.0f) &&
-                  g_mouse_y >= (int)y && g_mouse_y < (int)(y + rowh);
-        if (hov)
-            count += push_rect(&g_frame_arena, px + 5.0f * dpi, y + 1.0f, pw - 10.0f * dpi, rowh - 2.0f,
-                               COL(th->accent), 5.0f, px, py, pw, ph);
-        Color white = { 1.0f, 1.0f, 1.0f, 1.0f };
-        Color ink = hov ? white : (on ? th->text : th->text_dim);
-
-        // Coche a GAUCHE : c'est elle qui dit l'etat, et l'oeil la trouve sans la chercher.
-        float cs = 13.0f * dpi, cx = px + pad, cy = y + (rowh - cs) * 0.5f;
-        if (on) {
-            Color box  = hov ? white : th->accent;      // COL() est une macro : pas de litteral
-            Color tick = hov ? th->accent : white;      // compose ici, ses virgules la casseraient
-            count += push_rect(&g_frame_arena, cx, cy, cs, cs, COL(box),
-                               3.0f * dpi, px, py, pw, ph);
-            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_CHECK, cx, cy, cs, cs,
-                                          cs * 0.8f, COL(tick), px, py, pw, ph);
-        } else {
-            Color cb = th->text_faint; cb.a = hov ? 0.85f : 0.45f;
-            count += push_ring4(&g_frame_arena, cx, cy, cs, cs, cb.r, cb.g, cb.b, cb.a,
-                                3.0f * dpi, 3.0f * dpi, 3.0f * dpi, 3.0f * dpi, 1.0f, px, py, pw, ph);
-        }
-        count += font_emit_text(&g_frame_arena, &g_font, tr(FQROWS[r].lbl),
-                                cx + cs + 9.0f * dpi, y + (rowh - g_font.line_height) * 0.5f,
-                                COL(ink), px, py, pw, ph);
-
-        if (hov && (g_click || g_dblclick)) { toggled = r; g_click = g_dblclick = 0; }
-        y += rowh;
-        if (FQROWS[r].sep_after) {
-            Color sep = th->text_faint; sep.a = 0.07f;
-            count += push_rect(&g_frame_arena, px + pad, y + seph * 0.5f, pw - 2.0f * pad, 1.0f,
-                               COL(sep), 0, px, py, pw, ph);
-            y += seph;
-        }
-    }
-    // Ecriture APRES la boucle : modifier le texte pendant qu'on le lit ligne a ligne ferait
-    // dessiner la moitie du popup dans un etat et l'autre moitie dans l'autre.
-    if (toggled >= 0) {
-        query_token_toggle(pane->filter_input, (int)sizeof(pane->filter_input),
-                           "type", FQROWS[toggled].val);
-        ef_end(&g_filter_ef, pane->filter_input, 0);   // curseur en fin : le texte a change sous lui
-        g_dirty = 1;
-    }
-    return count;
 }
 
 static int draw_lockpop(const Theme *th, int w, int h) {
@@ -11287,8 +11158,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     int save_mx = g_mouse_x, save_my = g_mouse_y;
     if (g_bcpop_open || g_cmd_open || g_opt_open || g_dnd_active ||
         (g_colpop_open && mouse_over_colmenu()) ||
-        (g_lockpop_open && mouse_over_lockpop()) ||
-        (g_fqpop_open && mouse_over_fqpop())) { g_mouse_x = -10000; g_mouse_y = -10000; }
+        (g_lockpop_open && mouse_over_lockpop())) { g_mouse_x = -10000; g_mouse_y = -10000; }
 
     // Creation d'entree demandee au clavier (Ctrl+Maj+N).
     if (g_new_request) { int d = g_new_request; g_new_request = 0; create_new_entry(d == 1); }
@@ -12695,7 +12565,6 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // Popup du cadenas : APRES la restauration de la souris, comme tout popup -- avant, il ne
     // verrait qu'un curseur teleporte hors ecran et ne reagirait a rien.
     count += draw_lockpop(th, w, h);
-    count += draw_fqpop(th, w, h);
 
     // Dropdown du fil d'Ariane : bande petite police, au-dessus du contenu.
     draw_bcpop(th, w, h);

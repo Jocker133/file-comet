@@ -95,7 +95,7 @@ typedef enum {
     STR_DELPERM_TITLE, STR_DELPERM_ASK, STR_DELPERM_NOBIN, STR_DELPERM_WARN, STR_DELPERM_DONE,
     STR_OPT_ATTACH, STR_OPTD_ATTACH,
     STR_FQ_FILES, STR_FQ_FOLDERS, STR_FQ_IMAGES, STR_FQ_VIDEOS, STR_FQ_AUDIO,
-    STR_FQ_DOCS, STR_FQ_ARCHIVES, STR_FQ_CODE, STR_FQ_TIP,
+    STR_FQ_DOCS, STR_FQ_ARCHIVES, STR_FQ_CODE,
     // Etat d'une liste vide : la cause, puis l'action qui en sort. Une liste sans ligne ne dit
     // rien par elle-meme -- cf. ScanStatus.
     STR_EMPTY_DIR, STR_EMPTY_GONE, STR_EMPTY_DENIED, STR_EMPTY_UNAVAIL,
