@@ -2829,9 +2829,25 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 return 0;
             }
 
+            // Un panneau modal avale TOUTE la frappe -- y compris le raccourci qui l'a ouvert,
+            // qui ne pouvait donc jamais le refermer. On laisse passer CELUI-LA, et lui seul : il
+            // file jusqu'a la table des commandes, dont l'action bascule (cf. CMDA_OPEN_GOTO).
+            // La table reste l'unique source de verite -- ecrire Ctrl+P en dur ici mentirait des
+            // le premier remappage.
+            int selfkey = 0;
+            {
+                int sc = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                int ss = (GetKeyState(VK_SHIFT)   & 0x8000) != 0;
+                int smods = (sc ? MODK_CTRL : 0) | (ss ? MODK_SHIFT : 0) |
+                            ((GetKeyState(VK_MENU) & 0x8000) ? MODK_ALT : 0);
+                if (g_cmd_open)  selfkey = command_is("ui.palette", smods, (int)wparam);
+                if (g_goto_open) selfkey = command_is("ui.goto", smods, (int)wparam) ||
+                                           (!sc && !ss && wparam == VK_F4);   // alias historique
+            }
+
             // Palette de commandes MODALE : fleches naviguent, Echap ferme ; la frappe (filtre)
             // arrive via WM_CHAR. (Entree = ouvrir le sous-menu -> a cabler.)
-            if (g_cmd_open) {
+            if (g_cmd_open && !selfkey) {
                 switch (wparam) {
                     case VK_ESCAPE: g_cmd_open = 0; break;
                     case VK_UP:     if (g_cmd_sel > 0) g_cmd_sel--; break;
@@ -2849,7 +2865,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             // Popup "Aller a..." MODAL : fleches naviguent, Entree ouvre, Echap ferme ; la
             // frappe (filtre) arrive via WM_CHAR. On avale tout le reste.
-            if (g_goto_open) {
+            if (g_goto_open && !selfkey) {
                 // La selection traverse TOUTES les lignes (en-tetes inclus).
                 int sel = g_goto_sel;
                 int on_hdr = (sel >= 0 && sel < g_goto_count && g_goto_hdr[sel]);
@@ -4127,13 +4143,20 @@ void command_app_action(int what) {
             g_opt_open = 1; g_opt_sel = 0; g_opt_open_t = 0.0f; g_opt_drop = -1; g_opt_scroll = 0.0f;
         g_opt_search[0] = 0;   // chaque ouverture repart d'une liste complete
             break;
+        // Les deux grands panneaux BASCULENT : le raccourci qui les ouvre les referme. Il ne
+        // faisait que rouvrir, ce qui laissait Echap et la croix comme seules sorties -- on
+        // apprend un geste pour entrer et un autre pour sortir, la ou un seul suffit. Rejouer le
+        // raccourci sur un panneau deja ouvert n'avait de toute facon aucun effet utile : ca
+        // effacait la requete en cours.
         case CMDA_OPEN_PALETTE:
             g_hampop_open = 0;
+            if (g_cmd_open) { g_cmd_open = 0; break; }
             g_cmd_open = 1; g_cmd_query[0] = 0; g_cmd_caret = 0; g_cmd_sel = 0; g_cmd_cat = -1;
             g_cmd_scroll = 0.0f; g_cmd_h = 0.0f; g_cmd_open_t = 0.0f; g_cmd_fresh = 1;
             break;
         case CMDA_OPEN_GOTO:
             g_hampop_open = 0;
+            if (g_goto_open) { g_goto_open = 0; break; }
             g_goto_open = 1; g_goto_query[0] = 0; g_goto_ftags[0] = 0; g_goto_caret = 0; g_goto_sel = 0;
             g_goto_scroll = 0.0f; g_goto_h = 0.0f; g_goto_open_t = 0.0f; g_goto_fresh = 1;
             break;

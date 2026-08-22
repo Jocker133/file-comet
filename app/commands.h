@@ -29,6 +29,10 @@ extern Command g_commands[];
 typedef struct CommandAlias { int mods, vk, action; } CommandAlias;   // action = CMDA_*
 
 int  command_dispatch(int mods, int vk);                      // declenche (mods,vk) ; 1 si trouvee
+// La commande `id` repond-elle AUJOURD'HUI a cette combinaison ? Un panneau modal s'en sert pour
+// reconnaitre le raccourci qui l'a ouvert et le laisser passer, au lieu de l'ecrire en dur --
+// une touche figee dans le code mentirait des le premier remappage.
+int  command_is(const char *id, int mods, int vk);
 void command_shortcut(const Command *c, char *out, int cap);  // formate "Ctrl + Maj + 1" dans out
 void command_combo(int mods, int vk, char *out, int cap);     // idem pour un (mods,vk) quelconque
 // Raccourci EFFECTIF d'une commande par son id stable, alternatives historiques comprises,

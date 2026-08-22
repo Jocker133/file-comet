@@ -78,6 +78,13 @@ static const CommandAlias g_aliases[] = {
 #define N_ALIASES ((int)(sizeof(g_aliases) / sizeof(g_aliases[0])))
 
 // Declenche la commande dont le raccourci EFFECTIF == (mods, vk). Renvoie 1 si trouvee.
+int command_is(const char *id, int mods, int vk) {
+    for (int i = 0; i < N_COMMANDS; i++)
+        if (strcmp(g_commands[i].id, id) == 0)
+            return g_commands[i].vk == vk && g_commands[i].mods == mods;
+    return 0;
+}
+
 int command_dispatch(int mods, int vk) {
     for (int i = 0; i < N_COMMANDS; i++)
         if (g_commands[i].vk == vk && g_commands[i].mods == mods) {
