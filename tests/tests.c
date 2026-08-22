@@ -459,6 +459,75 @@ static void test_query(void) {
       CHECK_EQ(query_match_folded(&q, "Rapport PHOTO.png", f, 0), 1); }
 }
 
+// query_token_has / query_token_toggle : ce dont les BOUTONS se servent. Un bouton n'a pas
+// d'etat a lui -- il lit la requete pour savoir s'il est enfonce, et l'ecrit quand on le presse.
+static void test_query_token(void) {
+    char t[256];
+
+    // --- ajout sur champ vide, puis cumul ---
+    t[0] = 0;
+    CHECK_EQ(query_token_toggle(t, sizeof(t), "type", "image"), 1);
+    CHECK_STR(t, "type:image");
+    CHECK_EQ(query_token_toggle(t, sizeof(t), "type", "video"), 1);
+    CHECK_STR(t, "type:image type:video");
+
+    // --- retrait : l'espace part avec le jeton, pas de trace ---
+    CHECK_EQ(query_token_toggle(t, sizeof(t), "type", "image"), 1);
+    CHECK_STR(t, "type:video");
+    CHECK_EQ(query_token_toggle(t, sizeof(t), "type", "video"), 1);
+    CHECK_STR(t, "");
+
+    // --- le jeton cotoie des termes, et ne les abime pas ---
+    snprintf(t, sizeof(t), "%s", "rapport 2024");
+    query_token_toggle(t, sizeof(t), "ext", "pdf");
+    CHECK_STR(t, "rapport 2024 ext:pdf");
+    query_token_toggle(t, sizeof(t), "ext", "pdf");
+    CHECK_STR(t, "rapport 2024");
+
+    // --- retrait au MILIEU : un seul espace subsiste entre les voisins ---
+    snprintf(t, sizeof(t), "%s", "a type:image b");
+    query_token_toggle(t, sizeof(t), "type", "image");
+    CHECK_STR(t, "a b");
+
+    // --- retrait en TETE ---
+    snprintf(t, sizeof(t), "%s", "type:image rapport");
+    query_token_toggle(t, sizeof(t), "type", "image");
+    CHECK_STR(t, "rapport");
+
+    // --- JETON ENTIER : ni un prefixe, ni un morceau d'un autre mot ---
+    CHECK_EQ(query_token_has("type:images", "type", "image"), 0);
+    CHECK_EQ(query_token_has("montype:image", "type", "image"), 0);
+    CHECK_EQ(query_token_has("type:image", "type", "image"), 1);
+    CHECK_EQ(query_token_has("a type:image b", "type", "image"), 1);
+    CHECK_EQ(query_token_has("", "type", "image"), 0);
+    CHECK_EQ(query_token_has(NULL, "type", "image"), 0);
+
+    // Le retrait ne doit pas emporter un voisin qui lui RESSEMBLE.
+    snprintf(t, sizeof(t), "%s", "type:image type:images");
+    query_token_toggle(t, sizeof(t), "type", "image");
+    CHECK_STR(t, "type:images");
+
+    // --- espaces multiples deja presents : on n'en fabrique pas de nouveaux ---
+    snprintf(t, sizeof(t), "%s", "rapport   ");
+    query_token_toggle(t, sizeof(t), "type", "file");
+    CHECK_STR(t, "rapport type:file");
+
+    // --- ce qui ne tient pas n'est PAS tronque : mieux vaut ne rien faire ---
+    char petit[12];
+    snprintf(petit, sizeof(petit), "%s", "abc");
+    CHECK_EQ(query_token_toggle(petit, sizeof(petit), "type", "image"), 0);
+    CHECK_STR(petit, "abc");
+
+    // --- ce que le bouton ecrit, l'analyse le relit ---
+    Query q;
+    t[0] = 0;
+    query_token_toggle(t, sizeof(t), "type", "image");
+    query_parse(&q, t);
+    CHECK_EQ(q.keywords, 1);
+    CHECK_EQ(query_match(&q, "photo.png", 0), 1);
+    CHECK_EQ(query_match(&q, "note.txt", 0), 0);
+}
+
 static void test_filter_relation(void) {
     CHECK_EQ(filter_relation("doc",  "doc"),   FILTER_IDENTICAL);
     CHECK_EQ(filter_relation("doc",  "docu"),  FILTER_EXTENSION);
@@ -1643,6 +1712,7 @@ int main(void) {
     RUN_TEST(test_long_wpath);
     RUN_TEST(test_shell_hostile);
     RUN_TEST(test_query);
+    RUN_TEST(test_query_token);
 
     RUN_TEST(test_filter_relation);
     RUN_TEST(test_filter_match);

@@ -74,4 +74,19 @@ int  query_match(const Query *q, const char *name, int is_dir);
 // ou chaque nom est replie une seule fois. `raw` sert encore a lire l'extension.
 int  query_match_folded(const Query *q, const char *raw, const char *folded, int is_dir);
 
+// --- Ce dont les BOUTONS ont besoin ----------------------------------------------------------
+// Un bouton n'a pas d'etat a lui : il lit la requete pour savoir s'il est enfonce, et l'ecrit
+// quand on le presse. C'est ce qui garantit qu'il ne peut jamais mentir sur ce qui filtre --
+// il n'y a rien d'autre a consulter que le texte affiche.
+//
+// Les jetons sont SEPARES ("type:image type:video") plutot que groupes en liste a virgules :
+// "type:" se cumule deja a l'analyse, et retirer une valeur au milieu d'une liste demanderait
+// une chirurgie que rien ne justifie.
+
+// 1 si le jeton "cle:valeur" figure tel quel dans `text` (jeton entier, pas sous-chaine).
+int  query_token_has(const char *text, const char *key, const char *value);
+
+// Ajoute le jeton s'il manque, le retire s'il est present. 1 si `text` a change.
+int  query_token_toggle(char *text, int cap, const char *key, const char *value);
+
 #endif // QUERY_H

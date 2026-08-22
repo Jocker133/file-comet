@@ -220,6 +220,63 @@ int query_match(const Query *q, const char *name, int is_dir) {
     return 1;
 }
 
+// --- Chirurgie de jetons (cf. query.h) --------------------------------------------------------
+
+// Compose "cle:valeur" dans `out`.
+static int token_build(char *out, int cap, const char *key, const char *value) {
+    int n = 0;
+    for (const char *p = key;   *p && n < cap - 2; p++) out[n++] = *p;
+    if (n < cap - 1) out[n++] = ':';
+    for (const char *p = value; *p && n < cap - 1; p++) out[n++] = *p;
+    out[n] = 0;
+    return n;
+}
+
+// Bornes du jeton dans `text`, ou -1. Comparaison de JETON ENTIER : "type:image" ne doit pas
+// se reconnaitre dans "type:images", ni dans le nom "montype:image".
+static int token_find(const char *text, const char *tok, int tlen, int *end) {
+    for (int i = 0; text[i]; ) {
+        while (text[i] == ' ' || text[i] == '\t') i++;
+        if (!text[i]) break;
+        int s = i;
+        while (text[i] && text[i] != ' ' && text[i] != '\t') i++;
+        if (i - s == tlen && strncmp(text + s, tok, (size_t)tlen) == 0) { *end = i; return s; }
+    }
+    return -1;
+}
+
+int query_token_has(const char *text, const char *key, const char *value) {
+    if (!text) return 0;
+    char tok[64]; int tlen = token_build(tok, (int)sizeof(tok), key, value);
+    int e;
+    return token_find(text, tok, tlen, &e) >= 0;
+}
+
+int query_token_toggle(char *text, int cap, const char *key, const char *value) {
+    if (!text || cap <= 1) return 0;
+    char tok[64]; int tlen = token_build(tok, (int)sizeof(tok), key, value);
+    int end, s = token_find(text, tok, tlen, &end);
+
+    if (s >= 0) {   // present -> on le RETIRE, avec l'espace qui le collait au voisin
+        int from = s, to = end;
+        if (text[to] == ' ' || text[to] == '\t') to++;                 // l'espace d'apres
+        else while (from > 0 && (text[from - 1] == ' ' || text[from - 1] == '\t')) from--;
+        memmove(text + from, text + to, strlen(text + to) + 1);
+        // Le retrait peut laisser un espace en fin : la requete ne doit pas garder de trace.
+        int n = (int)strlen(text);
+        while (n > 0 && (text[n - 1] == ' ' || text[n - 1] == '\t')) text[--n] = 0;
+        return 1;
+    }
+
+    int n = (int)strlen(text);
+    while (n > 0 && (text[n - 1] == ' ' || text[n - 1] == '\t')) n--;   // pas d'espace double
+    int need = (n > 0 ? 1 : 0) + tlen;
+    if (n + need >= cap) return 0;                                      // ne tient pas : on ne tronque pas
+    if (n > 0) text[n++] = ' ';
+    memcpy(text + n, tok, (size_t)tlen + 1);
+    return 1;
+}
+
 int query_match_folded(const Query *q, const char *raw, const char *folded, int is_dir) {
     if (!match_shape(q, raw, is_dir)) return 0;
     for (int i = 0; i < q->inc_n; i++) if (!smatch_test_folded(&q->inc[i], folded)) return 0;
