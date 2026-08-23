@@ -7251,6 +7251,17 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                   !(g_texp_path[0] && g_texp_pane == (int)(pane - g_tabs) && (first + k) > v->anim_P) &&   // pas de survol sur les lignes EN MOUVEMENT (le dossier parent survole GARDE son hover)
                   !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
         int is_rename_row = row_rename;
+        // Voisinage de SELECTION : une plage contigue se dessine comme un seul crochet, donc
+        // chaque ligne doit savoir si elle en ouvre le haut, en ferme le bas, ou n'est qu'un
+        // maillon du milieu. Calcule ici, et pas dans le bloc de surlignage : le trait
+        // separateur, plus bas, doit lui aussi eviter de couper le montant en deux.
+        int sel_open_top = 0, sel_open_bot = 0;
+        if (e && e->selected && !is_rename_row) {
+            FileEntry *pe = pane_disp_entry(pane, first + k - 1);
+            FileEntry *ne = pane_disp_entry(pane, first + k + 1);
+            sel_open_top = !(pe && pe->selected);
+            sel_open_bot = !(ne && ne->selected);
+        }
         if (!is_rename_row) {
             float cm = 3.0f;                                   // marge horizontale de la carte
             float cardx = v->list_x + cm;
@@ -7262,18 +7273,57 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             float cardy = row->y, cardh = row_h - 1.0f, cardr = 7.0f;
             int is_focus = (first + k) == pane->selected;
             if (e->selected) {
-                // Selection : ligne ENTIERE en accent (la barre gauche etalee
-                // sur toute la ligne) + contour visible (accent plus fonce) + texte blanc (gere
-                // plus bas). (void)is_focus : la barre vive du focus n'a plus lieu d'etre.
-                (void)is_focus;
-                float t = 1.0f;
-                // Selection = accent PLEIN (#00ADEE) (texte blanc gere plus bas).
-                Color fill = th->accent;
-                Color edge = th->accent;
+                // SELECTION : un CROCHET par plage contigue, pas une carte par ligne.
+                //
+                // L'aplat plein disait "cette ligne est prise", et rien de plus : quinze lignes
+                // eparpillees dans une longue liste donnaient quinze bandes qu'il fallait compter
+                // une par une. Le crochet, lui, n'ecrit ses retours horizontaux qu'aux EXTREMITES
+                // d'une plage -- la FORME de la selection se lit alors d'un coup d'oeil : deux
+                // ici, une la, cinq plus bas.
+                //
+                // Le fond reste un lavis tres retenu : c'est le crochet qui porte le signal, pas
+                // la surface. Le texte garde donc ses couleurs normales (cf. sel_t/sel_d plus
+                // bas) au lieu de s'inverser en blanc, et la ligne reste lisible.
+                (void)is_focus; (void)cardr;
+                float t   = 2.0f * g_dpi_scale;    // epaisseur du montant
+                float ret = 11.0f * g_dpi_scale;   // longueur des retours horizontaux
+                const float wm = 0.16f;            // dose d'accent dans le lavis
+                Color wash = { th->panel.r + (th->accent.r - th->panel.r) * wm,
+                               th->panel.g + (th->accent.g - th->panel.g) * wm,
+                               th->panel.b + (th->accent.b - th->panel.b) * wm, 1.0f };
+                Color ink = th->accent; ink.a = 1.0f;
                 count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh,
-                                   COL(edge), cardr, row->clip_x, cy, row->clip_w, ch);
-                count += push_rect(&g_frame_arena, cardx + t, cardy + t, cardw - 2.0f * t, cardh - 2.0f * t,
-                                   COL(fill), cardr - t, row->clip_x, cy, row->clip_w, ch);
+                                   COL(wash), 0, row->clip_x, cy, row->clip_w, ch);
+                // Les montants courent sur CHAQUE ligne de la plage : c'est ce qui les fait se
+                // rejoindre sans couture d'une ligne a l'autre. Ils descendent jusqu'au bas REEL
+                // de la ligne tant que la plage continue, pour enjamber le trait separateur.
+                float sh = sel_open_bot ? cardh : row_h;
+                count += push_rect(&g_frame_arena, cardx, cardy, t, sh,
+                                   COL(ink), 0, row->clip_x, cy, row->clip_w, ch);
+                count += push_rect(&g_frame_arena, cardx + cardw - t, cardy, t, sh,
+                                   COL(ink), 0, row->clip_x, cy, row->clip_w, ch);
+                if (sel_open_top) {
+                    count += push_rect(&g_frame_arena, cardx, cardy, ret, t,
+                                       COL(ink), 0, row->clip_x, cy, row->clip_w, ch);
+                    count += push_rect(&g_frame_arena, cardx + cardw - ret, cardy, ret, t,
+                                       COL(ink), 0, row->clip_x, cy, row->clip_w, ch);
+                }
+                if (sel_open_bot) {
+                    count += push_rect(&g_frame_arena, cardx, cardy + cardh - t, ret, t,
+                                       COL(ink), 0, row->clip_x, cy, row->clip_w, ch);
+                    count += push_rect(&g_frame_arena, cardx + cardw - ret, cardy + cardh - t, ret, t,
+                                       COL(ink), 0, row->clip_x, cy, row->clip_w, ch);
+                }
+                // ENCOCHE d'ancrage : la ligne d'ou repartira un Maj+clic. Elle vit SUR le
+                // montant, dans le vocabulaire du crochet -- une marque d'une autre nature
+                // ailleurs recreerait le bruit qu'on vient justement d'enlever. Inutile quand une
+                // seule ligne est prise : l'ancre, c'est elle.
+                if (is_focus && sel_multi) {
+                    float nh = 9.0f * g_dpi_scale, nw = 5.0f * g_dpi_scale;
+                    count += push_rect(&g_frame_arena, cardx - (nw - t) * 0.5f,
+                                       cardy + (cardh - nh) * 0.5f, nw, nh,
+                                       COL(ink), 1.0f * g_dpi_scale, row->clip_x, cy, row->clip_w, ch);
+                }
             } else if (is_focus) {
                 // Contour de FOCUS : trait NET de 1px (, plus net que l'ancien
                 // anneau mou de 1.5px a alpha 0.5). Interieur = fond panneau, ou le bleu de survol
@@ -7304,8 +7354,17 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // (A peine perceptible sur le bleu, discret sur le fond : cf. th->row_rule.)
         {
             Color line = th->row_rule;
-            count += push_rect(&g_frame_arena, v->list_x, row->y + row_h - 1.0f,
-                               v->inner_w - (v->has_bar ? SBAR_W : 0.0f), 1.0f,
+            float lx = v->list_x, lw = v->inner_w - (v->has_bar ? SBAR_W : 0.0f);
+            // Au MILIEU d'une plage selectionnee, le trait s'arrete avant les montants du
+            // crochet : sinon il les hacherait d'un pixel a chaque ligne, et un montant
+            // pointille ne se lit plus comme un trait continu.
+            if (e && e->selected && !sel_open_bot) {
+                float cm2 = 3.0f, t2 = 2.0f * g_dpi_scale;
+                float cw2 = v->inner_w - 2.0f * cm2 - (v->has_bar ? SBAR_W : 0.0f);
+                lx = v->list_x + cm2 + t2;
+                lw = cw2 - 2.0f * t2;
+            }
+            count += push_rect(&g_frame_arena, lx, row->y + row_h - 1.0f, lw, 1.0f,
                                COL(line), 0, row->clip_x, cy, row->clip_w, ch);
         }
 
@@ -7331,8 +7390,11 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                                COL(labelcolor_to_color(lcol)), 0,
                                row->clip_x, cy, row->clip_w, ch);
         }
-        Color white_t = { 1.0f, 1.0f, 1.0f, 1.0f };          // nom
-        Color white_d = { 1.0f, 1.0f, 1.0f, 0.82f };         // colonnes secondaires (un poil attenuees)
+        // Ligne SELECTIONNEE : le fond est un lavis tres clair, plus un aplat d'accent. Le texte
+        // garde donc ses couleurs normales -- le blanc y serait illisible, et surtout le nom n'a
+        // plus besoin de s'inverser pour se distinguer : c'est le crochet qui porte la selection.
+        Color sel_t = th->text;                              // nom
+        Color sel_d = th->text_dim;                          // colonnes secondaires
 
         // Decalage horizontal de l'arbre : profondeur + colonne du chevron (reservee meme
         // pour les fichiers, pour aligner les icones). Nul hors mode arbre.
@@ -7343,7 +7405,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // Chevron de pliage (dossiers seulement, mode arbre -- pas en chronologie).
         if (pane->disp_active && !pane->group_date && e->is_dir) {
             float chx = x_name + indent;
-            Color cc = rsel ? white_t : th->text_dim;
+            Color cc = rsel ? sel_t : th->text_dim;
             count += font_emit_icon_sized(&g_frame_arena, &g_font,
                         r_expanded ? ICON_CHEVRON_DOWN : ICON_CHEVRON_RIGHT,
                         chx, row->y, TREE_CHEV_W, row_h, 9.0f,
@@ -7371,14 +7433,17 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 float cbx2 = (float)(int)(x_name_r + 0.5f);
                 float cby2 = (float)(int)(row->y + (row_h - cbsz) * 0.5f + 0.5f);
                 if (rsel) {
-                    // Sur le fond ACCENT de la selection : anneau + coche BLANCS. Contour au
-                    // TRAIT (mode ring du shader) -> l'interieur laisse voir le fond de la
-                    // carte, quel que soit son melange exact.
+                    // La case porte desormais la couleur du CROCHET, pas du blanc. Le fond d'une
+                    // ligne selectionnee n'est plus un aplat d'accent mais un lavis tres clair :
+                    // une coche blanche y serait lisible sur un theme sombre et invisible sur un
+                    // theme clair. L'accent, lui, contraste avec son propre lavis dans les deux
+                    // cas -- c'est justement ce qui en fait un accent.
+                    Color ck = th->accent; ck.a = 1.0f;
                     count += push_ring4(&g_frame_arena, cbx2 + 0.5f, cby2 + 0.5f, cbsz - 1.0f, cbsz - 1.0f,
-                                        1.0f, 1.0f, 1.0f, 0.95f, 5.0f, 5.0f, 5.0f, 5.0f, 1.2f,
+                                        ck.r, ck.g, ck.b, 0.95f, 5.0f, 5.0f, 5.0f, 5.0f, 1.2f,
                                         x_name, cy, x_nameend - x_name - 6, ch);
                     count += font_emit_icon(&g_frame_arena, &g_font, ICON_CHECK, cbx2, cby2, cbsz, cbsz,
-                                            1.0f, 1.0f, 1.0f, 1.0f, x_name, cy, x_nameend - x_name - 6, ch);
+                                            ck.r, ck.g, ck.b, 1.0f, x_name, cy, x_nameend - x_name - 6, ch);
                 } else {
                     // Case VIDE au survol : contour au TRAIT seulement -> l'interieur laisse
                     // voir le voile de survol de la ligne (la case a donc exactement "la meme
@@ -7438,7 +7503,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             // Ligne selectionnee (texte blanc sur accent) : voile clair, lisible sur le bleu.
             Color nc  = lcol ? labelcolor_to_color(lcol) : (e->is_dir ? th->dir : th->file);
             Color hlc = rsel ? theme_hover_fill(th) : th->accent;
-            emit_text_hl(&g_menu_font, e->name, x_text_r, ty_s, rsel ? white_t : nc, hlc,
+            emit_text_hl(&g_menu_font, e->name, x_text_r, ty_s, rsel ? sel_t : nc, hlc,
                          pane->search_query, x_text_r, cy, x_nameend - x_text_r - 6, ch);
         } else {
             Color nc = lcol ? labelcolor_to_color(lcol) : (e->is_dir ? th->dir : th->file);
@@ -7452,7 +7517,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             char dnbuf[512];
             ellide_menu(nmbuf, sizeof(nmbuf), display_name(e, dnbuf, (int)sizeof(dnbuf)),
                         x_nameend - x_text_r - 6.0f);
-            font_emit_text(&g_small_arena, &g_menu_font, nmbuf, x_text_r, ty_s, COL(rsel ? white_t : nc),
+            font_emit_text(&g_small_arena, &g_menu_font, nmbuf, x_text_r, ty_s, COL(rsel ? sel_t : nc),
                            x_text_r, cy, x_nameend - x_text_r - 6, ch);
             // Reglage "Souligner au survol" : filet sous le nom de la ligne survolee, de la
             // largeur du texte REEL (nom tronque compris), a une paire de pixels sous la
@@ -7460,7 +7525,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             if (g_hover_underline && hov) {
                 float uw = font_text_width(&g_menu_font, nmbuf);
                 float uy = (float)(int)(ty_s + g_menu_font.line_height - 1.0f);
-                push_rect(&g_small_arena, x_text_r, uy, uw, 1.0f, COL(rsel ? white_t : nc),
+                push_rect(&g_small_arena, x_text_r, uy, uw, 1.0f, COL(rsel ? sel_t : nc),
                           0.0f, x_text_r, cy, x_nameend - x_text_r - 6, ch);
             }
         }
@@ -7516,7 +7581,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                          !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() &&
                          !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
             if (lochov) g_hover_link = 1;
-            Color locc = lochov ? th->accent : (rsel ? white_d : th->text_dim);
+            Color locc = lochov ? th->accent : (rsel ? sel_d : th->text_dim);
             font_emit_text(&g_small_arena, &g_menu_font, loc, x_type, ty_s, COL(locc),
                            x_type, cy, x_sd3 - x_type - 6, ch);
             if (lochov) {   // soulignement sous le texte (borne a la colonne)
@@ -7528,7 +7593,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                                    lw4, 1.0f, COL(ul), 0, x_type, cy, x_sd3 - x_type, ch);
             }
             char sdt[32]; files_format_time(e->mtime, sdt, sizeof(sdt));
-            font_emit_text(&g_small_arena, &g_menu_font, sdt, x_sd3, ty_s, COL(rsel ? white_d : th->text_dim),
+            font_emit_text(&g_small_arena, &g_menu_font, sdt, x_sd3, ty_s, COL(rsel ? sel_d : th->text_dim),
                            x_sd3, cy, c_date_w - 6, ch);
             // Taille (recherche) : alignee a droite dans la derniere colonne.
             char sz[32];
@@ -7536,11 +7601,11 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             else           files_format_size(e->size, sz, sizeof(sz));
             float tw = font_text_width(&g_menu_font, sz);
             font_emit_text(&g_small_arena, &g_menu_font, sz, x_size + c_size_w - 8 - tw, ty_s,
-                           COL(rsel ? white_d : th->text_faint), x_size, cy, c_size_w, ch);
+                           COL(rsel ? sel_d : th->text_faint), x_size, cy, c_size_w, ch);
         } else {
             // Cellules des colonnes de DROITE, pilotees par le modele (ordre + visibilite reels).
-            Color cdim   = rsel ? white_d : th->text_dim;
-            Color cfaint = rsel ? white_d : th->text_faint;
+            Color cdim   = rsel ? sel_d : th->text_dim;
+            Color cfaint = rsel ? sel_d : th->text_faint;
             for (int j = 0; j < vncol; j++) {
                 int   id = vcol_id[j];
                 float cx = vcol_x[j] + v->vcol_dx[j], cw = vcol_w[j];   // + offset d'animation (dessin)
@@ -7606,7 +7671,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                         else               snprintf(pct, sizeof(pct), "%.0f%%", p);
                         float pw3 = font_text_width(&g_menu_font, pct);
                         font_emit_text(&g_small_arena, &g_menu_font, pct, gx + (gw - pw3) * 0.5f, ty_s,
-                                       COL(rsel ? white_d : th->text_dim), cx, cy, cw, ch);
+                                       COL(rsel ? sel_d : th->text_dim), cx, cy, cw, ch);
                     }
                 }
                 // Colonnes Vide* (espaceurs) : cellules vides, c'est leur raison d'etre.
