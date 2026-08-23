@@ -631,6 +631,23 @@ static int   g_hampop_open = 0; // popup du hamburger (menu d'application) ouver
 // n'a plus besoin d'etre annonce.
 enum { LKP_NONE = 0, LKP_FOLDER, LKP_TREE, LKP_DEFAULT, LKP_CLEARDEF, LKP_ROWS };
 
+// Panneau d'HISTORIQUE, ouvert par la ligne de derniere action. Le journal existait deja et ne
+// se montrait a personne ; ce panneau est sa fenetre. Il ne s'invente aucun pouvoir : seule la
+// plus recente peut etre annulee, comme Ctrl+Z. Les autres menent a leur dossier, ce dont on a
+// en pratique le plus souvent besoin -- "j'ai fait quelque chose il y a dix minutes, c'etait ou ?"
+// Annulation DEMANDEE depuis le panneau. Comme tout ce qui change l'etat, elle est differee :
+// undo_apply soumet des operations et rafraichit les listes, ce qu'on ne peut pas faire au
+// milieu de l'emission des formes de l'image en cours.
+static int   g_hist_undo_req = 0;
+static int   g_histpop_open = 0;
+static int   g_histpop_sel  = 0;
+static float g_histpop_x, g_histpop_y, g_histpop_w, g_histpop_h;
+
+static int mouse_over_histpop(void) {
+    return g_histpop_open && g_mouse_x >= g_histpop_x && g_mouse_x < g_histpop_x + g_histpop_w &&
+           g_mouse_y >= g_histpop_y && g_mouse_y < g_histpop_y + g_histpop_h;
+}
+
 static int   g_lockpop_open = 0;
 // Derniere ligne DESIGNEE, qui n'est pas la derniere ligne survolee : le curseur qui ressort du
 // popup ne desdesigne rien. Sinon la barre revenait a la ligne courante des qu'on effleurait le
@@ -721,6 +738,9 @@ static int   g_bcpop_gmode = 0;                     // 1 = le popup chemin montr
 // Zone cliquable de la ligne "derniere action", dans la barre d'etat. Posee au dessin (elle
 // depend de la largeur du texte), lue par la boucle de messages.
 static float g_histline_x0 = 0.0f, g_histline_x1 = 0.0f, g_histline_y0 = 0.0f, g_histline_y1 = 0.0f;
+
+static void  hist_phrase(const UndoInfo *u, char *out, int cap);
+static void  hist_when(double when, char *out, int cap);
 
 static int   goto_build(GotoRow *out, int cap);
 static int   push_index_sweep(Arena *ar, const Theme *th, float x, float y, float w, float alpha,
@@ -1882,6 +1902,19 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // deplacer, et perdre le popup en la bougeant reviendrait a interdire de le lire
             // ailleurs sur l'ecran ; mais un simple clic, lui, doit bien le fermer. La reponse
             // n'arrive qu'au relache (lockpop_hdr_resolve).
+            // Panneau d'historique : dedans -> g_click (les lignes traitent) ; dehors -> ferme.
+            if (g_histpop_open) {
+                if (mouse_over_histpop()) { g_click = 1; g_click_ctrl = (wparam & MK_CONTROL) ? 1 : 0; }
+                else { g_histpop_open = 0; g_dirty = 1; if (g_ready) render_frame(hwnd); return 0; }
+            }
+            // La ligne "derniere action" de la barre d'etat ouvre (ou referme) le panneau.
+            if (!g_histpop_open && g_histline_x1 > g_histline_x0 &&
+                (float)g_mouse_x >= g_histline_x0 && (float)g_mouse_x < g_histline_x1 &&
+                (float)g_mouse_y >= g_histline_y0 && (float)g_mouse_y < g_histline_y1) {
+                g_histpop_open = 1; g_histpop_sel = 0;
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             if (g_lockpop_open && !mouse_over_lockpop() &&
                 !(g_mouse_x >= (int)g_lockbtn_x && g_mouse_x < (int)(g_lockbtn_x + g_lockbtn_w) &&
                   g_mouse_y >= (int)g_lockbtn_y && g_mouse_y < (int)(g_lockbtn_y + g_lockbtn_h))) {
@@ -2662,6 +2695,24 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (g_colpop_open) {   // menu d'en-tete de colonne : Echap ferme, le reste est avale
                 if (wparam == VK_ESCAPE) g_colpop_open = 0;
                 g_dirty = 1;
+                return 0;
+            }
+            if (g_histpop_open) {
+                int hn = undo_history_count(); if (hn > 10) hn = 10;
+                switch (wparam) {
+                    case VK_ESCAPE: g_histpop_open = 0; break;
+                    case VK_UP:     if (g_histpop_sel > 0) g_histpop_sel--; break;
+                    case VK_DOWN:   if (g_histpop_sel < hn - 1) g_histpop_sel++; break;
+                    case VK_RETURN: {
+                        UndoInfo u;
+                        if (undo_history_get(g_histpop_sel, &u) && u.dir[0])
+                            snprintf(g_nav_path, sizeof(g_nav_path), "%s", u.dir);
+                        g_histpop_open = 0;
+                        break;
+                    }
+                    default: break;
+                }
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
             // Ctrl+= : "Ajuster toutes les colonnes" (raccourci affiche dans le menu de colonne).
@@ -5716,6 +5767,114 @@ static void lockpop_choose(int row) {
         folderview_set(P->dir, &v);
     }
     settings_mark_dirty();
+}
+
+// Le panneau. Meme grammaire que les autres : carte, liste, pied de raccourcis.
+static int draw_histpop(const Theme *th, int w, int h) {
+    if (!g_histpop_open) return 0;
+    int n = undo_history_count();
+    int   count = 0;
+    float dpi = g_dpi_scale, lh = g_font.line_height;
+    float pad = 8.0f * dpi, hdrh = 30.0f * dpi, rowh = 42.0f * dpi, footh = lh + 14.0f * dpi;
+    int   shown = n < 10 ? n : 10;   // au-dela, on ne relit plus : on cherche
+
+    g_histpop_w = 520.0f * dpi; if (g_histpop_w > (float)w - 24.0f) g_histpop_w = (float)w - 24.0f;
+    g_histpop_h = pad + hdrh + (shown > 0 ? shown * rowh : rowh) + pad + footh;
+    // Ouvre VERS LE HAUT depuis sa ligne : elle vit au bord bas de la fenetre.
+    g_histpop_x = g_histline_x0 - 6.0f * dpi; if (g_histpop_x < 6.0f) g_histpop_x = 6.0f;
+    g_histpop_y = g_histline_y0 - g_histpop_h - 4.0f * dpi; if (g_histpop_y < 6.0f) g_histpop_y = 6.0f;
+
+    float px = g_histpop_x, py = g_histpop_y, pw = g_histpop_w, ph = g_histpop_h;
+    Color brd = th->text_faint; brd.a = 0.16f;
+    const float RAD = 9.0f * dpi;
+    count += push_shadow(&g_frame_arena, px, py + 4.0f * dpi, pw, ph, RAD, 20.0f * dpi, 0.45f,
+                         0, 0, (float)w, (float)h);
+    count += push_rect(&g_frame_arena, px, py, pw, ph, COL(brd), RAD, 0, 0, (float)w, (float)h);
+    count += push_rect(&g_frame_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f,
+                       COL(th->menu_bg), RAD - 1.0f, 0, 0, (float)w, (float)h);
+
+    float y = py + pad;
+    count += font_emit_text(&g_frame_arena, &g_font, tr(STR_HIST_TITLE), px + pad + 2.0f * dpi,
+                            y + (hdrh - lh) * 0.5f, COL(th->text_faint), px, py, pw, ph);
+    {   // "Effacer" a droite du titre : le journal est un enregistrement d'activite, il doit
+        // pouvoir disparaitre sans qu'on ferme l'application.
+        const char *cl = tr(STR_HIST_CLEAR);
+        float cw = font_text_width(&g_font, cl);
+        float cx = px + pw - pad - cw;
+        int chov = g_mouse_x >= (int)(cx - 6.0f) && g_mouse_x < (int)(px + pw - pad + 6.0f) &&
+                   g_mouse_y >= (int)y && g_mouse_y < (int)(y + hdrh);
+        if (chov) g_hover_link = 1;
+        count += font_emit_text(&g_frame_arena, &g_font, cl, cx, y + (hdrh - lh) * 0.5f,
+                                COL(chov ? th->accent : th->text_faint), px, py, pw, ph);
+        if (chov && g_click) { undo_history_clear(); g_histpop_open = 0; g_click = 0; g_dirty = 1; return count; }
+    }
+    y += hdrh;
+
+    if (n == 0) {
+        count += font_emit_text(&g_frame_arena, &g_font, tr(STR_HIST_EMPTY), px + pad + 2.0f * dpi,
+                                y + (rowh - lh) * 0.5f, COL(th->text_faint), px, py, pw, ph);
+        y += rowh;
+    }
+    if (g_histpop_sel >= shown) g_histpop_sel = shown > 0 ? shown - 1 : 0;
+    if (g_histpop_sel < 0) g_histpop_sel = 0;
+
+    for (int i = 0; i < shown; i++) {
+        UndoInfo u;
+        if (!undo_history_get(i, &u)) break;
+        float ry = y + (float)i * rowh;
+        int hov = g_mouse_x >= (int)(px + 4.0f) && g_mouse_x < (int)(px + pw - 4.0f) &&
+                  g_mouse_y >= (int)ry && g_mouse_y < (int)(ry + rowh);
+        if (hov) g_histpop_sel = i;
+        int on = (i == g_histpop_sel);
+        if (on) {
+            Color hb = th->hover; hb.a *= 0.85f;
+            count += push_rect(&g_frame_arena, px + 5.0f * dpi, ry + 1.0f, pw - 10.0f * dpi, rowh - 2.0f,
+                               COL(hb), 5.0f, px, py, pw, ph);
+        }
+        char ph2[420], wh[48];
+        hist_phrase(&u, ph2, sizeof(ph2));
+        hist_when(u.when, wh, sizeof(wh));
+
+        // La ou ca s'est passe, en dessous : c'est ce qu'on relit un quart d'heure plus tard.
+        float tx = px + pad + 4.0f * dpi;
+        Color warn = { 0.85f, 0.45f, 0.20f, 1.0f };
+        count += font_emit_text(&g_frame_arena, &g_font, ph2, tx, ry + 6.0f * dpi,
+                                COL(u.failed > 0 ? warn : th->text), px, ry, pw - 2.0f * pad - 90.0f * dpi, rowh);
+        count += font_emit_text(&g_frame_arena, &g_font, u.dir, tx, ry + 6.0f * dpi + lh,
+                                COL(th->text_faint), px, ry, pw - 2.0f * pad - 90.0f * dpi, rowh);
+        {   float ww = font_text_width(&g_font, wh);
+            count += font_emit_text(&g_frame_arena, &g_font, wh, px + pw - pad - ww,
+                                    ry + 6.0f * dpi + lh, COL(th->text_faint), px, ry, pw, rowh); }
+        // Le bouton n'existe QUE sur la plus recente. Un bouton grise sur les autres suggererait
+        // qu'elles pourraient l'etre dans d'autres circonstances : l'absence est plus honnete.
+        if (u.undoable && undo_available()) {
+            const char *ub = tr(STR_HIST_UNDO);
+            float uw = font_text_width(&g_font, ub) + 18.0f * dpi;
+            float ux = px + pw - pad - uw, uy = ry + 5.0f * dpi;
+            float uh = lh + 6.0f * dpi;
+            int uhov = g_mouse_x >= (int)ux && g_mouse_x < (int)(ux + uw) &&
+                       g_mouse_y >= (int)uy && g_mouse_y < (int)(uy + uh);
+            Color ub_bg = th->accent; ub_bg.a = uhov ? 1.0f : 0.14f;
+            count += push_rect(&g_frame_arena, ux, uy, uw, uh, COL(ub_bg), 4.0f * dpi, px, py, pw, ph);
+            Color uc = uhov ? (Color){ 1, 1, 1, 1 } : th->accent;
+            count += font_emit_text(&g_frame_arena, &g_font, ub, ux + 9.0f * dpi, uy + 3.0f * dpi,
+                                    COL(uc), px, py, pw, ph);
+            if (uhov) g_hover_link = 1;
+            if (uhov && g_click) { g_hist_undo_req = 1; g_histpop_open = 0; g_click = 0; g_dirty = 1; return count; }
+        } else if (hov && u.dir[0]) g_hover_link = 1;
+        // Ailleurs sur la ligne : aller ou ca s'est passe.
+        if (hov && g_click && u.dir[0]) {
+            snprintf(g_nav_path, sizeof(g_nav_path), "%s", u.dir);
+            g_histpop_open = 0; g_click = 0; g_dirty = 1; return count;
+        }
+    }
+
+    {   float fy = py + ph - footh;
+        Color sl = th->text_faint; sl.a = 0.22f;
+        count += push_rect(&g_frame_arena, px + 1.0f, fy, pw - 2.0f, 1.0f, COL(sl), 0, px, py, pw, ph);
+        count += font_emit_text(&g_frame_arena, &g_font, tr(STR_HIST_GOTO), px + pad + 2.0f * dpi,
+                                fy + (footh - lh) * 0.5f, COL(th->text_faint), px, py, pw, ph); }
+    return count;
 }
 
 static int draw_lockpop(const Theme *th, int w, int h) {
@@ -11354,10 +11513,12 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     int save_mx = g_mouse_x, save_my = g_mouse_y;
     if (g_bcpop_open || g_cmd_open || g_opt_open || g_dnd_active ||
         (g_colpop_open && mouse_over_colmenu()) ||
-        (g_lockpop_open && mouse_over_lockpop())) { g_mouse_x = -10000; g_mouse_y = -10000; }
+        (g_lockpop_open && mouse_over_lockpop()) ||
+        (g_histpop_open && mouse_over_histpop())) { g_mouse_x = -10000; g_mouse_y = -10000; }
 
     // Creation d'entree demandee au clavier (Ctrl+Maj+N).
     if (g_new_request) { int d = g_new_request; g_new_request = 0; create_new_entry(d == 1); }
+    if (g_hist_undo_req) { g_hist_undo_req = 0; undo_apply(g_hwnd); }
 
     // Operation demandee au clavier (Ctrl+C/X/V, Suppr, F5) : meme chemin que le menu.
     if (g_op_request >= 0) { int op = g_op_request; g_op_request = -1; menu_action(op); }
@@ -12797,6 +12958,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // Popup du cadenas : APRES la restauration de la souris, comme tout popup -- avant, il ne
     // verrait qu'un curseur teleporte hors ecran et ne reagirait a rien.
     count += draw_lockpop(th, w, h);
+    count += draw_histpop(th, w, h);
 
     // Dropdown du fil d'Ariane : bande petite police, au-dessus du contenu.
     draw_bcpop(th, w, h);
