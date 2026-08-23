@@ -754,7 +754,7 @@ static int   g_bcpop_gn = 0;                        // nb de lignes Go To
 static int   g_bcpop_gmode = 0;                     // 1 = le popup chemin montre le contenu Go To
 // Zone cliquable de la ligne "derniere action", dans la barre d'etat. Posee au dessin (elle
 // depend de la largeur du texte), lue par la boucle de messages.
-static float g_histline_x0 = 0.0f, g_histline_x1 = 0.0f, g_histline_y0 = 0.0f, g_histline_y1 = 0.0f;
+static float g_histbtn_x0 = 0.0f, g_histbtn_x1 = 0.0f, g_histbtn_y0 = 0.0f, g_histbtn_y1 = 0.0f;
 
 static void  hist_phrase(const UndoInfo *u, char *out, int cap);
 static void  hist_when(double when, char *out, int cap);
@@ -1924,11 +1924,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 if (mouse_over_histpop()) { g_click = 1; g_click_ctrl = (wparam & MK_CONTROL) ? 1 : 0; }
                 else { g_histpop_open = 0; g_dirty = 1; if (g_ready) render_frame(hwnd); return 0; }
             }
-            // La ligne "derniere action" de la barre d'etat ouvre (ou referme) le panneau.
-            if (!g_histpop_open && g_histline_x1 > g_histline_x0 &&
-                (float)g_mouse_x >= g_histline_x0 && (float)g_mouse_x < g_histline_x1 &&
-                (float)g_mouse_y >= g_histline_y0 && (float)g_mouse_y < g_histline_y1) {
-                g_histpop_open = 1; g_histpop_exp = -1;
+            // Le bouton d'historique BASCULE le panneau. Teste avant les boutons de fenetre :
+            // il est juste a leur gauche, dans la meme bande de titre.
+            if (g_histbtn_x1 > g_histbtn_x0 &&
+                (float)g_mouse_x >= g_histbtn_x0 && (float)g_mouse_x < g_histbtn_x1 &&
+                (float)g_mouse_y >= g_histbtn_y0 && (float)g_mouse_y < g_histbtn_y1) {
+                g_histpop_open = !g_histpop_open; g_histpop_exp = -1;
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
@@ -5869,8 +5870,9 @@ static int draw_histpop(const Theme *th, int w, int h) {
     g_histpop_w = 520.0f * dpi; if (g_histpop_w > (float)w - 24.0f) g_histpop_w = (float)w - 24.0f;
     g_histpop_h = pad + hdrh + (shown > 0 ? shown * rowh : rowh)
                 + (g_histpop_exp >= 0 ? exth : 0.0f) + pad + footh;
-    g_histpop_x = g_histline_x0 - 6.0f * dpi; if (g_histpop_x < 6.0f) g_histpop_x = 6.0f;
-    g_histpop_y = g_histline_y0 - g_histpop_h - 4.0f * dpi; if (g_histpop_y < 6.0f) g_histpop_y = 6.0f;
+    // Aligne a DROITE sur le bouton, et deroule vers le bas : il vit en haut de fenetre.
+    g_histpop_x = g_histbtn_x1 - g_histpop_w; if (g_histpop_x < 6.0f) g_histpop_x = 6.0f;
+    g_histpop_y = g_histbtn_y1 + 4.0f * dpi;
 
     float px = g_histpop_x, py = g_histpop_y, pw = g_histpop_w, ph = g_histpop_h;
     Color brd = th->text_faint; brd.a = 0.16f;
@@ -5909,11 +5911,6 @@ static int draw_histpop(const Theme *th, int w, int h) {
         float rh = rowh + (exp ? exth : 0.0f);
         int hov = g_mouse_x >= (int)(px + 4.0f) && g_mouse_x < (int)(px + pw - 4.0f) &&
                   g_mouse_y >= (int)ry && g_mouse_y < (int)(ry + rowh);
-        if (hov || exp) {
-            Color hb = th->hover; hb.a *= exp ? 0.55f : 0.85f;
-            count += push_rect(&g_frame_arena, px + 5.0f * dpi, ry + 1.0f, pw - 10.0f * dpi, rh - 2.0f,
-                               COL(hb), 5.0f, px, py, pw, ph);
-        }
         // PASTILLE d'etat : la gravite tient dans un point, la ligne garde sa couleur de texte.
         // Teindre la phrase entiere en alerte marchait pour une entree ; a trois, le panneau
         // devenait une alarme.
@@ -5932,21 +5929,11 @@ static int draw_histpop(const Theme *th, int w, int h) {
                                 COL(th->text), px, ry, chevx - ww - 14.0f * dpi - px, rowh);
         count += font_emit_text(&g_frame_arena, &g_font, wh, chevx - 10.0f * dpi - ww,
                                 ry + (rowh - lh) * 0.5f, COL(th->text_faint), px, ry, pw, rowh);
-        {   int chov = g_mouse_x >= (int)(chevx - 6.0f * dpi) && g_mouse_x < (int)(px + pw - pad + 4.0f) &&
-                       g_mouse_y >= (int)ry && g_mouse_y < (int)(ry + rowh);
-            if (chov) g_hover_link = 1;
-            count += font_emit_icon_sized(&g_frame_arena, &g_font,
-                        exp ? ICON_CHEVRON_DOWN : ICON_CHEVRON_RIGHT, chevx, ry, 14.0f * dpi, rowh,
-                        10.0f * dpi, COL(chov ? th->text : th->text_faint), px, py, pw, ph);
-            if (chov && g_click) { g_histpop_exp = exp ? -1 : i; g_click = 0; g_dirty = 1; return count; } }
-
-        // Le corps de la ligne mene au dossier. La navigation ne casse rien : elle n'a pas besoin
-        // du garde-fou qui protege les actions du bandeau deplie.
-        if (hov && !exp) g_hover_link = 1;
-        if (hov && g_click && u.dir[0]) {
-            snprintf(g_nav_path, sizeof(g_nav_path), "%s", u.dir);
-            g_histpop_open = 0; g_click = 0; g_dirty = 1; return count;
-        }
+        count += font_emit_icon_sized(&g_frame_arena, &g_font,
+                    exp ? ICON_CHEVRON_DOWN : ICON_CHEVRON_RIGHT, chevx, ry, 14.0f * dpi, rowh,
+                    10.0f * dpi, COL(hov ? th->text : th->text_faint), px, py, pw, ph);
+        if (hov) g_hover_link = 1;
+        if (hov && g_click) { g_histpop_exp = exp ? -1 : i; g_click = 0; g_dirty = 1; return count; }
 
         if (exp) {
             float ey = ry + rowh;
@@ -5955,10 +5942,11 @@ static int draw_histpop(const Theme *th, int w, int h) {
             float bx = tx, by = ey + lh + 8.0f * dpi, bh = 20.0f * dpi;
             // Un bouton par action possible, et AUCUN bouton grise : un bouton grise suggere
             // qu'il pourrait s'activer ailleurs, alors que celui-la ne le peut jamais.
-            for (int b = 0; b < 2; b++) {
+            for (int b = 0; b < 3; b++) {
                 const char *lbl = NULL;
                 if (b == 0 && u.undoable && undo_available()) lbl = tr(STR_HIST_UNDO);
-                if (b == 1 && !u.undoable)                    lbl = tr(STR_HIST_DISMISS);
+                if (b == 1 && u.dir[0])                       lbl = tr(STR_HIST_GOTO);
+                if (b == 2 && !u.undoable)                    lbl = tr(STR_HIST_DISMISS);
                 if (!lbl) continue;
                 float bw = font_text_width(&g_font, lbl) + 18.0f * dpi;
                 int bhov = g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + bw) &&
@@ -5970,8 +5958,10 @@ static int draw_histpop(const Theme *th, int w, int h) {
                                         by + (bh - lh) * 0.5f, COL(bc), px, py, pw, ph);
                 if (bhov) g_hover_link = 1;
                 if (bhov && g_click) {
-                    if (b == 0) { g_hist_undo_req = 1; g_histpop_open = 0; }
-                    else        { g_hist_dismiss_req = i + 1; g_histpop_exp = -1; }
+                    if      (b == 0) { g_hist_undo_req = 1; g_histpop_open = 0; }
+                    else if (b == 1) { snprintf(g_nav_path, sizeof(g_nav_path), "%s", u.dir);
+                                       g_histpop_open = 0; }
+                    else             { g_hist_dismiss_req = i + 1; g_histpop_exp = -1; }
                     g_click = 0; g_dirty = 1; return count;
                 }
                 bx += bw + 6.0f * dpi;
@@ -5983,7 +5973,7 @@ static int draw_histpop(const Theme *th, int w, int h) {
     {   float fy = py + ph - footh;
         Color sl = th->text_faint; sl.a = 0.22f;
         count += push_rect(&g_frame_arena, px + 1.0f, fy, pw - 2.0f, 1.0f, COL(sl), 0, px, py, pw, ph);
-        count += font_emit_text(&g_frame_arena, &g_font, tr(STR_HIST_GOTO), px + pad + 2.0f * dpi,
+        count += font_emit_text(&g_frame_arena, &g_font, tr(STR_HIST_FOOT), px + pad + 2.0f * dpi,
                                 fy + (footh - lh) * 0.5f, COL(th->text_faint), px, py, pw, ph); }
     return count;
 }
@@ -7685,6 +7675,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         float x_name_r = x_name + treeoff;
         float x_text_r = x_text + treeoff;
 
+        float name_hit_w = 0.0f;   // largeur du nom AFFICHE (cf. la carte de survol, plus bas)
+
         // Chevron de pliage (dossiers seulement, mode arbre -- pas en chronologie).
         if (pane->disp_active && !pane->group_date && e->is_dir) {
             float chx = x_name + indent;
@@ -7782,6 +7774,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             count += push_rect(&g_frame_arena, caret_x, ty, 1.5f, g_font.line_height,
                                COL(th->text), 0.0f, fx, cy, fw, ch);
         } else if (pane->search_mode && pane->search_query[0]) {
+            name_hit_w = font_text_width(&g_menu_font, e->name);
             // Recherche : les lettres de la requete en BLEU dans le nom (Go To).
             // Ligne selectionnee (texte blanc sur accent) : voile clair, lisible sur le bleu.
             Color nc  = lcol ? labelcolor_to_color(lcol) : (e->is_dir ? th->dir : th->file);
@@ -7800,6 +7793,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             char dnbuf[512];
             ellide_menu(nmbuf, sizeof(nmbuf), display_name(e, dnbuf, (int)sizeof(dnbuf)),
                         x_nameend - x_text_r - 6.0f);
+            name_hit_w = font_text_width(&g_menu_font, nmbuf);
             font_emit_text(&g_small_arena, &g_menu_font, nmbuf, x_text_r, ty_s, COL(rsel ? sel_t : nc),
                            x_text_r, cy, x_nameend - x_text_r - 6, ch);
             // Reglage "Souligner au survol" : filet sous le nom de la ligne survolee, de la
@@ -7813,12 +7807,17 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             }
         }
 
-        // CARTE de survol de l'element. Attachee a la colonne du NOM, pas a la ligne entiere :
-        // ailleurs sur la ligne, les colonnes disent deja ce qu'il y a a dire, et une carte qui
-        // surgit sous le pointeur en travers d'une liste qu'on parcourt est une gene, pas une aide.
+        // CARTE de survol de l'element. Attachee au TEXTE du nom, pas a la ligne ni meme a sa
+        // colonne : la colonne du Nom est bien plus large que la plupart des noms, et viser le
+        // vide a droite d'un nom court faisait surgir une carte qu'on n'avait pas demandee.
+        // Ailleurs sur la ligne, les colonnes disent deja ce qu'il y a a dire, et une carte qui
+        // jaillit sous le pointeur en travers d'une liste qu'on parcourt est une gene.
         // La cle est le CHEMIN : c'est ce qui fait qu'un tri ou un rafraichissement sous le
         // pointeur ne remet pas le compte a rebours a zero tant qu'on vise le meme fichier.
-        if (hov && !row_rename && g_mouse_x >= (int)x_name_r && g_mouse_x < (int)x_nameend &&
+        float name_hit_x1 = x_text_r + name_hit_w;
+        if (name_hit_x1 > x_nameend) name_hit_x1 = x_nameend;
+        if (hov && !row_rename && name_hit_w > 0.0f &&
+            g_mouse_x >= (int)x_text_r && g_mouse_x < (int)name_hit_x1 &&
             tooltip_hover(rowpath, (float)g_mouse_x + 18.0f * g_dpi_scale,
                                    row->y + row_h + 4.0f, TT_BELOW)) {
             char buf[64];
@@ -12357,6 +12356,46 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
     // Boutons fenetre du frame custom (reduire/agrandir/fermer), coin haut-droit, par-dessus
     // la barre d'onglets.
+    // BOUTON D'HISTORIQUE, juste a gauche des boutons de fenetre.
+    //
+    // Il vivait en bas a gauche, dans la barre d'etat. C'etait l'endroit qui restait, pas
+    // l'endroit qui convient : on ne va pas chercher un journal en bas d'une fenetre. Le coin
+    // HAUT-DROIT est la ou tout le monde a appris a le trouver -- c'est la que Chrome met ses
+    // telechargements, et la que beaucoup d'applications mettent leur centre de taches.
+    //
+    // Il est pose ICI plutot que dans la barre du fil d'Ariane parce que le journal est unique :
+    // dans la barre d'un panneau, il apparaitrait en double des qu'on ouvre un second panneau.
+    {
+        float bw = 34.0f * g_dpi_scale, bh = 26.0f * g_dpi_scale;
+        float bx2 = (float)w - WINBTN_CLUSTER - bw - 6.0f * g_dpi_scale;
+        float by2 = (LEAF_TAB_H - bh) * 0.5f;
+        int has = undo_history_count() > 0;
+        int bhov = g_mouse_x >= (int)bx2 && g_mouse_x < (int)(bx2 + bw) &&
+                   g_mouse_y >= (int)by2 && g_mouse_y < (int)(by2 + bh);
+        g_histbtn_x0 = bx2; g_histbtn_x1 = bx2 + bw;
+        g_histbtn_y0 = by2; g_histbtn_y1 = by2 + bh;
+        if (bhov || g_histpop_open)
+            count += push_rect(&g_frame_arena, bx2, by2, bw, bh, COL(theme_hover_fill(th)),
+                               5.0f * g_dpi_scale, 0, 0, (float)w, (float)h);
+        // Grise tant que rien n'a ete fait : le bouton dit son propre etat au lieu de se cacher.
+        // Un bouton qui va et vient deplace ses voisins et se cherche a chaque fois.
+        Color ic = (bhov || g_histpop_open) ? th->text : (has ? th->text_dim : th->text_faint);
+        count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_CLOCK, bx2, by2, bw, bh,
+                                      15.0f * g_dpi_scale, COL(ic), 0, 0, (float)w, (float)h);
+        // Une pastille chaude reprend ce que la ligne d'etat disait par sa couleur : la derniere
+        // operation n'a pas tout traite. C'est la seule chose qui merite d'attirer l'oeil ici.
+        if (has) {
+            UndoInfo u0;
+            if (undo_history_get(0, &u0) && u0.failed > 0) {
+                Color wc = { 0.85f, 0.45f, 0.20f, 1.0f };
+                float ds = 6.0f * g_dpi_scale;
+                count += push_rect(&g_frame_arena, bx2 + bw - ds - 5.0f * g_dpi_scale,
+                                   by2 + 4.0f * g_dpi_scale, ds, ds, COL(wc), ds * 0.5f,
+                                   0, 0, (float)w, (float)h);
+            }
+        }
+        if (bhov) g_hover_link = 1;
+    }
     count += emit_window_buttons(th, w, h);
     count += emit_sidebar_buttons(th, w, h);
 
@@ -12585,43 +12624,6 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         if (stat[0])
             count += font_emit_text(&g_frame_arena, &g_font, stat, content_x + 12.0f, sty,
                                     COL(th->text_dim), content_x, cby, content_w, CLH);
-        // DERNIERE ACTION, a la place laissee libre par le statut de recherche.
-        //
-        // L'application ne disait jamais ce qu'elle venait de faire : une operation aboutit,
-        // l'ecran se rafraichit, fin. Les elements qu'elle n'a pas su traiter disparaissaient
-        // avec le reste, sans un mot. Cette ligne est le plus petit endroit possible pour le
-        // dire -- elle occupe une place qui ne servait a rien, et n'interrompt personne.
-        g_histline_x0 = g_histline_x1 = g_histline_y0 = g_histline_y1 = 0.0f;
-        if (!stat[0] && undo_history_count() > 0) {
-            UndoInfo u;
-            if (undo_history_get(0, &u)) {
-                char ph[420], wh[48], line[512];
-                hist_phrase(&u, ph, sizeof(ph));
-                hist_when(u.when, wh, sizeof(wh));
-                snprintf(line, sizeof(line), "%s  %s", ph, wh);
-                float lx = content_x + 12.0f;
-                float lw = font_text_width(&g_font, line) + 20.0f * g_dpi_scale;
-                float maxw = content_w * 0.55f;               // ne mord jamais sur le cluster droit
-                if (lw > maxw) lw = maxw;
-                int lhov = g_mouse_x >= (int)lx && g_mouse_x < (int)(lx + lw) &&
-                           g_mouse_y >= (int)cby && g_mouse_y < (int)(cby + CLH);
-                g_histline_x0 = lx; g_histline_x1 = lx + lw;
-                g_histline_y0 = cby; g_histline_y1 = cby + CLH;
-                if (lhov) {
-                    Color hb = th->hover; hb.a *= 0.7f;
-                    count += push_rect(&g_frame_arena, lx - 6.0f, cby + 4.0f, lw, CLH - 8.0f,
-                                       COL(hb), 5.0f, content_x, cby, content_w, CLH);
-                    g_hover_link = 1;
-                }
-                // Une operation dont une partie a echoue se signale par la COULEUR, pas par un
-                // mot de plus : c'est le seul cas ou la ligne doit accrocher l'oeil.
-                Color warn = { 0.85f, 0.45f, 0.20f, 1.0f };   // meme famille que la croix de fermeture
-                Color lc = u.failed > 0 ? warn : (lhov ? th->text : th->text_dim);
-                count += font_emit_text(&g_frame_arena, &g_font, line, lx, sty,
-                                        COL(lc), content_x, cby, lw - 8.0f, CLH);
-            }
-        }
-
         // Popup : COLLE TOUT A DROITE (bord droit aligne sur l'encadre) ; ouvre via Details OU "%".
         g_viewpop_rw = 240.0f * g_dpi_scale;
         g_viewpop_rh = viewpop_total_h();
