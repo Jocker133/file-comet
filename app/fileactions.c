@@ -199,7 +199,7 @@ void commit_rename(void) {
             struct FopMove mv;
             snprintf(mv.src, sizeof(mv.src), "%s", g_rename_path);
             snprintf(mv.dst, sizeof(mv.dst), "%s", newp);
-            undo_record(UNDO_RENAME, &mv, 1);
+            undo_record(UNDO_RENAME, &mv, 1, 0);
         }
         // Le dossier qui CONTIENT l'element renomme peut etre une branche depliee de l'arbre,
         // dont la liste est en cache : refresh_current_dir ne la touche pas. Sans ce rechargement

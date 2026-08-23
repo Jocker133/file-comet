@@ -718,6 +718,10 @@ typedef struct {
 static GotoRow g_bcpop_grows[BOOKMARK_MAX + 128];   // lignes Go To du popup chemin (posees au draw)
 static int   g_bcpop_gn = 0;                        // nb de lignes Go To
 static int   g_bcpop_gmode = 0;                     // 1 = le popup chemin montre le contenu Go To
+// Zone cliquable de la ligne "derniere action", dans la barre d'etat. Posee au dessin (elle
+// depend de la largeur du texte), lue par la boucle de messages.
+static float g_histline_x0 = 0.0f, g_histline_x1 = 0.0f, g_histline_y0 = 0.0f, g_histline_y1 = 0.0f;
+
 static int   goto_build(GotoRow *out, int cap);
 static int   push_index_sweep(Arena *ar, const Theme *th, float x, float y, float w, float alpha,
                               float clx, float cly, float clw, float clh);
@@ -8999,6 +9003,45 @@ static int push_index_sweep(Arena *ar, const Theme *th, float x, float y, float 
     return n;
 }
 
+// Met une entree du journal en phrase. Le verbe, puis CE SUR QUOI il a porte -- un nom quand
+// l'operation ne concernait qu'un element, un compte sinon -- puis la destination si elle veut
+// dire quelque chose, puis ce qui a echoue. L'ordre n'est pas indifferent : ce qu'on cherche en
+// relisant, c'est "qu'est-ce qui a bouge", pas "ou".
+static void hist_phrase(const UndoInfo *u, char *out, int cap) {
+    const char *verb = u->kind == UNDO_RENAME ? tr(STR_HIST_RENAMED)
+                     : u->kind == UNDO_MOVE   ? tr(STR_HIST_MOVED)
+                     : u->kind == UNDO_COPY   ? tr(STR_HIST_COPIED)
+                                              : tr(STR_HIST_DELETED);
+    char what[280];
+    if (u->n == 1 && u->leaf[0]) snprintf(what, sizeof(what), "%s", u->leaf);
+    else                         snprintf(what, sizeof(what), tr(STR_HIST_ITEMS), u->n);
+
+    int k = snprintf(out, (size_t)cap, "%s %s", verb, what);
+    // Renommage : la seule operation dont les deux etats se lisent d'un coup, et la seule ou
+    // l'ancien nom a purement disparu de l'ecran. C'est celle qui a le plus besoin d'etre dite.
+    if (u->kind == UNDO_RENAME && u->leaf2[0] && k < cap)
+        k += snprintf(out + k, (size_t)(cap - k), " → %s", u->leaf2);
+    else if (u->dest[0] && k < cap) {
+        const char *leaf = u->dest;
+        for (const char *q = u->dest; *q; q++) if (*q == '\\' && q[1]) leaf = q + 1;
+        k += snprintf(out + k, (size_t)(cap - k), " → %s", leaf);
+    }
+    if (u->failed > 0 && k < cap) {
+        char ref[64]; snprintf(ref, sizeof(ref), tr(STR_HIST_REFUSED), u->failed);
+        snprintf(out + k, (size_t)(cap - k), " · %s", ref);
+    }
+}
+
+// Age d'une entree, en clair. Une heure exacte ne dit rien a qui relit trente secondes plus tard ;
+// au-dela de la journee, l'inverse -- mais le journal ne garde que trente-deux gestes, on n'y
+// arrive jamais.
+static void hist_when(double when, char *out, int cap) {
+    double dt = (double)GetTickCount64() - when;   // meme horloge que le journal (cf. undo.c)
+    if (dt < 60000.0)        snprintf(out, (size_t)cap, "%s", tr(STR_HIST_NOW));
+    else if (dt < 3600000.0) snprintf(out, (size_t)cap, tr(STR_HIST_MIN),  (int)(dt / 60000.0));
+    else                     snprintf(out, (size_t)cap, tr(STR_HIST_HOUR), (int)(dt / 3600000.0));
+}
+
 // Module l'alpha d'une couleur (pour le fondu d'ouverture du popup Go To).
 static Color goa(Color c, float a) { c.a *= a; return c; }
 
@@ -12306,6 +12349,42 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         if (stat[0])
             count += font_emit_text(&g_frame_arena, &g_font, stat, content_x + 12.0f, sty,
                                     COL(th->text_dim), content_x, cby, content_w, CLH);
+        // DERNIERE ACTION, a la place laissee libre par le statut de recherche.
+        //
+        // L'application ne disait jamais ce qu'elle venait de faire : une operation aboutit,
+        // l'ecran se rafraichit, fin. Les elements qu'elle n'a pas su traiter disparaissaient
+        // avec le reste, sans un mot. Cette ligne est le plus petit endroit possible pour le
+        // dire -- elle occupe une place qui ne servait a rien, et n'interrompt personne.
+        g_histline_x0 = g_histline_x1 = g_histline_y0 = g_histline_y1 = 0.0f;
+        if (!stat[0] && undo_history_count() > 0) {
+            UndoInfo u;
+            if (undo_history_get(0, &u)) {
+                char ph[420], wh[48], line[512];
+                hist_phrase(&u, ph, sizeof(ph));
+                hist_when(u.when, wh, sizeof(wh));
+                snprintf(line, sizeof(line), "%s  %s", ph, wh);
+                float lx = content_x + 12.0f;
+                float lw = font_text_width(&g_font, line) + 20.0f * g_dpi_scale;
+                float maxw = content_w * 0.55f;               // ne mord jamais sur le cluster droit
+                if (lw > maxw) lw = maxw;
+                int lhov = g_mouse_x >= (int)lx && g_mouse_x < (int)(lx + lw) &&
+                           g_mouse_y >= (int)cby && g_mouse_y < (int)(cby + CLH);
+                g_histline_x0 = lx; g_histline_x1 = lx + lw;
+                g_histline_y0 = cby; g_histline_y1 = cby + CLH;
+                if (lhov) {
+                    Color hb = th->hover; hb.a *= 0.7f;
+                    count += push_rect(&g_frame_arena, lx - 6.0f, cby + 4.0f, lw, CLH - 8.0f,
+                                       COL(hb), 5.0f, content_x, cby, content_w, CLH);
+                    g_hover_link = 1;
+                }
+                // Une operation dont une partie a echoue se signale par la COULEUR, pas par un
+                // mot de plus : c'est le seul cas ou la ligne doit accrocher l'oeil.
+                Color warn = { 0.85f, 0.45f, 0.20f, 1.0f };   // meme famille que la croix de fermeture
+                Color lc = u.failed > 0 ? warn : (lhov ? th->text : th->text_dim);
+                count += font_emit_text(&g_frame_arena, &g_font, line, lx, sty,
+                                        COL(lc), content_x, cby, lw - 8.0f, CLH);
+            }
+        }
 
         // Popup : COLLE TOUT A DROITE (bord droit aligne sur l'encadre) ; ouvre via Details OU "%".
         g_viewpop_rw = 240.0f * g_dpi_scale;
@@ -12993,9 +13072,9 @@ static void fileops_pump(void) {
         // aussi. Pas plus tot -- le re-scan suivant elaguerait ce qui ne serait pas encore la.
         if (d.kind == 5 && d.ok) undo_restore_colors();
         if (!d.no_journal && d.moves_n > 0) {
-            if      (d.kind == 3)                 undo_record(UNDO_MOVE, d.moves, d.moves_n);
-            else if (d.kind == 2 || d.kind == 4)  undo_record(UNDO_COPY, d.moves, d.moves_n);
-            else if (d.kind == 1)                 undo_record(UNDO_DELETE, d.moves, d.moves_n);
+            if      (d.kind == 3)                 undo_record(UNDO_MOVE, d.moves, d.moves_n, d.skipped);
+            else if (d.kind == 2 || d.kind == 4)  undo_record(UNDO_COPY, d.moves, d.moves_n, d.skipped);
+            else if (d.kind == 1)                 undo_record(UNDO_DELETE, d.moves, d.moves_n, d.skipped);
         }
         // Le RANG, lui, ne suit pas : il decrit une place dans UN dossier, et l'element n'y est
         // plus. Le prochain scan du dossier d'origine l'y retire.

@@ -30,8 +30,35 @@
 typedef enum { UNDO_NONE = 0, UNDO_RENAME, UNDO_MOVE, UNDO_COPY, UNDO_DELETE } UndoKind;
 
 // Enregistre une operation reussie. `pairs[i].src` = etat AVANT, `.dst` = etat APRES.
+// `failed` = elements que le shell n'a pas su traiter (0 = tout est passe).
 // Vide la pile de retablissement : une nouvelle action rend caduque toute reprise.
-void undo_record(UndoKind kind, const struct FopMove *pairs, int n);
+void undo_record(UndoKind kind, const struct FopMove *pairs, int n, int failed);
+
+// --- Lecture du journal, pour le MONTRER -------------------------------------------------------
+// Le journal savait deja tout ce qu'il fallait ; il ne le disait a personne. Or une operation sur
+// fichiers est silencieuse et invisible : on deplace deux cents elements dans le mauvais dossier
+// et rien ne le signale, on renomme et l'ancien nom a disparu de l'ecran comme de la memoire.
+// Ctrl+Z existe, mais en aveugle -- on ne sait ni ce qu'il defera, ni jusqu'ou on peut remonter :
+// on appuie et on espere. Rendre la pile lisible transforme un pari en decision.
+typedef struct {
+    UndoKind kind;
+    int      n;          // elements reellement traites
+    int      failed;     // elements que le shell n'a pas su traiter
+    double   when;       // now_ms() au moment de l'enregistrement
+    char     dir[512];   // dossier ou ca s'est passe (celui de l'etat AVANT)
+    char     dest[512];  // dossier d'arrivee ; vide si sans objet (renommage, suppression)
+    char     leaf[256];  // nom du premier element -- suffit a nommer une operation a un seul
+    char     leaf2[256]; // nom d'arrivee, pour un renommage
+    int      undoable;   // 1 pour la plus recente SEULEMENT : annuler en cascade, ce sont N
+                         // operations disque reelles, dont certaines peuvent echouer en route et
+                         // laisser le disque dans un etat que personne n'a voulu.
+} UndoInfo;
+
+int  undo_history_count(void);              // 0..32 ; l'indice 0 est la plus RECENTE
+int  undo_history_get(int i, UndoInfo *out);
+// Le journal est un enregistrement de ce que quelqu'un a fait de son disque. Il doit pouvoir
+// disparaitre sur demande, sans qu'on ait a fermer l'application.
+void undo_history_clear(void);
 
 // 1 s'il y a quelque chose a annuler / a retablir.
 int undo_available(void);

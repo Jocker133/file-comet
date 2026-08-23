@@ -18,6 +18,10 @@ typedef struct {
     struct FopMove *pairs;   // src = avant, dst = apres
     unsigned       *colors;  // SUPPRESSION seulement : couleur de chaque element, 0 si aucune
     int             n;
+    // Ce qu'il fallait ajouter pour que le journal puisse se MONTRER (cf. undo.h). Le reste --
+    // nature, chemins reels avant/apres -- y etait deja, et deja juste.
+    int             failed;  // elements que le shell n'a pas su traiter
+    double          when;    // now_ms() a l'enregistrement
 } UndoEntry;
 
 typedef struct {
@@ -46,7 +50,7 @@ static void stack_clear(UndoStack *s) {
 
 // Empile une COPIE des paires. Renvoie 0 si l'allocation echoue -- auquel cas on n'empile
 // rien plutot que d'empiler une entree a moitie remplie, qui annulerait de travers.
-static int stack_push(UndoStack *s, UndoKind kind, const struct FopMove *pairs, int n) {
+static int stack_push(UndoStack *s, UndoKind kind, const struct FopMove *pairs, int n, int failed) {
     if (n <= 0 || !pairs) return 0;
     struct FopMove *cp = (struct FopMove *)malloc(sizeof(struct FopMove) * (size_t)n);
     if (!cp) return 0;
@@ -69,15 +73,65 @@ static int stack_push(UndoStack *s, UndoKind kind, const struct FopMove *pairs, 
     s->v[s->n].pairs  = cp;
     s->v[s->n].colors = cols;
     s->v[s->n].n      = n;
+    s->v[s->n].failed = failed;
+    // GetTickCount64 plutot que now_ms : ce module ne doit rien devoir a main.c -- il est lie
+    // seul par le binaire de tests. Les deux comptent les millisecondes depuis le demarrage, et
+    // quelques millisecondes d'ecart ne changent rien a un "il y a 2 min". En ULONGLONG puis
+    // double : jamais en float, dont la mantisse quantifierait les ms au bout de quelques heures.
+    s->v[s->n].when   = (double)GetTickCount64();
     s->n++;
     return 1;
 }
 
-void undo_record(UndoKind kind, const struct FopMove *pairs, int n) {
+void undo_record(UndoKind kind, const struct FopMove *pairs, int n, int failed) {
     if (g_applying) return;   // c'est nous qui l'avons declenchee : cf. g_applying
-    if (!stack_push(&g_undo, kind, pairs, n)) return;
+    if (!stack_push(&g_undo, kind, pairs, n, failed)) return;
     stack_clear(&g_redo);     // une action neuve rend caduque toute reprise
 }
+
+// ------------------------------------------------------------------ lecture (cf. undo.h)
+// Decoupe un chemin en (dossier, feuille). files_path_up travaille en place sur une copie.
+static void split_path(const char *full, char *dir, int dcap, char *leaf, int lcap) {
+    if (dir)  dir[0] = 0;
+    if (leaf) leaf[0] = 0;
+    if (!full || !full[0]) return;
+    const char *bs = NULL;
+    for (const char *q = full; *q; q++) if (*q == '\\' && q[1]) bs = q;
+    if (leaf) snprintf(leaf, (size_t)lcap, "%s", bs ? bs + 1 : full);
+    if (dir) {
+        if (bs) {
+            int len = (int)(bs - full);
+            if (len >= dcap) len = dcap - 1;
+            memcpy(dir, full, (size_t)len); dir[len] = 0;
+        } else snprintf(dir, (size_t)dcap, "%s", full);
+    }
+}
+
+int undo_history_count(void) { return g_undo.n; }
+
+int undo_history_get(int i, UndoInfo *out) {
+    if (!out || i < 0 || i >= g_undo.n) return 0;
+    // L'indice 0 est la plus RECENTE : une liste d'historique se lit du plus frais au plus vieux,
+    // alors que la pile grandit dans l'autre sens.
+    const UndoEntry *e = &g_undo.v[g_undo.n - 1 - i];
+    memset(out, 0, sizeof(*out));
+    out->kind     = e->kind;
+    out->n        = e->n;
+    out->failed   = e->failed;
+    out->when     = e->when;
+    out->undoable = (i == 0);
+    if (e->n > 0 && e->pairs) {
+        split_path(e->pairs[0].src, out->dir,  (int)sizeof(out->dir),  out->leaf,  (int)sizeof(out->leaf));
+        char d2[512];
+        split_path(e->pairs[0].dst, d2, (int)sizeof(d2), out->leaf2, (int)sizeof(out->leaf2));
+        // Le dossier d'arrivee n'a de sens que s'il DIFFERE du depart : un renommage se fait sur
+        // place, et afficher "de X vers X" ne dirait rien de plus.
+        if (d2[0] && strcmp(d2, out->dir) != 0) snprintf(out->dest, sizeof(out->dest), "%s", d2);
+    }
+    return 1;
+}
+
+void undo_history_clear(void) { stack_clear(&g_undo); stack_clear(&g_redo); }
 
 void undo_reset(void) { stack_clear(&g_undo); stack_clear(&g_redo); }
 
@@ -226,7 +280,7 @@ void undo_apply(HWND owner) {
         e->kind == UNDO_COPY   ? "copie"     : "suppression",
         e->n, keep_for_redo ? "" : " (sans retablissement)");
 
-    if (keep_for_redo && stack_push(&g_redo, e->kind, e->pairs, e->n)) { /* transfere */ }
+    if (keep_for_redo && stack_push(&g_redo, e->kind, e->pairs, e->n, e->failed)) { /* transfere */ }
     entry_free(e);
     g_undo.n--;
 }
@@ -250,7 +304,7 @@ void redo_apply(HWND owner) {
 
     LOG("redo: %s de %d element(s)", e->kind == UNDO_RENAME ? "renommage" : "deplacement", e->n);
 
-    if (ok) stack_push(&g_undo, e->kind, e->pairs, e->n);
+    if (ok) stack_push(&g_undo, e->kind, e->pairs, e->n, e->failed);
     entry_free(e);
     g_redo.n--;
 }

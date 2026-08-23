@@ -176,6 +176,12 @@ typedef enum {
     STR_PATH_SUBFOLDERS, STR_PATH_INSPECTOR, STR_PATH_SPLITRIGHT,
     STR_PATH_SPLITBOTTOM, STR_PATH_NEWTAB, STR_PATH_CLOSETAB,
     STR_PATH_EXPLORER, STR_PATH_CONSOLE, STR_PATH_TRACKRECENTS,
+    // Historique des ACTIONS. Une operation sur fichiers est silencieuse : on deplace deux
+    // cents elements dans le mauvais dossier et rien ne le signale. Ces libelles servent la
+    // ligne de la barre d'etat et le panneau qui s'ouvre dessus.
+    STR_HIST_RENAMED, STR_HIST_MOVED, STR_HIST_COPIED, STR_HIST_DELETED,
+    STR_HIST_ITEMS, STR_HIST_REFUSED,
+    STR_HIST_NOW, STR_HIST_MIN, STR_HIST_HOUR,
     STR_COUNT
 } StrId;
 
