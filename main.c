@@ -719,6 +719,8 @@ static GotoRow g_bcpop_grows[BOOKMARK_MAX + 128];   // lignes Go To du popup che
 static int   g_bcpop_gn = 0;                        // nb de lignes Go To
 static int   g_bcpop_gmode = 0;                     // 1 = le popup chemin montre le contenu Go To
 static int   goto_build(GotoRow *out, int cap);
+static int   push_index_sweep(Arena *ar, const Theme *th, float x, float y, float w, float alpha,
+                              float clx, float cly, float clw, float clh);
 static int   goto_ci_contains(const char *hay, const char *needle);
 static int   goto_ci_find(const char *hay, const char *needle, int *lo, int *hi);
 
@@ -733,6 +735,12 @@ static char  g_goto_query[128] = "";
 // Une requete TAPEE a la main ("type:image") continue de marcher : les deux sources sont
 // concatenees avant l'analyse.
 static char  g_goto_ftags[96] = "";
+// Derniere recherche NON VIDE. Rouvrir le panneau repart d'un champ vide -- c'est le bon defaut,
+// on l'ouvre presque toujours pour chercher autre chose. Mais quand on l'a ferme par erreur, ou
+// qu'on veut rejouer la meme recherche apres avoir navigue, tout retaper est une punition.
+// Fleche haut sur un champ VIDE la restitue : c'est le geste du terminal, que personne n'a besoin
+// d'apprendre.
+static char  g_goto_lastq[128] = "";
 static int   g_goto_caret = 0;          // curseur dans le champ (offset d'octet)
 static int   g_goto_sel = 0;            // index selectionne (dans la liste filtree)
 static int   g_goto_count = 0;          // nb d'entrees filtrees (pose a la frame)
@@ -2872,7 +2880,15 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 int sec    = (on_hdr && g_goto_sec[sel] >= 0) ? g_goto_sec[sel] : -1;
                 switch (wparam) {
                     case VK_ESCAPE: g_goto_open = 0; break;
-                    case VK_UP:     if (g_goto_sel > 0) g_goto_sel--; break;
+                    case VK_UP:
+                        // Champ vide : la fleche haut ne peut pas remonter dans une liste ou la
+                        // selection est deja en tete, autant lui donner le role qu'elle a partout
+                        // ailleurs -- rappeler ce qu'on a tape la fois d'avant.
+                        if (!g_goto_query[0] && g_goto_lastq[0]) {
+                            snprintf(g_goto_query, sizeof(g_goto_query), "%s", g_goto_lastq);
+                            g_goto_sel = 0; g_goto_scroll = 0.0f;
+                        } else if (g_goto_sel > 0) g_goto_sel--;
+                        break;
                     case VK_DOWN:   if (g_goto_sel < g_goto_count - 1) g_goto_sel++; break;
                     case VK_TAB:    if (sec >= 0 && sec < GS_COUNT) g_goto_collapsed[sec] = !g_goto_collapsed[sec]; break;
                     case VK_RETURN:
@@ -3249,6 +3265,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     utf8_insert_cp(g_goto_query, (int)sizeof(g_goto_query), (int)strlen(g_goto_query), c);
                     g_goto_sel = 0;
                 }
+                // La memoire suit la frappe et ne retient que du non-vide : effacer son champ ne
+                // doit pas effacer ce qu'on pourra rappeler juste apres.
+                if (g_goto_query[0]) snprintf(g_goto_lastq, sizeof(g_goto_lastq), "%s", g_goto_query);
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
@@ -8391,7 +8410,7 @@ static void draw_bcpop(const Theme *th, int w, int h) {
     int   maxvis = g_bcpop_path_mode ? 24 : 14;   // mode chemin : grande liste (~24 lignes)
     int   shown = n < maxvis ? n : maxvis;
     float listh = (n == 0 ? 1 : shown) * rowh;
-    float busyh = (g_bcpop_path_mode && nameindex_busy()) ? rowh : 0.0f;   // ligne temoin d'indexation
+    float busyh = 0.0f;   // le temoin d'indexation tient dans la bande sous le champ (2 px)
     float ph = padv + fieldh + 1.0f + pillsh + 4.0f * dpi + listh + busyh + padv + footh;
     float px = g_bcpop_ax - 6.0f * dpi, py = g_bcpop_ay;
     if (pw > (float)w - 8.0f) pw = (float)w - 8.0f;
@@ -8518,6 +8537,8 @@ static void draw_bcpop(const Theme *th, int w, int h) {
       push_rect(&g_small_arena, caretx + 1.0f, fcy - lh * 0.5f, 1.0f, lh + 4.0f * dpi, COL(th->text), 0, qx, fy, ftw + 4.0f, fieldh); }
     { Color sep = th->text_faint; sep.a = 0.30f;
       push_rect(&g_small_arena, px + 1.0f, fy + fieldh, pw - 2.0f, 1.0f, COL(sep), 0, px, py, pw, ph); }
+    if (g_bcpop_path_mode && nameindex_busy())
+        push_index_sweep(&g_small_arena, th, px + 1.0f, fy + fieldh, pw - 2.0f, 1.0f, px, py, pw, ph);
 
     if (pillsh > 0.0f) {
         int qch = 0;
@@ -8567,15 +8588,6 @@ static void draw_bcpop(const Theme *th, int w, int h) {
                 font_emit_text(&g_small_arena, f, toks[t].s, fx, tyk, COL(th->text_faint), px, py, pw, ph);
                 fx += tw + toks[t].gap;
             }
-        }
-        // Pendant la construction/rafraichissement de l'index : temoin sur SA ligne, sous la
-        // liste (le pied garde ses keycaps), et on continue de redessiner (resultats en direct).
-        if (nameindex_busy()) {
-            char ib[80];
-            snprintf(ib, sizeof(ib), "indexation du disque en cours... (%d)", nameindex_count());
-            float iby = fy + fieldh + 1.0f + pillsh + 4.0f * dpi + listh + (rowh - lh) * 0.5f;
-            font_emit_text(&g_small_arena, f, ib, px + 14.0f * dpi, iby, COL(th->text_faint), px, py, pw, ph);
-            g_dirty = 1;
         }
     }
 
@@ -8962,6 +8974,31 @@ static int goto_build(GotoRow *out, int cap) {
     return n;
 }
 
+// Temoin d'INDEXATION : une bande de deux pixels ou un segment balaie, sous le champ.
+//
+// Elle est INDETERMINEE a dessein. Le scan ne connait pas son total tant qu'il n'a pas fini :
+// une jauge proportionnelle devrait inventer un denominateur, donc mentir. Ce qu'il faut dire
+// tient en une phrase -- "l'index n'est pas encore complet, il peut manquer des resultats" --
+// et deux pixels suffisent a la dire. Elle remplace une ligne de texte qui prenait la place
+// d'un resultat et n'annoncait qu'un compte brut dont personne ne sait quoi faire.
+static int push_index_sweep(Arena *ar, const Theme *th, float x, float y, float w, float alpha,
+                            float clx, float cly, float clw, float clh) {
+    float dpi = g_dpi_scale, h = 2.0f * dpi;
+    Color bg = th->text_faint; bg.a = 0.16f * alpha;
+    int n = push_rect(ar, x, y, w, h, COL(bg), 0, clx, cly, clw, clh);
+    float seg = w * 0.22f;
+    float t   = (float)(fmod(now_ms(), 1500.0) / 1500.0);
+    float sx  = x - seg + (w + seg) * t;
+    float x0  = sx < x ? x : sx;
+    float x1  = (sx + seg > x + w) ? x + w : sx + seg;
+    if (x1 > x0) {
+        Color c = th->accent; c.a = 0.70f * alpha;
+        n += push_rect(ar, x0, y, x1 - x0, h, COL(c), 0, clx, cly, clw, clh);
+    }
+    g_dirty = 1;   // le balayage doit continuer meme si rien d'autre ne bouge
+    return n;
+}
+
 // Module l'alpha d'une couleur (pour le fondu d'ouverture du popup Go To).
 static Color goa(Color c, float a) { c.a *= a; return c; }
 
@@ -9099,14 +9136,26 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
     float tx = sx + 32.0f * dpi, tcy = sy + (searchh - lh) * 0.5f;
     if (g_goto_query[0])
         cnt += font_emit_text(&g_small_arena, &g_menu_font, g_goto_query, tx, tcy, COL(goa(th->text, ao)), sx, sy, fldw, searchh);
-    else
+    else {
         cnt += font_emit_text(&g_small_arena, &g_menu_font, "Ouvrir ou déplier un dossier...", tx, tcy,
                               COL(goa(th->text_faint, ao)), sx, sy, fldw, searchh);
+        // Le rappel ne s'annonce que quand il a quelque chose a rendre, et la ou on le cherchera :
+        // au bout du champ vide. Un raccourci qui ne se decouvre pas n'existe pas.
+        if (g_goto_lastq[0]) {
+            const char *hint = "↑ dernière recherche";
+            float hw2 = font_text_width(&g_menu_font, hint);
+            Color hc2 = th->text_faint; hc2.a *= 0.7f;
+            cnt += font_emit_text(&g_small_arena, &g_menu_font, hint, sx + fldw - hw2 - 8.0f * dpi, tcy,
+                                  COL(goa(hc2, ao)), sx, sy, fldw, searchh);
+        }
+    }
     { float cw = font_text_width(&g_menu_font, g_goto_query);   // curseur FIN et HAUT (1 px x ~23 px)
       float ch2 = 23.0f * dpi;
       cnt += push_rect(&g_small_arena, tx + cw + 1.0f, sy + (searchh - ch2) * 0.5f, 1.0f, ch2, COL(goa(th->text, ao)), 0, sx, sy, fldw, searchh); }
     { Color sl = th->text_faint; sl.a = 0.25f;   // separateur sous le champ
       cnt += push_rect(&g_small_arena, sx, sy + searchh, sw, 1.0f, COL(goa(sl, ao)), 0, px, py, pw, ph); }
+    if (nameindex_busy())
+        cnt += push_index_sweep(&g_small_arena, th, sx, sy + searchh, sw, ao, px, py, pw, ph);
 
     {   int qch = 0;
         cnt += draw_filter_pills(th, g_goto_ftags, (int)sizeof(g_goto_ftags), sx, sy + searchh + 1.0f,
