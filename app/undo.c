@@ -131,6 +131,17 @@ int undo_history_get(int i, UndoInfo *out) {
     return 1;
 }
 
+void undo_history_dismiss(int i) {
+    if (i < 0 || i >= g_undo.n) return;
+    int k = g_undo.n - 1 - i;              // l'indice 0 est la plus recente (cf. undo_history_get)
+    entry_free(&g_undo.v[k]);
+    memmove(&g_undo.v[k], &g_undo.v[k + 1], sizeof(UndoEntry) * (size_t)(g_undo.n - 1 - k));
+    g_undo.n--;
+    // La pile de retablissement ne veut plus rien dire : elle decrivait une suite d'annulations
+    // dont un maillon vient de disparaitre.
+    stack_clear(&g_redo);
+}
+
 void undo_history_clear(void) { stack_clear(&g_undo); stack_clear(&g_redo); }
 
 void undo_reset(void) { stack_clear(&g_undo); stack_clear(&g_redo); }

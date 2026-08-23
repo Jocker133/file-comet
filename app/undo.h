@@ -56,6 +56,12 @@ typedef struct {
 
 int  undo_history_count(void);              // 0..32 ; l'indice 0 est la plus RECENTE
 int  undo_history_get(int i, UndoInfo *out);
+// Retire UNE entree. Elle disparait du journal ET de ce que Ctrl+Z peut atteindre : le journal
+// n'est pas un double de la pile d'annulation, c'est la MEME chose vue autrement. Oublier une
+// operation, c'est renoncer a l'annuler -- et l'interface ne l'offre que sur les entrees qui ne
+// sont deja plus annulables d'un seul geste.
+void undo_history_dismiss(int i);
+
 // Le journal est un enregistrement de ce que quelqu'un a fait de son disque. Il doit pouvoir
 // disparaitre sur demande, sans qu'on ait a fermer l'application.
 void undo_history_clear(void);
