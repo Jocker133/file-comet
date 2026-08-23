@@ -743,8 +743,6 @@ static void  hist_phrase(const UndoInfo *u, char *out, int cap);
 static void  hist_when(double when, char *out, int cap);
 
 static int   goto_build(GotoRow *out, int cap);
-static int   push_index_sweep(Arena *ar, const Theme *th, float x, float y, float w, float alpha,
-                              float clx, float cly, float clw, float clh);
 static int   goto_ci_contains(const char *hay, const char *needle);
 static int   goto_ci_find(const char *hay, const char *needle, int *lo, int *hi);
 
@@ -7496,16 +7494,6 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     count += push_rect(&g_frame_arena, cardx + cardw - ret, cardy + cardh - t, ret, t,
                                        COL(ink), 0, row->clip_x, cy, row->clip_w, ch);
                 }
-                // ENCOCHE d'ancrage : la ligne d'ou repartira un Maj+clic. Elle vit SUR le
-                // montant, dans le vocabulaire du crochet -- une marque d'une autre nature
-                // ailleurs recreerait le bruit qu'on vient justement d'enlever. Inutile quand une
-                // seule ligne est prise : l'ancre, c'est elle.
-                if (is_focus && sel_multi) {
-                    float nh = 9.0f * g_dpi_scale, nw = 5.0f * g_dpi_scale;
-                    count += push_rect(&g_frame_arena, cardx - (nw - t) * 0.5f,
-                                       cardy + (cardh - nh) * 0.5f, nw, nh,
-                                       COL(ink), 1.0f * g_dpi_scale, row->clip_x, cy, row->clip_w, ch);
-                }
             } else if (is_focus) {
                 // Contour de FOCUS : trait NET de 1px (, plus net que l'ancien
                 // anneau mou de 1.5px a alpha 0.5). Interieur = fond panneau, ou le bleu de survol
@@ -8700,8 +8688,6 @@ static void draw_bcpop(const Theme *th, int w, int h) {
       push_rect(&g_small_arena, caretx + 1.0f, fcy - lh * 0.5f, 1.0f, lh + 4.0f * dpi, COL(th->text), 0, qx, fy, ftw + 4.0f, fieldh); }
     { Color sep = th->text_faint; sep.a = 0.30f;
       push_rect(&g_small_arena, px + 1.0f, fy + fieldh, pw - 2.0f, 1.0f, COL(sep), 0, px, py, pw, ph); }
-    if (g_bcpop_path_mode && nameindex_busy())
-        push_index_sweep(&g_small_arena, th, px + 1.0f, fy + fieldh, pw - 2.0f, 1.0f, px, py, pw, ph);
 
     if (pillsh > 0.0f) {
         int qch = 0;
@@ -9137,31 +9123,6 @@ static int goto_build(GotoRow *out, int cap) {
     return n;
 }
 
-// Temoin d'INDEXATION : une bande de deux pixels ou un segment balaie, sous le champ.
-//
-// Elle est INDETERMINEE a dessein. Le scan ne connait pas son total tant qu'il n'a pas fini :
-// une jauge proportionnelle devrait inventer un denominateur, donc mentir. Ce qu'il faut dire
-// tient en une phrase -- "l'index n'est pas encore complet, il peut manquer des resultats" --
-// et deux pixels suffisent a la dire. Elle remplace une ligne de texte qui prenait la place
-// d'un resultat et n'annoncait qu'un compte brut dont personne ne sait quoi faire.
-static int push_index_sweep(Arena *ar, const Theme *th, float x, float y, float w, float alpha,
-                            float clx, float cly, float clw, float clh) {
-    float dpi = g_dpi_scale, h = 2.0f * dpi;
-    Color bg = th->text_faint; bg.a = 0.16f * alpha;
-    int n = push_rect(ar, x, y, w, h, COL(bg), 0, clx, cly, clw, clh);
-    float seg = w * 0.22f;
-    float t   = (float)(fmod(now_ms(), 1500.0) / 1500.0);
-    float sx  = x - seg + (w + seg) * t;
-    float x0  = sx < x ? x : sx;
-    float x1  = (sx + seg > x + w) ? x + w : sx + seg;
-    if (x1 > x0) {
-        Color c = th->accent; c.a = 0.70f * alpha;
-        n += push_rect(ar, x0, y, x1 - x0, h, COL(c), 0, clx, cly, clw, clh);
-    }
-    g_dirty = 1;   // le balayage doit continuer meme si rien d'autre ne bouge
-    return n;
-}
-
 // Met une entree du journal en phrase. Le verbe, puis CE SUR QUOI il a porte -- un nom quand
 // l'operation ne concernait qu'un element, un compte sinon -- puis la destination si elle veut
 // dire quelque chose, puis ce qui a echoue. L'ordre n'est pas indifferent : ce qu'on cherche en
@@ -9356,8 +9317,6 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
       cnt += push_rect(&g_small_arena, tx + cw + 1.0f, sy + (searchh - ch2) * 0.5f, 1.0f, ch2, COL(goa(th->text, ao)), 0, sx, sy, fldw, searchh); }
     { Color sl = th->text_faint; sl.a = 0.25f;   // separateur sous le champ
       cnt += push_rect(&g_small_arena, sx, sy + searchh, sw, 1.0f, COL(goa(sl, ao)), 0, px, py, pw, ph); }
-    if (nameindex_busy())
-        cnt += push_index_sweep(&g_small_arena, th, sx, sy + searchh, sw, ao, px, py, pw, ph);
 
     {   int qch = 0;
         cnt += draw_filter_pills(th, g_goto_ftags, (int)sizeof(g_goto_ftags), sx, sy + searchh + 1.0f,
