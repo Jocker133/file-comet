@@ -5,13 +5,18 @@
 // de selection (pas besoin d'inverser le texte selon l'etat de la ligne).
 const Theme g_themes[] = {
     {
-        .name = "Vega",                           // clair (#F8F8F8 / blanc / #00ADEE)
+        .name = "Vega",                           // clair (#F8F8F8 / blanc / bleu-violet)
         .base       = { 0.973f, 0.973f, 0.973f, 1.0f },  // chrome (barre d'onglets) = #F8F8F8
         .sidebar    = { 0.973f, 0.973f, 0.973f, 1.0f },  // sidebar = #F8F8F8
         .panel      = { 1.00f, 1.00f, 1.00f, 1.0f },     // liste/contenu = blanc
-        .accent     = { 0.0f, 0.678f, 0.933f, 1.0f },    // accent = #00ADEE (cyan-bleu)
-        .accent_dim = { 0.82f, 0.94f, 0.99f, 1.0f },     // teinte douce (survol/courant)
-        .hover      = { 0.0f, 0.678f, 0.933f, 0.10f },   // voile accent au survol
+        // Accent = #4B54C6, bleu-violet. Les quatre autres palettes avaient deja le leur ; cette
+        // palette-ci, qui est celle par defaut en clair, portait encore le cyan systeme #00ADEE
+        // -- la couleur que l'oeil associe a l'Explorateur avant meme d'avoir lu quoi que ce soit.
+        // Une couleur d'accent n'est pas un detail de palette : c'est la signature qu'on retient
+        // d'une application. Autant qu'elle soit la notre.
+        .accent     = { 0.294f, 0.329f, 0.776f, 1.0f },
+        .accent_dim = { 0.898f, 0.906f, 0.976f, 1.0f },  // teinte douce (survol/courant)
+        .hover      = { 0.294f, 0.329f, 0.776f, 0.10f }, // voile accent au survol
         .stripe       = { 0.00f, 0.00f, 0.00f, 0.045f },  // voile NOIR : sur blanc, 255 -> 250
         .row_rule     = { 0.00f, 0.00f, 0.00f, 0.07f },   // 255 -> 247
         .scroll_track = { 0.00f, 0.00f, 0.00f, 0.0f },    // piste invisible en clair
