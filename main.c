@@ -651,6 +651,20 @@ static int mouse_over_histpop(void) {
            g_mouse_y >= g_histpop_y && g_mouse_y < g_histpop_y + g_histpop_h;
 }
 
+// EXTENSION D'UNE PLAGE A LA POIGNEE. Le crochet a des bouts ; un aplat n'en avait pas. Sa
+// forme devient donc une prise : on attrape une extremite et on tire, comme le bord d'une
+// colonne. L'apparence et le geste disent la meme chose, ce qui est le signe d'une bonne
+// commande -- et c'est ce qui justifie le crochet mieux que n'importe quel argument visuel.
+//
+// La poignee vit sur la FRONTIERE entre deux lignes, dans la largeur du crochet, et nulle part
+// ailleurs : sur le corps de la ligne, tirer deplace le fichier, comme avant. Cinq pixels de
+// haut -- plus, elle mangerait le deplacement ; moins, on ne la trouverait pas.
+static int   g_selrun_drag  = 0;    // extension en cours
+static int   g_selrun_pane  = -1;
+static int   g_selrun_fixed = 0;    // extremite qui NE bouge pas
+static int   g_selrun_lo = 0, g_selrun_hi = -1;   // plage actuellement peinte
+static int   g_selrun_hot   = 0;    // poignee sous le curseur cette image -> curseur de taille
+
 static int   g_lockpop_open = 0;
 // Derniere ligne DESIGNEE, qui n'est pas la derniere ligne survolee : le curseur qui ressort du
 // popup ne desdesigne rien. Sinon la barre revenait a la ligne courante des qu'on effleurait le
@@ -744,6 +758,8 @@ static float g_histline_x0 = 0.0f, g_histline_x1 = 0.0f, g_histline_y0 = 0.0f, g
 
 static void  hist_phrase(const UndoInfo *u, char *out, int cap);
 static void  hist_when(double when, char *out, int cap);
+
+static void  selrun_paint(Pane *p, int lo, int hi, int on);
 
 static int   goto_build(GotoRow *out, int cap);
 static int   goto_ci_contains(const char *hay, const char *needle);
@@ -2167,6 +2183,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         case WM_LBUTTONUP:
             lockpop_hdr_resolve(hwnd);   // clic dans le header qui n'a pas pris la fenetre (onglets)
             g_fdrag_arm = 0;   // press sur une ligne relache sans mouvement : simple clic
+            if (g_selrun_drag) {   // fin de l'extension d'une plage (deja peinte, image par image)
+                g_selrun_drag = 0; g_selrun_pane = -1;
+                ReleaseCapture();
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             if (g_cbsweep_on) {   // fin du balayage de selection (la selection est deja posee)
                 cbsweep_end();
                 ReleaseCapture();
@@ -2539,6 +2561,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     return TRUE;
                 }
                 if (g_hover_text) { SetCursor(LoadCursor(NULL, IDC_IBEAM)); return TRUE; }
+                if (g_selrun_hot || g_selrun_drag) { SetCursor(LoadCursor(NULL, IDC_SIZENS)); return TRUE; }
                 if (g_hover_link) { SetCursor(LoadCursor(NULL, IDC_HAND)); return TRUE; }
                 // La barre d'onglets (onglets ET zone vide) garde la fleche STANDARD : on laisse
                 // tomber sur le curseur par defaut de la fenetre (pas de SIZEALL ; le glissement
@@ -5343,6 +5366,58 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
 
         int hovered = mouse_in_list && g_mouse_x < list_x + row_w &&
                       g_mouse_y >= ry && g_mouse_y < ry + row_h;
+
+        // --- Poignee d'extension de plage (cf. g_selrun_drag) ---
+        // Le test porte sur la frontiere HAUTE de cette ligne, donc sur le couple (di-1, di).
+        // Une frontiere n'est une poignee que si la selection change d'etat en la traversant :
+        // au milieu d'une plage il n'y a rien a attraper.
+        if (mouse_in_list && !g_selrun_drag && !g_marq_on && !g_rename_active) {
+            float cx0 = list_x + 3.0f, ckw = row_w - 6.0f, grip = 11.0f * g_dpi_scale;
+            int in_x = (g_mouse_x >= (int)cx0 && g_mouse_x < (int)(cx0 + grip)) ||
+                       (g_mouse_x >= (int)(cx0 + ckw - grip) && g_mouse_x < (int)(cx0 + ckw));
+            int in_y = (float)g_mouse_y >= ry - 3.0f && (float)g_mouse_y < ry + 3.0f;
+            if (in_x && in_y) {
+                FileEntry *up = pane_disp_entry(pane, di - 1);
+                int up_sel = up && up->selected, dn_sel = e && e->selected;
+                if (up_sel != dn_sel) {
+                    g_selrun_hot = 1;
+                    if (g_click) {
+                        // Le bout qui bouge est celui qui touche la frontiere ; le bout FIXE est
+                        // l'autre extremite de la plage, qu'on va chercher de proche en proche.
+                        int moving = up_sel ? di - 1 : di;
+                        int step   = up_sel ? -1 : +1;
+                        int fixed  = moving;
+                        for (;;) {
+                            FileEntry *nx = pane_disp_entry(pane, fixed + step);
+                            if (!nx || !nx->selected) break;
+                            fixed += step;
+                        }
+                        g_selrun_drag  = 1;
+                        g_selrun_pane  = (int)(pane - g_tabs);
+                        g_selrun_fixed = fixed;
+                        g_selrun_lo    = fixed < moving ? fixed : moving;
+                        g_selrun_hi    = fixed < moving ? moving : fixed;
+                        g_click = 0; click_on_row = 1;
+                        SetCapture(g_hwnd);
+                    }
+                }
+            }
+        }
+        // Pendant le glissement : la plage va du bout fixe a la ligne survolee. On ne repeint que
+        // la DIFFERENCE -- les autres plages de la selection ne doivent pas bouger d'un pouce.
+        if (g_selrun_drag && g_selrun_pane == (int)(pane - g_tabs) && hovered) {
+            int nlo = g_selrun_fixed < di ? g_selrun_fixed : di;
+            int nhi = g_selrun_fixed < di ? di : g_selrun_fixed;
+            if (nlo != g_selrun_lo || nhi != g_selrun_hi) {
+                if (nlo > g_selrun_lo) selrun_paint(pane, g_selrun_lo, nlo - 1, 0);
+                if (nhi < g_selrun_hi) selrun_paint(pane, nhi + 1, g_selrun_hi, 0);
+                selrun_paint(pane, nlo, nhi, 1);
+                g_selrun_lo = nlo; g_selrun_hi = nhi;
+                pane->selected = di; pane->anchor = g_selrun_fixed;
+                g_sel_gen++;
+                g_dirty = 1;
+            }
+        }
         // Balayage en cours : la bande va de la ligne PRESSEE a celle-ci. On la recalcule en
         // entier plutot que d'ajouter la seule ligne survolee -- c'est ce qui permet de
         // RECULER (les lignes depassees sortent de la bande) et, accessoirement, de ne rien
@@ -5770,6 +5845,15 @@ static void lockpop_choose(int row) {
 //   - l'action destructive DERRIERE ce depliage, jamais a nu au bord d'une liste qu'on parcourt.
 // Le depliage sert les deux derniers d'un seul mecanisme : le detail et les actions arrivent
 // ensemble, et il faut un geste de plus pour atteindre "Annuler".
+// Peint (ou depeint) une tranche de lignes affichees. Ecriture directe, comme le reste des
+// gestes de selection : cf. l'invariant de g_sel_gen.
+static void selrun_paint(Pane *p, int lo, int hi, int on) {
+    for (int i = lo; i <= hi; i++) {
+        FileEntry *x = pane_disp_entry(p, i);
+        if (x) x->selected = (unsigned char)(on ? 1 : 0);
+    }
+}
+
 static int draw_histpop(const Theme *th, int w, int h) {
     if (!g_histpop_open) return 0;
     int n = undo_history_count();
@@ -11478,6 +11562,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     arena_reset(&g_frame_arena);   // on jette tout et on reconstruit
     arena_reset(&g_small_arena);   // shapes texte petite police (liste), passe dediee
     g_hover_link = 0;              // recalcule chaque frame (survol d'un element cliquable)
+    g_selrun_hot = 0;              // idem : un survol ne survit pas a l'image qui l'a constate
     tooltip_begin_frame();         // infobulles : la cible se re-declare a chaque frame
     g_hover_text = 0;             // idem (survol d'un champ texte -> curseur I-beam)
     g_colbar_n = 0;               // zones des barres d'en-tete : re-enregistrees par CETTE frame
