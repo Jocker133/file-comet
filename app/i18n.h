@@ -184,6 +184,10 @@ typedef enum {
     STR_HIST_NOW, STR_HIST_MIN, STR_HIST_HOUR,
     STR_HIST_TITLE, STR_HIST_UNDO, STR_HIST_GOTO, STR_HIST_CLEAR, STR_HIST_EMPTY,
     STR_HIST_DISMISS, STR_HIST_FOOT,
+    // Portee du listing : ce dossier seul, ou tout ce qu'il contient mis a plat. Ce n'est pas un
+    // mode d'affichage de plus -- Details, Liste et Icones disent COMMENT les lignes sont
+    // dessinees, la portee dit LESQUELLES existent.
+    STR_SCOPE_FOLDER, STR_SCOPE_FLAT,
     STR_COUNT
 } StrId;
 

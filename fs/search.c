@@ -830,12 +830,27 @@ static void final_merge(Pane *pn) {
 
     arena_destroy(&work);
 
-    // 5. Filtre initial : copie de search_sorted dans search_filtered (filtre vide).
+    // 5. Filtre initial. Requete vide = VUE A PLAT : on regarde le contenu d'une arborescence,
+    // pas des resultats, et les dossiers en sont retires (cf. drop_dirs dans
+    // apply_search_filter -- meme regle, appliquee ici parce que ce chemin-la ne passe pas par
+    // le filtre : sans requete, il n'a rien a filtrer).
     int *f_dst = arena_push_array(&pn->search_arena_f, int, N);
-    memcpy(f_dst, pn->search_sorted, (size_t)N * sizeof(int));
-    pn->search_filtered_count = N;
-    pn->search_match_folders  = total_folders;
-    pn->search_match_files    = total_files;
+    int fw = 0;
+    if (pn->search_query[0]) {
+        memcpy(f_dst, pn->search_sorted, (size_t)N * sizeof(int));
+        fw = N;
+        pn->search_match_folders = total_folders;
+        pn->search_match_files   = total_files;
+    } else {
+        for (int i = 0; i < N; i++) {
+            int idx = pn->search_sorted[i];
+            if (pn->search_files.entries[idx].is_dir) continue;
+            f_dst[fw++] = idx;
+        }
+        pn->search_match_folders = 0;
+        pn->search_match_files   = fw;
+    }
+    pn->search_filtered_count = fw;
 
     // 8. Liberer le SearchShared (workers deja vides, juste l'enveloppe).
     DeleteCriticalSection(&sh->lock);
@@ -875,13 +890,23 @@ void apply_search_filter(Pane *pane, const char *newq) {
     // -> zero appel systeme par entree, meme sur des millions de noms accentues. Le nom BRUT
     // reste passe a cote : c'est lui qui porte l'extension.
     Query q; query_parse(&q, newq);
+    // VUE A PLAT : requete vide, donc on regarde le CONTENU d'une arborescence, pas des
+    // resultats. Un dossier n'y est plus une destination -- ce qu'il contient est deja dans la
+    // liste, juste en dessous. Le garder ferait doublon a l'ecran et mentirait sur le compte
+    // ("31 fichiers et 6 dossiers dont le contenu est deja compte").
+    //
+    // Des qu'une requete existe, ils reviennent : chercher un DOSSIER par son nom est legitime,
+    // et la pastille "type:dossier" doit pouvoir les ramener. Le comportement suit donc la
+    // question posee, sans reglage a decouvrir.
+    int drop_dirs = !newq[0];
 
     if (rel == FILTER_EXTENSION) {
         // newq etend oldq : on tightening en place sur search_filtered.
         int prev = pane->search_filtered_count;
         for (int i = 0; i < prev; i++) {
             int idx = pane->search_filtered[i];
-            if (query_match_folded(&q, pane->search_files.entries[idx].name,
+            if (!(drop_dirs && pane->search_files.entries[idx].is_dir) &&
+                query_match_folded(&q, pane->search_files.entries[idx].name,
                                    pane->search_foldn[idx],
                                    pane->search_files.entries[idx].is_dir)) {
                 pane->search_filtered[w++] = idx;
@@ -895,7 +920,8 @@ void apply_search_filter(Pane *pane, const char *newq) {
         pane->search_filtered = f_dst;
         for (int i = 0; i < pane->search_sorted_count; i++) {
             int idx = pane->search_sorted[i];
-            if (query_match_folded(&q, pane->search_files.entries[idx].name,
+            if (!(drop_dirs && pane->search_files.entries[idx].is_dir) &&
+                query_match_folded(&q, pane->search_files.entries[idx].name,
                                    pane->search_foldn[idx],
                                    pane->search_files.entries[idx].is_dir)) {
                 f_dst[w++] = idx;

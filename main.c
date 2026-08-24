@@ -6834,7 +6834,58 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         {
             float dots_w = 20.0f;
             float dots_x = fb_x - 8.0f - dots_w;
-            float zx0 = bcx + 4.0f, zx1 = dots_x - 6.0f;
+
+            // PASTILLE DE PORTEE, juste apres le dernier segment.
+            //
+            // La vue a plat n'est pas un mode d'affichage de plus : Details, Liste et Icones
+            // disent COMMENT les lignes sont dessinees, la portee dit LESQUELLES existent. Elle
+            // vit donc dans le fil d'Ariane, qui dit deja ou l'on est -- la profondeur a laquelle
+            // on regarde est une propriete de "ou l'on est".
+            //
+            // Et surtout : c'est un etat qu'on ne doit PAS pouvoir oublier. A plat, un Ctrl+A
+            // suivi de Suppr efface une arborescence entiere alors qu'on croyait vider un
+            // dossier. Un bouton range ailleurs se clique et s'oublie ; ici, l'etat est ecrit
+            // au bout du chemin, dans la phrase meme qui dit ce qu'on regarde.
+            float pill_x1 = bcx + 4.0f;
+            {
+                int flat = pane->search_mode;
+                const char *lbl = tr(flat ? STR_SCOPE_FLAT : STR_SCOPE_FOLDER);
+                float lw2 = font_text_width(&g_menu_font, lbl);
+                float pw2 = lw2 + 20.0f * g_dpi_scale;
+                float px2 = bcx + 8.0f * g_dpi_scale;
+                float ph2 = pill_h - 4.0f, py2 = pill_y + 2.0f;
+                if (px2 + pw2 < dots_x - 8.0f) {          // pas la place : la pastille s'efface
+                    int phov = g_mouse_x >= (int)px2 && g_mouse_x < (int)(px2 + pw2) &&
+                               g_mouse_y >= (int)py2 && g_mouse_y < (int)(py2 + ph2);
+                    // Au repos elle porte un CONTOUR : sans lui, un mot pose dans une barre se lit
+                    // comme une etiquette, pas comme une commande. C'est le contour qui dit
+                    // "ceci se clique", et le fond ne fait que dire dans quel etat on est.
+                    Color pb = flat ? th->accent : (phov ? theme_hover_fill(th) : th->panel);
+                    Color pbd = flat ? th->accent : (Color){ th->text_faint.r, th->text_faint.g,
+                                                             th->text_faint.b, phov ? 0.75f : 0.45f };
+                    count += push_rect(&g_frame_arena, px2, py2, pw2, ph2, COL(pbd), ph2 * 0.5f,
+                                       bx, tb_y, fb_x - bx, tb_h + 2.0f);
+                    count += push_rect(&g_frame_arena, px2 + 1.0f, py2 + 1.0f, pw2 - 2.0f, ph2 - 2.0f,
+                                       COL(pb), ph2 * 0.5f - 1.0f, bx, tb_y, fb_x - bx, tb_h + 2.0f);
+                    Color pc = flat ? (Color){ 1, 1, 1, 1 } : (phov ? th->text : th->text_dim);
+                    // PAS de "count +=" : count denombre les formes de l'ARENE DE FRAME, et ce
+                    // texte-ci vit dans la petite arene, rendue dans une autre passe. Le compter
+                    // ici ferait lire au moteur autant de Shape de trop apres la fin du tableau.
+                    // Les segments du fil d'Ariane, juste au-dessus, ne le comptent pas non plus.
+                    font_emit_text(&g_small_arena, &g_menu_font, lbl,
+                                            px2 + (pw2 - lw2) * 0.5f,
+                                            py2 + (ph2 - g_menu_font.line_height) * 0.5f,
+                                            COL(pc), bx, tb_y, fb_x - bx, tb_h + 2.0f);
+                    if (phov) g_hover_link = 1;
+                    if (phov && g_click) {
+                        g_search_toggle = (int)(pane - g_tabs);   // meme bascule que le bouton du
+                        g_click = 0; g_dirty = 1;                 // champ : un seul etat, deux portes
+                    }
+                    pill_x1 = px2 + pw2 + 4.0f;
+                }
+            }
+
+            float zx0 = pill_x1, zx1 = dots_x - 6.0f;
             if (zx1 > zx0 + 8.0f) {
                 int zhov = !g_bcpop_open && g_mouse_x >= (int)zx0 && g_mouse_x < (int)zx1 &&
                            g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h;
