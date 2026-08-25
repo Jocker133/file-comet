@@ -188,6 +188,7 @@ typedef enum {
     // mode d'affichage de plus -- Details, Liste et Icones disent COMMENT les lignes sont
     // dessinees, la portee dit LESQUELLES existent.
     STR_SCOPE_FOLDER, STR_SCOPE_FLAT,
+    STR_SCOPE_OTHER, STR_SCOPE_DIM, STR_SCOPE_HIDE,
     STR_COUNT
 } StrId;
 

@@ -761,6 +761,95 @@ static void  hist_when(double when, char *out, int cap);
 
 static void  selrun_paint(Pane *p, int lo, int hi, int on);
 
+// --- BANDEAU DE PASTILLES DU BAS ---------------------------------------------------------------
+// Le portrait du dossier : ce qu'il contient, par nature, avec les comptes exacts. Seules les
+// categories PRESENTES s'affichent -- un dossier de photos et un dossier de code n'ont alors pas
+// la meme barre, et c'est ce qui donne a chacun une allure.
+//
+// Les categories sont DISJOINTES et les comptes s'additionnent au total : un fichier tombe dans
+// sa categorie, ou dans "Autres" s'il n'en a aucune. Des pastilles qui se recouvriraient
+// ("Fichiers" a cote de "Images") ne se liraient plus comme un partage.
+typedef struct { unsigned bit; StrId lbl; } ScopePill;
+static const ScopePill SPILLS[] = {
+    { QK_DIR,     STR_FQ_FOLDERS  },
+    { QC_IMAGE,   STR_FQ_IMAGES   },
+    { QC_VIDEO,   STR_FQ_VIDEOS   },
+    { QC_AUDIO,   STR_FQ_AUDIO    },
+    { QC_DOC,     STR_FQ_DOCS     },
+    { QC_ARCHIVE, STR_FQ_ARCHIVES },
+    { QC_CODE,    STR_FQ_CODE     },
+    { QK_FILE,    STR_SCOPE_OTHER },   // fichier sans categorie connue
+};
+#define SPILLS_N ((int)(sizeof(SPILLS) / sizeof(SPILLS[0])))
+
+// Categorie d'une entree, en bits. QK_FILE sert de fourre-tout : un fichier qu'aucune categorie
+// ne reclame appartient a "Autres", ce qui garde le partage complet.
+static unsigned entry_cats(const FileEntry *e) {
+    if (!e) return 0;
+    if (e->is_dir) return QK_DIR;
+    unsigned c = query_name_cats(e->name);
+    return c ? c : QK_FILE;
+}
+
+// 1 si la ligne est ECARTEE par les pastilles actives (0 = aucune pastille, donc rien d'ecarte).
+static int scope_out(const Pane *p, const FileEntry *e) {
+    if (!p->scope_cats) return 0;
+    return (entry_cats(e) & p->scope_cats) == 0;
+}
+
+// Recompte les categories du listing AFFICHE. O(n) : on ne le refait que si le listing a change,
+// jamais par image -- sur cent mille entrees ce serait intenable a 165 images par seconde.
+static void scope_tally(Pane *p) {
+    static char  last_dir[MAX_TABS][1024];
+    static char  last_flt[MAX_TABS][128];
+    static int   last_n[MAX_TABS], last_gen[MAX_TABS];
+    int ti = (int)(p - g_tabs);
+    if (ti < 0 || ti >= MAX_TABS) return;
+    int n = pane_disp_count(p);
+    int gen = p->scan_gen + p->search_gen;
+    if (n == last_n[ti] && gen == last_gen[ti] &&
+        strcmp(last_dir[ti], p->dir) == 0 && strcmp(last_flt[ti], p->filter) == 0) return;
+    last_n[ti] = n; last_gen[ti] = gen;
+    snprintf(last_dir[ti], sizeof(last_dir[ti]), "%s", p->dir);
+    snprintf(last_flt[ti], sizeof(last_flt[ti]), "%s", p->filter);
+
+    for (int i = 0; i < SPILLS_N; i++) p->cat_count[i] = 0;
+    // On compte AVANT l'effet des pastilles, jamais apres. En mode masquer, compter le listing
+    // affiche ferait disparaitre toutes les autres pastilles des qu'on en active une -- et il n'y
+    // aurait plus aucun moyen de revenir. Le listing normal se recompte donc depuis la source,
+    // avec le filtre texte et la visibilite mais SANS le test de categorie.
+    if (!p->search_mode) {
+        for (int i = 0; i < p->files.count; i++) {
+            FileEntry *e = &p->files.entries[i];
+            if (p->filter[0] && !filter_match_entry(e->name, e->is_dir, p->filter)) continue;
+            if (entry_hidden(p, e)) continue;
+            unsigned c = entry_cats(e);
+            for (int k = 0; k < SPILLS_N; k++) if (c & SPILLS[k].bit) p->cat_count[k]++;
+        }
+    } else {
+        // En recherche, le masquage ne s'applique pas (la liste filtree y est batie ailleurs) :
+        // le listing affiche EST le jeu d'avant les pastilles.
+        for (int i = 0; i < n; i++) {
+            unsigned c = entry_cats(pane_disp_entry(p, i));
+            for (int k = 0; k < SPILLS_N; k++) if (c & SPILLS[k].bit) p->cat_count[k]++;
+        }
+    }
+}
+
+// Estomper ou masquer : preference GLOBALE, pas par onglet. C'est une facon de travailler,
+// pas une propriete d'un dossier.
+static int   g_scope_hide = 0;
+// Reconstruction de la liste filtree demandee par les pastilles. DIFFEREE comme tout ce qui
+// change l'etat : elle re-trie et peut invalider la selection, ce qu'on ne peut pas faire au
+// milieu de l'emission des formes de l'image en cours.
+static int   g_scope_rebuild = 0;
+
+// Masquage par les pastilles. En mode ESTOMPER cette fonction ne retire RIEN : le voile suffit,
+// et la ligne doit garder sa place pour qu'on garde ses reperes dans le dossier.
+static int scope_hidden(const Pane *p, const FileEntry *e) {
+    return g_scope_hide && scope_out(p, e);
+}
+
 static int   goto_build(GotoRow *out, int cap);
 static int   goto_ci_contains(const char *hay, const char *needle);
 static int   goto_ci_find(const char *hay, const char *needle, int *lo, int *hi);
@@ -3751,7 +3840,7 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
     int w = 0;
     for (int i = 0; i < nl.count; i++)
         if ((pane->filter[0] == 0 || filter_match_entry(nl.entries[i].name, nl.entries[i].is_dir, pane->filter)) &&
-            !entry_hidden(pane, &nl.entries[i]))
+            !entry_hidden(pane, &nl.entries[i]) && !scope_hidden(pane, &nl.entries[i]))
             pane->filtered[w++] = i;
     pane->filtered_count = w;
     sort_listing(pane);
@@ -3850,13 +3939,15 @@ static void filter_update(const char *newf) {
         for (int k = 0; k < P->filtered_count; k++) {
             int idx = P->filtered[k];
             if (filter_match_entry(P->files.entries[idx].name, P->files.entries[idx].is_dir, newf) &&
-                !entry_hidden(P, &P->files.entries[idx])) P->filtered[w++] = idx;
+                !entry_hidden(P, &P->files.entries[idx]) &&
+                !scope_hidden(P, &P->files.entries[idx])) P->filtered[w++] = idx;
         }
     } else {
         // Reduction ou disjoint : on refiltre toute la liste.
         for (int i = 0; i < P->files.count; i++) {
             if (filter_match_entry(P->files.entries[i].name, P->files.entries[i].is_dir, newf) &&
-                !entry_hidden(P, &P->files.entries[i])) P->filtered[w++] = i;
+                !entry_hidden(P, &P->files.entries[i]) &&
+                !scope_hidden(P, &P->files.entries[i])) P->filtered[w++] = i;
         }
     }
     P->filtered_count = w;
@@ -4069,7 +4160,7 @@ void tfilter_rebuild(Pane *p) {
     for (int i = 0; i < p->files.count; i++) {
         FileEntry *e = &p->files.entries[i];
         if (p->filter[0] && !filter_match_entry(e->name, e->is_dir, p->filter)) continue;
-        if (entry_hidden(p, e)) continue;
+        if (entry_hidden(p, e) || scope_hidden(p, e)) continue;
         p->filtered[w++] = i;
     }
     p->filtered_count = w;
@@ -8013,8 +8104,13 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // Voile de CREATION : grise cette ligne (toutes sauf celle en cours de creation). Pousse
         // dans g_small_arena APRES le texte de la ligne -> il recouvre nom+colonnes (passe 2, au
         // dessus de g_frame_arena). Le fichier neuf reste net, les autres s'effacent en gris.
-        if (dim_row) {
-            Color veil = th->panel; veil.a = 0.55f;
+        // VOILE : la ligne est ecartee par les pastilles du bas, ou une autre est en renommage.
+        // Meme moyen dans les deux cas -- un rectangle dans la PETITE arene, rendue en dernier.
+        // C'est le seul endroit d'ou l'on couvre a la fois les formes et les textes de la ligne,
+        // qui vivent dans deux arenes differentes et donc dans deux passes de rendu.
+        int scope_veil = pane->scope_cats && !g_scope_hide && scope_out(pane, e);
+        if (dim_row || scope_veil) {
+            Color veil = th->panel; veil.a = dim_row ? 0.55f : 0.68f;
             float vw = v->inner_w - (v->has_bar ? SBAR_W : 0.0f);
             push_rect(&g_small_arena, v->list_x, row->y, vw, row_h - 1.0f,
                       COL(veil), 0.0f, row->clip_x, row->clip_y, row->clip_w, row->clip_h);
@@ -11642,6 +11738,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // Creation d'entree demandee au clavier (Ctrl+Maj+N).
     if (g_new_request) { int d = g_new_request; g_new_request = 0; create_new_entry(d == 1); }
     if (g_hist_undo_req) { g_hist_undo_req = 0; undo_apply(g_hwnd); }
+    if (g_scope_rebuild) { g_scope_rebuild = 0; tfilter_rebuild(P); }
     if (g_hist_dismiss_req) { int d = g_hist_dismiss_req - 1; g_hist_dismiss_req = 0; undo_history_dismiss(d); }
     if (g_hist_clear_req) { g_hist_clear_req = 0; undo_history_clear(); }
 
@@ -12675,6 +12772,79 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         if (stat[0])
             count += font_emit_text(&g_frame_arena, &g_font, stat, content_x + 12.0f, sty,
                                     COL(th->text_dim), content_x, cby, content_w, CLH);
+
+        // BANDEAU DE PASTILLES : le portrait du dossier, la ou il n'y avait rien.
+        //
+        // Il ESTOMPE au lieu de retirer. Masquer fait perdre les reperes : on sait qu'un dossier
+        // contient trente elements, le filtre en laisse quatre, et on ne reconnait plus l'endroit.
+        // Estomper garde la carte intacte et repond en plus a "il y a autre chose ici". Le
+        // masquage reste disponible d'un clic, pour les dossiers trop gros pour qu'estomper ait
+        // encore un sens.
+        if (!stat[0]) {
+            scope_tally(P);
+            float bx2 = content_x + 12.0f, bh2 = 20.0f * g_dpi_scale;
+            float by2 = cby + (CLH - bh2) * 0.5f;
+            float lim = content_x + content_w * 0.62f;      // ne mord jamais sur le cluster droit
+            for (int i = 0; i < SPILLS_N; i++) {
+                if (P->cat_count[i] <= 0) continue;         // absente du dossier : absente de la barre
+                const char *lbl = tr(SPILLS[i].lbl);
+                char cnt[16]; snprintf(cnt, sizeof(cnt), "%d", P->cat_count[i]);
+                float lw2 = font_text_width(&g_menu_font, lbl);
+                float cw2 = font_text_width(&g_menu_font, cnt);
+                float pw2 = lw2 + cw2 + 22.0f * g_dpi_scale;
+                if (bx2 + pw2 > lim) break;
+                int on = (P->scope_cats & SPILLS[i].bit) != 0;
+                int hov2 = g_mouse_x >= (int)bx2 && g_mouse_x < (int)(bx2 + pw2) &&
+                           g_mouse_y >= (int)by2 && g_mouse_y < (int)(by2 + bh2);
+                Color fillc = on ? th->accent : (hov2 ? theme_hover_fill(th) : th->panel);
+                Color bordc = on ? th->accent : (Color){ th->text_faint.r, th->text_faint.g,
+                                                         th->text_faint.b, hov2 ? 0.70f : 0.40f };
+                count += push_rect(&g_frame_arena, bx2, by2, pw2, bh2, COL(bordc), bh2 * 0.5f,
+                                   content_x, cby, content_w, CLH);
+                count += push_rect(&g_frame_arena, bx2 + 1.0f, by2 + 1.0f, pw2 - 2.0f, bh2 - 2.0f,
+                                   COL(fillc), bh2 * 0.5f - 1.0f, content_x, cby, content_w, CLH);
+                Color lc2 = on ? (Color){ 1, 1, 1, 1 } : (hov2 ? th->text : th->text_dim);
+                Color cc2 = on ? (Color){ 1, 1, 1, 0.75f } : th->text_faint;
+                float ty2 = by2 + (bh2 - g_menu_font.line_height) * 0.5f;
+                // (petite police -> petite arene, rendue dans une autre passe : ces textes ne
+                //  comptent PAS dans count, qui denombre l'arene de frame.)
+                font_emit_text(&g_small_arena, &g_menu_font, lbl, bx2 + 10.0f * g_dpi_scale, ty2,
+                               COL(lc2), content_x, cby, content_w, CLH);
+                font_emit_text(&g_small_arena, &g_menu_font, cnt,
+                               bx2 + pw2 - cw2 - 9.0f * g_dpi_scale, ty2,
+                               COL(cc2), content_x, cby, content_w, CLH);
+                if (hov2) g_hover_link = 1;
+                if (hov2 && g_click) {
+                    // Clic = EXCLUSIF, Ctrl+clic = cumul -- meme geste que les pastilles des
+                    // panneaux de recherche. Recliquer la seule allumee eteint tout.
+                    if (g_click_ctrl) P->scope_cats ^= SPILLS[i].bit;
+                    else P->scope_cats = (P->scope_cats == SPILLS[i].bit) ? 0u : SPILLS[i].bit;
+                    if (g_scope_hide) g_scope_rebuild = 1;
+                    g_click = 0; g_dirty = 1;
+                }
+                bx2 += pw2 + 5.0f * g_dpi_scale;
+            }
+            // Le selecteur estomper/masquer n'apparait QUE quand une pastille est active : sans
+            // elle il n'aurait rien a modifier, et un reglage qui ne sert a rien encombre.
+            if (P->scope_cats) {
+                const char *ml = tr(g_scope_hide ? STR_SCOPE_HIDE : STR_SCOPE_DIM);
+                float mw = font_text_width(&g_menu_font, ml) + 16.0f * g_dpi_scale;
+                if (bx2 + mw <= lim) {
+                    int mh2 = g_mouse_x >= (int)bx2 && g_mouse_x < (int)(bx2 + mw) &&
+                              g_mouse_y >= (int)by2 && g_mouse_y < (int)(by2 + bh2);
+                    if (mh2) {
+                        count += push_rect(&g_frame_arena, bx2, by2, mw, bh2, COL(theme_hover_fill(th)),
+                                           4.0f * g_dpi_scale, content_x, cby, content_w, CLH);
+                        g_hover_link = 1;
+                    }
+                    font_emit_text(&g_small_arena, &g_menu_font, ml, bx2 + 8.0f * g_dpi_scale,
+                                   by2 + (bh2 - g_menu_font.line_height) * 0.5f,
+                                   COL(mh2 ? th->text : th->text_faint), content_x, cby, content_w, CLH);
+                    if (mh2 && g_click) { g_scope_hide = !g_scope_hide; g_scope_rebuild = 1;
+                                          g_click = 0; g_dirty = 1; settings_mark_dirty(); }
+                }
+            }
+        }
         // Popup : COLLE TOUT A DROITE (bord droit aligne sur l'encadre) ; ouvre via Details OU "%".
         g_viewpop_rw = 240.0f * g_dpi_scale;
         g_viewpop_rh = viewpop_total_h();

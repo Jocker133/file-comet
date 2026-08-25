@@ -100,6 +100,15 @@ typedef struct Pane {
     // Filtre par type (popup entonnoir) : libelles de type a AFFICHER pour CE dossier.
     char     tfilter_shown[64][48];
     int      tfilter_shown_n;
+    // BANDEAU DE PASTILLES du bas : categories retenues (bits QC_*/QK_* de query.h ; 0 = toutes).
+    // C'est un etat de VUE, pas une requete : il ne s'ecrit pas dans le champ de filtre, parce
+    // qu'il ne repond pas a la meme question. Le champ dit ce qu'on CHERCHE, les pastilles disent
+    // ce qu'on regarde -- et elles ESTOMPENT par defaut au lieu de retirer, pour qu'un dossier
+    // garde ses reperes quand on le trie de l'oeil.
+    unsigned scope_cats;
+    // Comptes par pastille, releves sur ce qui est affiche AVANT l'effet des pastilles. Un compte
+    // qui bougerait en cliquant une pastille ne servirait plus a choisir la suivante.
+    int      cat_count[8];
     int      selected;            // index d'AFFICHAGE du focus (-1 = aucun)
     int      anchor;              // ancre de selection (Maj)
     SortCol  sort_col;            // colonne de tri
