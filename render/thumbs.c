@@ -443,6 +443,13 @@ int thumbs_get(const char *path, unsigned long long mtime,
     return 0;
 }
 
+void thumbs_invalidate_file(const char *path) {
+    if (!path || !path[0]) return;
+    unsigned long long key = th_hash(path, NULL);
+    for (int i = 0; i < TH_MAX; i++)
+        if (g_te[i].state != 0 && g_te[i].key == key) { th_entry_free(i); return; }
+}
+
 void thumbs_invalidate_dir(const char *dir) {
     if (!dir || !dir[0]) return;
     size_t l = strlen(dir);

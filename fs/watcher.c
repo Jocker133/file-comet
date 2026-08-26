@@ -2,6 +2,7 @@
 #include "files.h"    // files_path_gone : supprime ou seulement injoignable ?
 #include <stdio.h>    // snprintf
 #include <string.h>   // strcmp / memcpy
+#include <stddef.h>   // offsetof : taille reelle d'un FILE_NOTIFY_INFORMATION
 
 // Un dossier surveille : son handle, son evenement d'I/O et son tampon de changements
 // (le tampon doit survivre a la lecture overlapped, donc un par entree).
@@ -24,6 +25,9 @@ static UINT             g_msg;
 static char g_want[WATCH_MAX][1024];   // ensemble voulu (ecrit par l'UI)
 static int  g_want_n;
 static char g_changed[WATCH_MAX][1024];// dossiers ayant change (lus par l'UI)
+static char g_chfile[WATCH_FILES_MAX][1024];  // FICHIERS touches, chemin complet
+static int  g_chfile_n;
+static int  g_chfile_lost;             // detail non fiable (debordement) -> invalider large
 static int  g_changed_n;
 static char g_gone[WATCH_MAX][1024];   // dossiers DISPARUS (lus par l'UI)
 static int  g_gone_n;
@@ -174,12 +178,56 @@ static DWORD WINAPI watcher_proc(LPVOID arg) {
             int i = map[r - WAIT_OBJECT_0];
             DWORD n = 0;
             GetOverlappedResult(ent[i].handle, &ent[i].ov, &n, FALSE);
-            // On ne lit pas le detail : un changement quelconque => on signale le dossier,
-            // l'UI re-scanne tout (rattrape aussi un buffer en overflow).
+            // Le DOSSIER, comme avant : c'est lui que le re-scan et l'index attendent.
             EnterCriticalSection(&g_lock);
             int dup = 0;
             for (int c = 0; c < g_changed_n; c++) if (strcmp(g_changed[c], ent[i].dir) == 0) { dup = 1; break; }
             if (!dup && g_changed_n < WATCH_MAX) snprintf(g_changed[g_changed_n++], 1024, "%s", ent[i].dir);
+
+            // Et maintenant le DETAIL, que l'on jetait. `n == 0` = tampon deborde : Windows ne
+            // dit plus quoi a change, seulement que quelque chose a change. On le signale plutot
+            // que de faire semblant -- une invalidation trop large coute du travail, une
+            // invalidation manquee laisse une miniature perimee a l'ecran.
+            if (n == 0) g_chfile_lost = 1;
+            else {
+                const unsigned char *base = (const unsigned char *)ent[i].buf;
+                DWORD off = 0;
+                for (;;) {
+                    // La taille d'un enregistrement, c'est offsetof(FileName) + FileNameLength,
+                    // PAS sizeof(FILE_NOTIFY_INFORMATION) : la structure declare FileName[1] et
+                    // se fait aligner, donc sizeof compte quatre octets qui n'existent pas dans
+                    // le flux. Avec sizeof, un nom de neuf caracteres depassait la fin du tampon
+                    // et tout le detail partait a la poubelle.
+                    const DWORD FNI_HDR = (DWORD)offsetof(FILE_NOTIFY_INFORMATION, FileName);
+                    if (off + FNI_HDR > n) { g_chfile_lost = 1; break; }
+                    const FILE_NOTIFY_INFORMATION *fni =
+                        (const FILE_NOTIFY_INFORMATION *)(const void *)(base + off);
+                    DWORD nl = fni->FileNameLength;                 // en OCTETS, pas en caracteres
+                    if (off + FNI_HDR + nl > n) { g_chfile_lost = 1; break; }
+                    wchar_t wrel[512];
+                    int wn2 = (int)(nl / sizeof(WCHAR));
+                    if (wn2 > 0 && wn2 < (int)(sizeof(wrel) / sizeof(wrel[0]))) {
+                        memcpy(wrel, fni->FileName, (size_t)wn2 * sizeof(wchar_t));
+                        wrel[wn2] = 0;
+                        char rel[1024];
+                        if (WideCharToMultiByte(CP_UTF8, 0, wrel, -1, rel, (int)sizeof(rel), NULL, NULL) > 0) {
+                            if (g_chfile_n < WATCH_FILES_MAX) {
+                                size_t dl = strlen(ent[i].dir);
+                                int sep = (dl > 0 && ent[i].dir[dl - 1] != '\\');
+                                snprintf(g_chfile[g_chfile_n], 1024, "%s%s%s",
+                                         ent[i].dir, sep ? "\\" : "", rel);
+                                // Doublon : une meme ecriture produit plusieurs notifications.
+                                int fdup = 0;
+                                for (int c = 0; c < g_chfile_n; c++)
+                                    if (_stricmp(g_chfile[c], g_chfile[g_chfile_n]) == 0) { fdup = 1; break; }
+                                if (!fdup) g_chfile_n++;
+                            } else g_chfile_lost = 1;   // plus de place : le detail devient partiel
+                        }
+                    } else if (wn2 > 0) g_chfile_lost = 1;   // nom plus long que notre tampon
+                    if (fni->NextEntryOffset == 0) break;
+                    off += fni->NextEntryOffset;
+                }
+            }
             LeaveCriticalSection(&g_lock);
             PostMessageW(g_hwnd, g_msg, 0, 0);
             ent[i].armed = 0;   // sera re-armee au tour suivant
@@ -196,6 +244,8 @@ void watcher_start(HWND hwnd, UINT notify_msg) {
     g_stop      = 0;
     g_want_n    = 0;
     g_changed_n = 0;
+    g_chfile_n  = 0;
+    g_chfile_lost = 0;
     InitializeCriticalSection(&g_lock);
     g_wake   = CreateEventW(NULL, FALSE, FALSE, NULL);   // auto-reset
     g_thread = CreateThread(NULL, 0, watcher_proc, NULL, 0, NULL);
@@ -209,6 +259,17 @@ void watcher_set_dirs(const char *const *dirs, int n) {
     g_gone_sent_n = 0;   // l'ensemble change : chaque dossier a droit a un verdict neuf
     LeaveCriticalSection(&g_lock);
     SetEvent(g_wake);   // reveille le thread pour resync
+}
+
+int watcher_take_files(char (*out)[1024], int max, int *lost) {
+    EnterCriticalSection(&g_lock);
+    if (lost) *lost = g_chfile_lost;
+    int n = g_chfile_n < max ? g_chfile_n : max;
+    if (n < g_chfile_n && lost) *lost = 1;   // on n'emporte pas tout : le reste doit etre couvert
+    for (int i = 0; i < n; i++) snprintf(out[i], 1024, "%s", g_chfile[i]);
+    g_chfile_n = 0; g_chfile_lost = 0;
+    LeaveCriticalSection(&g_lock);
+    return n;
 }
 
 int watcher_take_changes(char (*out)[1024], int max) {

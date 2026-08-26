@@ -24,6 +24,19 @@ void watcher_set_dirs(const char *const *dirs, int n);
 // Copie jusqu'a `max` chemins dans `out` ; renvoie le nombre copie.
 int  watcher_take_changes(char (*out)[1024], int max);
 
+// Chemins COMPLETS des fichiers touches depuis le dernier appel. Le veilleur signalait jusqu'ici
+// le seul DOSSIER, en jetant le detail que Windows lui donnait pourtant. Consequence : ecrire un
+// fichier dans un dossier de deux cents photos jetait les deux cents miniatures, et il fallait
+// toutes les re-extraire -- a chaque rafale d'ecriture. Le detail sert a n'invalider que ce qui
+// a reellement change.
+//
+// `*lost` revient a 1 quand le detail n'est PAS fiable : tampon de notification deborde (Windows
+// ne dit alors plus QUOI a change, seulement que quelque chose a change), ou plus de noms que la
+// liste n'en tient. Dans ce cas l'appelant doit retomber sur une invalidation par dossier --
+// perdre le detail ne doit jamais faire garder une miniature perimee.
+#define WATCH_FILES_MAX 64
+int  watcher_take_files(char (*out)[1024], int max, int *lost);
+
 // Idem pour les dossiers surveilles qui ont DISPARU (supprimes ou renommes), par opposition a
 // ceux qui sont seulement injoignables (support retire, partage tombe). La distinction compte :
 // l'indisponibilite se resout souvent toute seule -- et la reprise automatique est deja la pour

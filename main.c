@@ -13849,9 +13849,19 @@ static void watcher_drain(void) {
         g_refresh_pending = 0;
         static char changed[WATCH_MAX][1024];
         int nc = watcher_take_changes(changed, WATCH_MAX);
+        // Detail des FICHIERS touches. Le veilleur le retient maintenant ; on ne jette plus
+        // toutes les miniatures d'un dossier parce qu'un seul de ses fichiers a bouge. Quand le
+        // detail n'est pas fiable (tampon deborde, trop de noms), on retombe sur le dossier :
+        // une invalidation trop large coute du travail, une invalidation manquee laisse une
+        // vignette perimee a l'ecran.
+        static char chfile[WATCH_FILES_MAX][1024];
+        int flost = 0;
+        int nfl = watcher_take_files(chfile, WATCH_FILES_MAX, &flost);
+        for (int f = 0; f < nfl; f++) thumbs_invalidate_file(chfile[f]);
+
         for (int c = 0; c < nc; c++) {
             icons_invalidate_dir(changed[c]);   // exe/lnk/ico ecrases : re-interroger leur icone
-            thumbs_invalidate_dir(changed[c]);  // miniatures perimees : re-extraire
+            if (flost) thumbs_invalidate_dir(changed[c]);   // detail perdu : on repasse large
             inspector_file_changed(changed[c]); // preview du fichier affiche perimee : recharger
             nameindex_notify_dir(changed[c]);   // index global : reconcilier ce dossier
             for (int i = 0; i < MAX_TABS; i++)

@@ -31,6 +31,11 @@ int  thumbs_get(const char *path, unsigned long long mtime,
 
 // Le watcher a vu `dir` changer : oublie les miniatures de ce dossier.
 void thumbs_invalidate_dir(const char *dir);
+// Invalide UNE miniature. Le veilleur sait desormais quel fichier a change (cf. watcher.h) :
+// jeter tout le dossier pour une seule ecriture faisait re-extraire des centaines de vignettes
+// a chaque rafale, et c'est exactement ce que produit l'enregistrement d'un gros fichier media
+// dans un dossier de photos.
+void thumbs_invalidate_file(const char *path);
 
 // Texture GPU de l'atlas (a fournir au renderer via renderer_set_thumbs).
 unsigned int thumbs_atlas_tex(void);
