@@ -5,6 +5,7 @@
 #include "filter.h"
 #include "search_match.h"
 #include "query.h"
+#include "renamebatch.h"
 #include "utf8.h"
 #include "fileops.h"
 #include "i18n.h"
@@ -530,6 +531,81 @@ static void test_query_token(void) {
 
 // query_key_clear / query_key_count : ce dont le clic EXCLUSIF se sert. Cliquer une pastille
 // veut dire "celle-ci et rien d'autre" -- donc effacer les precedentes avant d'ecrire.
+// Renommage par lot : les deux etages du modele, et les noms que Windows refuse. C'est
+// l'operation la plus dangereuse de l'application -- elle touche cent elements d'un coup, et
+// une regle fausse ne se voit qu'apres.
+static void test_rename_batch(void) {
+    char o[512];
+
+    // Modele VIDE : on part du nom tel quel. C'est ce qui rend "Remplacer" utilisable seul.
+    rb_apply("IMG_4821.jpg", 0, 0, "", "IMG_", "vacances-", NULL, o, sizeof(o));
+    CHECK_STR(o, "vacances-4821.jpg");
+
+    // Jetons, et le compteur qui part de 1 (pas de 0 : personne ne numerote a partir de zero).
+    rb_apply("lac.jpg", 0, 0, "photo-[n3]-[nom]", "", "", NULL, o, sizeof(o));
+    CHECK_STR(o, "photo-001-lac.jpg");
+    rb_apply("lac.jpg", 0, 11, "photo-[n3]", "", "", NULL, o, sizeof(o));
+    CHECK_STR(o, "photo-012.jpg");
+    rb_apply("lac.jpg", 0, 4, "[n]", "", "", NULL, o, sizeof(o));
+    CHECK_STR(o, "5.jpg");
+
+    // L'extension SURVIT quand le modele n'en parle pas -- sans quoi "photo-[n]" transformerait
+    // des JPEG en fichiers sans extension, en silence.
+    rb_apply("lac.jpg", 0, 0, "photo", "", "", NULL, o, sizeof(o));
+    CHECK_STR(o, "photo.jpg");
+    // ...et pas quand il en parle : la, c'est l'auteur du modele qui decide.
+    rb_apply("lac.jpg", 0, 0, "[nom].[ext]", "", "", NULL, o, sizeof(o));
+    CHECK_STR(o, "lac.jpg");
+    rb_apply("lac.jpg", 0, 0, "[nom]-[ext]", "", "", NULL, o, sizeof(o));
+    CHECK_STR(o, "lac-jpg");
+
+    // Un DOSSIER n'a pas d'extension, meme s'il porte un point.
+    rb_apply("mon.dossier", 1, 0, "[nom]", "", "", NULL, o, sizeof(o));
+    CHECK_STR(o, "mon.dossier");
+    // Un fichier de configuration non plus : le point de TETE n'ouvre pas une extension.
+    rb_apply(".gitignore", 0, 0, "[nom]", "", "", NULL, o, sizeof(o));
+    CHECK_STR(o, ".gitignore");
+
+    // La date vient de l'appelant : lui seul sait la lire du disque.
+    rb_apply("a.txt", 0, 0, "[date]-[nom]", "", "", "2026-08-25", o, sizeof(o));
+    CHECK_STR(o, "2026-08-25-a.txt");
+
+    // Un jeton inconnu ou un crochet non ferme reste du TEXTE : un modele n'echoue jamais.
+    rb_apply("a.txt", 0, 0, "[bidule]-[nom", "", "", NULL, o, sizeof(o));
+    CHECK_STR(o, "[bidule]-[nom.txt");
+
+    // Le remplacement s'applique APRES le modele, sur son resultat.
+    rb_apply("lac.jpg", 0, 0, "photo-[nom]", "photo", "image", NULL, o, sizeof(o));
+    CHECK_STR(o, "image-lac.jpg");
+    // Toutes les occurrences, pas la premiere.
+    rb_apply("a-a-a.txt", 0, 0, "", "a", "b", NULL, o, sizeof(o));
+    CHECK_STR(o, "b-b-b.txt");
+    // Remplacer par RIEN retire.
+    rb_apply("IMG_lac.jpg", 0, 0, "", "IMG_", "", NULL, o, sizeof(o));
+    CHECK_STR(o, "lac.jpg");
+
+    // --- Ce que Windows refuse, et qu'on doit dire AVANT de toucher au disque ---
+    CHECK_EQ(rb_validate("normal.txt"), RB_OK);
+    CHECK_EQ(rb_validate(""), RB_EMPTY);
+    CHECK_EQ(rb_validate("a/b.txt"), RB_BADCHAR);
+    CHECK_EQ(rb_validate("a:b.txt"), RB_BADCHAR);
+    CHECK_EQ(rb_validate("a?b.txt"), RB_BADCHAR);
+    // Le piege du fil de bugs : le shell replie l'espace et le point FINAUX en silence, et le
+    // fichier pose ne porte alors pas le nom demande.
+    CHECK_EQ(rb_validate("fini."), RB_TRAILING);
+    CHECK_EQ(rb_validate("fini "), RB_TRAILING);
+    CHECK_EQ(rb_validate(".gitignore"), RB_OK);      // point de TETE : parfaitement valide
+    // Reserves depuis MS-DOS, extension comprise.
+    CHECK_EQ(rb_validate("CON"), RB_RESERVED);
+    CHECK_EQ(rb_validate("con.txt"), RB_RESERVED);
+    CHECK_EQ(rb_validate("COM3.log"), RB_RESERVED);
+    CHECK_EQ(rb_validate("LPT9"), RB_RESERVED);
+    CHECK_EQ(rb_validate("COM0"), RB_OK);            // COM0 n'existe pas
+    CHECK_EQ(rb_validate("console.txt"), RB_OK);     // commence par "con", n'est pas "con"
+    {   char lg[300]; memset(lg, 'a', 260); lg[260] = 0;
+        CHECK_EQ(rb_validate(lg), RB_TOOLONG); }
+}
+
 static void test_query_key(void) {
     char t[256];
 
@@ -1759,6 +1835,7 @@ int main(void) {
     RUN_TEST(test_query);
     RUN_TEST(test_query_token);
     RUN_TEST(test_query_key);
+    RUN_TEST(test_rename_batch);
 
     RUN_TEST(test_filter_relation);
     RUN_TEST(test_filter_match);

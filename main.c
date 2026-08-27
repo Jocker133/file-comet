@@ -15,7 +15,8 @@
 #include "font.h"
 #include "files.h"
 #include "filter.h"
-#include "query.h"     // mots-cles de recherche (type:, ext:, -exclusion)
+#include "query.h"
+#include "renamebatch.h"     // mots-cles de recherche (type:, ext:, -exclusion)
 #include "search_match.h"
 #include "pool.h"
 #include "fileops.h"
@@ -756,6 +757,9 @@ static int   g_bcpop_gmode = 0;                     // 1 = le popup chemin montr
 // depend de la largeur du texte), lue par la boucle de messages.
 static float g_histbtn_x0 = 0.0f, g_histbtn_x1 = 0.0f, g_histbtn_y0 = 0.0f, g_histbtn_y1 = 0.0f;
 
+static void  rb_open_from_selection(void);
+static void  refresh_pane(int idx);
+
 static void  hist_phrase(const UndoInfo *u, char *out, int cap);
 static void  hist_when(double when, char *out, int cap);
 
@@ -848,6 +852,175 @@ static int   g_scope_rebuild = 0;
 // et la ligne doit garder sa place pour qu'on garde ses reperes dans le dossier.
 static int scope_hidden(const Pane *p, const FileEntry *e) {
     return g_scope_hide && scope_out(p, e);
+}
+
+// --- RENOMMAGE PAR LOT -------------------------------------------------------------------------
+// Une seule commande, file.rename : un element se renomme sur sa ligne, plusieurs ouvrent ce
+// panneau. F2 devient la seule chose a savoir -- selectionner cinq fichiers et appuyer sur F2 est
+// le geste qu'on fait sans y penser, et une entree de menu separee ne serait jamais trouvee.
+//
+// Le tableau est le sujet, pas les champs : trois lignes de controles en haut, tout le reste en
+// APERCU. Ce qu'on vient faire ici, c'est verifier, pas configurer. Et la colonne de droite est
+// ce qu'on apporte de plus que les autres : elle dit AVANT de toucher au disque pourquoi un nom
+// ne passera pas -- point final, nom reserve, deja pris, conflit dans le lot. Les regles sont
+// dans app/renamebatch.c, testees a part.
+enum { RB_DUP = 100, RB_TAKEN, RB_SAME };   // au-dela des codes de rb_validate
+
+typedef struct {
+    char dir[1024];
+    char old[RB_NAME_MAX];
+    char neu[RB_NAME_MAX];
+    char date[16];
+    int  is_dir;
+    int  why;        // 0 = renommable ; RB_* sinon
+} RbItem;
+
+static int    g_rb_open = 0;
+static char   g_rb_model[128] = "", g_rb_find[128] = "", g_rb_repl[128] = "";
+static EditField g_rb_ef[3];
+static int    g_rb_focus = 0;          // 0 modele, 1 chercher, 2 remplacer
+static float  g_rb_scroll = 0.0f;
+static RbItem *g_rb_items = NULL;
+static int    g_rb_n = 0;
+static int    g_rb_ok = 0, g_rb_bad = 0, g_rb_same = 0;
+static int    g_rb_commit = 0;         // demande DIFFEREE : le disque ne se touche pas en emission
+static float  g_rb_rx, g_rb_ry, g_rb_rw, g_rb_rh;
+
+static int mouse_over_rb(void) {
+    return g_rb_open && (float)g_mouse_x >= g_rb_rx && (float)g_mouse_x < g_rb_rx + g_rb_rw &&
+           (float)g_mouse_y >= g_rb_ry && (float)g_mouse_y < g_rb_ry + g_rb_rh;
+}
+
+// Recalcule tout le lot. Appele quand un champ change, jamais par image : sur un gros lot chaque
+// ligne coute une interrogation du disque (le nom est-il deja pris ?), et le faire a 165 images
+// par seconde n'aurait aucun sens.
+static void rb_recompute(void) {
+    g_rb_ok = g_rb_bad = g_rb_same = 0;
+    for (int i = 0; i < g_rb_n; i++) {
+        RbItem *it = &g_rb_items[i];
+        rb_apply(it->old, it->is_dir, i, g_rb_model, g_rb_find, g_rb_repl, it->date,
+                 it->neu, (int)sizeof(it->neu));
+        if (strcmp(it->neu, it->old) == 0) { it->why = RB_SAME; g_rb_same++; continue; }
+        it->why = rb_validate(it->neu);
+        if (it->why == RB_OK) {
+            // CONFLIT dans le lot : deux lignes qui produisent le meme nom DANS LE MEME DOSSIER.
+            // La comparaison porte sur le dossier parce qu'en vue a plat la selection traverse
+            // l'arborescence : deux fichiers homonymes dans deux dossiers ne se genent pas.
+            for (int j = 0; j < i; j++)
+                if (g_rb_items[j].why != RB_SAME &&
+                    _stricmp(g_rb_items[j].dir, it->dir) == 0 &&
+                    _stricmp(g_rb_items[j].neu, it->neu) == 0) { it->why = RB_DUP; break; }
+        }
+        if (it->why == RB_OK) {
+            // DEJA PRIS sur le disque -- sauf si c'est un membre du lot qui va liberer ce nom.
+            char full[1200];
+            snprintf(full, sizeof(full), "%s\\%s", it->dir, it->neu);
+            if (fileops_exists(full)) {
+                int freed = 0;
+                for (int j = 0; j < g_rb_n; j++)
+                    if (j != i && g_rb_items[j].why != RB_SAME &&
+                        _stricmp(g_rb_items[j].dir, it->dir) == 0 &&
+                        _stricmp(g_rb_items[j].old, it->neu) == 0) { freed = 1; break; }
+                if (!freed) it->why = RB_TAKEN;
+            }
+        }
+        if (it->why == RB_OK) g_rb_ok++; else g_rb_bad++;
+    }
+}
+
+// La raison, en clair. Une ligne qui ne passera pas doit dire pourquoi, pas seulement qu'elle
+// ne passe pas -- sinon on modifie le modele au hasard jusqu'a ce que le rouge disparaisse.
+static const char *rb_why_text(int why) {
+    switch (why) {
+        case RB_SAME:     return tr(STR_RB_SAME);
+        case RB_DUP:      return tr(STR_RB_DUP);
+        case RB_TAKEN:    return tr(STR_RB_TAKEN);
+        case RB_EMPTY:    return tr(STR_RB_EMPTY);
+        case RB_BADCHAR:  return tr(STR_RB_BADCHAR);
+        case RB_TRAILING: return tr(STR_RB_TRAILING);
+        case RB_RESERVED: return tr(STR_RB_RESERVED);
+        case RB_TOOLONG:  return tr(STR_RB_TOOLONG);
+        default:          return "";
+    }
+}
+
+static void rb_close(void) {
+    g_rb_open = 0;
+    free(g_rb_items); g_rb_items = NULL; g_rb_n = 0;
+}
+
+// Capture le lot A L'OUVERTURE. La liste ne doit pas bouger sous les yeux pendant qu'on regle
+// le modele : un rafraichissement de dossier en plein apercu changerait ce qu'on s'apprete a
+// valider, et l'apercu ne vaudrait plus rien.
+static void rb_open_from_selection(void) {
+    rb_close();
+    int nd = pane_disp_count(P), n = 0;
+    for (int i = 0; i < nd; i++) { FileEntry *e = pane_disp_entry(P, i); if (e && e->selected) n++; }
+    if (n < 2) return;
+    g_rb_items = (RbItem *)calloc((size_t)n, sizeof(RbItem));
+    if (!g_rb_items) return;
+    for (int i = 0, k = 0; i < nd && k < n; i++) {
+        FileEntry *e = pane_disp_entry(P, i);
+        if (!e || !e->selected) continue;
+        RbItem *it = &g_rb_items[k];
+        char full[1200];
+        if (P->disp_active && i < P->disp_count && P->disp[i].path)
+            snprintf(full, sizeof(full), "%s", P->disp[i].path);
+        else if (!P->disp_active && i < pane_fcount(P))
+            entry_abs_path(P, pane_filt(P)[i], full, sizeof(full));
+        else continue;
+        const char *bs = strrchr(full, '\\');
+        if (!bs) continue;
+        int dl = (int)(bs - full); if (dl >= (int)sizeof(it->dir)) dl = (int)sizeof(it->dir) - 1;
+        memcpy(it->dir, full, (size_t)dl); it->dir[dl] = 0;
+        snprintf(it->old, sizeof(it->old), "%s", bs + 1);
+        it->is_dir = e->is_dir;
+        // La date vient d'ici : renamebatch.c reste pur, il ne lit pas le disque.
+        { SYSTEMTIME st; FILETIME ft; ULARGE_INTEGER u; u.QuadPart = e->mtime;
+          ft.dwLowDateTime = u.LowPart; ft.dwHighDateTime = u.HighPart;
+          if (FileTimeToSystemTime(&ft, &st))
+              snprintf(it->date, sizeof(it->date), "%04d-%02d-%02d", st.wYear, st.wMonth, st.wDay);
+          else it->date[0] = 0; }
+        k++;
+    }
+    g_rb_n = n;
+    g_rb_model[0] = g_rb_find[0] = g_rb_repl[0] = 0;
+    for (int i = 0; i < 3; i++) ef_reset(&g_rb_ef[i]);
+    g_rb_focus = 0; g_rb_scroll = 0.0f;
+    g_rb_open = 1;
+    rb_recompute();
+    g_dirty = 1;
+}
+
+// Execute le lot. DIFFERE : on ne touche pas au disque au milieu de l'emission des formes.
+//
+// Renommage EN ORDRE, sans phase intermediaire. Une chaine (a->b, b->c) passe si l'ordre s'y
+// prete ; un vrai cycle (echanger deux noms) echouera, et sera compte comme tel dans le journal.
+// Passer par des noms temporaires reglerait le cycle mais laisserait des noms provisoires sur le
+// disque si la seconde phase s'interrompait -- pire panne que l'echec propre qu'on a la.
+static void rb_apply_commit(void) {
+    if (!g_rb_items || g_rb_n <= 0) { rb_close(); return; }
+    struct FopMove *pairs = (struct FopMove *)calloc((size_t)g_rb_n, sizeof(struct FopMove));
+    int np = 0, failed = 0;
+    for (int i = 0; i < g_rb_n; i++) {
+        RbItem *it = &g_rb_items[i];
+        if (it->why != RB_OK) continue;
+        char op[1200], npth[1200];
+        snprintf(op,   sizeof(op),   "%s\\%s", it->dir, it->old);
+        snprintf(npth, sizeof(npth), "%s\\%s", it->dir, it->neu);
+        if (fileops_rename(op, npth, g_hwnd)) {
+            if (pairs) {
+                snprintf(pairs[np].src, sizeof(pairs[np].src), "%s", op);
+                snprintf(pairs[np].dst, sizeof(pairs[np].dst), "%s", npth);
+                np++;
+            }
+        } else failed++;
+    }
+    // UNE entree de journal pour tout le lot : cent renommages s'annulent d'un seul Ctrl+Z.
+    if (pairs && np > 0) undo_record(UNDO_RENAME, pairs, np, failed);
+    free(pairs);
+    rb_close();
+    refresh_pane(g_active);
 }
 
 static int   goto_build(GotoRow *out, int cap);
@@ -2008,6 +2181,13 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // deplacer, et perdre le popup en la bougeant reviendrait a interdire de le lire
             // ailleurs sur l'ecran ; mais un simple clic, lui, doit bien le fermer. La reponse
             // n'arrive qu'au relache (lockpop_hdr_resolve).
+            // Renommage par lot : modal. Dedans -> g_click ; dehors -> rien (on ne ferme PAS
+            // sur un clic exterieur : un lot regle se perdrait sur un clic maladroit).
+            if (g_rb_open) {
+                if (mouse_over_rb()) { g_click = 1; g_click_ctrl = (wparam & MK_CONTROL) ? 1 : 0; }
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             // Panneau d'historique : dedans -> g_click (les lignes traitent) ; dehors -> ferme.
             if (g_histpop_open) {
                 if (mouse_over_histpop()) { g_click = 1; g_click_ctrl = (wparam & MK_CONTROL) ? 1 : 0; }
@@ -2811,6 +2991,28 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_dirty = 1;
                 return 0;
             }
+            if (g_rb_open) {
+                char *buf = g_rb_focus == 0 ? g_rb_model : (g_rb_focus == 1 ? g_rb_find : g_rb_repl);
+                int   cap = g_rb_focus == 0 ? (int)sizeof(g_rb_model) : (int)sizeof(g_rb_find);
+                EditField *ef = &g_rb_ef[g_rb_focus];
+                int cx = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                int sx = (GetKeyState(VK_SHIFT)   & 0x8000) != 0;
+                switch (wparam) {
+                    case VK_ESCAPE: rb_close(); break;
+                    case VK_RETURN: if (g_rb_ok > 0) g_rb_commit = 1; break;
+                    case VK_TAB:    g_rb_focus = (g_rb_focus + (sx ? 2 : 1)) % 3; break;
+                    case VK_LEFT:   ef_left (ef, buf, cx, sx); break;
+                    case VK_RIGHT:  ef_right(ef, buf, cx, sx); break;
+                    case VK_HOME:   ef_home (ef, sx); break;
+                    case VK_END:    ef_end  (ef, buf, sx); break;
+                    case VK_DELETE: ef_delete(ef, buf); rb_recompute(); break;
+                    case 'A':       if (cx) ef_select_all(ef, buf); break;
+                    default: break;
+                }
+                (void)cap;
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             if (g_histpop_open) {
                 switch (wparam) {
                     case VK_ESCAPE: g_histpop_open = 0; break;
@@ -3407,6 +3609,20 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     utf8_insert_cp(g_cmd_query, (int)sizeof(g_cmd_query), (int)strlen(g_cmd_query), c);
                     g_cmd_sel = 0;
                 }
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
+
+            // Renommage par lot : la frappe alimente le champ focalise, et l'apercu se recalcule
+            // a chaque touche -- c'est tout l'interet du panneau.
+            if (g_rb_open) {
+                char *buf = g_rb_focus == 0 ? g_rb_model : (g_rb_focus == 1 ? g_rb_find : g_rb_repl);
+                int   cap = g_rb_focus == 0 ? (int)sizeof(g_rb_model) : (int)sizeof(g_rb_find);
+                EditField *ef = &g_rb_ef[g_rb_focus];
+                if (c == '\b')      ef_backspace(ef, buf);
+                else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF))
+                    ef_insert_cp(ef, buf, cap, c);
+                rb_recompute();
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
@@ -4299,7 +4515,18 @@ void command_app_action(int what) {
         case CMDA_NEW_FOLDER:
             if (!P->search_mode) g_new_request = 1;
             break;
-        case CMDA_RENAME:   // renommer (racine seulement en mode arbre ; pas en recherche)
+        case CMDA_RENAME: {
+            // UNE SEULE commande : un element se renomme sur sa ligne, plusieurs ouvrent le
+            // panneau. C'est ce qui fait de F2 la seule chose a savoir -- une entree de menu
+            // separee "renommage multiple" ne serait jamais trouvee par qui ne la cherche pas.
+            int nsel = 0;
+            { int nd = pane_disp_count(P);
+              for (int i = 0; i < nd && nsel < 2; i++) {
+                  FileEntry *se = pane_disp_entry(P, i);
+                  if (se && se->selected) nsel++;
+              } }
+            if (nsel >= 2) { rb_open_from_selection(); break; }
+            // Un seul element : renommage sur la ligne, comme avant.
             if (!P->search_mode && P->selected >= 0) {
                 if (P->disp_active) {
                     // Toute profondeur : on passe par le CHEMIN, seule identite valable ici.
@@ -4312,6 +4539,7 @@ void command_app_action(int what) {
                 }
             }
             break;
+        }
         case CMDA_UNDO:  undo_apply(g_hwnd); break;
         case CMDA_REDO:  redo_apply(g_hwnd); break;
         case CMDA_THEME_NEXT:
@@ -5925,6 +6153,177 @@ static void lockpop_choose(int row) {
         folderview_set(P->dir, &v);
     }
     settings_mark_dirty();
+}
+
+// Le panneau. Grande carte centree, meme famille que les autres : carte, contenu, pied.
+static int draw_rbpop(const Theme *th, int w, int h) {
+    if (!g_rb_open) return 0;
+    int   cnt = 0;
+    float dpi = g_dpi_scale, lh = g_font.line_height;
+    float pad = 16.0f * dpi, rowh = 22.0f * dpi;
+    float ctrlh = 100.0f * dpi;   // modele (30) + jetons (26) + remplacement (30) + air
+    float hdrh = 38.0f * dpi, footh = 44.0f * dpi, colh = 22.0f * dpi;
+
+    float pw = 720.0f * dpi; if (pw > (float)w - 60.0f) pw = (float)w - 60.0f;
+    int   vis = g_rb_n < 12 ? g_rb_n : 12;
+    float listh = (vis > 0 ? vis : 1) * rowh;
+    float ph = hdrh + ctrlh + colh + listh + footh;
+    float px = ((float)w - pw) * 0.5f, py = ((float)h - ph) * 0.5f;
+    if (py < 20.0f) py = 20.0f;
+    g_rb_rx = px; g_rb_ry = py; g_rb_rw = pw; g_rb_rh = ph;
+
+    Color brd = th->text_faint; brd.a = 0.20f;
+    const float RAD = 10.0f * dpi;
+    cnt += push_shadow(&g_frame_arena, px, py + 6.0f * dpi, pw, ph, RAD, 26.0f * dpi, 0.50f, 0, 0, (float)w, (float)h);
+    cnt += push_rect(&g_frame_arena, px, py, pw, ph, COL(brd), RAD, 0, 0, (float)w, (float)h);
+    cnt += push_rect(&g_frame_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f, COL(th->menu_bg), RAD - 1.0f, 0, 0, (float)w, (float)h);
+
+    // --- En-tete ---
+    { char t[96]; snprintf(t, sizeof(t), tr(STR_RB_TITLE), g_rb_n);
+      cnt += font_emit_text(&g_frame_arena, &g_font, t, px + pad, py + (hdrh - lh) * 0.5f,
+                            COL(th->text), px, py, pw, ph);
+      Color sl = th->text_faint; sl.a = 0.22f;
+      cnt += push_rect(&g_frame_arena, px + 1.0f, py + hdrh, pw - 2.0f, 1.0f, COL(sl), 0, px, py, pw, ph); }
+
+    // --- Controles : modele, jetons, chercher/remplacer ---
+    float cy = py + hdrh + 8.0f * dpi, fh = 24.0f * dpi, labw = 90.0f * dpi;
+    struct { const char *lbl; char *buf; int cap; int idx; } F[3] = {
+        { tr(STR_RB_MODEL),   g_rb_model, (int)sizeof(g_rb_model), 0 },
+        { tr(STR_RB_REPLACE), g_rb_find,  (int)sizeof(g_rb_find),  1 },
+        { NULL,               g_rb_repl,  (int)sizeof(g_rb_repl),  2 },
+    };
+    for (int f = 0; f < 3; f++) {
+        float fy = cy + (f == 0 ? 0.0f : 56.0f * dpi);
+        float fx = px + pad + labw, fw2 = pw - 2.0f * pad - labw;
+        if (f >= 1) fw2 = (fw2 - 26.0f * dpi) * 0.5f;           // deux champs cote a cote
+        if (f == 2) fx = px + pad + labw + fw2 + 26.0f * dpi;
+        if (F[f].lbl)
+            cnt += font_emit_text(&g_frame_arena, &g_font, F[f].lbl, px + pad, fy + (fh - lh) * 0.5f,
+                                  COL(th->text_dim), px, py, pw, ph);
+        if (f == 2) {   // la fleche entre "chercher" et "remplacer par"
+            float ax = fx - 17.0f * dpi;
+            cnt += font_emit_text(&g_frame_arena, &g_font, "\u2192", ax, fy + (fh - lh) * 0.5f,
+                                  COL(th->text_faint), px, py, pw, ph);
+        }
+        int on = (g_rb_focus == F[f].idx);
+        Color bc = on ? th->accent : (Color){ th->text_faint.r, th->text_faint.g, th->text_faint.b, 0.40f };
+        cnt += push_rect(&g_frame_arena, fx, fy, fw2, fh, COL(bc), 5.0f * dpi, px, py, pw, ph);
+        cnt += push_rect(&g_frame_arena, fx + 1.0f, fy + 1.0f, fw2 - 2.0f, fh - 2.0f,
+                         COL(th->panel), 5.0f * dpi - 1.0f, px, py, pw, ph);
+        float tx = fx + 8.0f * dpi;
+        if (F[f].buf[0])
+            cnt += font_emit_text(&g_frame_arena, &g_font, F[f].buf, tx, fy + (fh - lh) * 0.5f,
+                                  COL(th->text), fx, fy, fw2 - 10.0f, fh);
+        if (on) {
+            float cw2 = tx_prefix_width(&g_font, F[f].buf, g_rb_ef[F[f].idx].caret);
+            cnt += push_rect(&g_frame_arena, tx + cw2 + 1.0f, fy + 4.0f, 1.0f, fh - 8.0f,
+                             COL(th->text), 0, fx, fy, fw2, fh);
+        }
+        int fhov = g_mouse_x >= (int)fx && g_mouse_x < (int)(fx + fw2) &&
+                   g_mouse_y >= (int)fy && g_mouse_y < (int)(fy + fh);
+        if (fhov) g_hover_text = 1;
+        if (fhov && g_click) {
+            g_rb_focus = F[f].idx;
+            ef_click(&g_rb_ef[F[f].idx], &g_font, F[f].buf, (float)g_mouse_x - tx);
+            g_click = 0; g_dirty = 1;
+        }
+    }
+    // Jetons cliquables sous le modele : personne n'a a les apprendre pour s'en servir.
+    {   static const char *TOK[] = { "[nom]", "[ext]", "[n3]", "[date]" };
+        float jx = px + pad + labw, jy = cy + 31.0f * dpi;
+        cnt += font_emit_text(&g_frame_arena, &g_font, tr(STR_RB_INSERT), jx, jy,
+                              COL(th->text_faint), px, py, pw, ph);
+        jx += font_text_width(&g_font, tr(STR_RB_INSERT)) + 8.0f * dpi;
+        for (int t = 0; t < 4; t++) {
+            float tw = font_text_width(&g_font, TOK[t]) + 14.0f * dpi;
+            int thov = g_mouse_x >= (int)jx && g_mouse_x < (int)(jx + tw) &&
+                       g_mouse_y >= (int)(jy - 2.0f) && g_mouse_y < (int)(jy + lh + 2.0f);
+            Color tb = th->text_faint; tb.a = thov ? 0.70f : 0.35f;
+            cnt += push_rect(&g_frame_arena, jx, jy - 2.0f, tw, lh + 4.0f, COL(tb), (lh + 4.0f) * 0.5f, px, py, pw, ph);
+            cnt += push_rect(&g_frame_arena, jx + 1.0f, jy - 1.0f, tw - 2.0f, lh + 2.0f,
+                             COL(thov ? theme_hover_fill(th) : th->menu_bg), (lh + 2.0f) * 0.5f, px, py, pw, ph);
+            cnt += font_emit_text(&g_frame_arena, &g_font, TOK[t], jx + 7.0f * dpi, jy,
+                                  COL(thov ? th->text : th->text_dim), px, py, pw, ph);
+            if (thov) g_hover_link = 1;
+            if (thov && g_click) {
+                ef_insert_text(&g_rb_ef[0], g_rb_model, (int)sizeof(g_rb_model), TOK[t]);
+                g_rb_focus = 0; rb_recompute(); g_click = 0; g_dirty = 1;
+            }
+            jx += tw + 5.0f * dpi;
+        }
+    }
+
+    // --- En-tete des colonnes + tableau ---
+    float ly = py + hdrh + ctrlh;
+    float c1 = px + pad, c2 = px + pw * 0.47f, c3 = px + pw - pad - 120.0f * dpi;
+    {   Color sl = th->text_faint; sl.a = 0.22f;
+        cnt += font_emit_text(&g_frame_arena, &g_font, tr(STR_RB_OLD), c1, ly + 3.0f * dpi,
+                              COL(th->text_faint), px, py, pw, ph);
+        cnt += font_emit_text(&g_frame_arena, &g_font, tr(STR_RB_NEW), c2, ly + 3.0f * dpi,
+                              COL(th->text_faint), px, py, pw, ph);
+        cnt += push_rect(&g_frame_arena, px + 1.0f, ly + colh, pw - 2.0f, 1.0f, COL(sl), 0, px, py, pw, ph); }
+    ly += colh;
+
+    float maxsc = (float)g_rb_n * rowh - listh; if (maxsc < 0) maxsc = 0;
+    if (g_rb_scroll > maxsc) g_rb_scroll = maxsc;
+    if (g_rb_scroll < 0) g_rb_scroll = 0;
+    int first = (int)(g_rb_scroll / rowh);
+    Color warn = { 0.85f, 0.45f, 0.20f, 1.0f };
+    for (int i = first; i < g_rb_n && i < first + vis + 1; i++) {
+        RbItem *it = &g_rb_items[i];
+        float ry = ly + (float)i * rowh - g_rb_scroll;
+        float clipy = ly, cliph = listh;
+        if (ry + rowh <= clipy || ry >= clipy + cliph) continue;
+        int bad = (it->why != RB_OK && it->why != RB_SAME);
+        if (bad) { Color bg = warn; bg.a = 0.10f;
+                   cnt += push_rect(&g_frame_arena, px + 4.0f, ry, pw - 8.0f, rowh, COL(bg), 0, px, clipy, pw, cliph); }
+        Color oc = bad ? warn : (it->why == RB_SAME ? th->text_faint : th->text_dim);
+        Color nc = bad ? warn : (it->why == RB_SAME ? th->text_faint : th->text);
+        cnt += font_emit_text(&g_frame_arena, &g_font, it->old, c1, ry + (rowh - lh) * 0.5f,
+                              COL(oc), c1, clipy, c2 - c1 - 14.0f * dpi, cliph);
+        cnt += font_emit_text(&g_frame_arena, &g_font, it->why == RB_SAME ? "\u2014" : it->neu,
+                              c2, ry + (rowh - lh) * 0.5f, COL(nc), c2, clipy, c3 - c2 - 10.0f * dpi, cliph);
+        if (it->why != RB_OK)
+            cnt += font_emit_text(&g_frame_arena, &g_font, rb_why_text(it->why), c3,
+                                  ry + (rowh - lh) * 0.5f,
+                                  COL(bad ? warn : th->text_faint), c3, clipy, 120.0f * dpi, cliph);
+    }
+
+    // --- Pied : le partage complet, puis les deux boutons ---
+    float fy2 = py + ph - footh;
+    {   Color sl = th->text_faint; sl.a = 0.22f;
+        cnt += push_rect(&g_frame_arena, px + 1.0f, fy2, pw - 2.0f, 1.0f, COL(sl), 0, px, py, pw, ph);
+        char s[160]; snprintf(s, sizeof(s), tr(STR_RB_SUMMARY), g_rb_ok, g_rb_bad, g_rb_same);
+        cnt += font_emit_text(&g_frame_arena, &g_font, s, px + pad, fy2 + (footh - lh) * 0.5f,
+                              COL(g_rb_bad ? warn : th->text_dim), px, py, pw, ph);
+
+        char db[96]; snprintf(db, sizeof(db), tr(STR_RB_DO), g_rb_ok);
+        float dw = font_text_width(&g_font, db) + 26.0f * dpi, dh = 28.0f * dpi;
+        float dx = px + pw - pad - dw, dy = fy2 + (footh - dh) * 0.5f;
+        int dhov = g_rb_ok > 0 && g_mouse_x >= (int)dx && g_mouse_x < (int)(dx + dw) &&
+                   g_mouse_y >= (int)dy && g_mouse_y < (int)(dy + dh);
+        // Jamais grise : quand rien n'est renommable le bouton dit "0" et ne repond pas. Un
+        // bouton grise laisse deviner pourquoi ; celui-la porte deja sa raison dans son libelle.
+        Color db_bg = th->accent; if (g_rb_ok == 0) db_bg.a = 0.30f; else if (dhov) db_bg.a = 1.0f;
+        cnt += push_rect(&g_frame_arena, dx, dy, dw, dh, COL(db_bg), 5.0f * dpi, px, py, pw, ph);
+        Color dc = { 1, 1, 1, g_rb_ok ? 1.0f : 0.6f };
+        cnt += font_emit_text(&g_frame_arena, &g_font, db, dx + 13.0f * dpi, dy + (dh - lh) * 0.5f,
+                              COL(dc), px, py, pw, ph);
+        if (dhov) g_hover_link = 1;
+        if (dhov && g_click) { g_rb_commit = 1; g_click = 0; g_dirty = 1; }
+
+        const char *cb = tr(STR_BM_CANCEL);
+        float cw3 = font_text_width(&g_font, cb) + 22.0f * dpi;
+        float cx3 = dx - cw3 - 8.0f * dpi;
+        int chov = g_mouse_x >= (int)cx3 && g_mouse_x < (int)(cx3 + cw3) &&
+                   g_mouse_y >= (int)dy && g_mouse_y < (int)(dy + dh);
+        if (chov) { cnt += push_rect(&g_frame_arena, cx3, dy, cw3, dh, COL(theme_hover_fill(th)),
+                                     5.0f * dpi, px, py, pw, ph); g_hover_link = 1; }
+        cnt += font_emit_text(&g_frame_arena, &g_font, cb, cx3 + 11.0f * dpi, dy + (dh - lh) * 0.5f,
+                              COL(chov ? th->text : th->text_dim), px, py, pw, ph);
+        if (chov && g_click) { rb_close(); g_click = 0; g_dirty = 1; return cnt; }
+    }
+    return cnt;
 }
 
 // Le panneau. Meme grammaire que les autres : carte, liste, pied de raccourcis.
@@ -11733,11 +12132,13 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     if (g_bcpop_open || g_cmd_open || g_opt_open || g_dnd_active ||
         (g_colpop_open && mouse_over_colmenu()) ||
         (g_lockpop_open && mouse_over_lockpop()) ||
-        (g_histpop_open && mouse_over_histpop())) { g_mouse_x = -10000; g_mouse_y = -10000; }
+        (g_histpop_open && mouse_over_histpop()) ||
+        g_rb_open) { g_mouse_x = -10000; g_mouse_y = -10000; }
 
     // Creation d'entree demandee au clavier (Ctrl+Maj+N).
     if (g_new_request) { int d = g_new_request; g_new_request = 0; create_new_entry(d == 1); }
     if (g_hist_undo_req) { g_hist_undo_req = 0; undo_apply(g_hwnd); }
+    if (g_rb_commit) { g_rb_commit = 0; rb_apply_commit(); }
     if (g_scope_rebuild) { g_scope_rebuild = 0; tfilter_rebuild(P); }
     if (g_hist_dismiss_req) { int d = g_hist_dismiss_req - 1; g_hist_dismiss_req = 0; undo_history_dismiss(d); }
     if (g_hist_clear_req) { g_hist_clear_req = 0; undo_history_clear(); }
@@ -13257,6 +13658,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // verrait qu'un curseur teleporte hors ecran et ne reagirait a rien.
     count += draw_lockpop(th, w, h);
     count += draw_histpop(th, w, h);
+    count += draw_rbpop(th, w, h);
 
     // Dropdown du fil d'Ariane : bande petite police, au-dessus du contenu.
     draw_bcpop(th, w, h);

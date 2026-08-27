@@ -230,7 +230,15 @@ void undo_apply(HWND owner) {
         case UNDO_RENAME:
             // Synchrone : un renommage est instantane, et le passer au worker ne ferait
             // qu'ajouter un aller-retour avant de pouvoir rafraichir.
-            if (!fileops_rename(e->pairs[0].dst, e->pairs[0].src, owner)) keep_for_redo = 0;
+            //
+            // TOUTES les paires, et a REBOURS. Une entree de renommage n'en portait qu'une tant
+            // qu'on renommait sur la ligne ; le renommage par lot en pose des dizaines, et
+            // n'inverser que la premiere laissait les autres sous leur nouveau nom -- une
+            // annulation qui n'annule qu'un sixieme est pire que pas d'annulation du tout. A
+            // rebours parce qu'un lot pose ses noms dans l'ordre : les defaire dans l'autre sens
+            // libere chaque nom avant qu'un autre ne le reclame.
+            for (int i = e->n - 1; i >= 0; i--)
+                if (!fileops_rename(e->pairs[i].dst, e->pairs[i].src, owner)) keep_for_redo = 0;
             break;
         case UNDO_MOVE:
             move_back(e->pairs, e->n, 1, owner);   // de dst vers src
@@ -304,7 +312,10 @@ void redo_apply(HWND owner) {
     int ok = 1;
     switch (e->kind) {
         case UNDO_RENAME:
-            ok = fileops_rename(e->pairs[0].src, e->pairs[0].dst, owner);
+            // Meme raison qu'a l'annulation : un lot porte N paires. Ici dans l'ORDRE, puisqu'on
+            // refait ce qui avait ete fait dans cet ordre-la.
+            for (int i = 0; i < e->n; i++)
+                if (!fileops_rename(e->pairs[i].src, e->pairs[i].dst, owner)) ok = 0;
             break;
         case UNDO_MOVE:
             move_back(e->pairs, e->n, 0, owner);   // de src vers dst
