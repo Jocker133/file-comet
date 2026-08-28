@@ -290,6 +290,17 @@ int      *pane_filt(Pane *p);               // indices filtres actifs
 int       pane_fcount(Pane *p);             // nombre d'indices filtres actifs
 int       pane_disp_count(Pane *p);         // nombre de lignes affichees (liste plate ou arbre aplati)
 FileEntry *pane_disp_entry(Pane *p, int di);// entree a la ligne d'affichage `di` (NULL si hors bornes)
+
+// Combien d'elements sont pris, borne a `cap` ? Le renommage est UNE commande : plusieurs
+// elements ouvrent le panneau de lot, un seul se renomme sur sa ligne. TROIS portes y menent --
+// F2, la palette de commandes et le menu contextuel -- et rien ne garantissait qu'elles decident
+// pareil : deux d'entre elles ouvraient toujours le renommage sur la ligne, quelle que soit la
+// selection. Elles comptent desormais avec la meme fonction.
+int pane_sel_count(Pane *p, int cap);
+
+// Ouverture DIFFEREE du panneau de renommage par lot : les trois portes la demandent, la boucle
+// l'execute hors emission.
+extern int g_rb_request;
 extern unsigned g_sel_gen;                  // version de la selection (cf. app/pane.c)
 void      selection_clear(Pane *p);         // deselectionne toutes les entrees affichees
 void      selection_all(Pane *p, int on);   // (de)selectionne toutes les entrees affichees

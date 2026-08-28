@@ -883,6 +883,7 @@ static float  g_rb_scroll = 0.0f;
 static RbItem *g_rb_items = NULL;
 static int    g_rb_n = 0;
 static int    g_rb_ok = 0, g_rb_bad = 0, g_rb_same = 0;
+int           g_rb_request = 0;        // demande d'ouverture, differee (cf. app.h)
 static int    g_rb_commit = 0;         // demande DIFFEREE : le disque ne se touche pas en emission
 static float  g_rb_rx, g_rb_ry, g_rb_rw, g_rb_rh;
 
@@ -4519,13 +4520,7 @@ void command_app_action(int what) {
             // UNE SEULE commande : un element se renomme sur sa ligne, plusieurs ouvrent le
             // panneau. C'est ce qui fait de F2 la seule chose a savoir -- une entree de menu
             // separee "renommage multiple" ne serait jamais trouvee par qui ne la cherche pas.
-            int nsel = 0;
-            { int nd = pane_disp_count(P);
-              for (int i = 0; i < nd && nsel < 2; i++) {
-                  FileEntry *se = pane_disp_entry(P, i);
-                  if (se && se->selected) nsel++;
-              } }
-            if (nsel >= 2) { rb_open_from_selection(); break; }
+            if (pane_sel_count(P, 2) >= 2) { g_rb_request = 1; break; }
             // Un seul element : renommage sur la ligne, comme avant.
             if (!P->search_mode && P->selected >= 0) {
                 if (P->disp_active) {
@@ -5692,10 +5687,15 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         // Une frontiere n'est une poignee que si la selection change d'etat en la traversant :
         // au milieu d'une plage il n'y a rien a attraper.
         if (mouse_in_list && !g_selrun_drag && !g_marq_on && !g_rename_active) {
-            float cx0 = list_x + 3.0f, ckw = row_w - 6.0f, grip = 11.0f * g_dpi_scale;
-            int in_x = (g_mouse_x >= (int)cx0 && g_mouse_x < (int)(cx0 + grip)) ||
-                       (g_mouse_x >= (int)(cx0 + ckw - grip) && g_mouse_x < (int)(cx0 + ckw));
-            int in_y = (float)g_mouse_y >= ry - 3.0f && (float)g_mouse_y < ry + 3.0f;
+            // La poignee tient sur TOUTE la largeur de la ligne, et sur une bande de sept
+            // pixels de part et d'autre de la frontiere. Onze pixels de large et cinq de haut
+            // faisaient une cible qu'il fallait viser : on tombait a cote, et c'est le
+            // deplacement de fichier qui partait. Une frontiere entre deux lignes n'appartient
+            // de toute facon a personne d'autre -- le deplacement, lui, vit sur le CORPS.
+            float cx0 = list_x + 3.0f, ckw = row_w - 6.0f;
+            int in_x = g_mouse_x >= (int)cx0 && g_mouse_x < (int)(cx0 + ckw);
+            int in_y = (float)g_mouse_y >= ry - 7.0f * g_dpi_scale &&
+                       (float)g_mouse_y <  ry + 7.0f * g_dpi_scale;
             if (in_x && in_y) {
                 FileEntry *up = pane_disp_entry(pane, di - 1);
                 int up_sel = up && up->selected, dn_sel = e && e->selected;
@@ -8109,9 +8109,14 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 // la surface. Le texte garde donc ses couleurs normales (cf. sel_t/sel_d plus
                 // bas) au lieu de s'inverser en blanc, et la ligne reste lisible.
                 (void)is_focus; (void)cardr;
-                float t   = 2.0f * g_dpi_scale;    // epaisseur du montant
+                float t   = 3.0f * g_dpi_scale;    // epaisseur du montant
                 float ret = 11.0f * g_dpi_scale;   // longueur des retours horizontaux
-                const float wm = 0.16f;            // dose d'accent dans le lavis
+                // Dose d'accent dans le fond. A 16 % la plage se distinguait a peine de ses
+                // voisines sur un theme sombre : le crochet portait seul le signal, et un trait
+                // ne se voit pas d'un coup d'oeil comme une surface. L'aplat plein avait ce
+                // merite-la, et lui seul -- on garde donc la surface, assez forte pour accrocher,
+                // assez retenue pour laisser le texte lisible par-dessus.
+                const float wm = 0.42f;
                 Color wash = { th->panel.r + (th->accent.r - th->panel.r) * wm,
                                th->panel.g + (th->accent.g - th->panel.g) * wm,
                                th->panel.b + (th->accent.b - th->panel.b) * wm, 1.0f };
@@ -10345,6 +10350,7 @@ static int cmd_run(int action, HWND hwnd) {
         case CA_NEWDIR:  g_new_request = 1; break;
         case CA_SELECTALL: selection_all(P, 1); break;
         case CA_RENAME:
+            if (pane_sel_count(P, 2) >= 2) { g_rb_request = 1; break; }
             if (!P->search_mode && P->selected >= 0) {
                 if (P->disp_active) { int di = P->selected; if (di < P->disp_count && P->disp[di].depth == 0) g_rename_start = (int)(P->disp[di].e - P->files.entries); }
                 else if (P->selected < P->filtered_count) g_rename_start = P->filtered[P->selected];
@@ -12138,6 +12144,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // Creation d'entree demandee au clavier (Ctrl+Maj+N).
     if (g_new_request) { int d = g_new_request; g_new_request = 0; create_new_entry(d == 1); }
     if (g_hist_undo_req) { g_hist_undo_req = 0; undo_apply(g_hwnd); }
+    if (g_rb_request) { g_rb_request = 0; rb_open_from_selection(); }
     if (g_rb_commit) { g_rb_commit = 0; rb_apply_commit(); }
     if (g_scope_rebuild) { g_scope_rebuild = 0; tfilter_rebuild(P); }
     if (g_hist_dismiss_req) { int d = g_hist_dismiss_req - 1; g_hist_dismiss_req = 0; undo_history_dismiss(d); }

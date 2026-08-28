@@ -26,6 +26,15 @@ FileEntry *pane_disp_entry(Pane *p, int di) {
     return &pane_list(p)->entries[pane_filt(p)[di]];
 }
 
+int pane_sel_count(Pane *p, int cap) {
+    int n = pane_disp_count(p), k = 0;
+    for (int i = 0; i < n && k < cap; i++) {
+        FileEntry *e = pane_disp_entry(p, i);
+        if (e && e->selected) k++;
+    }
+    return k;
+}
+
 // Version de la SELECTION : incrementee par TOUT ce qui la modifie. Elle sert a ne recalculer
 // un agregat (le recapitulatif multi-selection de l'inspecteur) que s'il a change -- comparer
 // les NOMBRES d'elements ne suffirait pas, deux selections de meme taille pouvant porter sur

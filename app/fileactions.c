@@ -408,6 +408,7 @@ void menu_action(int action) {
             }
             break;
         case ACT_RENAME:
+            if (pane_sel_count(P, 2) >= 2) { g_rb_request = 1; break; }
             // En arbre, g_menu_path porte deja le chemin absolu de la ligne visee, a n'importe
             // quelle profondeur : plus besoin d'un indice, donc plus de limite a la racine.
             if (g_menu_tree) start_rename_path(g_menu_path);
