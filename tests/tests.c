@@ -535,56 +535,48 @@ static void test_query_token(void) {
 // l'operation la plus dangereuse de l'application -- elle touche cent elements d'un coup, et
 // une regle fausse ne se voit qu'apres.
 static void test_rename_batch(void) {
-    char o[512];
+    char o[512], s[260], e[260];
 
-    // Modele VIDE : on part du nom tel quel. C'est ce qui rend "Remplacer" utilisable seul.
-    rb_apply("IMG_4821.jpg", 0, 0, "", "IMG_", "vacances-", NULL, o, sizeof(o));
-    CHECK_STR(o, "vacances-4821.jpg");
-
-    // Jetons, et le compteur qui part de 1 (pas de 0 : personne ne numerote a partir de zero).
-    rb_apply("lac.jpg", 0, 0, "photo-[n3]-[nom]", "", "", NULL, o, sizeof(o));
-    CHECK_STR(o, "photo-001-lac.jpg");
-    rb_apply("lac.jpg", 0, 11, "photo-[n3]", "", "", NULL, o, sizeof(o));
-    CHECK_STR(o, "photo-012.jpg");
-    rb_apply("lac.jpg", 0, 4, "[n]", "", "", NULL, o, sizeof(o));
-    CHECK_STR(o, "5.jpg");
-
-    // L'extension SURVIT quand le modele n'en parle pas -- sans quoi "photo-[n]" transformerait
-    // des JPEG en fichiers sans extension, en silence.
-    rb_apply("lac.jpg", 0, 0, "photo", "", "", NULL, o, sizeof(o));
-    CHECK_STR(o, "photo.jpg");
-    // ...et pas quand il en parle : la, c'est l'auteur du modele qui decide.
-    rb_apply("lac.jpg", 0, 0, "[nom].[ext]", "", "", NULL, o, sizeof(o));
-    CHECK_STR(o, "lac.jpg");
-    rb_apply("lac.jpg", 0, 0, "[nom]-[ext]", "", "", NULL, o, sizeof(o));
-    CHECK_STR(o, "lac-jpg");
-
+    // Coupe nom/extension : le DERNIER point, et jamais celui de tete.
+    rb_split_ext("lac.jpg", 0, s, sizeof(s), e, sizeof(e));
+    CHECK_STR(s, "lac"); CHECK_STR(e, "jpg");
+    rb_split_ext("archive.tar.gz", 0, s, sizeof(s), e, sizeof(e));
+    CHECK_STR(s, "archive.tar"); CHECK_STR(e, "gz");
+    rb_split_ext(".gitignore", 0, s, sizeof(s), e, sizeof(e));
+    CHECK_STR(s, ".gitignore"); CHECK_STR(e, "");
+    rb_split_ext("sans-point", 0, s, sizeof(s), e, sizeof(e));
+    CHECK_STR(s, "sans-point"); CHECK_STR(e, "");
     // Un DOSSIER n'a pas d'extension, meme s'il porte un point.
-    rb_apply("mon.dossier", 1, 0, "[nom]", "", "", NULL, o, sizeof(o));
-    CHECK_STR(o, "mon.dossier");
-    // Un fichier de configuration non plus : le point de TETE n'ouvre pas une extension.
-    rb_apply(".gitignore", 0, 0, "[nom]", "", "", NULL, o, sizeof(o));
-    CHECK_STR(o, ".gitignore");
+    rb_split_ext("mon.dossier", 1, s, sizeof(s), e, sizeof(e));
+    CHECK_STR(s, "mon.dossier"); CHECK_STR(e, "");
 
-    // La date vient de l'appelant : lui seul sait la lire du disque.
-    rb_apply("a.txt", 0, 0, "[date]-[nom]", "", "", "2026-08-25", o, sizeof(o));
-    CHECK_STR(o, "2026-08-25-a.txt");
+    // Numerotation : le premier porte (1), pas rien -- un lot ou un seul element ferait
+    // exception se relit mal une fois le dossier retrie.
+    rb_numbered("photo", "jpg", 0, o, sizeof(o));  CHECK_STR(o, "photo (1).jpg");
+    rb_numbered("photo", "jpg", 11, o, sizeof(o)); CHECK_STR(o, "photo (12).jpg");
+    // Sans extension (un dossier, par exemple) : pas de point orphelin.
+    rb_numbered("dossier", "", 0, o, sizeof(o));   CHECK_STR(o, "dossier (1)");
+    // Chaque fichier garde SON extension : un lot melange ne prend pas celle du premier.
+    rb_numbered("doc", "pdf", 0, o, sizeof(o));    CHECK_STR(o, "doc (1).pdf");
+    rb_numbered("doc", "txt", 1, o, sizeof(o));    CHECK_STR(o, "doc (2).txt");
 
-    // Un jeton inconnu ou un crochet non ferme reste du TEXTE : un modele n'echoue jamais.
-    rb_apply("a.txt", 0, 0, "[bidule]-[nom", "", "", NULL, o, sizeof(o));
-    CHECK_STR(o, "[bidule]-[nom.txt");
+    // --- Le nom COMMUN tire du champ. L'apercu affiche dans la liste et le renommage sur le
+    // disque passent par ici tous les deux : ils ne peuvent donc pas diverger.
+    // Le champ s'ouvre rempli du nom entier ; taper remplace le radical et laisse ".pdf".
+    rb_common_base("vacances.pdf", "gamma.pdf", o, sizeof(o));  CHECK_STR(o, "vacances");
+    // Seule l'extension D'ORIGINE est retiree : ce qu'on tape apres un point est un choix.
+    rb_common_base("notes.v2", "gamma.pdf", o, sizeof(o));      CHECK_STR(o, "notes.v2");
+    // Meme extension, casse differente : Windows ne les distingue pas, nous non plus.
+    rb_common_base("vacances.PDF", "gamma.pdf", o, sizeof(o));  CHECK_STR(o, "vacances");
+    // Un dossier n'a pas d'extension a retirer -- y compris quand son nom contient un point.
+    rb_common_base("mon.dossier", "undossier", o, sizeof(o));   CHECK_STR(o, "mon.dossier");
+    // Le nom entier efface : rien a proposer, et le renommage doit s'abstenir.
+    rb_common_base("", "gamma.pdf", o, sizeof(o));              CHECK_STR(o, "");
+    // L'extension seule, sans radical : ".pdf" n'est PAS "gamma.pdf" ampute, c'est un nom a
+    // point de tete. On ne le vide pas -- sinon taper ".config" ne renommerait rien.
+    rb_common_base(".pdf", "gamma.pdf", o, sizeof(o));          CHECK_STR(o, ".pdf");
 
-    // Le remplacement s'applique APRES le modele, sur son resultat.
-    rb_apply("lac.jpg", 0, 0, "photo-[nom]", "photo", "image", NULL, o, sizeof(o));
-    CHECK_STR(o, "image-lac.jpg");
-    // Toutes les occurrences, pas la premiere.
-    rb_apply("a-a-a.txt", 0, 0, "", "a", "b", NULL, o, sizeof(o));
-    CHECK_STR(o, "b-b-b.txt");
-    // Remplacer par RIEN retire.
-    rb_apply("IMG_lac.jpg", 0, 0, "", "IMG_", "", NULL, o, sizeof(o));
-    CHECK_STR(o, "lac.jpg");
-
-    // --- Ce que Windows refuse, et qu'on doit dire AVANT de toucher au disque ---
+    // --- Ce que Windows refuse, et qu'on doit savoir AVANT de toucher au disque ---
     CHECK_EQ(rb_validate("normal.txt"), RB_OK);
     CHECK_EQ(rb_validate(""), RB_EMPTY);
     CHECK_EQ(rb_validate("a/b.txt"), RB_BADCHAR);

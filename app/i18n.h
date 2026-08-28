@@ -189,8 +189,6 @@ typedef enum {
     // dessinees, la portee dit LESQUELLES existent.
     STR_SCOPE_FOLDER, STR_SCOPE_FLAT,
     STR_SCOPE_OTHER, STR_SCOPE_DIM, STR_SCOPE_HIDE,
-    // Renommage par lot : le panneau, ses colonnes, et les raisons qu'un nom ne passe pas.
-    STR_RB_TITLE, STR_RB_MODEL, STR_RB_REPLACE, STR_RB_INSERT, STR_RB_OLD, STR_RB_NEW, STR_RB_SAME, STR_RB_DUP, STR_RB_TAKEN, STR_RB_BADCHAR, STR_RB_TRAILING, STR_RB_RESERVED, STR_RB_TOOLONG, STR_RB_EMPTY, STR_RB_SUMMARY, STR_RB_DO, STR_RB_FOOT,
     STR_COUNT
 } StrId;
 

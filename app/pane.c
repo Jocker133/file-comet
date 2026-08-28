@@ -35,6 +35,20 @@ int pane_sel_count(Pane *p, int cap) {
     return k;
 }
 
+// Sur quelle ligne AGIR : celle du curseur de liste, ou a defaut la premiere prise. Une commande
+// qui part d'un seul element (renommer) ne peut pas dependre du seul curseur : plusieurs facons
+// de selectionner ne le posent pas, et la commande echouait alors en silence sur une selection
+// pourtant bien visible a l'ecran.
+int pane_action_row(Pane *p) {
+    if (p->selected >= 0) return p->selected;
+    int n = pane_disp_count(p);
+    for (int i = 0; i < n; i++) {
+        FileEntry *e = pane_disp_entry(p, i);
+        if (e && e->selected) return i;
+    }
+    return -1;
+}
+
 // Version de la SELECTION : incrementee par TOUT ce qui la modifie. Elle sert a ne recalculer
 // un agregat (le recapitulatif multi-selection de l'inspecteur) que s'il a change -- comparer
 // les NOMBRES d'elements ne suffirait pas, deux selections de meme taille pouvant porter sur
@@ -70,6 +84,11 @@ void selection_all(Pane *p, int on) {
     g_sel_gen++;
     int n = pane_disp_count(p);
     for (int i = 0; i < n; i++) { FileEntry *e = pane_disp_entry(p, i); if (e) e->selected = on; }
+    // Tout selectionner doit aussi POSER un curseur de liste. Sans lui, la selection existe mais
+    // aucune ligne n'est "celle sur laquelle on agit" : le renommage, qui part de cette ligne,
+    // n'avait alors rien a ouvrir -- Ctrl+A puis F2 ne faisait rien. Une selection sans ligne
+    // courante est un etat qu'aucune commande ne sait exploiter ; on ne le produit plus.
+    if (on && n > 0 && p->selected < 0) p->selected = 0;
 }
 
 int selection_snapshot(Pane *p, unsigned char *out, int cap) {

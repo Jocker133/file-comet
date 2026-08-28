@@ -15,15 +15,26 @@
 
 #define RB_NAME_MAX 260
 
-// Jetons reconnus dans le modele :
-//   [nom]   le nom sans extension        [ext]  l'extension sans le point
-//   [n]     un compteur, a partir de 1   [n3]   idem, complete a trois chiffres
-//   [date]  la date fournie par l'appelant (il seul sait la lire du disque)
-// Ce qui n'est pas un jeton connu reste tel quel : un modele n'echoue jamais, il ecrit ce qu'on
-// a tape. Un crochet non ferme est du texte, pas une erreur a expliquer.
-void rb_apply(const char *name, int is_dir, int index,
-              const char *model, const char *find, const char *repl,
-              const char *date, char *out, int cap);
+// Nom NUMEROTE : "base (i).ext". C'est ce que fait l'Explorateur quand on renomme plusieurs
+// elements d'un coup, et c'est tout ce qu'on fait pour l'instant -- un langage a jetons servait
+// le cas rare (recomposer, numeroter a partir de N) au prix du cas courant, qui est simplement de
+// donner un nom commun a un lot. Chaque fichier garde SON extension : un lot melange ne doit pas
+// se retrouver avec l'extension du premier.
+void rb_numbered(const char *base, const char *ext, int index, char *out, int cap);
+
+// Coupe un nom en tige et extension, regle de l'Explorateur : le DERNIER point, et seulement
+// s'il n'est pas en tete. ".gitignore" est un nom sans extension, pas une extension sans nom.
+void rb_split_ext(const char *name, int is_dir, char *stem, int scap, char *ext, int ecap);
+
+// Le NOM COMMUN que va porter le lot, tire de ce qui est TAPE dans le champ. `orig_name` est le
+// nom qui remplissait le champ a l'ouverture : son extension, et elle seule, est retiree si elle
+// est encore la. Taper "vacances" sur "gamma.pdf" donne donc "vacances" et non "vacances.pdf",
+// alors que taper "notes.v2" garde son ".v2" -- une regle qui se contenterait de couper au
+// dernier point ne saurait pas distinguer les deux.
+//
+// L'apercu affiche dans la liste et l'ecriture sur le disque appellent tous deux cette fonction :
+// c'est la seule facon de garantir qu'on renomme bien ce qu'on a montre.
+void rb_common_base(const char *typed, const char *orig_name, char *out, int cap);
 
 // Pourquoi un nom ne peut PAS etre pose sur le disque. Ces regles sont celles que Windows
 // applique sans le dire : il refuse, et l'operation echoue au milieu du lot. Les connaitre

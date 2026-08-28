@@ -13,6 +13,7 @@
 #include "fileops.h"    // fileops_* (appels shell)
 #include "scan.h"       // request_scan
 #include "search.h"     // cancel_search
+#include "renamebatch.h" // rb_split_ext / rb_numbered / rb_validate
 #include "menu.h"       // ACT_*, g_menu_*, menu_action
 #include "i18n.h"       // tr, i18n_set_lang, Lang, STR_MENU_*
 #include "places.h"     // places_init
@@ -143,6 +144,54 @@ static void properties_reported(const char *path) {
 }
 
 // Valide le renommage : applique le nouveau nom au fichier puis re-scanne.
+// Renomme TOUT ce qui est pris : "base (1).ext", "base (2).ext"... Une seule entree de journal,
+// donc un seul Ctrl+Z pour tout defaire.
+//
+// La base vient de ce qui a ete tape. Le champ etant pre-rempli du nom complet, on lui retire son
+// extension SI c'est celle du fichier de depart -- et seulement dans ce cas : couper au dernier
+// point sans verifier amputerait "v1.2-notes" de la moitie de son nom.
+static void commit_rename_batch(const char *dir) {
+    const char *leaf0 = strrchr(g_rename_path, '\\');
+    leaf0 = leaf0 ? leaf0 + 1 : g_rename_path;
+    char base[RB_NAME_MAX];
+    rb_common_base(g_rename_buf, leaf0, base, (int)sizeof(base));
+    if (!base[0]) return;
+
+    char **paths = NULL;
+    int n = collect_selected_paths(&paths);
+    if (n <= 0) return;
+    // Copies STABLES : collect_selected_paths alloue dans l'arene de FRAME, que le renommage et
+    // le re-scan qui suit recyclent sous nos pieds.
+    char (*keep)[1024] = (char (*)[1024])malloc((size_t)n * 1024);
+    if (!keep) return;
+    for (int i = 0; i < n; i++) snprintf(keep[i], 1024, "%s", paths[i]);
+
+    struct FopMove *pairs = (struct FopMove *)calloc((size_t)n, sizeof(struct FopMove));
+    int np = 0, failed = 0;
+    for (int i = 0; i < n; i++) {
+        const char *leaf = strrchr(keep[i], '\\');
+        leaf = leaf ? leaf + 1 : keep[i];
+        char stem[RB_NAME_MAX], ext[RB_NAME_MAX];
+        rb_split_ext(leaf, 0, stem, (int)sizeof(stem), ext, (int)sizeof(ext));
+        char nm[RB_NAME_MAX];
+        rb_numbered(base, ext, i, nm, (int)sizeof(nm));
+        if (rb_validate(nm) != RB_OK) { failed++; continue; }
+        char np2[1200];
+        files_path_join(np2, sizeof(np2), dir, nm);
+        if (strcmp(np2, keep[i]) == 0) continue;             // deja ce nom : rien a faire
+        if (fileops_rename(keep[i], np2, g_hwnd)) {
+            if (pairs) {
+                snprintf(pairs[np].src, sizeof(pairs[np].src), "%s", keep[i]);
+                snprintf(pairs[np].dst, sizeof(pairs[np].dst), "%s", np2);
+                np++;
+            }
+        } else failed++;
+    }
+    if (pairs && np > 0) undo_record(UNDO_RENAME, pairs, np, failed);
+    free(pairs); free(keep);
+    refresh_current_dir();
+}
+
 void commit_rename(void) {
     if (!g_rename_active) return;
     g_rename_active = 0;
@@ -161,6 +210,12 @@ void commit_rename(void) {
     if (dl <= 0 || dl >= (int)sizeof(dir)) return;
     memcpy(dir, g_rename_path, (size_t)dl);
     dir[dl] = 0;
+
+    // LOT : le nom tape sert de base a TOUS les elements pris, chacun gardant son extension.
+    // C'est ce que fait l'Explorateur, et c'est tout ce qu'on veut pour l'instant -- donner un
+    // nom commun a un lot est le cas courant ; recomposer par jetons etait le cas rare, et le
+    // panneau qui le servait coutait plus a comprendre qu'il ne faisait gagner.
+    if (g_rename_batch) { commit_rename_batch(dir); return; }
 
     char newp[1024];
     files_path_join(newp, sizeof(newp), dir, g_rename_buf);
@@ -408,7 +463,7 @@ void menu_action(int action) {
             }
             break;
         case ACT_RENAME:
-            if (pane_sel_count(P, 2) >= 2) { g_rb_request = 1; break; }
+            g_rename_batch = (pane_sel_count(P, 2) >= 2);
             // En arbre, g_menu_path porte deja le chemin absolu de la ligne visee, a n'importe
             // quelle profondeur : plus besoin d'un indice, donc plus de limite a la racine.
             if (g_menu_tree) start_rename_path(g_menu_path);

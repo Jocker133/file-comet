@@ -297,10 +297,13 @@ FileEntry *pane_disp_entry(Pane *p, int di);// entree a la ligne d'affichage `di
 // pareil : deux d'entre elles ouvraient toujours le renommage sur la ligne, quelle que soit la
 // selection. Elles comptent desormais avec la meme fonction.
 int pane_sel_count(Pane *p, int cap);
+int pane_action_row(Pane *p);
 
 // Ouverture DIFFEREE du panneau de renommage par lot : les trois portes la demandent, la boucle
 // l'execute hors emission.
-extern int g_rb_request;
+// Le renommage en cours porte-t-il sur PLUSIEURS elements ? Pose a l'ouverture du champ, ou
+// l'on sait encore combien sont pris ; lu a la validation, qui ne voit plus qu'un texte.
+extern int g_rename_batch;
 extern unsigned g_sel_gen;                  // version de la selection (cf. app/pane.c)
 void      selection_clear(Pane *p);         // deselectionne toutes les entrees affichees
 void      selection_all(Pane *p, int on);   // (de)selectionne toutes les entrees affichees

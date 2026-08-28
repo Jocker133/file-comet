@@ -4,10 +4,11 @@
 #include <stdio.h>
 #include "renamebatch.h"
 
-// Coupe un nom en tige et extension. La regle est celle de l'Explorateur : le DERNIER point,
-// et seulement s'il n'est pas en tete. ".gitignore" est un nom sans extension, pas une extension
-// sans nom -- se tromper la-dessus renommerait tous les fichiers de configuration en rien du tout.
-static void split_ext(const char *name, int is_dir, char *stem, int scap, char *ext, int ecap) {
+#ifndef _WIN32
+#define _stricmp strcasecmp
+#endif
+
+void rb_split_ext(const char *name, int is_dir, char *stem, int scap, char *ext, int ecap) {
     const char *dot = NULL;
     if (!is_dir)
         for (const char *p = name; *p; p++) if (*p == '.' && p != name) dot = p;
@@ -21,83 +22,23 @@ static void split_ext(const char *name, int is_dir, char *stem, int scap, char *
     }
 }
 
-// Ajoute au tampon sans jamais deborder. Renvoie la nouvelle longueur.
-static int put(char *out, int cap, int k, const char *s) {
-    for (; *s && k < cap - 1; s++) out[k++] = *s;
-    out[k] = 0;
-    return k;
-}
-
-// Le jeton commence-t-il ici ? Renvoie sa longueur (crochets compris), 0 sinon.
-// `digits` recoit le nombre de chiffres demande pour [nN] (0 = pas de remplissage).
-static int token_at(const char *p, const char *word, int *digits) {
-    if (*p != '[') return 0;
-    const char *q = p + 1;
-    for (const char *w = word; *w; w++, q++) {
-        char a = (*q >= 'A' && *q <= 'Z') ? (char)(*q + 32) : *q;
-        if (a != *w) return 0;
-    }
-    int d = 0;
-    while (*q >= '0' && *q <= '9') { d = d * 10 + (*q - '0'); q++; }
-    if (*q != ']') return 0;
-    if (digits) *digits = d;
-    return (int)(q - p) + 1;
-}
-
-// Remplace toutes les occurrences de `find` par `repl` dans `s`. `find` vide = rien a faire.
-static void replace_all(const char *s, const char *find, const char *repl, char *out, int cap) {
-    if (!find || !find[0]) { snprintf(out, (size_t)cap, "%s", s); return; }
-    size_t fl = strlen(find);
-    int k = 0;
-    while (*s && k < cap - 1) {
-        if (strncmp(s, find, fl) == 0) { k = put(out, cap, k, repl ? repl : ""); s += fl; }
-        else out[k++] = *s++;
-    }
-    out[k] = 0;
-}
-
-void rb_apply(const char *name, int is_dir, int index,
-              const char *model, const char *find, const char *repl,
-              const char *date, char *out, int cap) {
+void rb_numbered(const char *base, const char *ext, int index, char *out, int cap) {
     if (!out || cap <= 0) return;
-    out[0] = 0;
-    if (!name) return;
+    // Le premier porte (1), pas rien : un lot ou un seul element ferait exception se relit mal,
+    // et on ne sait plus lequel etait "le premier" une fois le dossier retrie.
+    if (ext && ext[0]) snprintf(out, (size_t)cap, "%s (%d).%s", base ? base : "", index + 1, ext);
+    else               snprintf(out, (size_t)cap, "%s (%d)",    base ? base : "", index + 1);
+}
 
-    char stem[RB_NAME_MAX], ext[RB_NAME_MAX];
-    split_ext(name, is_dir, stem, (int)sizeof(stem), ext, (int)sizeof(ext));
-
-    // Modele vide = on part du nom tel quel. C'est ce qui rend le champ "Remplacer" utilisable
-    // seul, qui est le cas le plus courant : substituer un bout de nom sans rien reconstruire.
-    char built[RB_NAME_MAX * 2];
-    int k = 0;
-    if (!model || !model[0]) {
-        k = put(built, (int)sizeof(built), 0, name);
-    } else {
-        for (const char *p = model; *p && k < (int)sizeof(built) - 1; ) {
-            int d = 0, len;
-            if      ((len = token_at(p, "nom",  NULL)))  { k = put(built, (int)sizeof(built), k, stem); p += len; }
-            else if ((len = token_at(p, "ext",  NULL)))  { k = put(built, (int)sizeof(built), k, ext);  p += len; }
-            else if ((len = token_at(p, "date", NULL)))  { k = put(built, (int)sizeof(built), k, date ? date : ""); p += len; }
-            else if ((len = token_at(p, "n",    &d)))    {
-                char num[32];
-                if (d > 1) snprintf(num, sizeof(num), "%0*d", d, index + 1);
-                else       snprintf(num, sizeof(num), "%d", index + 1);
-                k = put(built, (int)sizeof(built), k, num);
-                p += len;
-            }
-            else built[k++] = *p++;
-        }
-        built[k] = 0;
-        // Le modele n'a pas parle d'extension : on garde celle du fichier. Sans cette regle,
-        // taper "photo-[n]" transformerait des JPEG en fichiers sans extension -- une perte
-        // silencieuse que personne ne demande, et que l'apercu ne suffirait pas a excuser.
-        if (ext[0] && !strstr(model, "[ext]") && !strstr(model, "[EXT]")) {
-            k = put(built, (int)sizeof(built), k, ".");
-            k = put(built, (int)sizeof(built), k, ext);
-        }
-    }
-
-    replace_all(built, find, repl, out, cap);
+void rb_common_base(const char *typed, const char *orig_name, char *out, int cap) {
+    if (!out || cap <= 0) return;
+    snprintf(out, (size_t)cap, "%s", typed ? typed : "");
+    if (!orig_name || !orig_name[0]) return;
+    char s0[RB_NAME_MAX], e0[RB_NAME_MAX];
+    rb_split_ext(orig_name, 0, s0, (int)sizeof(s0), e0, (int)sizeof(e0));
+    size_t bl = strlen(out), el = strlen(e0);
+    if (el && bl > el + 1 && out[bl - el - 1] == '.' && _stricmp(out + bl - el, e0) == 0)
+        out[bl - el - 1] = 0;
 }
 
 // Les huit caracteres que Windows refuse dans un nom, plus les caracteres de controle.
@@ -131,7 +72,7 @@ int rb_validate(const char *name) {
     // que le fichier pose ne porte pas le nom demande -- et qu'on ne sait plus le designer ensuite.
     if (name[n - 1] == ' ' || name[n - 1] == '.') return RB_TRAILING;
     char stem[RB_NAME_MAX], ext[RB_NAME_MAX];
-    split_ext(name, 0, stem, (int)sizeof(stem), ext, (int)sizeof(ext));
+    rb_split_ext(name, 0, stem, (int)sizeof(stem), ext, (int)sizeof(ext));
     if (reserved(stem)) return RB_RESERVED;
     return RB_OK;
 }
