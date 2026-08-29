@@ -2074,14 +2074,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     g_dirty = 1; if (g_ready) render_frame(hwnd); return 0;
                 }
             }
-            if (g_colbtn_x1 > g_colbtn_x0 &&
-                (float)g_mouse_x >= g_colbtn_x0 && (float)g_mouse_x < g_colbtn_x1 &&
-                (float)g_mouse_y >= g_colbtn_y0 && (float)g_mouse_y < g_colbtn_y1) {
-                g_colpanel_open = !g_colpanel_open;
-                g_colname_id = -1;
-                g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
-            }
             if (g_lockpop_open && !mouse_over_lockpop() &&
                 !(g_mouse_x >= (int)g_lockbtn_x && g_mouse_x < (int)(g_lockbtn_x + g_lockbtn_w) &&
                   g_mouse_y >= (int)g_lockbtn_y && g_mouse_y < (int)(g_lockbtn_y + g_lockbtn_h))) {
@@ -6060,124 +6052,121 @@ static void selrun_paint(Pane *p, int lo, int hi, int on) {
     }
 }
 
-// Le panneau des collections. Une ligne par collection, plus une ligne "+" qui en cree une.
-// Aucune de ces lignes n'agit tout de suite : elles DEMANDENT, et la demande s'execute hors de
-// l'emission (cf. les g_col_*_req).
+// La liste des collections : une COLONNE DE RECTANGLES SEPARES, pas une carte continue. Chacun
+// est une destination a part entiere, et bientot une cible de depot -- des blocs distincts se
+// visent mieux qu'une liste dense, et se lisent comme des endroits plutot que comme un menu.
+//
+// L'espace entre eux est PUREMENT VISUEL : la colonne est entierement partagee entre ses lignes,
+// sans interstice mort. Sinon on relacherait un fichier "entre deux" et il ne partirait nulle
+// part -- ou pire, on aurait a choisir la ligne la plus proche, ce qui est exactement la facon
+// dont un depot finit ou l'on ne voulait pas.
 static int draw_colpanel(const Theme *th, int w, int h) {
     if (!g_colpanel_open) return 0;
     int   count = 0;
     float dpi = g_dpi_scale, lh = g_font.line_height;
-    float pad = 8.0f * dpi, hdrh = 30.0f * dpi;
-    // Ligne HAUTE : ce sont des destinations, et bientot des cibles de depot.
-    float rowh = lh + 18.0f * dpi;
+    float rowh = lh + 16.0f * dpi;      // haute : la visee se degrade des qu'un bouton est tenu
+    float gap  = 8.0f * dpi;      // gouttiere VISIBLE : des blocs distincts, pas une liste
+    float pitch = rowh + gap;
     int   n = col_count();
+    int   rows = n + 1;                 // les collections, puis le "+"
 
-    g_colpanel_w = 300.0f * dpi; if (g_colpanel_w > (float)w - 24.0f) g_colpanel_w = (float)w - 24.0f;
-    g_colpanel_h = pad + hdrh + (n > 0 ? n * rowh : rowh) + rowh + pad;
+    g_colpanel_w = 210.0f * dpi;
+    if (g_colpanel_w > (float)w - 24.0f) g_colpanel_w = (float)w - 24.0f;
     g_colpanel_x = g_colbtn_x1 - g_colpanel_w; if (g_colpanel_x < 6.0f) g_colpanel_x = 6.0f;
-    g_colpanel_y = g_colbtn_y1 + 4.0f * dpi;
+    g_colpanel_y = g_colbtn_y1 + gap;
+    g_colpanel_h = (float)rows * pitch - gap;
 
-    float px = g_colpanel_x, py = g_colpanel_y, pw = g_colpanel_w, ph = g_colpanel_h;
-    Color brd = th->text_faint; brd.a = 0.16f;
-    const float RAD = 9.0f * dpi;
-    count += push_shadow(&g_frame_arena, px, py + 4.0f * dpi, pw, ph, RAD, 20.0f * dpi, 0.45f,
-                         0, 0, (float)w, (float)h);
-    count += push_rect(&g_frame_arena, px, py, pw, ph, COL(brd), RAD, 0, 0, (float)w, (float)h);
-    count += push_rect(&g_frame_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f,
-                       COL(th->menu_bg), RAD - 1.0f, 0, 0, (float)w, (float)h);
+    float px = g_colpanel_x, py = g_colpanel_y, pw = g_colpanel_w;
+    const float RAD = 8.0f * dpi;
+    Color brd = th->text_faint; brd.a = 0.22f;
 
-    float y = py + pad;
-    count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_TITLE), px + pad + 2.0f * dpi,
-                            y + (hdrh - lh) * 0.5f, COL(th->text_faint), px, py, pw, ph);
-    y += hdrh;
-
-    if (n == 0 && g_colname_id != -2)
-        count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_EMPTY), px + pad + 2.0f * dpi,
-                                y + (rowh - lh) * 0.5f, COL(th->text_faint), px, py, pw, ph);
+    // Quelle ligne est visee : la colonne est decoupee au PAS, moities de gouttiere comprises.
+    int hot = -1;
+    if (g_mouse_x >= (int)px && g_mouse_x < (int)(px + pw) &&
+        (float)g_mouse_y >= py && (float)g_mouse_y < py + g_colpanel_h + gap) {
+        int k = (int)(((float)g_mouse_y - py) / pitch);
+        if (k >= 0 && k < rows) hot = k;
+    }
 
     int cur = col_path_id(P->dir);   // la collection ouverte, s'il y en a une
-    for (int i = 0; i < n; i++) {
-        int id = col_id_at(i);
-        float ry = y + (float)i * rowh;
-        int hov = g_mouse_x >= (int)px && g_mouse_x < (int)(px + pw) &&
-                  g_mouse_y >= (int)ry && g_mouse_y < (int)(ry + rowh);
-        if (hov || id == cur)
-            count += push_rect(&g_frame_arena, px + 4.0f * dpi, ry, pw - 8.0f * dpi, rowh,
-                               COL(hov ? theme_hover_fill(th) : theme_hover_fill(th)),
-                               6.0f * dpi, px, py, pw, ph);
-        float tx = px + pad + 4.0f * dpi;
-        float ty = ry + (rowh - lh) * 0.5f;
+    for (int i = 0; i < rows; i++) {
+        int   last = (i == n);       // la ligne "+"
+        int   id   = last ? -1 : col_id_at(i);
+        float ry   = py + (float)i * pitch;
+        int   hov  = (hot == i);
 
-        // Corbeille a droite. Elle n'apparait qu'au survol de la ligne : une rangee d'icones de
-        // suppression en permanence transforme une liste de destinations en champ de mines.
-        float dw = 22.0f * dpi, dx = px + pw - pad - dw;
+        count += push_shadow(&g_frame_arena, px, ry + 3.0f * dpi, pw, rowh, RAD, 14.0f * dpi, 0.38f,
+                             0, 0, (float)w, (float)h);
+        count += push_rect(&g_frame_arena, px, ry, pw, rowh, COL(brd), RAD, 0, 0, (float)w, (float)h);
+        Color fill = th->menu_bg;
+        if (hov || (!last && id == cur)) fill = theme_hover_fill(th);
+        count += push_rect(&g_frame_arena, px + 1.0f, ry + 1.0f, pw - 2.0f, rowh - 2.0f,
+                           COL(fill), RAD - 1.0f, 0, 0, (float)w, (float)h);
+
+        float pad = 10.0f * dpi;
+        float tx  = px + pad, ty = ry + (rowh - lh) * 0.5f;
+
+        if (last) {
+            // La ligne "+". Elle est ce qui fait que la fonctionnalite marche le PREMIER jour :
+            // sans elle, la colonne s'ouvrirait vide et il faudrait aller creer une collection
+            // ailleurs avant de pouvoir y ranger quoi que ce soit.
+            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_ADD, tx, ry,
+                                          16.0f * dpi, rowh, 12.0f * dpi,
+                                          COL(hov ? th->accent : th->text_dim), px, ry, pw, rowh);
+            count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_NEW), tx + 22.0f * dpi, ty,
+                                    COL(hov ? th->accent : th->text_dim), px, ry, pw, rowh);
+            if (hov) g_hover_link = 1;
+            if (hov && g_click) { g_click = 0; g_dirty = 1; g_col_create_req = 1; return count; }
+            continue;
+        }
+
+        // Corbeille a droite, au survol seulement : une rangee d'icones de suppression en
+        // permanence transforme une liste de destinations en champ de mines.
+        float dw = 22.0f * dpi, dx = px + pw - pad - dw + 4.0f * dpi;
         int dhov = hov && g_mouse_x >= (int)dx && g_mouse_x < (int)(dx + dw);
-        if (hov) {
+        if (hov)
             count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_TRASH, dx, ry, dw, rowh,
                                           13.0f * dpi, COL(dhov ? th->accent : th->text_faint),
-                                          px, py, pw, ph);
-        }
+                                          px, ry, pw, rowh);
         float name_w = (dx - 6.0f * dpi) - tx;
 
         if (g_colname_id == id) {
             // Nommage sur place : le champ occupe la ligne, rien d'autre ne s'y passe.
-            count += push_rect(&g_frame_arena, tx - 4.0f * dpi, ry + 3.0f * dpi,
-                               name_w + 8.0f * dpi, rowh - 6.0f * dpi, COL(th->accent),
-                               4.0f * dpi, px, py, pw, ph);
-            count += push_rect(&g_frame_arena, tx - 3.0f * dpi, ry + 4.0f * dpi,
-                               name_w + 6.0f * dpi, rowh - 8.0f * dpi, COL(th->panel),
-                               3.5f * dpi, px, py, pw, ph);
+            count += push_rect(&g_frame_arena, tx - 4.0f * dpi, ry + 4.0f * dpi,
+                               name_w + 8.0f * dpi, rowh - 8.0f * dpi, COL(th->accent),
+                               4.0f * dpi, px, ry, pw, rowh);
+            count += push_rect(&g_frame_arena, tx - 3.0f * dpi, ry + 5.0f * dpi,
+                               name_w + 6.0f * dpi, rowh - 10.0f * dpi, COL(th->panel),
+                               3.5f * dpi, px, ry, pw, rowh);
             if (ef_has_sel(&g_colname_ef)) {
                 float sx0 = tx + prefix_width(g_colname_buf, ef_sel_lo(&g_colname_ef));
                 float sx1 = tx + prefix_width(g_colname_buf, ef_sel_hi(&g_colname_ef));
-                count += push_rect(&g_frame_arena, sx0, ry + 5.0f * dpi, sx1 - sx0,
-                                   rowh - 10.0f * dpi, COL(th->accent), 0, px, py, pw, ph);
+                count += push_rect(&g_frame_arena, sx0, ry + 6.0f * dpi, sx1 - sx0,
+                                   rowh - 12.0f * dpi, COL(th->accent), 0, px, ry, pw, rowh);
             }
             count += font_emit_text(&g_frame_arena, &g_font, g_colname_buf, tx, ty,
-                                    COL(th->text), px, py, name_w, ph);
+                                    COL(th->text), px, ry, name_w, rowh);
             count += push_rect(&g_frame_arena, tx + prefix_width(g_colname_buf, g_colname_ef.caret),
-                               ty, 1.5f, lh, COL(th->text), 0, px, py, pw, ph);
-        } else {
-            char lbl[COL_NAME_MAX + 32];
-            snprintf(lbl, sizeof(lbl), "%s", col_name(id));
-            count += font_emit_text(&g_frame_arena, &g_font, lbl, tx, ty,
-                                    COL(id == cur ? th->accent : th->text), px, py, name_w, ph);
+                               ty, 1.5f, lh, COL(th->text), 0, px, ry, pw, rowh);
+            continue;
+        }
+
+        count += font_emit_text(&g_frame_arena, &g_font, col_name(id), tx, ty,
+                                COL(id == cur ? th->accent : th->text), px, ry, name_w, rowh);
+        if (!hov) {   // le compte cede la place a la corbeille plutot que de se chevaucher
             char cnt[16];
             snprintf(cnt, sizeof(cnt), "%d", col_item_count(id));
             float cw = font_text_width(&g_font, cnt);
-            if (!hov)   // le compte cede la place a la corbeille plutot que de se chevaucher
-                count += font_emit_text(&g_frame_arena, &g_font, cnt, px + pw - pad - cw, ty,
-                                        COL(th->text_faint), px, py, pw, ph);
-            if (hov) g_hover_link = 1;
-            if (hov && g_click) {
-                g_click = 0; g_dirty = 1;
-                if (dhov) g_col_delete_req = id;
-                else      { g_col_nav_req = id; g_colpanel_open = 0; }
-                return count;
-            }
+            count += font_emit_text(&g_frame_arena, &g_font, cnt, px + pw - pad - cw, ty,
+                                    COL(th->text_faint), px, ry, pw, rowh);
         }
-    }
-
-    // La ligne "+". Elle est ce qui fait que la fonctionnalite marche le PREMIER jour : sans
-    // elle, le panneau s'ouvrirait sur du vide et il faudrait aller creer une collection
-    // ailleurs avant de pouvoir y ranger quoi que ce soit.
-    {
-        // La liste vide occupe QUAND MEME une ligne (le message) : sans ce compte minimal, la
-        // ligne "+" se dessinait par-dessus lui.
-        float ry = y + (float)(n > 0 ? n : 1) * rowh;
-        int hov = g_mouse_x >= (int)px && g_mouse_x < (int)(px + pw) &&
-                  g_mouse_y >= (int)ry && g_mouse_y < (int)(ry + rowh);
-        if (hov)
-            count += push_rect(&g_frame_arena, px + 4.0f * dpi, ry, pw - 8.0f * dpi, rowh,
-                               COL(theme_hover_fill(th)), 6.0f * dpi, px, py, pw, ph);
-        float tx = px + pad + 4.0f * dpi, ty = ry + (rowh - lh) * 0.5f;
-        count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_ADD, tx, ry, 16.0f * dpi,
-                                      rowh, 12.0f * dpi, COL(hov ? th->accent : th->text_dim),
-                                      px, py, pw, ph);
-        count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_NEW), tx + 22.0f * dpi, ty,
-                                COL(hov ? th->accent : th->text_dim), px, py, pw, ph);
         if (hov) g_hover_link = 1;
-        if (hov && g_click) { g_click = 0; g_dirty = 1; g_col_create_req = 1; return count; }
+        if (hov && g_click) {
+            g_click = 0; g_dirty = 1;
+            if (dhov) g_col_delete_req = id;
+            else      { g_col_nav_req = id; g_colpanel_open = 0; }
+            return count;
+        }
     }
     return count;
 }
@@ -6987,7 +6976,13 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         if (fb_w > 320.0f * g_dpi_scale) fb_w = 320.0f * g_dpi_scale;
         if (fb_w < 110.0f * g_dpi_scale) fb_w = 110.0f * g_dpi_scale;
         float fb_h = field_h + 6.0f * g_dpi_scale;
-        float fb_x = header->x + header->w - fb_w - 3.0f;   // petit espace a droite
+        // Le bouton des COLLECTIONS occupe le bout de la barre ; le champ de filtre se decale
+        // d'autant. Il vit ici plutot que dans la barre de titre parce qu'on y depose des
+        // elements : il doit etre pres de la liste d'ou on les prend, pas a l'autre bout de la
+        // fenetre. La contrepartie assumee est qu'il se repete quand on ouvre un second panneau --
+        // ce qui n'est pas absurde, chaque panneau ayant sa propre selection a ranger.
+        float cb_w = 26.0f * g_dpi_scale;
+        float fb_x = header->x + header->w - fb_w - 3.0f - cb_w - 4.0f;
         float fb_y = tb_y + (tb_h - fb_h) * 0.5f;
 
         float bc_right = fb_x - 34.0f;   // reserve le bouton "..." (20px) + marges a droite du fil
@@ -7276,6 +7271,39 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 g_path_anchor_y = tb_y + tb_h + 4.0f;    // ouvert par un clic dans la barre
                 menu_open_for_path(pane, dots_x, tb_y + tb_h + 4.0f, w, h);
                 g_click = 0;
+            }
+        }
+
+        // --- Bouton des COLLECTIONS, tout au bout de la barre. -------------------------------
+        {
+            float cb_x = header->x + header->w - cb_w - 3.0f;
+            float cb_y = fb_y, cb_h = fb_h;
+            int chov2 = g_mouse_x >= (int)cb_x && g_mouse_x < (int)(cb_x + cb_w) &&
+                        g_mouse_y >= (int)cb_y && g_mouse_y < (int)(cb_y + cb_h);
+            int here2 = col_path_id(pane->dir) >= 0;   // ce panneau montre une collection
+            if (chov2 || g_colpanel_open || here2)
+                count += push_rect(&g_frame_arena, cb_x, cb_y, cb_w, cb_h,
+                                   COL(theme_hover_fill(th)), 5.0f * g_dpi_scale,
+                                   header->x, header->y, header->w, header->h);
+            Color cic = here2 ? th->accent
+                              : ((chov2 || g_colpanel_open) ? th->text
+                                                            : (col_count() ? th->text_dim : th->text_faint));
+            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_COLLECTION,
+                                          cb_x, cb_y, cb_w, cb_h, 15.0f * g_dpi_scale, COL(cic),
+                                          header->x, header->y, header->w, header->h);
+            // L'ancre du panneau est le bouton du panneau ACTIF, posee a chaque image : la liste
+            // se deroule ainsi sous le bon bouton quand deux panneaux sont ouverts, et elle a une
+            // ancre valable meme quand c'est le menu contextuel qui l'ouvre, sans clic dessus.
+            if (active) {
+                g_colbtn_x0 = cb_x; g_colbtn_x1 = cb_x + cb_w;
+                g_colbtn_y0 = cb_y; g_colbtn_y1 = cb_y + cb_h;
+            }
+            if (chov2) g_hover_link = 1;
+            if (chov2 && g_click) {
+                g_colbtn_x0 = cb_x; g_colbtn_x1 = cb_x + cb_w;
+                g_colbtn_y0 = cb_y; g_colbtn_y1 = cb_y + cb_h;
+                g_colpanel_open = 1; g_colname_id = -1;
+                g_click = 0; g_dirty = 1;
             }
         }
 
@@ -12935,32 +12963,6 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         if (bhov) g_hover_link = 1;
     }
 
-    // BOUTON DES COLLECTIONS, juste a gauche de celui de l'historique. Meme raison de vivre au
-    // meme endroit : il est UNIQUE, alors que la barre du fil d'Ariane appartient a un panneau et
-    // se dedoublerait des qu'on ouvre le second.
-    //
-    // Il reste DISCRET au repos -- il n'a rien a dire tant qu'on ne range rien. Il s'allumera au
-    // moment ou l'on prend un element en main : c'est la que la fonctionnalite devient
-    // pertinente, et c'est ce qui permet de ne pas l'imposer le reste du temps.
-    {
-        float bw = 34.0f * g_dpi_scale, bh = 26.0f * g_dpi_scale;
-        float bx2 = g_histbtn_x0 - bw - 2.0f * g_dpi_scale;
-        float by2 = (LEAF_TAB_H - bh) * 0.5f;
-        int bhov = g_mouse_x >= (int)bx2 && g_mouse_x < (int)(bx2 + bw) &&
-                   g_mouse_y >= (int)by2 && g_mouse_y < (int)(by2 + bh);
-        g_colbtn_x0 = bx2; g_colbtn_x1 = bx2 + bw;
-        g_colbtn_y0 = by2; g_colbtn_y1 = by2 + bh;
-        int here = col_path_id(P->dir) >= 0;    // une collection est ouverte : le bouton le dit
-        if (bhov || g_colpanel_open || here)
-            count += push_rect(&g_frame_arena, bx2, by2, bw, bh, COL(theme_hover_fill(th)),
-                               5.0f * g_dpi_scale, 0, 0, (float)w, (float)h);
-        Color ic = here ? th->accent
-                        : ((bhov || g_colpanel_open) ? th->text
-                                                     : (col_count() ? th->text_dim : th->text_faint));
-        count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_COLLECTION, bx2, by2, bw, bh,
-                                      15.0f * g_dpi_scale, COL(ic), 0, 0, (float)w, (float)h);
-        if (bhov) g_hover_link = 1;
-    }
     count += emit_window_buttons(th, w, h);
     count += emit_sidebar_buttons(th, w, h);
 
