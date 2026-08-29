@@ -12,7 +12,17 @@
 #include <windows.h>
 #include "app.h"    // Pane, FileList, ViewState, MAX_TABS
 
-typedef struct ScanRequest { char path[1024]; int gen; int pane; } ScanRequest;
+// La demande porte TOUT ce dont le thread de fond a besoin. Une collection ajoute la COPIE de ses
+// membres : le store vit sur le thread de l'interface, qui peut y deposer un element pendant que
+// le listing se construit. Lire le store depuis le fond serait une course -- et une course sur
+// une liste chainee qu'on est en train de reallouer ne se manifeste pas par un mauvais resultat,
+// mais par un plantage. Le worker libere la copie en repartant.
+typedef struct ScanRequest {
+    char   path[1024];
+    int    gen, pane;
+    char **items;   // membres de la collection (blocs du tas), ou NULL
+    int    items_n;
+} ScanRequest;
 
 // "Boite aux lettres" worker -> UI : UNE par panneau (resultat de scan en attente), protegees
 // par un verrou. Chaque resultat est etiquete par son panneau + sa generation. Definies dans

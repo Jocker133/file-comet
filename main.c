@@ -31,6 +31,7 @@
 #include "bookmarks.h"
 #include "folderview.h" // reglages de vue figes par dossier (le cadenas)
 #include "labelcolor.h"
+#include "collections.h"   // ensembles nommes d'elements ranges par l'utilisateur
 #include "undo.h"        // journal d'annulation des operations sur fichiers // couleur de reperage posee sur un element (menu contextuel)
 #include "itemorder.h"  // ordre manuel d'un dossier (Ctrl+fleches)
 #include "tooltip.h"    // infobulles de survol : service commun (app/tooltip.c)
@@ -652,6 +653,33 @@ static int mouse_over_histpop(void) {
            g_mouse_y >= g_histpop_y && g_mouse_y < g_histpop_y + g_histpop_h;
 }
 
+// --- COLLECTIONS : le bouton et son panneau -------------------------------------------------
+// Le panneau est la seule surface ou l'on cree, nomme, ouvre et supprime une collection. Ses
+// LIGNES SONT HAUTES, plus qu'un menu ordinaire : ce sont des destinations, pas des commandes,
+// et elles serviront de cibles a un depot -- la precision de visee chute des qu'un bouton de
+// souris est maintenu, et une ligne large est ce qui repare ca sans reglage.
+static int   g_colpanel_open = 0;
+static float g_colpanel_x, g_colpanel_y, g_colpanel_w, g_colpanel_h;
+static float g_colbtn_x0 = 0.0f, g_colbtn_x1 = 0.0f, g_colbtn_y0 = 0.0f, g_colbtn_y1 = 0.0f;
+
+// Nommage SUR PLACE. Creer une collection puis aller la nommer ailleurs serait deux gestes pour
+// une seule intention -- et un panneau modal par-dessus le panneau qu'on vient d'ouvrir.
+static int       g_colname_id  = -1;    // collection en cours de nommage (-1 = aucune)
+static char      g_colname_buf[COL_NAME_MAX] = "";
+static EditField g_colname_ef;
+
+// Mutations DIFFEREES : demandees pendant l'emission, executees hors d'elle. Creer, supprimer ou
+// naviguer au milieu d'un dessin invaliderait ce que la frame est en train de parcourir.
+static int  g_col_create_req = 0;
+static int  g_col_delete_req = -1;      // numero a supprimer
+static int  g_col_nav_req    = -1;      // numero a ouvrir
+static int  g_col_back_req   = 0;       // sortir de la collection ouverte (= precedent)
+
+static int mouse_over_colpanel(void) {
+    return g_colpanel_open && g_mouse_x >= g_colpanel_x && g_mouse_x < g_colpanel_x + g_colpanel_w &&
+           g_mouse_y >= g_colpanel_y && g_mouse_y < g_colpanel_y + g_colpanel_h;
+}
+
 // EXTENSION D'UNE PLAGE A LA POIGNEE. Le crochet a des bouts ; un aplat n'en avait pas. Sa
 // forme devient donc une prise : on attrape une extremite et on tire, comme le bord d'une
 // colonne. L'apparence et le geste disent la meme chose, ce qui est le signe d'une bonne
@@ -1005,6 +1033,7 @@ Font     g_menu_font;     // 2e police (menu/liste/sidebar) -- extern dans ui_st
 // Etats d'interaction (consommes pendant la construction de la frame).
 int g_click    = 0;       // clic gauche cette frame -- extern dans ui_state.h
 int g_rename_batch = 0;   // le renommage en cours porte-t-il sur plusieurs elements ? cf. app.h
+int g_col_new_from_sel = 0;   // le menu veut une collection neuve pour la selection ; cf. app.h
 int g_click_ctrl = 0;     // Ctrl enfonce lors du clic -- extern dans ui_state.h
 int g_click_shift = 0;    // Maj enfonce lors du clic -- extern dans ui_state.h
 int g_dblclick = 0;       // double-clic cette frame -- extern dans ui_state.h
@@ -1163,7 +1192,12 @@ void locnav_request(const char *dir, const char *name) {
 
 static void recents_push(const char *path) {
     if (!g_recents_track) return;                               // suivi desactive (Options)
-    if (!path || !path[0] || path[1] != ':') return;            // chemins disque uniquement (pas ::ThisPC)
+    // Chemins DISQUE uniquement. Le prefixe "::" designe les vues qui ne sont pas des dossiers
+    // -- "Ce PC", une collection -- et elles n'ont rien a faire dans une liste de dossiers
+    // visites : on ne les "retrouve" pas, elles ont leur propre entree. Le test portait sur
+    // path[1] == ':' pour attraper la lettre de lecteur, ce que "::col:1" satisfait aussi.
+    if (!path || !path[0] || path[1] != ':') return;
+    if (path[0] == ':' && path[1] == ':') return;
     settings_mark_dirty();                                       // persistance differee (recents/onglet courant)
     for (int i = 0; i < g_recents_n; i++) {                     // deja present -> remonte en tete
         if (_stricmp(g_recents[i], path) == 0) {
@@ -1280,6 +1314,7 @@ int   g_menu_rename_idx = -1;
 #define ICON_SB_QUICKACCESS 0xE8B7  // dossier : en-tete "Acces rapide" dans la sidebar
 #define ICON_STORAGE       0xEDA2   // disque dur : en-tete "Stockage" du popup Go To
 #define ICON_CLOCK         0xE81C   // horloge/historique : en-tete "Recents" du popup Go To
+#define ICON_COLLECTION    0xE8F1   // bibliotheque : le bouton des collections
 
 // =============================== § Marque-pages ===============================
 // Modele de donnees + helpers : DEPLACES dans bookmarks.c / bookmarks.h (inclus en tete).
@@ -2023,6 +2058,27 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 (float)g_mouse_x >= g_histbtn_x0 && (float)g_mouse_x < g_histbtn_x1 &&
                 (float)g_mouse_y >= g_histbtn_y0 && (float)g_mouse_y < g_histbtn_y1) {
                 g_histpop_open = !g_histpop_open; g_histpop_exp = -1;
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
+            // Panneau des collections : meme partage que celui d'historique -- dedans les lignes
+            // traitent, dehors ca ferme. Un nommage en cours est VALIDE en sortant plutot
+            // qu'abandonne : on vient de creer la collection, la perdre parce qu'on a clique a
+            // cote serait perdre le geste entier.
+            if (g_colpanel_open) {
+                if (mouse_over_colpanel()) { g_click = 1; }
+                else {
+                    if (g_colname_id >= 0) { col_set_name(g_colname_id, g_colname_buf); settings_mark_dirty(); }
+                    g_colname_id = -1;
+                    g_colpanel_open = 0;
+                    g_dirty = 1; if (g_ready) render_frame(hwnd); return 0;
+                }
+            }
+            if (g_colbtn_x1 > g_colbtn_x0 &&
+                (float)g_mouse_x >= g_colbtn_x0 && (float)g_mouse_x < g_colbtn_x1 &&
+                (float)g_mouse_y >= g_colbtn_y0 && (float)g_mouse_y < g_colbtn_y1) {
+                g_colpanel_open = !g_colpanel_open;
+                g_colname_id = -1;
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
@@ -2823,6 +2879,35 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
+            // Panneau des collections. Un nommage en cours prend la frappe -- il faut pouvoir
+            // taper "Vacances" sans qu'une lettre parte declencher une commande.
+            if (g_colpanel_open) {
+                int cctrl  = (GetKeyState(VK_CONTROL) & 0x8000) ? 1 : 0;
+                int cshift = (GetKeyState(VK_SHIFT)   & 0x8000) ? 1 : 0;
+                if (g_colname_id >= 0) {
+                    switch (wparam) {
+                        case VK_RETURN:
+                            col_set_name(g_colname_id, g_colname_buf);
+                            g_colname_id = -1; settings_mark_dirty();
+                            break;
+                        // Echap garde le nom par defaut au lieu de defaire la creation : la
+                        // collection existe deja, et on vient peut-etre d'y deposer un element.
+                        case VK_ESCAPE:   g_colname_id = -1; break;
+                        case VK_LEFT:     ef_left (&g_colname_ef, g_colname_buf, cctrl, cshift); break;
+                        case VK_RIGHT:    ef_right(&g_colname_ef, g_colname_buf, cctrl, cshift); break;
+                        case VK_HOME:     ef_home (&g_colname_ef, cshift); break;
+                        case VK_END:      ef_end  (&g_colname_ef, g_colname_buf, cshift); break;
+                        case VK_BACK:     ef_backspace(&g_colname_ef, g_colname_buf); break;
+                        case VK_DELETE:   ef_delete   (&g_colname_ef, g_colname_buf); break;
+                        case 'A': if (cctrl) ef_select_all(&g_colname_ef, g_colname_buf); break;
+                        default: break;
+                    }
+                } else if (wparam == VK_ESCAPE) {
+                    g_colpanel_open = 0;
+                }
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             // Ctrl+= : "Ajuster toutes les colonnes" (raccourci affiche dans le menu de colonne).
             // VK_OEM_PLUS = touche "=" ; VK_ADD = "+" du pave numerique.
             if ((GetKeyState(VK_CONTROL) & 0x8000) &&
@@ -3359,6 +3444,16 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 }
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;   // rien ne passe derriere le popup modal
+            }
+
+            // Nommage d'une collection : la frappe va dans le champ, jamais derriere. Les touches
+            // de service (Entree, Echap, fleches) ont ete traitees en WM_KEYDOWN.
+            if (g_colpanel_open && g_colname_id >= 0) {
+                if (c == '\b') ef_backspace(&g_colname_ef, g_colname_buf);
+                else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF))
+                    ef_insert_cp(&g_colname_ef, g_colname_buf, (int)sizeof(g_colname_buf), c);
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
             }
 
             // Saisie d'un emplacement reseau : capte tout le clavier tant qu'elle est ouverte.
@@ -5965,6 +6060,128 @@ static void selrun_paint(Pane *p, int lo, int hi, int on) {
     }
 }
 
+// Le panneau des collections. Une ligne par collection, plus une ligne "+" qui en cree une.
+// Aucune de ces lignes n'agit tout de suite : elles DEMANDENT, et la demande s'execute hors de
+// l'emission (cf. les g_col_*_req).
+static int draw_colpanel(const Theme *th, int w, int h) {
+    if (!g_colpanel_open) return 0;
+    int   count = 0;
+    float dpi = g_dpi_scale, lh = g_font.line_height;
+    float pad = 8.0f * dpi, hdrh = 30.0f * dpi;
+    // Ligne HAUTE : ce sont des destinations, et bientot des cibles de depot.
+    float rowh = lh + 18.0f * dpi;
+    int   n = col_count();
+
+    g_colpanel_w = 300.0f * dpi; if (g_colpanel_w > (float)w - 24.0f) g_colpanel_w = (float)w - 24.0f;
+    g_colpanel_h = pad + hdrh + (n > 0 ? n * rowh : rowh) + rowh + pad;
+    g_colpanel_x = g_colbtn_x1 - g_colpanel_w; if (g_colpanel_x < 6.0f) g_colpanel_x = 6.0f;
+    g_colpanel_y = g_colbtn_y1 + 4.0f * dpi;
+
+    float px = g_colpanel_x, py = g_colpanel_y, pw = g_colpanel_w, ph = g_colpanel_h;
+    Color brd = th->text_faint; brd.a = 0.16f;
+    const float RAD = 9.0f * dpi;
+    count += push_shadow(&g_frame_arena, px, py + 4.0f * dpi, pw, ph, RAD, 20.0f * dpi, 0.45f,
+                         0, 0, (float)w, (float)h);
+    count += push_rect(&g_frame_arena, px, py, pw, ph, COL(brd), RAD, 0, 0, (float)w, (float)h);
+    count += push_rect(&g_frame_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f,
+                       COL(th->menu_bg), RAD - 1.0f, 0, 0, (float)w, (float)h);
+
+    float y = py + pad;
+    count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_TITLE), px + pad + 2.0f * dpi,
+                            y + (hdrh - lh) * 0.5f, COL(th->text_faint), px, py, pw, ph);
+    y += hdrh;
+
+    if (n == 0 && g_colname_id != -2)
+        count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_EMPTY), px + pad + 2.0f * dpi,
+                                y + (rowh - lh) * 0.5f, COL(th->text_faint), px, py, pw, ph);
+
+    int cur = col_path_id(P->dir);   // la collection ouverte, s'il y en a une
+    for (int i = 0; i < n; i++) {
+        int id = col_id_at(i);
+        float ry = y + (float)i * rowh;
+        int hov = g_mouse_x >= (int)px && g_mouse_x < (int)(px + pw) &&
+                  g_mouse_y >= (int)ry && g_mouse_y < (int)(ry + rowh);
+        if (hov || id == cur)
+            count += push_rect(&g_frame_arena, px + 4.0f * dpi, ry, pw - 8.0f * dpi, rowh,
+                               COL(hov ? theme_hover_fill(th) : theme_hover_fill(th)),
+                               6.0f * dpi, px, py, pw, ph);
+        float tx = px + pad + 4.0f * dpi;
+        float ty = ry + (rowh - lh) * 0.5f;
+
+        // Corbeille a droite. Elle n'apparait qu'au survol de la ligne : une rangee d'icones de
+        // suppression en permanence transforme une liste de destinations en champ de mines.
+        float dw = 22.0f * dpi, dx = px + pw - pad - dw;
+        int dhov = hov && g_mouse_x >= (int)dx && g_mouse_x < (int)(dx + dw);
+        if (hov) {
+            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_TRASH, dx, ry, dw, rowh,
+                                          13.0f * dpi, COL(dhov ? th->accent : th->text_faint),
+                                          px, py, pw, ph);
+        }
+        float name_w = (dx - 6.0f * dpi) - tx;
+
+        if (g_colname_id == id) {
+            // Nommage sur place : le champ occupe la ligne, rien d'autre ne s'y passe.
+            count += push_rect(&g_frame_arena, tx - 4.0f * dpi, ry + 3.0f * dpi,
+                               name_w + 8.0f * dpi, rowh - 6.0f * dpi, COL(th->accent),
+                               4.0f * dpi, px, py, pw, ph);
+            count += push_rect(&g_frame_arena, tx - 3.0f * dpi, ry + 4.0f * dpi,
+                               name_w + 6.0f * dpi, rowh - 8.0f * dpi, COL(th->panel),
+                               3.5f * dpi, px, py, pw, ph);
+            if (ef_has_sel(&g_colname_ef)) {
+                float sx0 = tx + prefix_width(g_colname_buf, ef_sel_lo(&g_colname_ef));
+                float sx1 = tx + prefix_width(g_colname_buf, ef_sel_hi(&g_colname_ef));
+                count += push_rect(&g_frame_arena, sx0, ry + 5.0f * dpi, sx1 - sx0,
+                                   rowh - 10.0f * dpi, COL(th->accent), 0, px, py, pw, ph);
+            }
+            count += font_emit_text(&g_frame_arena, &g_font, g_colname_buf, tx, ty,
+                                    COL(th->text), px, py, name_w, ph);
+            count += push_rect(&g_frame_arena, tx + prefix_width(g_colname_buf, g_colname_ef.caret),
+                               ty, 1.5f, lh, COL(th->text), 0, px, py, pw, ph);
+        } else {
+            char lbl[COL_NAME_MAX + 32];
+            snprintf(lbl, sizeof(lbl), "%s", col_name(id));
+            count += font_emit_text(&g_frame_arena, &g_font, lbl, tx, ty,
+                                    COL(id == cur ? th->accent : th->text), px, py, name_w, ph);
+            char cnt[16];
+            snprintf(cnt, sizeof(cnt), "%d", col_item_count(id));
+            float cw = font_text_width(&g_font, cnt);
+            if (!hov)   // le compte cede la place a la corbeille plutot que de se chevaucher
+                count += font_emit_text(&g_frame_arena, &g_font, cnt, px + pw - pad - cw, ty,
+                                        COL(th->text_faint), px, py, pw, ph);
+            if (hov) g_hover_link = 1;
+            if (hov && g_click) {
+                g_click = 0; g_dirty = 1;
+                if (dhov) g_col_delete_req = id;
+                else      { g_col_nav_req = id; g_colpanel_open = 0; }
+                return count;
+            }
+        }
+    }
+
+    // La ligne "+". Elle est ce qui fait que la fonctionnalite marche le PREMIER jour : sans
+    // elle, le panneau s'ouvrirait sur du vide et il faudrait aller creer une collection
+    // ailleurs avant de pouvoir y ranger quoi que ce soit.
+    {
+        // La liste vide occupe QUAND MEME une ligne (le message) : sans ce compte minimal, la
+        // ligne "+" se dessinait par-dessus lui.
+        float ry = y + (float)(n > 0 ? n : 1) * rowh;
+        int hov = g_mouse_x >= (int)px && g_mouse_x < (int)(px + pw) &&
+                  g_mouse_y >= (int)ry && g_mouse_y < (int)(ry + rowh);
+        if (hov)
+            count += push_rect(&g_frame_arena, px + 4.0f * dpi, ry, pw - 8.0f * dpi, rowh,
+                               COL(theme_hover_fill(th)), 6.0f * dpi, px, py, pw, ph);
+        float tx = px + pad + 4.0f * dpi, ty = ry + (rowh - lh) * 0.5f;
+        count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_ADD, tx, ry, 16.0f * dpi,
+                                      rowh, 12.0f * dpi, COL(hov ? th->accent : th->text_dim),
+                                      px, py, pw, ph);
+        count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_NEW), tx + 22.0f * dpi, ty,
+                                COL(hov ? th->accent : th->text_dim), px, py, pw, ph);
+        if (hov) g_hover_link = 1;
+        if (hov && g_click) { g_click = 0; g_dirty = 1; g_col_create_req = 1; return count; }
+    }
+    return count;
+}
+
 static int draw_histpop(const Theme *th, int w, int h) {
     if (!g_histpop_open) return 0;
     int n = undo_history_count();
@@ -6205,7 +6422,7 @@ static int draw_lockpop(const Theme *th, int w, int h) {
         // ne decrivent pas un etat -- leur mettre une pastille laisserait croire le contraire.
         if (r < LKP_DEFAULT) {
             // Reculee du bord : a 6 px du cote interieur elle frolait l'arrondi du coin et
-            // durcissait l'angle. A 11, elle respire.
+            // durcissait l'angle.
             float rs = 13.0f * dpi, rx = px + pw - pad - 4.0f * dpi - rs, ry = y + (rowh - rs) * 0.5f;
             // COURANTE et pas designee : c'est l'ANNEAU entre le point et le contour qui se
             // remplit. Le point blanc ne bouge pas et le contour reste : la pastille garde sa
@@ -6786,6 +7003,35 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         Color seg_cur  = { th->text.r * 0.6f + th->text_dim.r * 0.4f, th->text.g * 0.6f + th->text_dim.g * 0.4f,
                            th->text.b * 0.6f + th->text_dim.b * 0.4f, 1.0f };   // courant (~#3E3F40)
 
+        // UNE COLLECTION PREND LA PLACE DU FIL D'ARIANE. Elle n'a pas de chemin -- ce n'est pas un
+        // endroit du disque -- et en fabriquer un mentirait sur ce qu'on regarde. La pastille dit
+        // donc son nom, dans la meme forme que celle de la portee du listing : c'est deja la forme
+        // qui signifie "ceci n'est pas un dossier", et elle ne se tape pas comme un chemin.
+        //
+        // La RECLIQUER en sort. Ce n'est qu'un raccourci vers "precedent" : la collection est une
+        // destination de l'historique comme une autre, donc les fleches, les onglets et la session
+        // la traitent sans rien savoir d'elle.
+        int col_here = col_path_id(pane->dir);
+        if (col_here >= 0) {
+            char lbl[COL_NAME_MAX + 8];
+            snprintf(lbl, sizeof(lbl), "%s", col_name(col_here));
+            float sw = font_text_width(&g_menu_font, lbl);
+            float pw = seg_pad + 16.0f + sw + seg_pad;
+            int hov = !g_bcpop_open && g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h &&
+                      g_mouse_x >= bcx && g_mouse_x < bcx + pw && bcx < bc_right;
+            Color fill = th->accent; fill.a = hov ? 0.30f : 0.18f;
+            count += push_rect(&g_frame_arena, bcx + 2.0f, pill_y, pw, pill_h, COL(fill), 8.0f,
+                               bx, tb_y, bc_right - bx, tb_h + 2.0f);
+            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_COLLECTION,
+                                          bcx + seg_pad, pill_y, 14.0f, pill_h, 11.0f,
+                                          COL(th->accent), bx, tb_y, bc_right - bx, tb_h + 2.0f);
+            font_emit_text(&g_small_arena, &g_menu_font, lbl, bcx + seg_pad + 16.0f, ty_tb,
+                           COL(th->accent), bx, tb_y, bc_right - bx, tb_h);
+            if (hov) g_hover_link = 1;
+            if (hov && g_click) { g_click = 0; g_col_back_req = 1; }
+            bcx += pw;
+            rendered_any = 1;
+        }
         // Racine "Ce PC" : TOUJOURS rendue (vue virtuelle OU chemin de lecteur). ACTIVE (foncee)
         // quand on est SUR la vue "Ce PC" ; le trail (crumb) continue derriere, en gris -- ainsi
         // remonter jusqu'a "Ce PC" ne fait pas disparaitre le fil.
@@ -6793,7 +7039,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // Racine "Ce PC" devant un chemin de lecteur LOCAL ("X:\..."). Cliquable -> vue "Ce PC".
         // (Plus tard les emplacements reseau auront une autre racine : le fil d'Ariane distinguera.)
         int bc_root_open = 0;
-                if (pane->is_thispc || (p[0] && p[1] == ':')) {
+                if (col_here < 0 && (pane->is_thispc || (p[0] && p[1] == ':'))) {
             const char *root = tr(STR_SIDEBAR_DRIVES);
             float sw = font_text_width(&g_menu_font, root);
             float pw = seg_pad + sw + seg_pad;
@@ -6832,8 +7078,12 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         int bc_prev_open = bc_root_open;   // le segment precedent a-t-il son dropdown ouvert ? (chevron v blanc)
         // Reglage "Fil d'Ariane du chemin" : desactive, on n'itere que sur le dossier COURANT,
         // donc les sous-dossiers deja visites ne restent plus affiches en grise derriere lui.
-        const char *trail = (g_breadcrumbs && pane->crumb[0]) ? pane->crumb
-                                                              : (pane->is_thispc ? "" : pane->dir);
+        // Une collection ne parcourt AUCUN segment : la pastille au-dessus dit tout, et le
+        // trail memorise (crumb) est celui du dernier vrai dossier -- l'afficher derriere le
+        // nom de la collection donnerait a croire qu'on est encore quelque part sur le disque.
+        const char *trail = (col_here >= 0) ? ""
+                          : (g_breadcrumbs && pane->crumb[0]) ? pane->crumb
+                                                             : (pane->is_thispc ? "" : pane->dir);
         p = trail;                                         // itere sur le TRAIL (la racine est deja rendue)
         size_t dirlen = strlen(pane->dir);
         while (dirlen > 3 && pane->dir[dirlen - 1] == '\\') dirlen--;   // normalise (pas de \ final, sauf racine)
@@ -11820,11 +12070,64 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     if (g_bcpop_open || g_cmd_open || g_opt_open || g_dnd_active ||
         (g_colpop_open && mouse_over_colmenu()) ||
         (g_lockpop_open && mouse_over_lockpop()) ||
-        (g_histpop_open && mouse_over_histpop())) { g_mouse_x = -10000; g_mouse_y = -10000; }
+        (g_histpop_open && mouse_over_histpop()) ||
+        (g_colpanel_open && mouse_over_colpanel())) { g_mouse_x = -10000; g_mouse_y = -10000; }
 
     // Creation d'entree demandee au clavier (Ctrl+Maj+N).
     if (g_new_request) { int d = g_new_request; g_new_request = 0; create_new_entry(d == 1); }
     if (g_hist_undo_req) { g_hist_undo_req = 0; undo_apply(g_hwnd); }
+    // Collections : creer, supprimer, ranger, ouvrir. Rien de tout ca ne peut se faire pendant
+    // l'emission -- creer une collection remue la liste que le panneau est en train de dessiner,
+    // et naviguer remplace le listing sous les lignes qu'on parcourt.
+    // Le menu a demande une collection NEUVE : on ouvre le panneau et on enchaine sur la
+    // creation. Le drapeau reste pose -- c'est la creation, juste dessous, qui le lit pour
+    // savoir qu'il faut y ranger la selection, et qui l'efface ensuite.
+    if (g_col_new_from_sel && !g_col_create_req) { g_colpanel_open = 1; g_col_create_req = 1; }
+    if (g_col_create_req) {
+        g_col_create_req = 0;
+        int id = col_create(tr(STR_COL_NEWNAME));
+        if (id > 0) {
+            // Rangement immediat quand la creation vient du menu ("Nouvelle collection" sur une
+            // selection), puis NOMMAGE sur place avec le nom par defaut deja selectionne : on
+            // tape, c'est fait. Creer d'un cote et ranger de l'autre serait deux gestes pour une
+            // seule intention -- et le premier jour, le panneau s'ouvrirait sur du vide.
+            if (g_col_new_from_sel) {
+                const char **sel = NULL;
+                int sn = collect_selected_paths(&sel);
+                if (sn > 0) for (int i = 0; i < sn; i++) col_add(id, sel[i]);
+                else if (g_menu_path[0])                 col_add(id, g_menu_path);
+            }
+            g_colname_id = id;
+            snprintf(g_colname_buf, sizeof(g_colname_buf), "%s", col_name(id));
+            ef_select_all(&g_colname_ef, g_colname_buf);
+            settings_mark_dirty();
+        }
+        g_col_new_from_sel = 0;
+    }
+    if (g_col_delete_req >= 0) {
+        int id = g_col_delete_req; g_col_delete_req = -1;
+        // On quitte la collection AVANT de la supprimer : rester sur l'adresse d'un rangement qui
+        // n'existe plus afficherait un listing vide qu'aucun geste ne pourrait plus expliquer.
+        char cp[64]; col_path_for(id, cp, sizeof(cp));
+        if (strcmp(P->dir, cp) == 0) navigate_back();
+        if (g_colname_id == id) g_colname_id = -1;
+        col_delete(id);
+        settings_mark_dirty();
+    }
+    // Sortir d'une collection, c'est revenir d'ou l'on vient. Mais la session peut avoir
+    // DEMARRE dessus : l'historique est alors vide et "precedent" ne menerait nulle part --
+    // la pastille serait un bouton mort au premier lancement. Repli sur "Ce PC", qui existe
+    // toujours et d'ou l'on sait repartir, plutot que sur un dossier choisi au hasard.
+    if (g_col_back_req) {
+        g_col_back_req = 0;
+        if (P->back_n > 0) navigate_back();
+        else               navigate_to(THISPC_PATH);
+    }
+    if (g_col_nav_req >= 0) {
+        char cp[64]; col_path_for(g_col_nav_req, cp, sizeof(cp));
+        g_col_nav_req = -1;
+        navigate_to(cp);
+    }
     if (g_scope_rebuild) { g_scope_rebuild = 0; tfilter_rebuild(P); }
     if (g_hist_dismiss_req) { int d = g_hist_dismiss_req - 1; g_hist_dismiss_req = 0; undo_history_dismiss(d); }
     if (g_hist_clear_req) { g_hist_clear_req = 0; undo_history_clear(); }
@@ -12596,7 +12899,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // Il vivait en bas a gauche, dans la barre d'etat. C'etait l'endroit qui restait, pas
     // l'endroit qui convient : on ne va pas chercher un journal en bas d'une fenetre. Le coin
     // HAUT-DROIT est la ou tout le monde a appris a le trouver -- c'est la que Chrome met ses
-    // telechargements, et la que beaucoup d'applications mettent leur centre de taches.
+    // telechargements, et la qu'on va chercher ce qui vient de se passer.
     //
     // Il est pose ICI plutot que dans la barre du fil d'Ariane parce que le journal est unique :
     // dans la barre d'un panneau, il apparaitrait en double des qu'on ouvre un second panneau.
@@ -12629,6 +12932,33 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                                    0, 0, (float)w, (float)h);
             }
         }
+        if (bhov) g_hover_link = 1;
+    }
+
+    // BOUTON DES COLLECTIONS, juste a gauche de celui de l'historique. Meme raison de vivre au
+    // meme endroit : il est UNIQUE, alors que la barre du fil d'Ariane appartient a un panneau et
+    // se dedoublerait des qu'on ouvre le second.
+    //
+    // Il reste DISCRET au repos -- il n'a rien a dire tant qu'on ne range rien. Il s'allumera au
+    // moment ou l'on prend un element en main : c'est la que la fonctionnalite devient
+    // pertinente, et c'est ce qui permet de ne pas l'imposer le reste du temps.
+    {
+        float bw = 34.0f * g_dpi_scale, bh = 26.0f * g_dpi_scale;
+        float bx2 = g_histbtn_x0 - bw - 2.0f * g_dpi_scale;
+        float by2 = (LEAF_TAB_H - bh) * 0.5f;
+        int bhov = g_mouse_x >= (int)bx2 && g_mouse_x < (int)(bx2 + bw) &&
+                   g_mouse_y >= (int)by2 && g_mouse_y < (int)(by2 + bh);
+        g_colbtn_x0 = bx2; g_colbtn_x1 = bx2 + bw;
+        g_colbtn_y0 = by2; g_colbtn_y1 = by2 + bh;
+        int here = col_path_id(P->dir) >= 0;    // une collection est ouverte : le bouton le dit
+        if (bhov || g_colpanel_open || here)
+            count += push_rect(&g_frame_arena, bx2, by2, bw, bh, COL(theme_hover_fill(th)),
+                               5.0f * g_dpi_scale, 0, 0, (float)w, (float)h);
+        Color ic = here ? th->accent
+                        : ((bhov || g_colpanel_open) ? th->text
+                                                     : (col_count() ? th->text_dim : th->text_faint));
+        count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_COLLECTION, bx2, by2, bw, bh,
+                                      15.0f * g_dpi_scale, COL(ic), 0, 0, (float)w, (float)h);
         if (bhov) g_hover_link = 1;
     }
     count += emit_window_buttons(th, w, h);
@@ -13344,6 +13674,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // verrait qu'un curseur teleporte hors ecran et ne reagirait a rien.
     count += draw_lockpop(th, w, h);
     count += draw_histpop(th, w, h);
+    count += draw_colpanel(th, w, h);
 
     // Dropdown du fil d'Ariane : bande petite police, au-dessus du contenu.
     draw_bcpop(th, w, h);

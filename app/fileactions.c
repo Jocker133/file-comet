@@ -18,7 +18,8 @@
 #include "i18n.h"       // tr, i18n_set_lang, Lang, STR_MENU_*
 #include "places.h"     // places_init
 #include "tree.h"       // tree_rescan_path (rechargement d'une branche apres renommage)
-#include "labelcolor.h" // ACT_LABEL_* : couleur de reperage posee sur la selection
+#include "labelcolor.h"  // ACT_LABEL_* : couleur de reperage posee sur la selection
+#include "collections.h" // ACT_COL_*   : rangement de la selection dans une collection
 #include "itemorder.h"  // le rang suit l'element renomme
 #include "undo.h"       // journal d'annulation
 #include "settings.h"   // settings_mark_dirty (la couleur est persistee)
@@ -344,6 +345,34 @@ void menu_action(int action) {
         if (sn > 0) for (int i = 0; i < sn; i++) labelcolor_set(sel[i], argb);
         else if (g_menu_path[0])                 labelcolor_set(g_menu_path, argb);
         settings_mark_dirty();
+        g_dirty = 1;
+        return;
+    }
+    // COLLECTIONS. Meme regle de portee que les couleurs : le menu agit sur la SELECTION, avec
+    // repli sur l'element vise quand il n'y en a pas -- un clic droit sur une ligne deja prise
+    // range tout le lot, pas la seule ligne pointee.
+    if (action >= ACT_COL_BASE && action <= ACT_COL_REMOVE) {
+        const char **sel = NULL;
+        int sn = collect_selected_paths(&sel);
+        if (action == ACT_COL_NEW) {
+            // On ne cree pas ici : creer ouvre le panneau sur un champ de nom, et cette sequence
+            // appartient a l'interface. On la DEMANDE, comme tout ce qui change l'etat pendant
+            // qu'un menu se referme. La selection sera relue la-bas -- le menu ne l'a pas touchee.
+            g_col_new_from_sel = 1;
+            return;
+        }
+        int id = (action == ACT_COL_REMOVE) ? col_path_id(P->dir) : col_id_at(action - ACT_COL_BASE);
+        if (id >= 0) {
+            if (action == ACT_COL_REMOVE) {
+                if (sn > 0) for (int i = 0; i < sn; i++) col_remove(id, sel[i]);
+                else if (g_menu_path[0])                 col_remove(id, g_menu_path);
+                refresh_current_dir();   // on est DEDANS : le listing doit perdre les lignes retirees
+            } else {
+                if (sn > 0) for (int i = 0; i < sn; i++) col_add(id, sel[i]);
+                else if (g_menu_path[0])                 col_add(id, g_menu_path);
+            }
+            settings_mark_dirty();
+        }
         g_dirty = 1;
         return;
     }

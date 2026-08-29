@@ -6,6 +6,7 @@
 #include "search_match.h"
 #include "query.h"
 #include "renamebatch.h"
+#include "collections.h"
 #include "utf8.h"
 #include "fileops.h"
 #include "i18n.h"
@@ -596,6 +597,79 @@ static void test_rename_batch(void) {
     CHECK_EQ(rb_validate("console.txt"), RB_OK);     // commence par "con", n'est pas "con"
     {   char lg[300]; memset(lg, 'a', 260); lg[260] = 0;
         CHECK_EQ(rb_validate(lg), RB_TOOLONG); }
+}
+
+static void test_collections(void) {
+    collections_free_all();
+
+    int fam = col_create("Famille");
+    int trv = col_create("Travail");
+    CHECK(fam > 0 && trv > 0 && fam != trv);
+    CHECK_EQ(col_count(), 2);
+    CHECK_STR(col_name(fam), "Famille");
+    // L'ordre du panneau est celui de la creation : c'est celui que l'utilisateur a sous les yeux.
+    CHECK_EQ(col_id_at(0), fam);
+    CHECK_EQ(col_id_at(1), trv);
+
+    // Le NOM n'est pas l'identite : le renommer ne change pas ce qui designe la collection.
+    col_set_name(fam, "Vacances");
+    CHECK_STR(col_name(fam), "Vacances");
+    CHECK_EQ(col_index(fam), 0);
+
+    CHECK_EQ(col_add(fam, "C:\\p\\lac.jpg"), 1);
+    CHECK_EQ(col_add(fam, "C:\\p\\mer.jpg"), 1);
+    CHECK_EQ(col_item_count(fam), 2);
+    // Deposer deux fois le meme element ne veut rien dire -- et la casse ne fait pas deux fichiers.
+    CHECK_EQ(col_add(fam, "C:\\p\\lac.jpg"), 0);
+    CHECK_EQ(col_add(fam, "c:/P/LAC.JPG"), 0);
+    CHECK_EQ(col_item_count(fam), 2);
+    CHECK(col_contains(fam, "C:\\p\\mer.jpg"));
+    CHECK(!col_contains(trv, "C:\\p\\mer.jpg"));
+
+    // Un meme element peut vivre dans plusieurs collections : c'est tout l'interet par rapport
+    // a un dossier, ou il faudrait le copier.
+    col_add(trv, "C:\\p\\lac.jpg");
+    CHECK_EQ(col_membership("C:\\p\\lac.jpg"), 2);
+    CHECK_EQ(col_membership("C:\\p\\mer.jpg"), 1);
+    CHECK_EQ(col_membership("C:\\p\\jamais.jpg"), 0);
+
+    // Renommer un element n'en fait pas un autre : son rangement le suit PARTOUT a la fois.
+    collections_path_renamed("C:\\p\\lac.jpg", "C:\\p\\lac-2019.jpg");
+    CHECK(col_contains(fam, "C:\\p\\lac-2019.jpg"));
+    CHECK(col_contains(trv, "C:\\p\\lac-2019.jpg"));
+    CHECK(!col_contains(fam, "C:\\p\\lac.jpg"));
+    // L'ordre de depot est preserve : le membre renomme garde sa place, il n'est pas remis a la fin.
+    CHECK_STR(col_item(fam, 0), "C:\\p\\lac-2019.jpg");
+
+    // Renommer VERS un nom deja range ne doit pas laisser deux lignes pour un seul fichier.
+    collections_path_renamed("C:\\p\\mer.jpg", "C:\\p\\lac-2019.jpg");
+    CHECK_EQ(col_item_count(fam), 1);
+
+    CHECK_EQ(col_remove(fam, "C:\\p\\lac-2019.jpg"), 1);
+    CHECK_EQ(col_remove(fam, "C:\\p\\lac-2019.jpg"), 0);
+    CHECK_EQ(col_item_count(fam), 0);
+
+    // --- L'adresse navigable ---
+    char ad[64];
+    col_path_for(trv, ad, sizeof(ad));
+    CHECK_EQ(col_path_id(ad), trv);
+    CHECK_EQ(col_path_id("C:\\Windows"), -1);
+    CHECK_EQ(col_path_id("::ThisPC"), -1);
+    CHECK_EQ(col_path_id("::col:"), -1);       // sans numero, ca ne designe rien
+    CHECK_EQ(col_path_id("::col:3x"), -1);     // ni un numero suivi d'autre chose
+
+    // Un numero n'est JAMAIS reattribue : une adresse restee dans un historique ne doit pas se
+    // mettre a designer une collection creee apres coup.
+    col_delete(fam);
+    int neuf = col_create("Neuve");
+    CHECK(neuf != fam);
+    CHECK_EQ(col_index(fam), -1);
+    CHECK_STR(col_name(fam), "");
+    // La suppression tasse la liste sans la melanger.
+    CHECK_EQ(col_id_at(0), trv);
+
+    collections_free_all();
+    CHECK_EQ(col_count(), 0);
 }
 
 static void test_query_key(void) {
@@ -1828,6 +1902,7 @@ int main(void) {
     RUN_TEST(test_query_token);
     RUN_TEST(test_query_key);
     RUN_TEST(test_rename_batch);
+    RUN_TEST(test_collections);
 
     RUN_TEST(test_filter_relation);
     RUN_TEST(test_filter_match);

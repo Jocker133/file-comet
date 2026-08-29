@@ -37,7 +37,12 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
        // retirer. Voir app/labelcolor.h et LABEL_PALETTE dans main.c.
        ACT_LABEL_BASE = 600, ACT_LABEL_NONE = 620,
        // Rangement manuel : deplacer la selection d'un cran dans le listing.
-       ACT_ORDER_UP = 630, ACT_ORDER_DOWN };
+       ACT_ORDER_UP = 630, ACT_ORDER_DOWN,
+       // COLLECTIONS : ACT_COL_BASE + rang de la collection pour y ranger la selection ;
+       // ACT_COL_NEW en cree une et y range dans la foulee ; ACT_COL_REMOVE l'en retire.
+       // Le glisser-deposer visera les memes actions -- le menu n'est pas un repli pour qui
+       // ne saurait pas glisser, c'est la voie du clavier et celle des grandes selections.
+       ACT_COL_BASE = 700, ACT_COL_NEW = 790, ACT_COL_REMOVE };
 
 // --- Geometrie / glyphes du menu ---
 #define MENU_W        (236.0f * g_dpi_scale)
@@ -135,6 +140,7 @@ typedef struct MNode {
     int           radio;     // cf. MenuItem.radio
     int           dis;       // cf. MenuItem.dis
     unsigned      tint;      // cf. MenuItem.tint
+    int           check;     // cf. MenuItem.check
 } MNode;
 
 // --- Etat du menu (DEFINI dans main.c ; lu/ecrit par la boucle d'entree/rendu et menu.c). ---

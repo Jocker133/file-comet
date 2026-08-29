@@ -304,6 +304,9 @@ int pane_action_row(Pane *p);
 // Le renommage en cours porte-t-il sur PLUSIEURS elements ? Pose a l'ouverture du champ, ou
 // l'on sait encore combien sont pris ; lu a la validation, qui ne voit plus qu'un texte.
 extern int g_rename_batch;
+// Le menu contextuel demande une collection NEUVE pour la selection courante. Traite dans
+// main.c, hors emission : creer, y ranger, ouvrir le panneau et poser le curseur dans le nom.
+extern int g_col_new_from_sel;
 extern unsigned g_sel_gen;                  // version de la selection (cf. app/pane.c)
 void      selection_clear(Pane *p);         // deselectionne toutes les entrees affichees
 void      selection_all(Pane *p, int on);   // (de)selectionne toutes les entrees affichees

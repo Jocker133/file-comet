@@ -20,6 +20,7 @@
 #include "pool.h"      // pool_submit
 #include "itemorder.h" // ordre manuel d'un dossier (prime sur le tri par colonne)
 #include "zipfmt.h"    // navigation DANS les archives .zip (chemins virtuels)
+#include "collections.h" // ensembles nommes : leurs membres deviennent un listing
 #include "arena.h"
 
 // --- Boite aux lettres worker -> UI (verrou Initialize/Delete dans main()) ---
@@ -97,6 +98,87 @@ void reset_view_to_all(Pane *pane) {
 
 // === Scan asynchrone ===
 
+// La demande et, s'il y en a une, la copie des membres qu'elle transporte.
+static void scanreq_free(ScanRequest *req) {
+    if (!req) return;
+    for (int i = 0; i < req->items_n; i++) free(req->items[i]);
+    free(req->items);
+    free(req);
+}
+
+// Listing d'une COLLECTION : les membres sont des chemins absolus pris un peu partout, donc
+// chacun est interroge separement. C'est un producteur de FileList comme les deux autres, et il
+// tourne pour la meme raison sur le thread de fond : un seul membre sur un partage reseau
+// injoignable bloque plusieurs secondes, et l'interface ne doit pas l'attendre.
+//
+// Un membre introuvable N'EST PAS SAUTE : il entre dans la liste marque `is_missing`. Le taire
+// reviendrait a vider la collection a l'ecran des qu'un disque externe est debranche, sans que
+// l'utilisateur puisse savoir ce qu'elle contenait ni le retrouver au rebranchement.
+static FileList col_scan(Arena *ea, Arena *sa, char **items, int n) {
+    FileList list = { 0 };
+    if (!items || n <= 0) return list;
+
+    // Le tableau des dossiers parents va dans l'arene des CHAINES : l'arene des entrees ne doit
+    // contenir que des FileEntry, sans quoi le tableau cesse d'etre contigu.
+    char **dirs = arena_push_array(sa, char *, n);
+    FileEntry *first = NULL;
+    int count = 0;
+
+    for (int k = 0; k < n; k++) {
+        const char *abs = items[k];
+        if (!abs || !abs[0]) continue;
+
+        // Decoupe en dossier parent + feuille. Un membre sans separateur n'est pas un chemin
+        // absolu : on le laisse de cote plutot que de fabriquer un chemin faux.
+        const char *leaf = abs;
+        for (const char *q = abs; *q; q++) if ((*q == '\\' || *q == '/') && q[1]) leaf = q + 1;
+        if (leaf == abs) continue;
+        size_t dlen = (size_t)(leaf - abs) - 1;   // sans le separateur
+        if (dlen == 2 && abs[1] == ':') dlen = 3; // racine de lecteur : "C:\" garde sa barre
+
+        char *dir = (char *)arena_push(sa, dlen + 1, 1);
+        memcpy(dir, abs, dlen); dir[dlen] = 0;
+        size_t llen = strlen(leaf) + 1;
+        char *nm = (char *)arena_push(sa, llen, 1);
+        memcpy(nm, leaf, llen);
+
+        FileEntry *e = arena_push_struct(ea, FileEntry);
+        if (count == 0) first = e;
+        memset(e, 0, sizeof(*e));
+        e->name = nm;
+
+        WIN32_FILE_ATTRIBUTE_DATA fa = { 0 };
+        wchar_t wp[1024];
+        int ok = files_long_wpath(abs, wp, 1024) &&
+                 GetFileAttributesExW(wp, GetFileExInfoStandard, &fa);
+        if (ok) {
+            e->is_dir     = (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+            e->is_hidden  = (fa.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) ? 1 : (nm[0] == '.' ? 1 : 0);
+            e->is_system  = (fa.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM) ? 1 : 0;
+            ULARGE_INTEGER sz; sz.LowPart = fa.nFileSizeLow; sz.HighPart = fa.nFileSizeHigh;
+            e->size       = e->is_dir ? 0 : (unsigned long long)sz.QuadPart;
+            e->size_ready = e->is_dir ? 0 : 1;
+            ULARGE_INTEGER t;
+            t.LowPart = fa.ftLastWriteTime.dwLowDateTime;  t.HighPart = fa.ftLastWriteTime.dwHighDateTime;
+            e->mtime = (unsigned long long)t.QuadPart;
+            t.LowPart = fa.ftCreationTime.dwLowDateTime;   t.HighPart = fa.ftCreationTime.dwHighDateTime;
+            e->ctime = (unsigned long long)t.QuadPart;
+            t.LowPart = fa.ftLastAccessTime.dwLowDateTime; t.HighPart = fa.ftLastAccessTime.dwHighDateTime;
+            e->atime = (unsigned long long)t.QuadPart;
+        } else {
+            e->is_missing = 1;
+            e->size_ready = 1;   // rien a calculer : ne pas lancer de job de taille sur un absent
+        }
+        dirs[count] = dir;
+        count++;
+    }
+
+    list.entries = first;
+    list.count   = count;
+    list.dirs    = dirs;
+    return list;
+}
+
 // Tourne sur un THREAD DU POOL. Scanne dans SA PROPRE arene (shared-nothing),
 // puis publie le resultat dans la mailbox et reveille l'UI.
 void CALLBACK scan_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
@@ -108,9 +190,12 @@ void CALLBACK scan_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
     Arena arena   = arena_create(256 * 1024 * 1024);   // entrees (FileEntry)
     Arena arena_s = arena_create(256 * 1024 * 1024);   // noms (longueur variable)
     FileList list;
-    {   // Chemin VIRTUEL (un composant est une archive .zip) : lister l'archive.
+    {   // Trois producteurs, choisis par l'ADRESSE demandee : une collection, une archive, ou
+        // un dossier. Aucun des trois ne sait que les autres existent.
         char zpath[1024], zinner[1024];
-        if (zip_split_path(req->path, zpath, sizeof(zpath), zinner, sizeof(zinner)))
+        if (req->items)
+            list = col_scan(&arena, &arena_s, req->items, req->items_n);
+        else if (zip_split_path(req->path, zpath, sizeof(zpath), zinner, sizeof(zinner)))
             list = zip_scan(&arena, &arena_s, zpath, zinner);
         else
             list = files_scan(&arena, &arena_s, req->path);
@@ -124,7 +209,7 @@ void CALLBACK scan_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
         LeaveCriticalSection(&g_mailbox_lock);
         arena_destroy(&arena);
         arena_destroy(&arena_s);
-        free(req);
+        scanreq_free(req);
         CloseThreadpoolWork(work);
         return;
     }
@@ -136,7 +221,7 @@ void CALLBACK scan_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
     slot->full    = 1;
     LeaveCriticalSection(&g_mailbox_lock);
 
-    free(req);
+    scanreq_free(req);
     PostMessageA(g_hwnd, WM_APP, 0, 0);   // reveille la boucle UI
     CloseThreadpoolWork(work);
 }
@@ -189,8 +274,37 @@ void kick_scan(Pane *pane, int idx, const char *path) {
     // cette fonction qui peut echouer, et la placer en tete evite d'avoir a defaire une
     // navigation deja engagee (dossier change, fil d'Ariane reecrit, voyant d'attente
     // allume). Si elle rate, on n'a rien touche et on reste ou on etait.
-    ScanRequest *req = (ScanRequest *)malloc(sizeof(ScanRequest));
+    ScanRequest *req = (ScanRequest *)calloc(1, sizeof(ScanRequest));
     if (!req) return;
+
+    // COLLECTION : la demande emporte une COPIE de ses membres. Le store vit sur ce thread-ci et
+    // peut recevoir un depot pendant que le listing se construit ; le thread de fond ne doit donc
+    // jamais le lire. Si la copie echoue, on repart sur une collection vide plutot que sur une
+    // liste a moitie recopiee -- un listing incomplet se lirait comme un rangement qui a perdu
+    // des elements.
+    {   int cid = col_path_id(path);
+        if (cid >= 0) {
+            int n = col_item_count(cid);
+            if (n > 0) {
+                req->items = (char **)calloc((size_t)n, sizeof(char *));
+                if (req->items) {
+                    for (int k = 0; k < n; k++) {
+                        const char *s = col_item(cid, k);
+                        if (!s) continue;
+                        size_t len = strlen(s) + 1;
+                        char *cp = (char *)malloc(len);
+                        if (!cp) break;
+                        memcpy(cp, s, len);
+                        req->items[req->items_n++] = cp;
+                    }
+                }
+            }
+            // Une collection VIDE reste une collection : le producteur doit etre choisi malgre
+            // tout, sans quoi l'adresse "::col:3" partirait au scan de dossier et rendrait
+            // "introuvable" a la place d'un rangement encore vide.
+            if (!req->items) { req->items = (char **)calloc(1, sizeof(char *)); req->items_n = 0; }
+        }
+    }
 
     // Meme dossier + contenu deja charge => c'est un REFRESH : on preservera la vue
     // (scroll/selection/filtre). Dossier different => navigation : on reinitialisera.
@@ -220,7 +334,12 @@ void kick_scan(Pane *pane, int idx, const char *path) {
     {
         size_t pl = strlen(path);
         int keep = 0;
-        if (pane->crumb[0] && _strnicmp(pane->crumb, path, pl) == 0) {
+        // Une adresse en "::" ne DESIGNE PAS un endroit du disque -- "Ce PC", une collection. Elle
+        // n'a donc pas de segments, et la coller dans le trail ferait apparaitre "::col:1" comme
+        // un dossier qu'on aurait traverse. Le trail du dernier vrai chemin est conserve tel quel :
+        // il redevient juste en ressortant.
+        if (path[0] == ':' && path[1] == ':') keep = 1;
+        else if (pane->crumb[0] && _strnicmp(pane->crumb, path, pl) == 0) {
             char nxt = pane->crumb[pl];
             if (nxt == 0 || nxt == '\\' || (pl > 0 && path[pl - 1] == '\\')) keep = 1;
         }

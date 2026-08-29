@@ -15,7 +15,8 @@
 #include "app.h"
 #include "ui_state.h"
 #include "scan.h"       // sort_current_view (items "Trier par" du menu de fond)
-#include "labelcolor.h" // sous-menu "Couleur" du menu d'element
+#include "labelcolor.h"  // sous-menu "Couleur" du menu d'element
+#include "collections.h" // sous-menu "Collections" du menu d'element
 #include "commands.h"   // raccourci EFFECTIF des entrees "Monter"/"Descendre"
 static void menu_bg_sync_radios(void);   // defini pres de menu_open_for_bg
 static void restore_arrow_cursor(void);  // defini pres des sous-menus statiques
@@ -431,6 +432,14 @@ void menu_place(float mx, float my, int w, int h) {
 void entry_abs_path(Pane *pane, int ei, char *out, int cap) {
     FileList *fl = pane_list(pane);
     if (ei < 0 || ei >= fl->count) { out[0] = 0; return; }
+    // Le listing PORTE l'emplacement de ses entrees quand elles ne partagent pas un dossier
+    // unique -- c'est le cas d'une collection, qui rassemble des elements pris un peu partout.
+    // C'est la liste elle-meme qui le dit, et non un mode du panneau : n'importe quel producteur
+    // qui rassemblerait des elements epars sera juste sans qu'on ait rien a rebrancher ici.
+    if (fl->dirs && fl->dirs[ei]) {
+        files_path_join(out, cap, fl->dirs[ei], fl->entries[ei].name);
+        return;
+    }
     if (pane->search_mode) {
         char dir[1024];
         const char *rel = pane->search_reldir[ei];
@@ -481,6 +490,7 @@ static void menu_flatten_node(MNode *n, int depth) {
     mi->depth = depth; mi->expanded = n->expanded; mi->node = n;
     mi->img = n->img; mi->u0 = n->u0; mi->v0 = n->v0; mi->u1 = n->u1; mi->v1 = n->v1;
     mi->radio = n->radio; mi->dis = n->dis; mi->tint = n->tint;
+    mi->check = n->check;
     if (n->expanded)
         for (int i = 0; i < n->nkids; i++) menu_flatten_node(n->kids[i], depth + 1);
 }
@@ -508,6 +518,7 @@ static void menu_add_flat(MNode *n) {
     mi->shell_cmd = n->shell_cmd; mi->node = n; mi->depth = 0;
     mi->img = n->img; mi->u0 = n->u0; mi->v0 = n->v0; mi->u1 = n->u1; mi->v1 = n->v1;
     mi->radio = n->radio; mi->dis = n->dis; mi->tint = n->tint;
+    mi->check = n->check;
 }
 // Recherche : on remonte les FEUILLES (commandes) dont le libelle matche, dans tout l'arbre
 // charge (les sous-menus non encore deplies ne sont pas indexes -- limite connue).
@@ -737,6 +748,24 @@ void menu_open_for_item(int ei, int w, int h) {
         }
         MNode *kn = mchild_add(cm, tr(STR_COLOR_NONE), ACT_LABEL_NONE, 0, NULL);
         if (kn) kn->dis = (cur == 0);
+        cm->sep_after = 1;
+    }
+    // Groupe : collections. La case a cocher de chaque ligne dit si l'element y est DEJA range --
+    // sans elle, on redepose le meme fichier sans jamais s'en apercevoir, et le menu ne repond
+    // pas a la question qu'on se pose le plus souvent devant lui : "je l'ai deja mis ou ?".
+    {
+        MNode *cm = mroot_sub(tr(STR_COL_TITLE));
+        int nc = col_count();
+        for (int i = 0; i < nc && i < 32; i++) {
+            int id = col_id_at(i);
+            MNode *k = mchild_add(cm, col_name(id), ACT_COL_BASE + i, 0, NULL);
+            if (k) k->check = col_contains(id, g_menu_path) ? 2 : 1;
+        }
+        mchild_add(cm, tr(STR_COL_NEW), ACT_COL_NEW, ICON_M_NEWDIR, NULL);
+        // "Retirer" n'apparait que DANS une collection : ailleurs, il faudrait deviner de
+        // laquelle on parle quand l'element appartient a plusieurs.
+        if (col_path_id(P->dir) >= 0)
+            mchild_add(cm, tr(STR_COL_REMOVE), ACT_COL_REMOVE, ICON_M_DELETE, NULL);
         cm->sep_after = 1;
     }
     // Groupe 4 : chemin.

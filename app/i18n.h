@@ -184,6 +184,11 @@ typedef enum {
     STR_HIST_NOW, STR_HIST_MIN, STR_HIST_HOUR,
     STR_HIST_TITLE, STR_HIST_UNDO, STR_HIST_GOTO, STR_HIST_CLEAR, STR_HIST_EMPTY,
     STR_HIST_DISMISS, STR_HIST_FOOT,
+    // COLLECTIONS : ensembles nommes d'elements, ranges a la main. Le mot est le meme en
+    // francais et en anglais, ce qui tombe bien -- il ne dit pas ce que la chose n'est pas
+    // ("dossier virtuel" est du vocabulaire d'implementation), il dit ce qu'elle est.
+    STR_COL_TITLE, STR_COL_EMPTY, STR_COL_NEW, STR_COL_NEWNAME,
+    STR_COL_ADD_TO, STR_COL_REMOVE, STR_COL_DELETE, STR_COL_MISSING,
     // Portee du listing : ce dossier seul, ou tout ce qu'il contient mis a plat. Ce n'est pas un
     // mode d'affichage de plus -- Details, Liste et Icones disent COMMENT les lignes sont
     // dessinees, la portee dit LESQUELLES existent.

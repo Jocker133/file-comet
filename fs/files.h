@@ -19,6 +19,12 @@ typedef struct FileEntry {
     // Producteurs autres que le parcours disque (recherche, archives) : laisses a 0.
     int                is_hidden;
     int                is_system;
+    // L'element est REFERENCE par le listing mais introuvable sur le disque. N'arrive que dans un
+    // listing qui ne vient pas d'un parcours de dossier -- une collection, dont un membre a ete
+    // supprime ou vit sur un support debranche. On le montre au lieu de le taire : une collection
+    // qui se viderait en silence ne laisserait aucun moyen de savoir ce qu'elle contenait.
+    // Comme is_hidden/is_system, les producteurs qui ne connaissent pas ce cas le laissent a 0.
+    int                is_missing;
     int                size_ready;  // 1 si `size`/compteurs connus (fichiers : toujours 1)
     int                selected;    // 1 si l'entree est selectionnee
     unsigned           nfolders;    // dossiers (recursif) ; rempli avec la taille
@@ -43,6 +49,13 @@ typedef struct FileList {
     int        count;
     ScanStatus status;    // voyage avec la liste jusqu'au panneau (apply_scan_result copie
                           // la FileList entiere) : ni la mailbox ni Pane n'ont a la relayer
+    // Dossier PARENT de chaque entree, ou NULL quand elles partagent toutes celui du panneau --
+    // ce qui est le cas de tout listing venu d'un dossier ou d'une archive. Une COLLECTION, elle,
+    // rassemble des elements pris un peu partout : son listing ne peut plus reconstruire un
+    // chemin absolu en accolant le nom au dossier courant, puisqu'il n'y en a pas un seul.
+    // Le tableau vit dans la MEME arene que les entrees, et voyage donc avec elles.
+    // Les producteurs qui partent d'un `{ 0 }` le laissent a NULL sans avoir a le savoir.
+    char     **dirs;
 } FileList;
 
 // Colonne de tri.

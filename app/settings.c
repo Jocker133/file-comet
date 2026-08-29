@@ -20,6 +20,7 @@
 #include "bookmarks.h"
 #include "folderview.h"   // dossiers verrouilles (reglages de vue figes)
 #include "labelcolor.h"   // couleurs de reperage posees sur des elements
+#include "collections.h"  // ensembles nommes d'elements ranges par l'utilisateur
 #include "itemorder.h"    // ordre manuel des dossiers ranges a la main
 #include "netloc.h"
 #include "columns.h"
@@ -408,6 +409,26 @@ void settings_load(void) {
         // le bloc par defaut plus bas, qui ouvre UN onglet sur le dossier voulu. Le layout
         // continue d'etre SAUVEGARDE dans tous les cas : rebasculer sur "derniere session"
         // doit retrouver la disposition, pas une page blanche.
+        // Collections, AVANT la disposition. Restaurer un onglet, c'est lancer son scan -- et le
+        // scan d'une collection emporte une copie de ses membres. Chargees apres, elles seraient
+        // vides au moment ou l'onglet les demande, et la collection s'ouvrirait deserte au
+        // demarrage alors que le fichier les contient bien.
+        // Le NUMERO est repris tel quel : c'est lui que les adresses "::col:<id>" rangees dans les
+        // onglets et l'historique de session designent.
+        {   JsonValue *co = json_obj_get(g_sroot, "collections");
+            for (int i = 0, c = json_arr_count(co); i < c; i++) {
+                JsonValue *e = json_arr_at(co, i);
+                int id = json_get_int(e, "id", 0);
+                if (id <= 0) continue;
+                col_load_add(id, json_get_str(e, "name", ""));
+                JsonValue *it = json_obj_get(e, "items");
+                for (int k = 0, n = json_arr_count(it); k < n; k++) {
+                    const char *pp = json_str(json_arr_at(it, k), NULL);
+                    if (pp && pp[0]) col_add(id, pp);
+                }
+            }
+        }
+
         if (g_startup == STARTUP_LAST_SESSION)
             g_root = load_node_json(json_obj_get(g_sroot, "layout"));
 
@@ -682,6 +703,25 @@ void settings_save(HWND hwnd) {
         // deborder le bit de signe -- le fichier porterait des "-2075569" illisibles a l'oeil et
         // dependants du complement a deux a la relecture. 24 bits restent toujours positifs.
         json_w_kv_int(&w, "rgb", (int)(labelcolor_argb_at(i) & 0xFFFFFFu));
+        json_w_obj_end(&w);
+    }
+    json_w_arr_end(&w);
+
+    // Collections. L'ordre du tableau EST celui du panneau, et l'ordre des membres celui dans
+    // lequel ils ont ete deposes -- les deux se relisent tels quels, sans tri : ce sont des
+    // rangements composes a la main, et rien ne justifie de les recomposer a la place de
+    // l'utilisateur.
+    json_w_key(&w, "collections");
+    json_w_arr_begin(&w);
+    for (int i = 0, n = col_count(); i < n; i++) {
+        int id = col_id_at(i);
+        json_w_obj_begin(&w);
+        json_w_kv_int(&w, "id", id);
+        json_w_kv_str(&w, "name", col_name(id));
+        json_w_key(&w, "items");
+        json_w_arr_begin(&w);
+        for (int k = 0, m = col_item_count(id); k < m; k++) json_w_str(&w, col_item(id, k));
+        json_w_arr_end(&w);
         json_w_obj_end(&w);
     }
     json_w_arr_end(&w);
