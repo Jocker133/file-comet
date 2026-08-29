@@ -6064,14 +6064,17 @@ static int draw_colpanel(const Theme *th, int w, int h) {
     if (!g_colpanel_open) return 0;
     int   count = 0;
     float dpi = g_dpi_scale, lh = g_font.line_height;
-    float rowh = lh + 16.0f * dpi;      // haute : la visee se degrade des qu'un bouton est tenu
+    // La geometrie vient du BOUTON : meme largeur, meme hauteur. Les deux ne peuvent donc pas
+    // diverger, et il n'y a pas deux endroits ou regler la meme chose.
+    float rowh = g_colbtn_y1 - g_colbtn_y0;
+    if (rowh < lh + 8.0f * dpi) rowh = lh + 8.0f * dpi;
     float gap  = 8.0f * dpi;      // gouttiere VISIBLE : des blocs distincts, pas une liste
     float pitch = rowh + gap;
     int   n = col_count();
     int   rows = n + 1;                 // les collections, puis le "+"
 
-    g_colpanel_w = 210.0f * dpi;
-    if (g_colpanel_w > (float)w - 24.0f) g_colpanel_w = (float)w - 24.0f;
+    g_colpanel_w = g_colbtn_x1 - g_colbtn_x0;
+    if (g_colpanel_w < 80.0f * dpi) g_colpanel_w = 80.0f * dpi;
     g_colpanel_x = g_colbtn_x1 - g_colpanel_w; if (g_colpanel_x < 6.0f) g_colpanel_x = 6.0f;
     g_colpanel_y = g_colbtn_y1 + gap;
     g_colpanel_h = (float)rows * pitch - gap;
@@ -6095,13 +6098,19 @@ static int draw_colpanel(const Theme *th, int w, int h) {
         float ry   = py + (float)i * pitch;
         int   hov  = (hot == i);
 
+        // La collection OUVERTE se marque par son CONTOUR, pas par la couleur de son nom. Teindre
+        // le texte d'accent le posait sur un fond deja teinte d'accent : deux bleus voisins, et
+        // un nom qu'on devait deviner. Le contour, lui, ne touche pas a la lisibilite -- et il
+        // prend une teinte franchement etrangere a l'accent, sans quoi il s'y noierait pareil.
+        int mark = (!last && id == cur);
+        Color ring = mark ? (Color){ 0.86f, 0.26f, 0.26f, 1.0f } : brd;
         count += push_shadow(&g_frame_arena, px, ry + 3.0f * dpi, pw, rowh, RAD, 14.0f * dpi, 0.38f,
                              0, 0, (float)w, (float)h);
-        count += push_rect(&g_frame_arena, px, ry, pw, rowh, COL(brd), RAD, 0, 0, (float)w, (float)h);
-        Color fill = th->menu_bg;
-        if (hov || (!last && id == cur)) fill = theme_hover_fill(th);
-        count += push_rect(&g_frame_arena, px + 1.0f, ry + 1.0f, pw - 2.0f, rowh - 2.0f,
-                           COL(fill), RAD - 1.0f, 0, 0, (float)w, (float)h);
+        count += push_rect(&g_frame_arena, px, ry, pw, rowh, COL(ring), RAD, 0, 0, (float)w, (float)h);
+        Color fill = hov ? theme_hover_fill(th) : th->menu_bg;
+        float inset = mark ? 2.0f : 1.0f;   // contour plus epais : il doit se voir sans survol
+        count += push_rect(&g_frame_arena, px + inset, ry + inset, pw - 2.0f * inset,
+                           rowh - 2.0f * inset, COL(fill), RAD - inset, 0, 0, (float)w, (float)h);
 
         float pad = 10.0f * dpi;
         float tx  = px + pad, ty = ry + (rowh - lh) * 0.5f;
@@ -6110,11 +6119,11 @@ static int draw_colpanel(const Theme *th, int w, int h) {
             // La ligne "+". Elle est ce qui fait que la fonctionnalite marche le PREMIER jour :
             // sans elle, la colonne s'ouvrirait vide et il faudrait aller creer une collection
             // ailleurs avant de pouvoir y ranger quoi que ce soit.
-            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_ADD, tx, ry,
-                                          16.0f * dpi, rowh, 12.0f * dpi,
-                                          COL(hov ? th->accent : th->text_dim), px, ry, pw, rowh);
-            count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_NEW), tx + 22.0f * dpi, ty,
-                                    COL(hov ? th->accent : th->text_dim), px, ry, pw, rowh);
+            // Le SIGNE SEUL, centre. "Nouvelle collection" ecrit a cote n'ajoutait rien qu'un
+            // "+" au bas d'une liste ne dise deja.
+            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_ADD, px, ry, pw, rowh,
+                                          14.0f * dpi, COL(hov ? th->accent : th->text_dim),
+                                          px, ry, pw, rowh);
             if (hov) g_hover_link = 1;
             if (hov && g_click) { g_click = 0; g_dirty = 1; g_col_create_req = 1; return count; }
             continue;
@@ -6152,7 +6161,7 @@ static int draw_colpanel(const Theme *th, int w, int h) {
         }
 
         count += font_emit_text(&g_frame_arena, &g_font, col_name(id), tx, ty,
-                                COL(id == cur ? th->accent : th->text), px, ry, name_w, rowh);
+                                COL(th->text), px, ry, name_w, rowh);
         if (!hov) {   // le compte cede la place a la corbeille plutot que de se chevaucher
             char cnt[16];
             snprintf(cnt, sizeof(cnt), "%d", col_item_count(id));
@@ -6981,7 +6990,12 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // elements : il doit etre pres de la liste d'ou on les prend, pas a l'autre bout de la
         // fenetre. La contrepartie assumee est qu'il se repete quand on ouvre un second panneau --
         // ce qui n'est pas absurde, chaque panneau ayant sa propre selection a ranger.
-        float cb_w = 26.0f * g_dpi_scale;
+        // Le bouton a la MEME LARGEUR que les blocs de collections qu'il deroule -- et c'est lui
+        // qui la fixe : le panneau la reprend telle quelle (cf. draw_colpanel), de sorte que les
+        // deux ne peuvent pas diverger. Borne a une part de la barre pour qu'un panneau etroit
+        // laisse toujours de quoi ecrire dans le filtre.
+        float cb_w = 150.0f * g_dpi_scale;
+        if (cb_w > header->w * 0.32f) cb_w = header->w * 0.32f;
         float fb_x = header->x + header->w - fb_w - 3.0f - cb_w - 4.0f;
         float fb_y = tb_y + (tb_h - fb_h) * 0.5f;
 
@@ -7281,16 +7295,30 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             int chov2 = g_mouse_x >= (int)cb_x && g_mouse_x < (int)(cb_x + cb_w) &&
                         g_mouse_y >= (int)cb_y && g_mouse_y < (int)(cb_y + cb_h);
             int here2 = col_path_id(pane->dir) >= 0;   // ce panneau montre une collection
-            if (chov2 || g_colpanel_open || here2)
-                count += push_rect(&g_frame_arena, cb_x, cb_y, cb_w, cb_h,
-                                   COL(theme_hover_fill(th)), 5.0f * g_dpi_scale,
+            // MEME APPARENCE que les blocs qu'il deroule : contour, fond, meme arrondi. Le bouton
+            // est la tete de la colonne, pas un outil d'une autre famille -- et son libelle est
+            // ECRIT, parce qu'une icone de collection ne se devine pas.
+            {
+                const float CBRAD = 8.0f * g_dpi_scale;
+                Color cbrd = th->text_faint; cbrd.a = 0.22f;
+                count += push_rect(&g_frame_arena, cb_x, cb_y, cb_w, cb_h, COL(cbrd), CBRAD,
                                    header->x, header->y, header->w, header->h);
-            Color cic = here2 ? th->accent
-                              : ((chov2 || g_colpanel_open) ? th->text
-                                                            : (col_count() ? th->text_dim : th->text_faint));
-            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_COLLECTION,
-                                          cb_x, cb_y, cb_w, cb_h, 15.0f * g_dpi_scale, COL(cic),
-                                          header->x, header->y, header->w, header->h);
+                Color cfill = (chov2 || g_colpanel_open) ? theme_hover_fill(th) : th->menu_bg;
+                count += push_rect(&g_frame_arena, cb_x + 1.0f, cb_y + 1.0f, cb_w - 2.0f, cb_h - 2.0f,
+                                   COL(cfill), CBRAD - 1.0f,
+                                   header->x, header->y, header->w, header->h);
+                const char *clbl = tr(STR_COL_TITLE);
+                float cblw = font_text_width(&g_font, clbl);
+                // Libelle TOUJOURS en texte normal, meme quand ce panneau montre une collection :
+                // il vivrait sinon en accent sur un fond deja teinte d'accent, et se lirait mal
+                // pour ne rien apprendre -- la pastille du fil d'Ariane le dit deja.
+                (void)here2;
+                Color cic = th->text;
+                count += font_emit_text(&g_frame_arena, &g_font, clbl,
+                                        cb_x + (cb_w - cblw) * 0.5f,
+                                        cb_y + (cb_h - g_font.line_height) * 0.5f,
+                                        COL(cic), cb_x, cb_y, cb_w, cb_h);
+            }
             // L'ancre du panneau est le bouton du panneau ACTIF, posee a chaque image : la liste
             // se deroule ainsi sous le bon bouton quand deux panneaux sont ouverts, et elle a une
             // ancre valable meme quand c'est le menu contextuel qui l'ouvre, sans clic dessus.
