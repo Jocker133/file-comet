@@ -3866,14 +3866,29 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
     // branche sur NOTRE commande "Supprimer" les aurait tous manques.
     // Le statut est la condition qui rend la chose sure : un dossier illisible ou un support
     // debranche rendent une liste vide, et elaguer d'apres eux effacerait tout leur contenu.
+    //
+    // Mais UN scan ne suffit pas : un fichier qu'un logiciel reecrit en trois temps (temporaire,
+    // suppression, renommage) est absent le temps d'une milliseconde, et le veilleur declenche
+    // justement un scan sur la suppression. La porte (prunegate) ne laisse partir une marque
+    // qu'apres DEUX scans successifs du meme dossier qui ne voient pas l'element. Elle ne
+    // travaille que pour les dossiers qui portent une marque : partout ailleurs, rien n'est retenu.
     if (nl.status == SCAN_OK && pane->dir[0]) {
-        const char **nm = (const char **)malloc(sizeof(char *) * (size_t)(nl.count > 0 ? nl.count : 1));
-        if (nm) {
-            for (int i = 0; i < nl.count; i++) nm[i] = nl.entries[i].name;
-            int gone = labelcolor_prune_dir(pane->dir, nm, nl.count)
-                     + itemorder_prune(pane->dir, nm, nl.count);
-            if (gone) settings_mark_dirty();
-            free(nm);
+        if (labelcolor_dir_has(pane->dir) || itemorder_has(pane->dir)) {
+            const char **nm = (const char **)malloc(sizeof(char *) * (size_t)(nl.count > 0 ? nl.count : 1));
+            if (nm) {
+                for (int i = 0; i < nl.count; i++) nm[i] = nl.entries[i].name;
+                const char **both = NULL;
+                int bn = prunegate_step(&pane->prune_gate, pane->dir, nm, nl.count, &both);
+                if (bn >= 0 && both) {
+                    int gone = labelcolor_prune_dir(pane->dir, both, bn)
+                             + itemorder_prune(pane->dir, both, bn);
+                    if (gone) settings_mark_dirty();
+                    free(both);
+                }
+                free(nm);
+            }
+        } else {
+            prunegate_free(&pane->prune_gate);   // plus rien a proteger ici : on oublie
         }
     }
 

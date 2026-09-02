@@ -114,6 +114,15 @@ static const char *leaf_in_dir(const char *path, const char *dir, size_t dlen) {
     return rest;
 }
 
+int labelcolor_dir_has(const char *dir) {
+    if (!dir || !dir[0] || g_lc_n == 0) return 0;
+    size_t dlen = strlen(dir);
+    while (dlen > 1 && (dir[dlen - 1] == '\\' || dir[dlen - 1] == '/')) dlen--;
+    for (int i = 0; i < LABELCOLOR_CAP; i++)
+        if (g_lc[i].path[0] && leaf_in_dir(g_lc[i].path, dir, dlen)) return 1;
+    return 0;
+}
+
 int labelcolor_prune_dir(const char *dir, const char *const *names, int n) {
     if (!dir || !dir[0] || g_lc_n == 0) return 0;
     size_t dlen = strlen(dir);

@@ -7,6 +7,7 @@
 #include "query.h"
 #include "renamebatch.h"
 #include "collections.h"
+#include "prunegate.h"
 #include "utf8.h"
 #include "fileops.h"
 #include "i18n.h"
@@ -670,6 +671,55 @@ static void test_collections(void) {
 
     collections_free_all();
     CHECK_EQ(col_count(), 0);
+}
+
+static void test_prunegate(void) {
+    PruneGate g = { 0 };
+    const char *s1[] = { "a.txt", "b.xlsx", "c.pdf" };
+    const char **out = NULL;
+
+    // Premier scan d'un dossier : on retient, on n'elague PAS -- meme si l'on arrive dedans
+    // pendant qu'un fichier s'y reecrit, il n'y a rien a quoi comparer.
+    CHECK_EQ(prunegate_step(&g, "C:\\m", s1, 3, &out), -1);
+    CHECK(out == NULL);
+
+    // Deuxieme scan, b.xlsx absent (fenetre d'enregistrement) : l'union le contient encore, un
+    // elagage qui teste l'appartenance ne le retirera donc pas.
+    const char *s2[] = { "a.txt", "c.pdf" };
+    int n = prunegate_step(&g, "C:\\m", s2, 2, &out);
+    CHECK_EQ(n, 5);   // 2 courants + 3 retenus (doublons sans consequence)
+    int seen_b = 0, seen_a = 0;
+    for (int i = 0; i < n; i++) { if (strcmp(out[i], "b.xlsx") == 0) seen_b = 1; if (strcmp(out[i], "a.txt") == 0) seen_a = 1; }
+    CHECK(seen_b); CHECK(seen_a);
+    free(out); out = NULL;
+
+    // Troisieme scan, b.xlsx toujours absent : il n'est plus dans l'union -- la suppression est
+    // confirmee, l'elagage peut avoir lieu. Une vraie suppression coute donc un scan de plus.
+    n = prunegate_step(&g, "C:\\m", s2, 2, &out);
+    CHECK_EQ(n, 4);
+    seen_b = 0;
+    for (int i = 0; i < n; i++) if (strcmp(out[i], "b.xlsx") == 0) seen_b = 1;
+    CHECK(!seen_b);
+    free(out); out = NULL;
+
+    // Changer de dossier remet la porte a zero : premier scan la-bas, pas d'elagage.
+    CHECK_EQ(prunegate_step(&g, "C:\\autre", s1, 3, &out), -1);
+    // ...et la casse du chemin ne compte pas : c'est le meme dossier.
+    n = prunegate_step(&g, "c:\\AUTRE", s2, 2, &out);
+    CHECK_EQ(n, 5);
+    free(out); out = NULL;
+
+    // Un scan VIDE reussi (dossier vide) est un scan comme un autre : deux de suite confirment.
+    n = prunegate_step(&g, "c:\\AUTRE", NULL, 0, &out);
+    CHECK_EQ(n, 2);
+    free(out); out = NULL;
+    n = prunegate_step(&g, "c:\\AUTRE", NULL, 0, &out);
+    CHECK_EQ(n, 0);
+    free(out); out = NULL;
+
+    prunegate_free(&g);
+    CHECK_EQ(g.n, 0);
+    CHECK(g.dir[0] == 0);
 }
 
 static void test_query_key(void) {
@@ -1903,6 +1953,7 @@ int main(void) {
     RUN_TEST(test_query_key);
     RUN_TEST(test_rename_batch);
     RUN_TEST(test_collections);
+    RUN_TEST(test_prunegate);
 
     RUN_TEST(test_filter_relation);
     RUN_TEST(test_filter_match);

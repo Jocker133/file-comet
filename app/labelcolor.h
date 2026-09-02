@@ -39,6 +39,10 @@ void labelcolor_rename(const char *old_path, const char *new_path);
 // ou un script. A n'appeler qu'apres une lecture REUSSIE : elaguer d'apres un dossier illisible
 // effacerait tout ce qu'il contient. Renvoie le nombre de couleurs retirees (0 = rien a ecrire).
 int labelcolor_prune_dir(const char *dir, const char *const *names, int n);
+// Une couleur est-elle posee sur un element DIRECTEMENT dans `dir` ? Gratuit quand la reponse est
+// non -- et c'est presque toujours non : sert a ne retenir les noms d'un scan (cf. prunegate)
+// que pour les dossiers ou ca peut servir.
+int labelcolor_dir_has(const char *dir);
 
 // Parcours pour la persistance : les emplacements vides rendent NULL / 0.
 int         labelcolor_slots(void);

@@ -9,7 +9,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>   // HWND (g_hwnd, partage avec search/sizes)
 #include "arena.h"
-#include "files.h"     // FileEntry, FileList, SortCol
+#include "files.h"
+#include "prunegate.h"   // PruneGate (champ de Pane)     // FileEntry, FileList, SortCol
 #include "font.h"      // FONT_FAMILY_MAX (famille de police persistee)
 
 #define HIST_MAX      64
@@ -122,6 +123,8 @@ typedef struct Pane {
     int      scan_gen;            // generation de scan (superseding)
     int      scanning;            // un scan est-il en cours ?
     int      preserve_next;       // au prochain resultat : preserver la vue (refresh) ?
+    PruneGate prune_gate;         // noms du dernier scan reussi : une marque ne part qu'apres DEUX
+                                  // scans qui ne la voient pas (cf. prunegate.h)
     int      size_gen;            // generation des jobs de taille
     char     back[HIST_MAX][1024]; int back_n;   // historique "precedent"
     char     fwd [HIST_MAX][1024]; int fwd_n;    // historique "suivant"
