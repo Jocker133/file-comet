@@ -7328,9 +7328,14 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 // AUCUN fond propre : ce qu'il y a derriere reste visible, quel que soit le theme --
                 // c'est la seule facon d'avoir "le meme fond que l'app" sans deviner lequel. Le
                 // survol seul pose un voile.
+                // Clip = le bouton lui-meme, PAS la barre : le champ de filtre est volontairement
+                // plus haut que la barre, et le bouton, cale sur lui, en deborde en haut et en bas.
+                // Rogne a la barre, le cadre perdait ses deux bords horizontaux -- il ne restait que
+                // les arcs et les montants, des crochets.
+                float kx = cb_x - 1.0f, ky = cb_y - 1.0f, kw = cb_w + 2.0f, kh = cb_h + 2.0f;
                 if (chov2)
                     count += push_rect(&g_frame_arena, cb_x, cb_y, cb_w, cb_h, COL(theme_hover_fill(th)),
-                                       CBRAD, header->x, header->y, header->w, header->h);
+                                       CBRAD, kx, ky, kw, kh);
                 // Contour = ANNEAU d'un pixel cale sur la grille (+0,5 : la ligne mediane tombe au
                 // milieu d'un pixel, meme geometrie que la case a cocher). Un trait de 1 px pose
                 // sur une coordonnee fractionnaire se dilue sur les bords droits et ne survit
@@ -7340,8 +7345,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     float rw2 = (float)(int)cb_w - 1.0f, rh2 = (float)(int)cb_h - 1.0f;
                     count += push_ring4(&g_frame_arena, rx, ry2, rw2, rh2,
                                         th->text.r, th->text.g, th->text.b, th->text.a,
-                                        CBRAD, CBRAD, CBRAD, CBRAD, 1.0f,
-                                        header->x, header->y, header->w, header->h);
+                                        CBRAD, CBRAD, CBRAD, CBRAD, 1.0f, kx, ky, kw, kh);
                 }
                 const char *clbl = tr(STR_COL_TITLE);
                 float cblw = font_text_width(&g_font, clbl);
@@ -7353,7 +7357,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 count += font_emit_text(&g_frame_arena, &g_font, clbl,
                                         cb_x + (cb_w - cblw) * 0.5f,
                                         cb_y + (cb_h - g_font.line_height) * 0.5f,
-                                        COL(cic), cb_x, cb_y, cb_w, cb_h);
+                                        COL(cic), kx, ky, kw, kh);
             }
             // L'ancre du panneau est le bouton du panneau ACTIF, posee a chaque image : la liste
             // se deroule ainsi sous le bon bouton quand deux panneaux sont ouverts, et elle a une
