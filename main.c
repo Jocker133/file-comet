@@ -674,6 +674,38 @@ static int  g_col_create_req = 0;
 static int  g_col_delete_req = -1;      // numero a supprimer
 static int  g_col_nav_req    = -1;      // numero a ouvrir
 static int  g_col_back_req   = 0;       // sortir de la collection ouverte (= precedent)
+// GLISSER-DEPOSER. La colonne s'ouvre quand un glissement ENTRE sur le bouton, et se referme
+// quand il s'en eloigne -- mais seulement si c'est lui qui l'a ouverte : une colonne ouverte au
+// clic n'a pas a disparaitre parce qu'un fichier est passe devant.
+static int    g_colpanel_by_drag = 0;
+// Marque BREVE sur la ligne qui vient de recevoir un depot : elle confirme un fait accompli, la
+// ou une progression avant le depot aurait annonce une attente. La colonne reste ouverte le
+// temps de la marque, puis se referme d'elle-meme.
+static int    g_col_flash_id = -1;
+static double g_col_flash_t0 = 0.0;     // instant absolu : double (jamais float, cf. convention)
+#define COL_FLASH_MS 700.0
+
+// GEOMETRIE de la colonne, en UN endroit : le dessin et la resolution de cible de depot doivent
+// voir exactement les memes rectangles, sinon la ligne surlignee et la ligne qui recoit ne
+// seraient pas toujours la meme. Tout derive du bouton (largeur, hauteur de ligne).
+static void colpanel_geom(float *rowh, float *gap, float *pitch) {
+    float lh = g_font.line_height, dpi = g_dpi_scale;
+    float rh = g_colbtn_y1 - g_colbtn_y0;
+    if (rh < lh + 8.0f * dpi) rh = lh + 8.0f * dpi;
+    float gp = 8.0f * dpi;
+    if (rowh)  *rowh  = rh;
+    if (gap)   *gap   = gp;
+    if (pitch) *pitch = rh + gp;
+}
+// Place la colonne sous le bouton courant (g_colbtn_*). Appele par le dessin a chaque image, et
+// par l'ouverture au glissement pour que la premiere resolution de cible voie deja la bonne place.
+static void colpanel_place(void) {
+    float gap; colpanel_geom(NULL, &gap, NULL);
+    g_colpanel_w = g_colbtn_x1 - g_colbtn_x0;
+    if (g_colpanel_w < 80.0f * g_dpi_scale) g_colpanel_w = 80.0f * g_dpi_scale;
+    g_colpanel_x = g_colbtn_x1 - g_colpanel_w; if (g_colpanel_x < 6.0f) g_colpanel_x = 6.0f;
+    g_colpanel_y = g_colbtn_y1 + gap;
+}
 
 static int mouse_over_colpanel(void) {
     return g_colpanel_open && g_mouse_x >= g_colpanel_x && g_mouse_x < g_colpanel_x + g_colpanel_w &&
@@ -6083,20 +6115,26 @@ static int draw_colpanel(const Theme *th, int w, int h) {
     if (!g_colpanel_open) return 0;
     int   count = 0;
     float dpi = g_dpi_scale, lh = g_font.line_height;
-    // La geometrie vient du BOUTON : meme largeur, meme hauteur. Les deux ne peuvent donc pas
-    // diverger, et il n'y a pas deux endroits ou regler la meme chose.
-    float rowh = g_colbtn_y1 - g_colbtn_y0;
-    if (rowh < lh + 8.0f * dpi) rowh = lh + 8.0f * dpi;
-    float gap  = 8.0f * dpi;      // gouttiere VISIBLE : des blocs distincts, pas une liste
-    float pitch = rowh + gap;
+    // Geometrie PARTAGEE avec la resolution de cible de depot (colpanel_geom / colpanel_place) :
+    // tout derive du bouton, et il n'y a qu'un endroit ou c'est calcule.
+    float rowh, gap, pitch;
+    colpanel_geom(&rowh, &gap, &pitch);
+    (void)dpi; (void)lh;
     int   n = col_count();
     int   rows = n + 1;                 // les collections, puis le "+"
-
-    g_colpanel_w = g_colbtn_x1 - g_colbtn_x0;
-    if (g_colpanel_w < 80.0f * dpi) g_colpanel_w = 80.0f * dpi;
-    g_colpanel_x = g_colbtn_x1 - g_colpanel_w; if (g_colpanel_x < 6.0f) g_colpanel_x = 6.0f;
-    g_colpanel_y = g_colbtn_y1 + gap;
+    colpanel_place();
+    if (g_colpanel_w > (float)w - 24.0f) g_colpanel_w = (float)w - 24.0f;
     g_colpanel_h = (float)rows * pitch - gap;
+
+    // Marque de depot en cours : redessin continu le temps qu'elle s'efface, puis la colonne
+    // ouverte par le glissement se referme d'elle-meme.
+    double flash_el = (g_col_flash_id >= 0) ? (now_ms() - g_col_flash_t0) : 1e9;
+    if (g_col_flash_id >= 0) {
+        if (flash_el >= COL_FLASH_MS) {
+            g_col_flash_id = -1;
+            if (g_colpanel_by_drag) { g_colpanel_open = 0; g_colpanel_by_drag = 0; return 0; }
+        } else g_dirty = 1;
+    }
 
     float px = g_colpanel_x, py = g_colpanel_y, pw = g_colpanel_w;
     const float RAD = 8.0f * dpi;
@@ -6129,6 +6167,10 @@ static int draw_colpanel(const Theme *th, int w, int h) {
         // puis le meme anneau d'un pixel que le bouton, cale sur la grille.
         Color fill = (hov || mark) ? theme_hover_fill(th) : th->panel;
         count += push_rect(&g_frame_arena, px, ry, pw, rowh, COL(fill), RAD, 0, 0, (float)w, (float)h);
+        if (!last && id == g_col_flash_id) {
+            Color fc = th->accent; fc.a = 0.55f * (float)(1.0 - flash_el / COL_FLASH_MS);
+            count += push_rect(&g_frame_arena, px, ry, pw, rowh, COL(fc), RAD, 0, 0, (float)w, (float)h);
+        }
         {
             float rx = (float)(int)px + 0.5f, ry2 = (float)(int)ry + 0.5f;
             float rw2 = (float)(int)pw - 1.0f, rh2 = (float)(int)rowh - 1.0f;
@@ -7343,10 +7385,18 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 {
                     float rx = (float)(int)cb_x + 0.5f, ry2 = (float)(int)cb_y + 0.5f;
                     float rw2 = (float)(int)cb_w - 1.0f, rh2 = (float)(int)cb_h - 1.0f;
+                    // Pendant un GLISSEMENT le cadre passe a l'accent, plus epais : c'est le
+                    // moment ou le bouton devient pertinent, et le seul ou il a le droit
+                    // d'attirer l'oeil. Le reste du temps il se tait.
+                    Color rc = g_dnd_active ? th->accent : th->text;
                     count += push_ring4(&g_frame_arena, rx, ry2, rw2, rh2,
-                                        th->text.r, th->text.g, th->text.b, th->text.a,
-                                        CBRAD, CBRAD, CBRAD, CBRAD, 1.0f, kx, ky, kw, kh);
+                                        rc.r, rc.g, rc.b, rc.a,
+                                        CBRAD, CBRAD, CBRAD, CBRAD, g_dnd_active ? 2.0f : 1.0f,
+                                        kx, ky, kw, kh);
                 }
+                // Cible de depot : y ENTRER ouvre la colonne (cf. dnd_resolve_target). Un lacher
+                // sur le bouton lui-meme ne fait rien -- les destinations sont les lignes.
+                dnd_reg_rect(cb_x, cb_y, cb_w, cb_h, 5, "::colbtn");
                 const char *clbl = tr(STR_COL_TITLE);
                 float cblw = font_text_width(&g_font, clbl);
                 // Libelle TOUJOURS en texte normal, meme quand ce panneau montre une collection :
@@ -9066,6 +9116,32 @@ static void draw_comet_glyph(float x, float y, float sz, float alpha, Color tint
 // verticalement sur `cy`. Repos : pilule pleine grise + texte gris. Survol (`on_accent`, la ligne
 // est peinte en accent) : contour blanc 1px, interieur = l'accent (transparent visuellement),
 // texte blanc. Renvoie la largeur dessinee (pour chainer une 2e keycap a sa gauche).
+// Meme pilule, mais dans l'ARENE PRINCIPALE avec la grande police, formes COMPTEES dans *cnt.
+// Sert au badge de glissement, qui doit passer au-dessus des popups tardifs (cf. son bloc).
+static float draw_keycap_top(int *cnt, const char *s, float right, float cy, int on_accent,
+                             const Theme *th, float clx, float cly, float clw, float clh) {
+    Font *f = &g_font;
+    float dpi = g_dpi_scale, lh = f->line_height;
+    float tw = font_text_width(f, s), padx = 7.0f * dpi;
+    float capw = tw + 2.0f * padx, caph = lh + 2.0f * dpi, rad = caph * 0.5f;
+    float x = right - capw, y = cy - caph * 0.5f;
+    if (on_accent) {
+        Color line = { 1, 1, 1, 0.85f };
+        *cnt += push_rect(&g_frame_arena, x, y, capw, caph, COL(line), rad, clx, cly, clw, clh);
+        *cnt += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, capw - 2.0f, caph - 2.0f, COL(th->accent), rad - 1.0f, clx, cly, clw, clh);
+        Color txt = { 1, 1, 1, 0.90f };
+        *cnt += font_emit_text(&g_frame_arena, f, s, x + padx, cy - lh * 0.5f, COL(txt), clx, cly, clw, clh);
+    } else {
+        const float bf = 0.20f, ff = 0.05f;
+        Color border = { th->panel.r*(1-bf)+th->text.r*bf, th->panel.g*(1-bf)+th->text.g*bf, th->panel.b*(1-bf)+th->text.b*bf, 1.0f };
+        Color fill   = { th->panel.r*(1-ff)+th->text.r*ff, th->panel.g*(1-ff)+th->text.g*ff, th->panel.b*(1-ff)+th->text.b*ff, 1.0f };
+        *cnt += push_rect(&g_frame_arena, x, y, capw, caph, COL(border), rad, clx, cly, clw, clh);
+        *cnt += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, capw - 2.0f, caph - 2.0f, COL(fill), rad - 1.0f, clx, cly, clw, clh);
+        *cnt += font_emit_text(&g_frame_arena, f, s, x + padx, cy - lh * 0.5f, COL(th->text_dim), clx, cly, clw, clh);
+    }
+    return capw;
+}
+
 static float draw_keycap(Font *f, const char *s, float right, float cy, int on_accent,
                          const Theme *th, float clx, float cly, float clw, float clh) {
     float dpi = g_dpi_scale, lh = f->line_height;
@@ -11976,15 +12052,52 @@ static void apply_panel_drop(PaneNode *src, int mx, int my) {
 static float g_dnd_rx, g_dnd_ry, g_dnd_rw, g_dnd_rh;   // rect du panneau cible (surlignage)
 
 int dnd_resolve_target(int cx, int cy, char *out, int cap) {
+    float fx = (float)cx, fy = (float)cy;
+    // 0) La COLONNE DES COLLECTIONS, si elle est ouverte. Elle flotte au-dessus de la liste, donc
+    //    ses lignes gagnent sur les cibles qu'elle recouvre. La colonne est decoupee au PAS,
+    //    demi-gouttieres comprises : il n'y a aucun interstice ou un lacher ne partirait nulle
+    //    part -- ou pire, partirait vers "la ligne la plus proche".
+    if (g_colpanel_open) {
+        float rowh, gap, pitch; colpanel_geom(&rowh, &gap, &pitch);
+        int   rows = col_count() + 1;
+        float px = g_colpanel_x, py = g_colpanel_y, pw = g_colpanel_w;
+        float top = py - gap * 0.5f, bot = py + (float)rows * pitch - gap * 0.5f;
+        if (fx >= px && fx < px + pw && fy >= top && fy < bot) {
+            int k = (int)((fy - top) / pitch);
+            if (k < 0) k = 0; if (k > rows - 1) k = rows - 1;
+            if (k == rows - 1) snprintf(out, (size_t)cap, "%s", "::col:new");
+            else               col_path_for(col_id_at(k), out, cap);
+            g_dnd_rx = px; g_dnd_ry = py + (float)k * pitch; g_dnd_rw = pw; g_dnd_rh = rowh;
+            g_dnd_kind = 5;
+            return 1;
+        }
+        // Ouverte PAR le glissement et le curseur s'en eloigne d'une hauteur de ligne : elle se
+        // referme. La marge est en hauteur de ligne, pas en pixels : elle suit le DPI et la
+        // police au lieu de se deregler au premier changement d'echelle.
+        if (g_colpanel_by_drag) {
+            float zx0 = (px < g_colbtn_x0 ? px : g_colbtn_x0) - rowh;
+            float zx1 = (px + pw > g_colbtn_x1 ? px + pw : g_colbtn_x1) + rowh;
+            float zy0 = g_colbtn_y0 - rowh, zy1 = bot + rowh;
+            if (fx < zx0 || fx >= zx1 || fy < zy0 || fy >= zy1) { g_colpanel_open = 0; g_colpanel_by_drag = 0; }
+        }
+    }
     // 1) Cibles FINES enregistrees par la derniere frame (lignes de dossiers, sidebar,
     //    onglets, segments du fil d'Ariane) : prioritaires sur le panneau entier.
     for (int i = 0; i < g_dnd_rects_n; i++) {
         DndRect *r = &g_dnd_rects[i];
-        if ((float)cx < r->x || (float)cx >= r->x + r->w ||
-            (float)cy < r->y || (float)cy >= r->y + r->h) continue;
+        if (fx < r->x || fx >= r->x + r->w || fy < r->y || fy >= r->y + r->h) continue;
         snprintf(out, (size_t)cap, "%s", r->path);
         g_dnd_rx = r->x; g_dnd_ry = r->y; g_dnd_rw = r->w; g_dnd_rh = r->h;
         g_dnd_kind = r->kind;
+        // Le BOUTON des collections : y entrer ouvre la colonne, D'UN COUP et a sa taille
+        // finale. Rien n'anime ni ne bouge sous le curseur pendant un glissement : le rate
+        // classique est de relacher pendant que la cible finit d'apparaitre.
+        if (strcmp(r->path, "::colbtn") == 0) {
+            g_colbtn_x0 = r->x; g_colbtn_x1 = r->x + r->w;
+            g_colbtn_y0 = r->y; g_colbtn_y1 = r->y + r->h;
+            if (!g_colpanel_open) { g_colpanel_open = 1; g_colpanel_by_drag = 1; g_colname_id = -1; }
+            colpanel_place();
+        }
         return 1;
     }
     // 2) Repli : le dossier du panneau sous la souris.
@@ -12027,6 +12140,9 @@ static PaneNode *g_drag_leafnav = NULL;       // feuille naviguee par les spring
 // ("Disque local (C:)"), sinon le dernier composant.
 static void dnd_disp_name(const char *path, char *out, int cap) {
     char dl[80];
+    {   int cid = col_path_id(path);
+        if (cid >= 0) { snprintf(out, (size_t)cap, "%s", col_name(cid)); return; }
+        if (strcmp(path, "::col:new") == 0) { snprintf(out, (size_t)cap, "%s", tr(STR_COL_NEW)); return; } }
     if (places_drive_label(path, dl, sizeof(dl))) { snprintf(out, (size_t)cap, "%s", dl); return; }
     const char *bs = strrchr(path, '\\');
     snprintf(out, (size_t)cap, "%s", (bs && bs[1]) ? bs + 1 : path);
@@ -12092,6 +12208,31 @@ void dnd_drag_end(int dropped) {
     }
     g_drag_springs = 0; g_drag_leafnav = NULL; g_drag_home[0] = 0;
     g_spring_cand[0] = 0; g_spring_frac = 0.0f;
+    // La colonne ouverte par ce glissement se referme avec lui -- sauf si un depot vient d'y
+    // laisser sa marque (elle se refermera apres) ou d'y ouvrir un nommage.
+    if (g_colpanel_by_drag && g_col_flash_id < 0 && g_colname_id < 0) {
+        g_colpanel_open = 0; g_colpanel_by_drag = 0;
+    }
+}
+
+// Depot sur une collection (hook appele par dragdrop.c, thread UI, hors emission).
+void dnd_drop_collection(const char *dest, const char *const *paths, int n) {
+    int id = col_path_id(dest), fresh = 0;
+    if (id < 0 && strcmp(dest, "::col:new") == 0) { id = col_create(tr(STR_COL_NEWNAME)); fresh = 1; }
+    if (id < 0) return;
+    for (int i = 0; i < n; i++) if (paths[i] && paths[i][0]) col_add(id, paths[i]);
+    settings_mark_dirty();
+    if (fresh) {
+        // Creee par le depot : le nom s'ouvre en edition, valeur par defaut selectionnee. La
+        // colonne cesse d'appartenir au glissement, sinon sa fin la refermerait sous le champ.
+        g_colpanel_open = 1; g_colpanel_by_drag = 0;
+        g_colname_id = id;
+        snprintf(g_colname_buf, sizeof(g_colname_buf), "%s", col_name(id));
+        ef_select_all(&g_colname_ef, g_colname_buf);
+    } else {
+        g_col_flash_id = id; g_col_flash_t0 = now_ms();
+    }
+    dnd_repaint();
 }
 
 // Auto-scroll pendant un drag : pres du bord haut/bas d'une liste, elle defile toute seule
@@ -13796,18 +13937,24 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // couvrent la sidebar/liste dont la detection de survol a (a tort) pose g_hover_link.
     if (mouse_over_hampop() || mouse_over_goto() || mouse_over_cmd()) g_hover_link = 0;
 
-    // Badge du DRAG-AND-DROP : suit le curseur ; dit l'action (Deplacer/Copier vers X) et,
-    // apres un spring, les touches de sortie (Ret. arr. = defaire, Echap = tout annuler).
-    // Bande petite police (g_small_arena, dessinee au-dessus de tout) -> pas de count +=.
+    // Badge du DRAG-AND-DROP : suit le curseur ; dit l'action (Deplacer/Copier/Ranger vers X)
+    // et, apres un spring, les touches de sortie (Ret. arr. = defaire, Echap = tout annuler).
+    //
+    // Il vit dans la PASSE LA PLUS HAUTE (arene principale, apres g_overlay_start, grande police)
+    // et non dans la bande petite police : celle-ci est dessinee AVANT les popups tardifs --
+    // colonne des collections, historique, cadenas -- et un glissement qui passe dessus voyait
+    // son badge disparaitre sous eux. Un badge qui suit le curseur doit etre au-dessus de tout.
+    // Consequence : chaque forme est COMPTEE (count +=), comme tout ce qui va dans cette arene.
     int spring_pending = (g_dnd_active && g_spring_frac > 0.02f && g_spring_cand[0] &&
                           _stricmp(g_spring_cand, g_dnd_target) == 0);
     if (g_dnd_active && (g_dnd_effect > 0 || g_drag_springs > 0 || spring_pending)) {
-        Font *bfnt = &g_menu_font;
+        Font *bfnt = &g_font;
         float bdpi = g_dpi_scale, blh = bfnt->line_height;
         char l1[320] = "", l2[320] = "";
-        if (g_dnd_effect > 0 && g_dnd_target[0] && g_dnd_target[0] != ':') {
+        if (g_dnd_effect > 0 && g_dnd_target[0] && (g_dnd_target[0] != ':' || g_dnd_effect == 3)) {
             char nm[260]; dnd_disp_name(g_dnd_target, nm, sizeof(nm));
-            snprintf(l1, sizeof(l1), tr(g_dnd_effect == 2 ? STR_DND_MOVE_TO : STR_DND_COPY_TO), nm);
+            snprintf(l1, sizeof(l1), tr(g_dnd_effect == 3 ? STR_DND_ADD_TO :
+                                         g_dnd_effect == 2 ? STR_DND_MOVE_TO : STR_DND_COPY_TO), nm);
         }
         // Attente sur le bouton <- : annoncer OU on reviendra (sommet de l'historique).
         if (!l1[0] && spring_pending && strcmp(g_spring_cand, "::back") == 0) {
@@ -13847,12 +13994,12 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             Color bb3 = { th->text_faint.r * 0.36f + th->panel.r * 0.64f,   // meme hairline que partout
                           th->text_faint.g * 0.36f + th->panel.g * 0.64f,
                           th->text_faint.b * 0.36f + th->panel.b * 0.64f, 1.0f };
-            push_rect(&g_small_arena, bx3, by3, bw3, bh3, COL(bb3), 9.0f, 0, 0, (float)w, (float)h);
-            push_rect(&g_small_arena, bx3 + 1.0f, by3 + 1.0f, bw3 - 2.0f, bh3 - 2.0f,
+            count += push_rect(&g_frame_arena, bx3, by3, bw3, bh3, COL(bb3), 9.0f, 0, 0, (float)w, (float)h);
+            count += push_rect(&g_frame_arena, bx3 + 1.0f, by3 + 1.0f, bw3 - 2.0f, bh3 - 2.0f,
                       COL(th->menu_bg), 8.0f, 0, 0, (float)w, (float)h);
             float ty3 = by3 + pady3;
             if (l1[0]) {
-                font_emit_text(&g_small_arena, bfnt, l1, bx3 + padx3, ty3, COL(th->text),
+                count += font_emit_text(&g_frame_arena, bfnt, l1, bx3 + padx3, ty3, COL(th->text),
                                0, 0, (float)w, (float)h);
                 ty3 += blh + lgap;
             }
@@ -13860,15 +14007,15 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 float cy3 = ty3 + 2.0f * bdpi + blh * 0.5f;
                 float cx3 = bx3 + padx3;
                 float kw = font_text_width(bfnt, kb) + cappad;
-                draw_keycap(bfnt, kb, cx3 + kw, cy3, 0, th, 0, 0, (float)w, (float)h);
+                draw_keycap_top(&count, kb, cx3 + kw, cy3, 0, th, 0, 0, (float)w, (float)h);
                 cx3 += kw + kgap;
-                font_emit_text(&g_small_arena, bfnt, l2, cx3, cy3 - blh * 0.5f, COL(th->text_dim),
+                count += font_emit_text(&g_frame_arena, bfnt, l2, cx3, cy3 - blh * 0.5f, COL(th->text_dim),
                                0, 0, (float)w, (float)h);
                 cx3 += font_text_width(bfnt, l2) + ksep;
                 kw = font_text_width(bfnt, ke) + cappad;
-                draw_keycap(bfnt, ke, cx3 + kw, cy3, 0, th, 0, 0, (float)w, (float)h);
+                draw_keycap_top(&count, ke, cx3 + kw, cy3, 0, th, 0, 0, (float)w, (float)h);
                 cx3 += kw + kgap;
-                font_emit_text(&g_small_arena, bfnt, kc, cx3, cy3 - blh * 0.5f, COL(th->text_dim),
+                count += font_emit_text(&g_frame_arena, bfnt, kc, cx3, cy3 - blh * 0.5f, COL(th->text_dim),
                                0, 0, (float)w, (float)h);
             }
             // Barre de progression du SPRING (signal principal : fond blanc garanti, la ou
@@ -13878,10 +14025,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 float pbx = bx3 + padx3, pbw = bw3 - 2.0f * padx3;
                 float pby = by3 + bh3 - pady3 - pbh + 2.0f * bdpi;
                 Color ptrk = th->text_faint; ptrk.a = 0.25f;
-                push_rect(&g_small_arena, pbx, pby, pbw, pbh, COL(ptrk), pbh * 0.5f,
+                count += push_rect(&g_frame_arena, pbx, pby, pbw, pbh, COL(ptrk), pbh * 0.5f,
                           0, 0, (float)w, (float)h);
                 float pfw = pbw * g_spring_frac; if (pfw < pbh) pfw = pbh;
-                push_rect(&g_small_arena, pbx, pby, pfw, pbh, COL(th->accent), pbh * 0.5f,
+                count += push_rect(&g_frame_arena, pbx, pby, pfw, pbh, COL(th->accent), pbh * 0.5f,
                           0, 0, (float)w, (float)h);
             }
         }

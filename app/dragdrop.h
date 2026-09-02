@@ -48,5 +48,8 @@ void dnd_wheel(int cx, int cy, int delta);
 void dnd_spring_tick(int cx, int cy);
 // Fin du drag : dropped=1 si un depot a eu lieu, 0 sinon (annule/parti) -> restaure la vue.
 void dnd_drag_end(int dropped);
+// Depot sur une COLLECTION : cible "::col:<id>", ou "::col:new" pour en creer une. Les chemins
+// sont RANGES ; rien n'est copie ni deplace, et la source ne doit toucher a rien.
+void dnd_drop_collection(const char *dest, const char *const *paths, int n);
 
 #endif // DRAGDROP_H

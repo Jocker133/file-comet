@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "dragdrop.h"
+#include "collections.h"   // une collection est une cible de depot
 #include "fileops.h"
 #include "files.h"   // files_name_shell_hostile : nom que le shell ne sait pas designer
 #include "app.h"     // app_toast
@@ -172,17 +173,24 @@ static void dt_update(DropTarget *dt, POINTL pt, DWORD keys, DWORD *eff) {
         if (_strnicmp(dest, g_src_paths[i], sl) == 0 && (dest[sl] == 0 || dest[sl] == '\\')) ok = 0;
     }
     // Pseudo-cibles "::..." (bouton <- de la barre d'outils) : valides pour le SPRING et le
-    // surlignage, mais on ne peut rien y DEPOSER.
-    int droppable = ok && dest[0] != ':';
+    // surlignage, mais on ne peut rien y DEPOSER. EXCEPTION : une collection, ou l'on RANGE.
+    int is_col = ok && (col_path_id(dest) >= 0 || strcmp(dest, "::col:new") == 0);
+    int droppable = ok && (dest[0] != ':' || is_col);
     if (ok) snprintf(g_dnd_target, sizeof(g_dnd_target), "%s", dest);
     else    g_dnd_target[0] = 0;
-    if (droppable) {
+    if (is_col) {
+        // Ranger n'est ni copier ni deplacer : l'effet annonce a la source est LIEN, pour qu'elle
+        // ne supprime rien -- un depot dans une collection qui ferait disparaitre le fichier de
+        // son dossier serait la pire surprise possible. Si la source ne propose pas le lien
+        // (*eff est le masque de ce qu'elle accepte), copier reste sans danger : on ne copie rien.
+        *eff = (*eff & DROPEFFECT_LINK) ? DROPEFFECT_LINK : DROPEFFECT_COPY;
+    } else if (droppable) {
         int same = dt->src_drive && dest[1] == ':' && towupper((wint_t)dest[0]) == dt->src_drive;
         *eff = dt_choose_effect(keys, *eff, same);
     } else {
         *eff = DROPEFFECT_NONE;
     }
-    g_dnd_effect = (*eff == DROPEFFECT_MOVE) ? 2 : (*eff == DROPEFFECT_COPY) ? 1 : 0;
+    g_dnd_effect = is_col ? 3 : (*eff == DROPEFFECT_MOVE) ? 2 : (*eff == DROPEFFECT_COPY) ? 1 : 0;
 }
 
 // --- IDropTarget ---
@@ -294,7 +302,11 @@ static HRESULT STDMETHODCALLTYPE dt_Drop(IDropTarget *self, IDataObject *dobj, D
                 ok++;
             }
             if (ok > 0) {
-                if (dt->right_drag) {
+                if (col_path_id(dest) >= 0 || strcmp(dest, "::col:new") == 0) {
+                    // COLLECTION : on range, quel que soit le bouton. Pas de menu "copier /
+                    // deplacer" pour un drag droit : il n'y a qu'une chose a faire ici.
+                    dnd_drop_collection(dest, (const char *const *)paths, (int)ok);
+                } else if (dt->right_drag) {
                     // BOUTON DROIT : on DIFFERE -- main.c affiche "Copier ici / Deplacer ici /
                     // Annuler" au point du lacher et rappelle dnd_rdrop_finish avec le choix.
                     dnd_rdrop_finish(0);                    // purge une eventuelle attente
