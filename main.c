@@ -6103,7 +6103,7 @@ static int draw_colpanel(const Theme *th, int w, int h) {
     // A PLAT : un contour net et le fond de l'app derriere, ni ombre ni fond propre. Ce sont des
     // cases posees sur la vue, pas des cartes qui flottent au-dessus -- la meme grammaire que le
     // bouton qui les deroule.
-    Color brd = th->text_dim;
+    Color brd = th->text;   // contour franc : blanc sur sombre, sombre sur clair
 
     // Quelle ligne est visee : la colonne est decoupee au PAS, moities de gouttiere comprises.
     int hot = -1;
@@ -6125,10 +6125,17 @@ static int draw_colpanel(const Theme *th, int w, int h) {
         // couleur a elle : le rouge disait "erreur" partout ailleurs, et un nom teinte d'accent
         // sur ce fond etait illisible.
         int mark = (!last && id == cur);
-        count += push_rect(&g_frame_arena, px, ry, pw, rowh, COL(brd), RAD, 0, 0, (float)w, (float)h);
+        // Fond = celui de la liste qu'ils recouvrent (sans lui, les lignes transparaitraient),
+        // puis le meme anneau d'un pixel que le bouton, cale sur la grille.
         Color fill = (hov || mark) ? theme_hover_fill(th) : th->panel;
-        count += push_rect(&g_frame_arena, px + 1.0f, ry + 1.0f, pw - 2.0f, rowh - 2.0f,
-                           COL(fill), RAD - 1.0f, 0, 0, (float)w, (float)h);
+        count += push_rect(&g_frame_arena, px, ry, pw, rowh, COL(fill), RAD, 0, 0, (float)w, (float)h);
+        {
+            float rx = (float)(int)px + 0.5f, ry2 = (float)(int)ry + 0.5f;
+            float rw2 = (float)(int)pw - 1.0f, rh2 = (float)(int)rowh - 1.0f;
+            count += push_ring4(&g_frame_arena, rx, ry2, rw2, rh2,
+                                brd.r, brd.g, brd.b, brd.a, RAD, RAD, RAD, RAD, 1.0f,
+                                0, 0, (float)w, (float)h);
+        }
 
         float pad = 10.0f * dpi;
         float tx  = px + pad, ty = ry + (rowh - lh) * 0.5f;
@@ -7318,13 +7325,24 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             // ECRIT, parce qu'une icone de collection ne se devine pas.
             {
                 const float CBRAD = 8.0f * g_dpi_scale;
-                Color cbrd = th->text_dim;   // contour net, fond de la barre : une case, pas une carte
-                count += push_rect(&g_frame_arena, cb_x, cb_y, cb_w, cb_h, COL(cbrd), CBRAD,
-                                   header->x, header->y, header->w, header->h);
-                Color cfill = chov2 ? theme_hover_fill(th) : th->base;
-                count += push_rect(&g_frame_arena, cb_x + 1.0f, cb_y + 1.0f, cb_w - 2.0f, cb_h - 2.0f,
-                                   COL(cfill), CBRAD - 1.0f,
-                                   header->x, header->y, header->w, header->h);
+                // AUCUN fond propre : ce qu'il y a derriere reste visible, quel que soit le theme --
+                // c'est la seule facon d'avoir "le meme fond que l'app" sans deviner lequel. Le
+                // survol seul pose un voile.
+                if (chov2)
+                    count += push_rect(&g_frame_arena, cb_x, cb_y, cb_w, cb_h, COL(theme_hover_fill(th)),
+                                       CBRAD, header->x, header->y, header->w, header->h);
+                // Contour = ANNEAU d'un pixel cale sur la grille (+0,5 : la ligne mediane tombe au
+                // milieu d'un pixel, meme geometrie que la case a cocher). Un trait de 1 px pose
+                // sur une coordonnee fractionnaire se dilue sur les bords droits et ne survit
+                // qu'aux angles -- on ne voyait plus que des crochets.
+                {
+                    float rx = (float)(int)cb_x + 0.5f, ry2 = (float)(int)cb_y + 0.5f;
+                    float rw2 = (float)(int)cb_w - 1.0f, rh2 = (float)(int)cb_h - 1.0f;
+                    count += push_ring4(&g_frame_arena, rx, ry2, rw2, rh2,
+                                        th->text.r, th->text.g, th->text.b, th->text.a,
+                                        CBRAD, CBRAD, CBRAD, CBRAD, 1.0f,
+                                        header->x, header->y, header->w, header->h);
+                }
                 const char *clbl = tr(STR_COL_TITLE);
                 float cblw = font_text_width(&g_font, clbl);
                 // Libelle TOUJOURS en texte normal, meme quand ce panneau montre une collection :
