@@ -4767,13 +4767,32 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         // = frac*inner_w ; Nom (flexible) recoit l'espace RESTANT, ou qu'elle soit -- le dernier
         // bord droit tombe donc toujours juste avant la barre de scroll, comme avant.
         int name_k = -1; float fixed_w = 0.0f;
+        // Une COLLECTION a son propre jeu : le CHEMIN juste apres le nom, et pas de compte
+        // Dossiers|Fichiers. Ses membres viennent de partout -- la question qu'on se pose devant
+        // chaque ligne est "ou vit-il ?", pas "combien contient-il ?". C'est un ajustement du jeu
+        // GLOBAL, pas un second modele : l'ordre et les largeurs des autres colonnes restent ceux
+        // que l'utilisateur a regles, et Chemin garde la largeur qu'il lui donne ici.
+        int in_col = col_path_id(pane->dir) >= 0;
         for (int i = 0; i < COL_COUNT; i++) {
-            if (!g_cols[i].visible) continue;
-            vcol_id[vncol] = g_cols[i].id;
+            ColId cid = g_cols[i].id;
+            int   vis = g_cols[i].visible;
+            if (in_col) {
+                if (cid == COL_TOTALITEMS) vis = 0;
+                if (cid == COL_PATH)       continue;   // inseree apres Nom, ci-dessous
+            }
+            if (!vis) continue;
+            vcol_id[vncol] = cid;
             vcol_w[vncol]  = g_cols[i].frac * inner_w;
-            if (g_cols[i].id == COL_NAME) name_k = vncol;
-            else                          fixed_w += vcol_w[vncol];
+            if (cid == COL_NAME) name_k = vncol;
+            else                 fixed_w += vcol_w[vncol];
             vncol++;
+            if (in_col && cid == COL_NAME) {
+                int pi = cols_index_of(COL_PATH);
+                vcol_id[vncol] = COL_PATH;
+                vcol_w[vncol]  = (pi >= 0 ? g_cols[pi].frac : col_default_frac(COL_PATH)) * inner_w;
+                fixed_w += vcol_w[vncol];
+                vncol++;
+            }
         }
         if (name_k >= 0) {
             float avail = inner_w - cols_right_pad;
@@ -6081,7 +6100,10 @@ static int draw_colpanel(const Theme *th, int w, int h) {
 
     float px = g_colpanel_x, py = g_colpanel_y, pw = g_colpanel_w;
     const float RAD = 8.0f * dpi;
-    Color brd = th->text_faint; brd.a = 0.22f;
+    // A PLAT : un contour net et le fond de l'app derriere, ni ombre ni fond propre. Ce sont des
+    // cases posees sur la vue, pas des cartes qui flottent au-dessus -- la meme grammaire que le
+    // bouton qui les deroule.
+    Color brd = th->text_dim;
 
     // Quelle ligne est visee : la colonne est decoupee au PAS, moities de gouttiere comprises.
     int hot = -1;
@@ -6098,19 +6120,15 @@ static int draw_colpanel(const Theme *th, int w, int h) {
         float ry   = py + (float)i * pitch;
         int   hov  = (hot == i);
 
-        // La collection OUVERTE se marque par son CONTOUR, pas par la couleur de son nom. Teindre
-        // le texte d'accent le posait sur un fond deja teinte d'accent : deux bleus voisins, et
-        // un nom qu'on devait deviner. Le contour, lui, ne touche pas a la lisibilite -- et il
-        // prend une teinte franchement etrangere a l'accent, sans quoi il s'y noierait pareil.
+        // La collection OUVERTE porte le fond d'une ligne SURVOLEE -- le meme "ici" que partout
+        // ailleurs dans la liste, et un fond sur lequel le texte normal reste lisible. Pas de
+        // couleur a elle : le rouge disait "erreur" partout ailleurs, et un nom teinte d'accent
+        // sur ce fond etait illisible.
         int mark = (!last && id == cur);
-        Color ring = mark ? (Color){ 0.86f, 0.26f, 0.26f, 1.0f } : brd;
-        count += push_shadow(&g_frame_arena, px, ry + 3.0f * dpi, pw, rowh, RAD, 14.0f * dpi, 0.38f,
-                             0, 0, (float)w, (float)h);
-        count += push_rect(&g_frame_arena, px, ry, pw, rowh, COL(ring), RAD, 0, 0, (float)w, (float)h);
-        Color fill = hov ? theme_hover_fill(th) : th->menu_bg;
-        float inset = mark ? 2.0f : 1.0f;   // contour plus epais : il doit se voir sans survol
-        count += push_rect(&g_frame_arena, px + inset, ry + inset, pw - 2.0f * inset,
-                           rowh - 2.0f * inset, COL(fill), RAD - inset, 0, 0, (float)w, (float)h);
+        count += push_rect(&g_frame_arena, px, ry, pw, rowh, COL(brd), RAD, 0, 0, (float)w, (float)h);
+        Color fill = (hov || mark) ? theme_hover_fill(th) : th->panel;
+        count += push_rect(&g_frame_arena, px + 1.0f, ry + 1.0f, pw - 2.0f, rowh - 2.0f,
+                           COL(fill), RAD - 1.0f, 0, 0, (float)w, (float)h);
 
         float pad = 10.0f * dpi;
         float tx  = px + pad, ty = ry + (rowh - lh) * 0.5f;
@@ -7300,10 +7318,10 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             // ECRIT, parce qu'une icone de collection ne se devine pas.
             {
                 const float CBRAD = 8.0f * g_dpi_scale;
-                Color cbrd = th->text_faint; cbrd.a = 0.22f;
+                Color cbrd = th->text_dim;   // contour net, fond de la barre : une case, pas une carte
                 count += push_rect(&g_frame_arena, cb_x, cb_y, cb_w, cb_h, COL(cbrd), CBRAD,
                                    header->x, header->y, header->w, header->h);
-                Color cfill = (chov2 || g_colpanel_open) ? theme_hover_fill(th) : th->menu_bg;
+                Color cfill = chov2 ? theme_hover_fill(th) : th->base;
                 count += push_rect(&g_frame_arena, cb_x + 1.0f, cb_y + 1.0f, cb_w - 2.0f, cb_h - 2.0f,
                                    COL(cfill), CBRAD - 1.0f,
                                    header->x, header->y, header->w, header->h);
@@ -8452,6 +8470,30 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     else files_format_size(e->size, sz, sizeof(sz));
                     float tw = font_text_width(&g_menu_font, sz);
                     font_emit_text(&g_small_arena, &g_menu_font, sz, cx + cw - 8 - tw, ty_s, COL(cfaint), cx, cy, cw, ch);
+                } else if (id == COL_PATH) {
+                    // Dossier PARENT de l'element, tire du chemin absolu deja calcule pour la
+                    // ligne -- la meme source que tout ce qui agit sur elle, quel que soit le
+                    // listing (dossier, arbre, recherche, collection). CLIQUABLE : on va au
+                    // dossier. C'est le "ouvrir l'emplacement" d'une collection, dont les
+                    // membres n'ont pas de dossier commun ou remonter.
+                    char pdir[1024];
+                    snprintf(pdir, sizeof(pdir), "%s", rowpath);
+                    files_path_up(pdir);
+                    int phov = g_mouse_x >= (int)cx && g_mouse_x < (int)(cx + cw - 6) &&
+                               g_mouse_y >= row->y && g_mouse_y < row->y + row_h &&
+                               !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() &&
+                               !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
+                    if (phov) g_hover_link = 1;
+                    Color pc = phov ? th->accent : cdim;
+                    font_emit_text(&g_small_arena, &g_menu_font, pdir, cx, ty_s, COL(pc), cx, cy, cw - 6, ch);
+                    if (phov) {
+                        float lw5 = font_text_width(&g_menu_font, pdir), mw5 = cw - 6.0f;
+                        if (lw5 > mw5) lw5 = mw5;
+                        Color ul = th->accent; ul.a = 0.8f;
+                        count += push_rect(&g_frame_arena, cx, ty_s + g_menu_font.line_height + 0.5f,
+                                           lw5, 1.0f, COL(ul), 0, cx, cy, cw, ch);
+                        if (g_click) { snprintf(g_nav_path, sizeof(g_nav_path), "%s", pdir); g_click = 0; }
+                    }
                 } else if (id == COL_DATECREATED || id == COL_DATEACCESSED) {
                     unsigned long long tv = (id == COL_DATECREATED) ? e->ctime : e->atime;
                     char dt[32];

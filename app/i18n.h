@@ -162,7 +162,7 @@ typedef enum {
     // cote a cote -- la troisieme table qui ne pouvait pas contenir une langue de plus.
     STR_COLH_NAME, STR_COLH_TYPE, STR_COLH_DATEMODIFIED,
     STR_COLH_TOTALITEMS, STR_COLH_SIZE, STR_COLH_DATECREATED,
-    STR_COLH_DATEACCESSED, STR_COLH_VOLUMEUSAGE, STR_COLH_FOLDERUSAGE,
+    STR_COLH_DATEACCESSED, STR_COLH_VOLUMEUSAGE, STR_COLH_FOLDERUSAGE, STR_COLH_PATH,
     STR_COLH_EMPTY1, STR_COLH_EMPTY2, STR_COLH_EMPTY3,
     STR_COLH_EMPTY4,
     // Noms de TOUCHES. Un raccourci affiche est une instruction : "Strg + Entf" se tape,

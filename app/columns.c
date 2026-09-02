@@ -22,6 +22,7 @@ static const ColMeta META[COL_COUNT] = {
     /* COL_DATEACCESSED */ { "dateaccessed", STR_COLH_DATEACCESSED, 0.15f,  SORT_DATEACCESSED, 1 },
     /* COL_VOLUMEUSAGE  */ { "volumeusage",  STR_COLH_VOLUMEUSAGE,  0.12f,  SORT_SIZE, 1 },  // jauge = taille/capacite du volume ; triable
     /* COL_FOLDERUSAGE  */ { "folderusage",  STR_COLH_FOLDERUSAGE,  0.12f,  SORT_SIZE, 1 },  // jauge = taille/total du dossier courant
+    /* COL_PATH         */ { "path",         STR_COLH_PATH,         0.22f,  SORT_NAME, 0 },  // dossier parent ; pas de tri (les chemins ne sont pas une cle du listing)
     /* COL_EMPTY1       */ { "empty1",       STR_COLH_EMPTY1,       0.12f,  SORT_NAME, 0 },  // ESPACEURS : titre et cellules vides.
     /* COL_EMPTY2       */ { "empty2",       STR_COLH_EMPTY2,       0.12f,  SORT_NAME, 0 },  // Largeur 0.12 (~145px,
     /* COL_EMPTY3       */ { "empty3",       STR_COLH_EMPTY3,       0.12f,  SORT_NAME, 0 },  // comme une colonne standard)

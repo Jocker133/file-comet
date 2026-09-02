@@ -23,6 +23,10 @@ typedef enum {
     COL_DATEACCESSED,
     COL_VOLUMEUSAGE,
     COL_FOLDERUSAGE,
+    COL_PATH,           // dossier PARENT de l'element. Masquee par defaut : dans un dossier,
+                        // c'est le dossier courant, et la colonne repeterait le fil d'Ariane.
+                        // Elle prend son sens des que le listing rassemble des elements de
+                        // plusieurs endroits -- une collection l'affiche d'office.
     COL_EMPTY1, COL_EMPTY2, COL_EMPTY3, COL_EMPTY4,
     COL_COUNT
 } ColId;

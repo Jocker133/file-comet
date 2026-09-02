@@ -141,6 +141,15 @@ static int tree_entry_matches(Pane *p, const FileEntry *e) {
     return 1;
 }
 
+// Dossier PARENT d'une entree du listing. Le listing le PORTE lui-meme quand ses entrees viennent
+// de plusieurs endroits (une collection) ; sinon c'est le dossier de base du niveau. Les quatre
+// endroits qui fabriquent un chemin de ligne passent par ici : accoler le nom au dossier du
+// panneau donnait "::col:1\photo.jpg" a tout ce qui agit sur la ligne -- menu, renommage,
+// suppression, icone, couleur -- et un chemin faux ne rate pas bruyamment, il agit sur rien.
+static const char *entry_base(const FileList *fl, int ei, const char *base) {
+    return (fl->dirs && fl->dirs[ei]) ? fl->dirs[ei] : base;
+}
+
 // Une branche DEPLIEE mene-t-elle a au moins une correspondance ? Meme predicat que l'emission,
 // sinon un ancetre serait garde alors que rien ne s'afficherait dessous (ligne fantome).
 static int tree_any_kept(Pane *p, const char *base, FileList *fl, int *order, int count) {
@@ -150,7 +159,7 @@ static int tree_any_kept(Pane *p, const char *base, FileList *fl, int *order, in
         if (entry_attr_hidden(p, e)) continue;          // cache/systeme : binaire, jamais un resultat
         if (tree_entry_matches(p, e)) return 1;
         if (e->is_dir) {
-            files_path_join(path, sizeof(path), base, e->name);
+            files_path_join(path, sizeof(path), entry_base(fl, order[i], base), e->name);
             TreeDir *t = tree_find(p, path);
             if (t && tree_any_kept(p, t->path, &t->files, t->sorted, t->count)) return 1;
         }
@@ -168,7 +177,7 @@ static int tree_walk(Pane *p, const char *base, FileList *fl, int *order, int co
         FileEntry *e = &fl->entries[order[i]];
         if (entry_attr_hidden(p, e)) continue;
 
-        files_path_join(tmp, sizeof(tmp), base, e->name);
+        files_path_join(tmp, sizeof(tmp), entry_base(fl, order[i], base), e->name);
         TreeDir *t = e->is_dir ? tree_find(p, tmp) : NULL;
 
         int match = 1, dim = 0;
@@ -227,7 +236,7 @@ static void tree_count_rec(Pane *p, const char *base, FileList *fl,
         if (entry_attr_hidden(p, e)) continue;
         if (tree_entry_matches(p, e)) { if (e->is_dir) (*sfold)++; else (*sfil)++; }
         if (e->is_dir) {
-            files_path_join(path, sizeof(path), base, e->name);
+            files_path_join(path, sizeof(path), entry_base(fl, i, base), e->name);
             TreeDir *t = tree_find(p, path);
             if (t) tree_count_rec(p, t->path, &t->files, nfold, nfil, sfold, sfil);
         }
@@ -389,7 +398,7 @@ void timeline_flatten(Pane *p) {
         DispRow *r = &p->disp[idx++];
         r->e = e; r->depth = 0; r->is_dir = e->is_dir; r->expanded = 0; r->is_header = 0;
         char tmp[1024];
-        files_path_join(tmp, sizeof(tmp), p->dir, e->name);
+        files_path_join(tmp, sizeof(tmp), entry_base(&p->files, order[i], p->dir), e->name);
         int len = (int)strlen(tmp) + 1;
         char *path = arena_push_array(&p->disp_arena, char, len);
         memcpy(path, tmp, (size_t)len);
