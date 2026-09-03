@@ -281,6 +281,7 @@ void locnav_request(const char *dir, const char *name);
 // Utilitaires definis dans main.c (horloge + log fichier), partages avec les modules.
 double now_ms(void);                       // ms depuis le boot (QPC, double : precis des annees)
 void   LOG(const char *fmt, ...);          // log dans fc_debug.log
+void   log_flush_now(void);                 // vide le journal sur disque tout de suite (rapport de plantage)
 
 // Dossiers RECENTS (store dans main.c) : lus/ecrits par la persistance (settings.c).
 int         recents_count(void);           // nombre de dossiers recents

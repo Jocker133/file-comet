@@ -94,6 +94,31 @@ static void shellnew_invoke_impl(int cmd, HWND owner);
 static void shellnew_prewarm_impl(const char *folder);
 static void shell_forget_state(void);   // defini avec les globales qu'il oublie
 
+// ISOLATION DES EXTENSIONS TIERCES. Tout ce que le shell execute pour nous -- QueryContextMenu,
+// GetCommandString, InvokeCommand, les sous-menus, le menu "Nouveau" -- tourne DANS NOTRE
+// PROCESSUS, avec le code de n'importe quel logiciel qui s'est inscrit dans le menu contextuel.
+// L'un d'eux plante, et l'application entiere meurt, sans qu'on ait rien fait. Le filtre ci-dessous
+// rattrape l'exception sur ce thread, NOMME LE MODULE fautif dans le journal (c'est ce qu'un
+// utilisateur ne peut pas obtenir autrement qu'en analysant un dump), et rend une reponse vide :
+// le menu s'affiche sans les verbes du shell, l'application continue.
+//
+// Apres l'exception, les objets COM sont dans un etat inconnu : on les OUBLIE (shell_forget_state)
+// plutot que de les liberer -- un Release sur un objet dont le code vient de planter est le
+// meilleur moyen de planter une seconde fois. La fuite est assumee, et rare.
+static LONG shell_guard_filter(EXCEPTION_POINTERS *ep) {
+    unsigned code = (ep && ep->ExceptionRecord) ? (unsigned)ep->ExceptionRecord->ExceptionCode : 0u;
+    void *addr = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionAddress : NULL;
+    char modu[512] = "?";
+    HMODULE hm = NULL;
+    if (addr && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   (LPCWSTR)addr, &hm) && hm) {
+        wchar_t w[512];
+        if (GetModuleFileNameW(hm, w, 512)) WideCharToMultiByte(CP_UTF8, 0, w, -1, modu, sizeof(modu), NULL, NULL);
+    }
+    LOG("EXTENSION DU SHELL PLANTEE : exception 0x%08X a %p dans %s -- menu rendu sans ses verbes", code, addr, modu);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 static DWORD WINAPI shell_thread_run(void *arg) {
     ShellCtx *c = (ShellCtx *)arg;
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -108,17 +133,22 @@ static DWORD WINAPI shell_thread_run(void *arg) {
         }
         ShellReq *r = &c->req;
         if (r->op == SHOP_QUIT) { SetEvent(c->done); break; }
-        switch (r->op) {
-            case SHOP_BUILD:       r->result = shellmenu_build_impl(c->path, c->items, r->cap); break;
-            case SHOP_BUILD_BG:    r->result = shellmenu_build_bg_impl(c->path, c->items, r->cap); break;
-            case SHOP_EXPAND:      r->result = shellmenu_expand_impl(r->hsub, r->pos, c->items, r->cap); break;
-            case SHOP_INVOKE:      shellmenu_invoke_impl(r->cmd, r->owner); break;
-            case SHOP_FREE:        shellmenu_free_impl(); break;
-            case SHOP_PREWARM:     shellmenu_prewarm_impl(c->path); break;
-            case SHOP_NEW_BUILD:   r->result = shellnew_build_impl(c->path, c->items, r->cap); break;
-            case SHOP_NEW_INVOKE:  shellnew_invoke_impl(r->cmd, r->owner); break;
-            case SHOP_NEW_PREWARM: shellnew_prewarm_impl(c->path); break;
-            default: break;
+        __try {
+            switch (r->op) {
+                case SHOP_BUILD:       r->result = shellmenu_build_impl(c->path, c->items, r->cap); break;
+                case SHOP_BUILD_BG:    r->result = shellmenu_build_bg_impl(c->path, c->items, r->cap); break;
+                case SHOP_EXPAND:      r->result = shellmenu_expand_impl(r->hsub, r->pos, c->items, r->cap); break;
+                case SHOP_INVOKE:      shellmenu_invoke_impl(r->cmd, r->owner); break;
+                case SHOP_FREE:        shellmenu_free_impl(); break;
+                case SHOP_PREWARM:     shellmenu_prewarm_impl(c->path); break;
+                case SHOP_NEW_BUILD:   r->result = shellnew_build_impl(c->path, c->items, r->cap); break;
+                case SHOP_NEW_INVOKE:  shellnew_invoke_impl(r->cmd, r->owner); break;
+                case SHOP_NEW_PREWARM: shellnew_prewarm_impl(c->path); break;
+                default: break;
+            }
+        } __except (shell_guard_filter(GetExceptionInformation())) {
+            r->result = 0;
+            shell_forget_state();
         }
         // Bascule ATOMIQUE : elle designe lequel des deux threads possede le resultat. Si l'UI
         // a deja renonce (state == 2), plus personne ne viendra le lire -- on se declare

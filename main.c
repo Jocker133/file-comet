@@ -32,6 +32,7 @@
 #include "folderview.h" // reglages de vue figes par dossier (le cadenas)
 #include "labelcolor.h"
 #include "collections.h"   // ensembles nommes d'elements ranges par l'utilisateur
+#include "crashdump.h"     // minidump sur plantage, a cote de l'executable
 #include "undo.h"        // journal d'annulation des operations sur fichiers // couleur de reperage posee sur un element (menu contextuel)
 #include "itemorder.h"  // ordre manuel d'un dossier (Ctrl+fleches)
 #include "tooltip.h"    // infobulles de survol : service commun (app/tooltip.c)
@@ -162,6 +163,11 @@ void LOG(const char *fmt, ...) {   // non-static : partage avec les modules (dec
 
 // Thread dedie : flush du fichier de log toutes les 200 ms, EN DEHORS du main thread.
 // Si le disque est lent (workers en plein scan), c'est LUI qui patiente, pas l'UI.
+// Vidage IMMEDIAT, sur le thread appelant. Reserve au rapport de plantage : le thread de fond
+// n'aura peut-etre pas l'occasion de tourner avant que le processus meure, et la derniere ligne
+// du journal est precisement celle qu'on veut lire.
+void log_flush_now(void) { if (g_log_file) fflush(g_log_file); }
+
 static DWORD WINAPI log_flush_run(LPVOID arg) {
     (void)arg;
     for (;;) {
@@ -15193,12 +15199,16 @@ int main(int argc, char **argv) {
     // fenetre" (popup du chemin) fait viser le bon dossier a la seconde instance. Sans lui,
     // elle rouvrirait la session enregistree. On ne fait que le MEMORISER ici : il est
     // applique apres settings_load, sinon la restauration de disposition l'ecraserait.
-    int want_new_window = 0;
+    int want_new_window = 0, crash_test = 0;
     for (int a = 1; a < argc; a++) {
         if (!argv[a] || !argv[a][0]) continue;
         // "--new-window" : demander une fenetre est une action EXPLICITE. C'est le renversement
         // que le rattachement opere -- avant, on en obtenait une sans l'avoir demandee.
         if (strcmp(argv[a], "--new-window") == 0) { want_new_window = 1; continue; }
+        // "--crash-test" : verifier sur CETTE machine que le rapport de plantage s'ecrit. Un
+        // utilisateur qui dit "ca se ferme tout seul, sans message" peut ainsi prouver en une
+        // commande que le mecanisme fonctionne chez lui -- ou qu'il ne fonctionne pas.
+        if (strcmp(argv[a], "--crash-test") == 0) { crash_test = 1; continue; }
         if (g_cli_dir[0]) continue;
         DWORD att = GetFileAttributesA(argv[a]);
         if (att != INVALID_FILE_ATTRIBUTES && (att & FILE_ATTRIBUTE_DIRECTORY))
@@ -15228,6 +15238,9 @@ int main(int argc, char **argv) {
 #define BOOT_STEP(nm) do { double _bn = now_ms(); \
         LOG("boot: %-20s %7.1f ms", (nm), _bn - _boot_prev); _boot_prev = _bn; } while (0)
     if (g_log_file) setvbuf(g_log_file, NULL, _IOFBF, 65536);   // gros buffer (64 KB)
+    // Des que le journal existe : un plantage doit laisser un rapport a cote de lui.
+    crashdump_install(NULL);
+    if (crash_test) crashdump_selftest();
     // Une assertion qui echoue ecrit sur stderr puis abort(). En sous-systeme FENETRE il n'y a
     // pas de console : le message se perd et l'application meurt sans rien dire -- vu le
     // 2026-08-01, ou seul l'Observateur d'evenements a revele un abort(). On redirige donc
