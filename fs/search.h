@@ -21,6 +21,9 @@ void request_search(Pane *pane, int idx);                // lance l'indexation r
 void cancel_search(Pane *pane, int idx);                 // sort du mode recherche, libere
 void consume_search_results(void);                       // (thread UI) declenche le merge final
 void apply_search_filter(Pane *pane, const char *newq);  // re-filtre en memoire (instantane)
+// Re-filtre la MEME requete depuis le tri global, sans raccourci : les resultats de la passe
+// de contenu viennent d'arriver (ou le mode a bascule), et l'ensemble peut S'ELARGIR.
+void search_refilter(Pane *pane);
 void search_shared_wait_then_free(SearchShared *sh);     // attend outstanding=0 puis libere
 long search_outstanding(const SearchShared *sh);         // jobs en vol (heartbeat debug), 0 si NULL
 

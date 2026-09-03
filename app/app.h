@@ -10,7 +10,8 @@
 #include <windows.h>   // HWND (g_hwnd, partage avec search/sizes)
 #include "arena.h"
 #include "files.h"
-#include "prunegate.h"   // PruneGate (champ de Pane)     // FileEntry, FileList, SortCol
+#include "prunegate.h"   // PruneGate (champ de Pane)
+#include "grep.h"        // GrepHit (resultats de la recherche dans le contenu)     // FileEntry, FileList, SortCol
 #include "font.h"      // FONT_FAMILY_MAX (famille de police persistee)
 
 #define HIST_MAX      64
@@ -163,6 +164,26 @@ typedef struct Pane {
     int       search_worker_arenas_count;
 
     int       search_truncated;      // plafond SEARCH_MAX atteint ?
+
+    // --- Recherche dans le CONTENU : seconde passe sur l'index ci-dessus (cf. fs/grepsearch.c).
+    //     Les tableaux grep_off/grep_n sont indexes comme search_files ; ils ne sont valables
+    //     que pour grep_query, et sont oublies des que l'index change.
+    int       grep_mode;             // le champ cherche dans le contenu, pas dans les noms
+    int       grep_mode_applied;     // dernier mode vu par le filtre (bascule -> re-filtre)
+    int       grep_gen;
+    int       grep_running;          // workers en vol
+    int       grep_done;             // resultats consultables pour grep_query
+    char      grep_query[128];       // phrase de la passe (en vol ou terminee)
+    char      grep_pending[128];     // phrase tapee, pas encore lancee (anti-rebond)
+    double    grep_pending_t;        // instant de la derniere frappe (double : jamais float)
+    struct GrepShared *grep_shared;  // etat partage de la passe en vol (opaque, grepsearch.c)
+    Arena     grep_arena_h;          // GrepHit[] fusionnes
+    Arena     grep_arena_i;          // off[count] + n[count]
+    GrepHit  *grep_hits;
+    int      *grep_off, *grep_n;
+    int       grep_files_hit, grep_files_scanned, grep_skip_bin, grep_skip_size;
+    int       grep_total_hits, grep_truncated;
+    unsigned long long grep_t0_ms, grep_ms;
     unsigned long long search_t0_ms;       // chrono d'indexation (GetTickCount64)
     unsigned long long search_index_ms;    // duree de l'indexation
     int       search_total_folders;

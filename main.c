@@ -33,6 +33,7 @@
 #include "labelcolor.h"
 #include "collections.h"   // ensembles nommes d'elements ranges par l'utilisateur
 #include "crashdump.h"     // minidump sur plantage, a cote de l'executable
+#include "grepsearch.h"    // recherche dans le CONTENU (seconde passe sur l'index)
 #include "undo.h"        // journal d'annulation des operations sur fichiers // couleur de reperage posee sur un element (menu contextuel)
 #include "itemorder.h"  // ordre manuel d'un dossier (Ctrl+fleches)
 #include "tooltip.h"    // infobulles de survol : service commun (app/tooltip.c)
@@ -3347,7 +3348,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 }
                 return 0;
             }
-            if (ctrl && wparam == 'F') {            // Ctrl+F : focus le champ + tout selectionner
+            // Ctrl+F : focus le champ + tout selectionner. SANS Maj : Ctrl+Maj+F est une commande de
+            // la table (chercher dans le contenu), et ce test en dur, place avant elle, l'avalait.
+            if (ctrl && !shift && wparam == 'F') {
                 g_filter_editing = 1;
                 ef_select_all(&g_filter_ef, P->filter_input);
                 g_dirty = 1;
@@ -4485,6 +4488,16 @@ void command_app_action(int what) {
             if (g_cmd_open) { g_cmd_open = 0; break; }
             g_cmd_open = 1; g_cmd_query[0] = 0; g_cmd_caret = 0; g_cmd_sel = 0; g_cmd_cat = -1;
             g_cmd_scroll = 0.0f; g_cmd_h = 0.0f; g_cmd_open_t = 0.0f; g_cmd_fresh = 1;
+            break;
+        case CMDA_GREP_MODE:
+            // Bascule du champ vers le CONTENU. Hors mode recherche, on y entre d'abord (differe,
+            // comme le bouton) : chercher dans le contenu, c'est forcement chercher dans un
+            // sous-arbre. Le champ prend le focus, texte selectionne : on tape, ca cherche.
+            if (P->is_thispc) break;
+            if (!P->search_mode) { g_search_toggle = g_active; P->grep_mode = 1; }
+            else                 P->grep_mode = !P->grep_mode;
+            g_filter_editing = 1;
+            ef_select_all(&g_filter_ef, P->filter_input);
             break;
         case CMDA_OPEN_GOTO:
             g_hampop_open = 0;
@@ -14677,6 +14690,7 @@ static void render_frame(HWND hwnd) {
     }
     // Des lots de recherche recursive sont-ils arrivees ? On les agrege.
     consume_search_results();
+    grep_consume();   // une passe de contenu terminee : fusion + re-filtre
     double _t_b = now_ms();
     prof_add(PROF_CONSUME, _t_b - _t_a);
     if (_t_b - _t_a > 30.0) LOG("rf #%d: consumes %.1f ms", g_frame_count, _t_b - _t_a);
@@ -14702,8 +14716,26 @@ static void render_frame(HWND hwnd) {
             if (has_index) cancel_search(P, g_active);     // libere l'index pour l'ancien dossier
             request_search(P, g_active);                   // (re)lance l'indexation
         }
+        // Bascule nom <-> contenu : le meme texte ne veut plus dire la meme chose, on re-filtre.
+        if (P->grep_mode != P->grep_mode_applied) {
+            P->grep_mode_applied = P->grep_mode;
+            if (!P->grep_mode) grep_cancel(P, g_active);
+            if (P->search_sorted) search_refilter(P);
+        }
         if (strcmp(P->search_query, P->filter_input) != 0) {
             apply_search_filter(P, P->filter_input);
+        }
+        if (P->grep_mode) {
+            // La PHRASE tapee se pose (anti-rebond), puis la passe part ; les mots-cles, eux,
+            // ont deja filtre a la frappe. grep_tick lance quand la phrase ne bouge plus.
+            char ph[128];
+            query_phrase(P->filter_input, ph, sizeof(ph));
+            if (strcmp(ph, P->grep_pending) != 0) {
+                snprintf(P->grep_pending, sizeof(P->grep_pending), "%s", ph);
+                P->grep_pending_t = now_ms();
+            }
+            grep_tick(P, g_active);
+            if (P->grep_running || strcmp(P->grep_pending, P->grep_query) != 0) g_dirty = 1;
         }
     } else {
         if (strcmp(P->filter, P->filter_input) != 0) filter_update(P->filter_input);

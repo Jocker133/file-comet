@@ -810,6 +810,23 @@ static void test_grep(void) {
     CHECK_EQ(grep_file("C:\\n_existe_pas_fc\\x.txt", &n, h, 16, &st), GREP_ERR_OPEN);
 }
 
+static void test_query_phrase(void) {
+    char ph[128];
+    // Les mots-cles reconnus sortent, le reste reste, dans l'ordre, un espace entre chaque.
+    query_phrase("salle type:image de ext:pdf bain", ph, sizeof(ph));   CHECK_STR(ph, "salle de bain");
+    // Un mot-cle a valeur inconnue n'en est pas un : il fait partie de la phrase.
+    query_phrase("type:banane rouge", ph, sizeof(ph));                  CHECK_STR(ph, "type:banane rouge");
+    // "-mot" reste tel quel : l'exclusion est une regle de nom, pas de texte.
+    query_phrase("devis -brouillon", ph, sizeof(ph));                   CHECK_STR(ph, "devis -brouillon");
+    // Espaces multiples et tabulations : normalises.
+    query_phrase("  a \t b  ", ph, sizeof(ph));                          CHECK_STR(ph, "a b");
+    query_phrase("type:document", ph, sizeof(ph));                      CHECK_STR(ph, "");
+    query_phrase("", ph, sizeof(ph));                                   CHECK_STR(ph, "");
+    query_phrase(NULL, ph, sizeof(ph));                                 CHECK_STR(ph, "");
+    // Capacite : on s'arrete a un jeton entier, jamais au milieu.
+    query_phrase("abcdef ghijkl", ph, 8);                               CHECK_STR(ph, "abcdef");
+}
+
 static void test_query_key(void) {
     char t[256];
 
@@ -2043,6 +2060,7 @@ int main(void) {
     RUN_TEST(test_collections);
     RUN_TEST(test_prunegate);
     RUN_TEST(test_grep);
+    RUN_TEST(test_query_phrase);
 
     RUN_TEST(test_filter_relation);
     RUN_TEST(test_filter_match);
