@@ -127,6 +127,36 @@ int smatch(const char *name, const char *query) {
 // CODEPOINT en notant, pour chaque octet replie, le codepoint source. La normalisation
 // par codepoint suffit : le re-ordonnancement canonique ne deplace que des marques
 // non-espacantes... qu'on supprime de toute facon.
+int smatch_fold_map(const char *s, int len, char *out, int out_cap, int *src0, int *src1) {
+    int fn = 0;
+    if (!s || !out || out_cap <= 0) return 0;
+    const unsigned char *u = (const unsigned char *)s;
+    int i = 0;
+    while (i < len && u[i]) {
+        int cl = 1;                                    // longueur UTF-8 du codepoint
+        unsigned b = u[i];
+        if      ((b & 0xE0) == 0xC0) cl = 2;
+        else if ((b & 0xF0) == 0xE0) cl = 3;
+        else if ((b & 0xF8) == 0xF0) cl = 4;
+        for (int k = 1; k < cl; k++) if (i + k >= len || !u[i + k]) { cl = k; break; }   // tronque -> robuste
+
+        wchar_t w16[8];
+        int wl = MultiByteToWideChar(CP_UTF8, 0, s + i, cl, w16, 4);
+        char cf[64];
+        int cfl = 0;
+        if (wl > 0) { w16[wl] = 0; cfl = fold_wide(w16, cf, sizeof(cf)); }
+        for (int k = 0; k < cfl && fn < out_cap - 1; k++) {   // 0 octet si pur diacritique (supprime)
+            out[fn] = cf[k];
+            src0[fn] = i;
+            src1[fn] = i + cl;
+            fn++;
+        }
+        i += cl;
+    }
+    out[fn] = 0;
+    return fn;
+}
+
 int smatch_find_range(const char *name, const char *query, int *lo, int *hi) {
     if (!name || !name[0] || !query || !query[0]) return 0;
 
@@ -162,31 +192,7 @@ int smatch_find_range(const char *name, const char *query, int *lo, int *hi) {
     // Nom non-ASCII : repli codepoint par codepoint + carte octet replie -> codepoint source.
     char fold[1024];
     int  src0[1024], src1[1024];   // par octet replie : [debut, fin) du codepoint d'origine
-    int  fn = 0;
-    const unsigned char *u = (const unsigned char *)name;
-    int i = 0;
-    while (u[i]) {
-        int cl = 1;                                    // longueur UTF-8 du codepoint
-        unsigned b = u[i];
-        if      ((b & 0xE0) == 0xC0) cl = 2;
-        else if ((b & 0xF0) == 0xE0) cl = 3;
-        else if ((b & 0xF8) == 0xF0) cl = 4;
-        for (int k = 1; k < cl; k++) if (!u[i + k]) { cl = k; break; }   // tronque -> robuste
-
-        wchar_t w16[8];
-        int wl = MultiByteToWideChar(CP_UTF8, 0, name + i, cl, w16, 4);
-        char cf[64];
-        int cfl = 0;
-        if (wl > 0) { w16[wl] = 0; cfl = fold_wide(w16, cf, sizeof(cf)); }
-        for (int k = 0; k < cfl && fn < 1023; k++) {   // 0 octet si pur diacritique (supprime)
-            fold[fn] = cf[k];
-            src0[fn] = i;
-            src1[fn] = i + cl;
-            fn++;
-        }
-        i += cl;
-    }
-    fold[fn] = 0;
+    int  fn = smatch_fold_map(name, (int)strlen(name), fold, 1024, src0, src1);
 
     const char *m = strstr(fold, s_qf);
     if (!m) return 0;

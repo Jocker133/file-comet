@@ -8,6 +8,7 @@
 #include "renamebatch.h"
 #include "collections.h"
 #include "prunegate.h"
+#include "grep.h"
 #include "utf8.h"
 #include "fileops.h"
 #include "i18n.h"
@@ -720,6 +721,93 @@ static void test_prunegate(void) {
     prunegate_free(&g);
     CHECK_EQ(g.n, 0);
     CHECK(g.dir[0] == 0);
+}
+
+static void test_grep(void) {
+    GrepOpts o; memset(&o, 0, sizeof(o)); o.accents = 1;
+    GrepNeedle n; GrepHit h[16]; GrepStats st;
+    const char *txt = "premiere ligne\r\nLe CAFE du matin\nun cafe, deux cafes\nrien ici\n";
+
+    // Casse ignoree par defaut ; deux correspondances sur une meme ligne comptent deux fois.
+    grep_prepare(&n, "cafe", &o);
+    int k = grep_buffer(txt, strlen(txt), &n, h, 16, &st);
+    CHECK_EQ(k, 3);
+    CHECK_EQ(h[0].line, 2); CHECK_STR(h[0].text, "Le CAFE du matin");   // CR retire
+    CHECK_EQ(h[0].lo, 3); CHECK_EQ(h[0].hi, 7);
+    CHECK_EQ(h[1].line, 3); CHECK_EQ(h[2].line, 3);
+    CHECK_EQ(st.lines, 4); CHECK(!st.truncated); CHECK_EQ(st.folded_lines, 0);   // tout ASCII : zero repli
+
+    // Mot entier : "cafes" ne compte plus, "cafe," oui.
+    o.whole_word = 1; grep_prepare(&n, "cafe", &o);
+    CHECK_EQ(grep_buffer(txt, strlen(txt), &n, h, 16, &st), 2);
+    o.whole_word = 0;
+
+    // Casse exacte : CAFE exclu.
+    o.match_case = 1; grep_prepare(&n, "cafe", &o);
+    CHECK_EQ(grep_buffer(txt, strlen(txt), &n, h, 16, &st), 2);
+    o.match_case = 0;
+
+    // ACCENTS : "cafe" trouve "cafe" accentue, et la plage rendue est celle des octets d'ORIGINE
+    // (c a f + 2 octets pour le e accentue = 5 octets), pas celle de la forme repliee.
+    const char *acc = "un caf\xC3\xA9 serr\xC3\xA9\n";
+    grep_prepare(&n, "cafe", &o);
+    k = grep_buffer(acc, strlen(acc), &n, h, 16, &st);
+    CHECK_EQ(k, 1); CHECK_EQ(h[0].lo, 3); CHECK_EQ(h[0].hi, 8); CHECK_EQ(st.folded_lines, 1);
+    CHECK(memcmp(h[0].text + h[0].lo, "caf\xC3\xA9", 5) == 0);
+    // ...et l'aiguille accentuee trouve les formes sans accent.
+    grep_prepare(&n, "caf\xC3\xA9", &o);
+    CHECK_EQ(grep_buffer(txt, strlen(txt), &n, h, 16, &st), 3);
+    // Accents NON ignores : le e accentue n'est plus un e.
+    o.accents = 0; grep_prepare(&n, "cafe", &o);
+    CHECK_EQ(grep_buffer(acc, strlen(acc), &n, h, 16, &st), 0);
+    o.accents = 1;
+
+    // Plafond : on s'arrete et on le dit.
+    grep_prepare(&n, "cafe", &o);
+    CHECK_EQ(grep_buffer(txt, strlen(txt), &n, h, 2, &st), 2); CHECK(st.truncated);
+
+    // Ligne longue : l'extrait est une fenetre autour du match, rognee des deux cotes, et la
+    // plage est recalee dans la fenetre.
+    char longl[600]; memset(longl, 'x', 599); longl[599] = 0; memcpy(longl + 400, "cafe", 4);
+    k = grep_buffer(longl, 599, &n, h, 16, &st);
+    CHECK_EQ(k, 1); CHECK(h[0].cut_left); CHECK(h[0].cut_right);
+    CHECK((int)strlen(h[0].text) < GREP_EXCERPT);
+    CHECK(memcmp(h[0].text + h[0].lo, "cafe", 4) == 0);
+    // ...sans jamais couper un caractere UTF-8 en deux : la fenetre commence sur un octet de tete.
+    char longu[700]; for (int i = 0; i < 690; i += 2) { longu[i] = '\xC3'; longu[i + 1] = '\xA9'; }
+    memcpy(longu + 400, "cafe", 4); longu[690] = 0;
+    k = grep_buffer(longu, 690, &n, h, 16, &st);
+    CHECK_EQ(k, 1); CHECK(((unsigned char)h[0].text[0] & 0xC0) != 0x80);
+    CHECK(memcmp(h[0].text + h[0].lo, "cafe", 4) == 0);
+
+    // Aiguille vide : refusee, pas "tout matche".
+    grep_prepare(&n, "", &o);
+    CHECK_EQ(grep_buffer(txt, strlen(txt), &n, h, 16, &st), GREP_BAD_NEEDLE);
+    CHECK(grep_is_binary("abc\0def", 7)); CHECK(!grep_is_binary("abcdef", 6));
+
+    // --- Fichiers : BOM UTF-8 saute, UTF-16 converti, binaire ecarte, plafond de taille.
+    char tmp[MAX_PATH], f[MAX_PATH + 64];
+    GetTempPathA(MAX_PATH, tmp);
+    grep_prepare(&n, "cafe", &o);
+    snprintf(f, sizeof(f), "%sfc_grep_u8.txt", tmp);
+    { FILE *fp = NULL; fopen_s(&fp, f, "wb"); CHECK(fp != NULL);
+      if (fp) { fputs("\xEF\xBB\xBFligne un\ncaf\xC3\xA9 ici\n", fp); fclose(fp); } }
+    k = grep_file(f, &n, h, 16, &st); CHECK_EQ(k, 1); CHECK_EQ(h[0].line, 2); CHECK_EQ(h[0].lo, 0);
+    DeleteFileA(f);
+    snprintf(f, sizeof(f), "%sfc_grep_u16.txt", tmp);
+    { FILE *fp = NULL; fopen_s(&fp, f, "wb"); CHECK(fp != NULL);
+      if (fp) { const wchar_t *w = L"\xFEFFun\ncaf\x00E9 en utf-16\n"; fwrite(w, 2, wcslen(w), fp); fclose(fp); } }
+    k = grep_file(f, &n, h, 16, &st); CHECK_EQ(k, 1); CHECK_EQ(h[0].line, 2);
+    CHECK_STR(h[0].text, "caf\xC3\xA9 en utf-16");
+    DeleteFileA(f);
+    snprintf(f, sizeof(f), "%sfc_grep_bin.dat", tmp);
+    { FILE *fp = NULL; fopen_s(&fp, f, "wb"); CHECK(fp != NULL);
+      if (fp) { fwrite("cafe\0\0\0cafe", 1, 11, fp); fclose(fp); } }
+    CHECK_EQ(grep_file(f, &n, h, 16, &st), GREP_SKIP_BINARY);
+    o.max_bytes = 4; grep_prepare(&n, "cafe", &o);
+    CHECK_EQ(grep_file(f, &n, h, 16, &st), GREP_SKIP_SIZE);
+    DeleteFileA(f);
+    CHECK_EQ(grep_file("C:\\n_existe_pas_fc\\x.txt", &n, h, 16, &st), GREP_ERR_OPEN);
 }
 
 static void test_query_key(void) {
@@ -1954,6 +2042,7 @@ int main(void) {
     RUN_TEST(test_rename_batch);
     RUN_TEST(test_collections);
     RUN_TEST(test_prunegate);
+    RUN_TEST(test_grep);
 
     RUN_TEST(test_filter_relation);
     RUN_TEST(test_filter_match);

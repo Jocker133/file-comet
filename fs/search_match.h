@@ -53,4 +53,12 @@ int  smatch(const char *name, const char *query);
 // d'appels par frame, cache de la requete repliee) ; thread UI uniquement.
 int  smatch_find_range(const char *name, const char *query, int *lo, int *hi);
 
+// Repli codepoint par codepoint AVEC CARTE DE RETOUR : pour chaque octet replie, [src0, src1) =
+// la plage d'octets du codepoint d'origine dans `s`. C'est ce qui permet de retrouver, dans le
+// texte tel qu'il est ecrit, la plage a surligner apres une recherche sur la forme repliee.
+// `s` n'a pas a etre termine par 0 : on s'arrete a `len`. Sans etat, donc utilisable sur
+// n'importe quel thread -- c'est la voie du grep, ligne par ligne, sur les workers.
+// Renvoie la longueur repliee (out termine par 0 ; src0/src1 ont out_cap entrees).
+int  smatch_fold_map(const char *s, int len, char *out, int out_cap, int *src0, int *src1);
+
 #endif // SEARCH_MATCH_H
