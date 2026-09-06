@@ -9,6 +9,7 @@
 #include "collections.h"
 #include "prunegate.h"
 #include "grep.h"
+#include "grepset.h"
 #include "utf8.h"
 #include "fileops.h"
 #include "i18n.h"
@@ -810,21 +811,90 @@ static void test_grep(void) {
     CHECK_EQ(grep_file("C:\\n_existe_pas_fc\\x.txt", &n, h, 16, &st), GREP_ERR_OPEN);
 }
 
-static void test_query_phrase(void) {
-    char ph[128];
-    // Les mots-cles reconnus sortent, le reste reste, dans l'ordre, un espace entre chaque.
-    query_phrase("salle type:image de ext:pdf bain", ph, sizeof(ph));   CHECK_STR(ph, "salle de bain");
-    // Un mot-cle a valeur inconnue n'en est pas un : il fait partie de la phrase.
-    query_phrase("type:banane rouge", ph, sizeof(ph));                  CHECK_STR(ph, "type:banane rouge");
-    // "-mot" reste tel quel : l'exclusion est une regle de nom, pas de texte.
-    query_phrase("devis -brouillon", ph, sizeof(ph));                   CHECK_STR(ph, "devis -brouillon");
-    // Espaces multiples et tabulations : normalises.
-    query_phrase("  a \t b  ", ph, sizeof(ph));                          CHECK_STR(ph, "a b");
-    query_phrase("type:document", ph, sizeof(ph));                      CHECK_STR(ph, "");
-    query_phrase("", ph, sizeof(ph));                                   CHECK_STR(ph, "");
-    query_phrase(NULL, ph, sizeof(ph));                                 CHECK_STR(ph, "");
-    // Capacite : on s'arrete a un jeton entier, jamais au milieu.
-    query_phrase("abcdef ghijkl", ph, 8);                               CHECK_STR(ph, "abcdef");
+static void write_small_file(const char *path, const char *text) {
+    FILE *fp = NULL; fopen_s(&fp, path, "wb"); CHECK(fp != NULL);
+    if (fp) { fputs(text, fp); fclose(fp); }
+}
+static int abort_always(void *ctx) { (void)ctx; return 1; }
+
+static void test_grepset(void) {
+    // --- Masque de noms : motifs separes par virgules/espaces, '*' et '?', casse ignoree.
+    CHECK(grepset_mask_match("main.c", "*.c"));
+    CHECK(grepset_mask_match("MAIN.C", "*.c"));
+    CHECK(!grepset_mask_match("main.h", "*.c"));
+    CHECK(grepset_mask_match("main.h", "*.c, *.h"));
+    CHECK(grepset_mask_match("main.h", "*.c *.h"));
+    CHECK(grepset_mask_match("x", ""));          // vide : tout passe
+    CHECK(grepset_mask_match("x", " , "));       // fait de separateurs : pareil
+    CHECK(grepset_mask_match("x", NULL));
+    CHECK(grepset_mask_match("a1.txt", "a?.txt")); CHECK(!grepset_mask_match("a12.txt", "a?.txt"));
+    CHECK(grepset_mask_match("readme", "read*"));  CHECK(grepset_mask_match("abc", "*"));
+    CHECK(grepset_mask_match("abc", "a*b*c"));     CHECK(!grepset_mask_match("abd", "a*b*c"));
+    CHECK(grepset_mask_match("x.tar.gz", "*.gz")); CHECK(grepset_mask_match("x.tar.gz", "*.tar.*"));
+    CHECK(!grepset_mask_match("", "?"));           CHECK(grepset_mask_match("", "*"));
+
+    // --- Parcours : un petit arbre dans %TEMP%.
+    char tmp[MAX_PATH], root[MAX_PATH + 32], p[MAX_PATH + 96];
+    GetTempPathA(MAX_PATH, tmp);
+    snprintf(root, sizeof(root), "%sfc_grepset", tmp);
+    CreateDirectoryA(root, NULL);
+    snprintf(p, sizeof(p), "%s\\sub", root);       CreateDirectoryA(p, NULL);
+    snprintf(p, sizeof(p), "%s\\sub\\deep", root); CreateDirectoryA(p, NULL);
+    snprintf(p, sizeof(p), "%s\\empty", root);     CreateDirectoryA(p, NULL);
+    snprintf(p, sizeof(p), "%s\\a.txt", root);          write_small_file(p, "hello");
+    snprintf(p, sizeof(p), "%s\\b.c", root);            write_small_file(p, "int x;");
+    snprintf(p, sizeof(p), "%s\\sub\\c.txt", root);     write_small_file(p, "c");
+    snprintf(p, sizeof(p), "%s\\sub\\deep\\d.txt", root); write_small_file(p, "dd");
+
+    GrepSet s; grepset_init(&s);
+    // A plat : les deux fichiers de la racine, un seul dossier lu.
+    CHECK(grepset_walk(&s, root, 0, NULL, NULL));
+    CHECK_EQ(s.n, 2); CHECK_EQ(s.dirs, 1);
+    CHECK_STR(grepset_dir(&s, 0), root);
+    CHECK_EQ(s.f[0].dir_off, s.f[1].dir_off);   // le dossier n'est pose qu'une fois par dossier
+    {   // taille relevee au passage
+        int ia = strcmp(grepset_name(&s, 0), "a.txt") == 0 ? 0 : 1;
+        CHECK_STR(grepset_name(&s, ia), "a.txt"); CHECK_EQ((int)s.f[ia].size, 5);
+    }
+    // Ajout d'un fichier seul.
+    CHECK(grepset_add(&s, root, "solo.txt", 3)); CHECK_EQ(s.n, 3);
+    CHECK_STR(grepset_name(&s, 2), "solo.txt");
+    grepset_free(&s);
+
+    // En profondeur : quatre fichiers, quatre dossiers lus (dont le vide) ; les fichiers de la
+    // racine AVANT ceux des enfants (largeur d'abord), et d.txt tout au fond.
+    grepset_init(&s);
+    CHECK(grepset_walk(&s, root, 1, NULL, NULL));
+    CHECK_EQ(s.n, 4); CHECK_EQ(s.dirs, 4); CHECK(!s.truncated);
+    CHECK_STR(grepset_dir(&s, 0), root); CHECK_STR(grepset_dir(&s, 1), root);
+    {   int id = -1;
+        for (int i = 0; i < s.n; i++) if (strcmp(grepset_name(&s, i), "d.txt") == 0) id = i;
+        CHECK(id >= 0);
+        if (id >= 0) { const char *d = grepset_dir(&s, id); size_t dl = strlen(d);
+                       CHECK(dl > 9 && strcmp(d + dl - 9, "\\sub\\deep") == 0); }
+    }
+    grepset_free(&s);
+
+    // Abandon : sonde a chaque entree, le parcours rend 0 et n'a rien range.
+    grepset_init(&s);
+    CHECK(!grepset_walk(&s, root, 1, abort_always, NULL));
+    CHECK_EQ(s.n, 0);
+    grepset_free(&s);
+
+    // Dossier inexistant : pas une erreur, juste rien.
+    grepset_init(&s);
+    CHECK(grepset_walk(&s, "C:\\n_existe_pas_fc_grepset", 1, NULL, NULL));
+    CHECK_EQ(s.n, 0); CHECK_EQ(s.dirs, 0);
+    grepset_free(&s);
+
+    snprintf(p, sizeof(p), "%s\\sub\\deep\\d.txt", root); DeleteFileA(p);
+    snprintf(p, sizeof(p), "%s\\sub\\c.txt", root);       DeleteFileA(p);
+    snprintf(p, sizeof(p), "%s\\b.c", root);              DeleteFileA(p);
+    snprintf(p, sizeof(p), "%s\\a.txt", root);            DeleteFileA(p);
+    snprintf(p, sizeof(p), "%s\\sub\\deep", root);        RemoveDirectoryA(p);
+    snprintf(p, sizeof(p), "%s\\sub", root);              RemoveDirectoryA(p);
+    snprintf(p, sizeof(p), "%s\\empty", root);            RemoveDirectoryA(p);
+    RemoveDirectoryA(root);
 }
 
 static void test_query_key(void) {
@@ -2060,7 +2130,7 @@ int main(void) {
     RUN_TEST(test_collections);
     RUN_TEST(test_prunegate);
     RUN_TEST(test_grep);
-    RUN_TEST(test_query_phrase);
+    RUN_TEST(test_grepset);
 
     RUN_TEST(test_filter_relation);
     RUN_TEST(test_filter_match);

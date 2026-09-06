@@ -66,6 +66,12 @@ int  grep_buffer(const char *buf, size_t len, const GrepNeedle *n, GrepHit *hits
 // Ouvre, lit, decode (BOM UTF-8 / UTF-16), ecarte le binaire, puis grep_buffer.
 int  grep_file(const char *abs_path, const GrepNeedle *n, GrepHit *hits, int cap, GrepStats *st);
 
+// La moitie "lecture" de grep_file, seule : le fichier entier en UTF-8 (BOM traites, binaire
+// ecarte, termine par 0), a liberer par free. NULL et un code GREP_SKIP_* / GREP_ERR_* dans `err`
+// sinon. Sert a l'apercu d'une correspondance, qui doit lire le fichier exactement comme la
+// passe l'a lu -- sinon la ligne 4471 de l'un ne serait pas la ligne 4471 de l'autre.
+char *grep_load_text(const char *abs_path, size_t max_bytes, size_t *out_n, int *err);
+
 // Un octet nul dans le premier bloc : ce n'est pas du texte.
 int  grep_is_binary(const char *buf, size_t len);
 

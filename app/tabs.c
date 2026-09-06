@@ -16,7 +16,6 @@
 #include "i18n.h"       // tr, STR_SIDEBAR_DRIVES
 #include "places.h"     // THISPC_PATH
 #include "collections.h" // une collection porte son nom sur son onglet
-#include "grepsearch.h"  // la passe de contenu se libere avec l'onglet
 #include "arena.h"
 
 // Libelle d'un onglet = dernier segment du chemin ("C:\Projets" -> "Projets", "C:\" -> "C:").
@@ -79,7 +78,6 @@ void tab_free(int idx) {
     if (g_tabs[idx].search_arena_sorted.base) arena_destroy(&g_tabs[idx].search_arena_sorted);
     if (g_tabs[idx].search_arena_f.base)      arena_destroy(&g_tabs[idx].search_arena_f);
     if (g_tabs[idx].search_arena_fp.base)     arena_destroy(&g_tabs[idx].search_arena_fp);
-    grep_free_pane(&g_tabs[idx], idx);
     for (int i = 0; i < g_tabs[idx].search_worker_arenas_count; i++) {
         if (g_tabs[idx].search_worker_arenas[i].base)
             arena_destroy(&g_tabs[idx].search_worker_arenas[i]);

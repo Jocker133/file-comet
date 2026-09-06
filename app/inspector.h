@@ -56,6 +56,11 @@ int  inspector_sel_multi(void);         // 1 si le recapitulatif est affiche
 int  inspector_sel_sort(void);          // 0 = par nombre, 1 = par taille (persiste)
 void inspector_set_sel_sort(int mode);
 
+// Ouvre l'apercu (s'il ne l'est pas) et amene la ligne `line` (a partir de 1) de `abs_path` a
+// l'ecran des que ce fichier est affiche -- tout de suite s'il l'est deja, sinon au prochain
+// inspector_set_file qui le nomme. Le fichier est lu comme du texte quelle que soit son extension.
+void inspector_goto_line(const char *abs_path, int line);
+
 // La selection a (peut-etre) change : charge `abs_path` si different du fichier courant.
 // `name` = nom seul (icone), `type_label` = libelle de type (carte d'infos), `is_dir`.
 void inspector_set_file(const char *abs_path, const char *name,

@@ -127,6 +127,14 @@ static int    g_txt_nlines = 0;
 static int    g_txt_active = 0;      // 1 = le fichier courant s'affiche en mode texte
 static float  g_txt_scroll = 0.0f;
 static int    g_txt_sel_a = 0, g_txt_sel_b = 0;   // selection en offsets d'OCTETS (a = ancre)
+// ALLER A UNE LIGNE (recherche dans le contenu). La demande peut preceder le chargement -- la
+// navigation vers le dossier est asynchrone, le fichier arrive apres -- donc elle attend par
+// CHEMIN, et ne s'applique qu'au fichier qu'elle nomme. Le defilement lui-meme se pose au dessin,
+// seul endroit ou la hauteur du cadre et le decoupage en segments sont connus.
+static char   g_goto_path[1024] = "";
+static int    g_goto_line = 0;         // en attente (0 = rien)
+static int    g_txt_goto = 0;          // a appliquer au prochain dessin
+static int    g_txt_mark = 0;          // ligne marquee (bande discrete), 0 = aucune
 static float  g_tx_x, g_tx_y, g_tx_w, g_tx_h;     // zone de texte de la derniere frame (hit-test)
 
 // LIGNES D'AFFICHAGE : les lignes du fichier, re-coupees a la largeur du cadre (word-wrap).
@@ -392,6 +400,18 @@ static void drop_text(void) {
     g_txt_active = 0;
     g_txt_scroll = 0.0f;
     g_txt_sel_a = g_txt_sel_b = 0;
+    g_txt_goto = 0; g_txt_mark = 0;
+}
+
+void inspector_goto_line(const char *abs_path, int line) {
+    if (!abs_path || line <= 0) return;
+    if (!g_open) g_open = 1;
+    if (strcmp(abs_path, g_path) == 0 && g_txt_active) { g_txt_goto = line; g_dirty = 1; return; }
+    snprintf(g_goto_path, sizeof(g_goto_path), "%s", abs_path);
+    g_goto_line = line;
+    // Le meme fichier deja affiche autrement qu'en texte (extension inconnue : grande icone) :
+    // on oublie le memo pour que le prochain set_file le recharge, en texte cette fois.
+    if (strcmp(abs_path, g_path) == 0) g_path[0] = 0;
 }
 
 // Avance d'UN caractere (pointe par s+off, longueur nx-off octets). Voie rapide ASCII via
@@ -979,7 +999,11 @@ void inspector_set_file(const char *abs_path, const char *name,
             load_pdf_page(wpath, 0);
         } else {
             load_image(wpath);
-            if (!g_tex && is_text_ext(name)) load_text(wpath);
+            // Un fichier ou la recherche a trouve du texte EST du texte, quelle que soit son
+            // extension : on le charge comme tel quand une ligne y est attendue.
+            int wanted = g_goto_line > 0 && strcmp(abs_path, g_goto_path) == 0;
+            if (!g_tex && (is_text_ext(name) || wanted)) load_text(wpath);
+            if (wanted && g_txt_active) { g_txt_goto = g_goto_line; g_goto_line = 0; g_goto_path[0] = 0; }
         }
     }
     if (g_props_loaded == 0 && g_info == 2) request_props(wpath);   // carte complete deja ouverte
@@ -1879,6 +1903,21 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         // Word-wrap a la largeur COURANTE du cadre : recalcule si le separateur a bouge.
         if (g_wrap_w != g_tx_w || !g_wraps) wrap_rebuild(g_tx_w);
 
+        // Ligne demandee : son premier segment au tiers du cadre, ce qui laisse lire ce qui
+        // precede sans reculer ; puis une bande discrete tant que le fichier reste affiche.
+        if (g_txt_goto > 0 && g_wraps) {
+            int target = (g_txt_goto <= g_txt_nlines) ? g_txt_lines[g_txt_goto - 1] : g_txt_len;
+            int wi = 0;
+            while (wi < g_nwraps && g_wraps[wi].a < target) wi++;
+            g_txt_scroll = (float)wi * lh - g_tx_h * 0.33f;
+            g_txt_mark = g_txt_goto; g_txt_goto = 0;
+        }
+        int mark_a = -1, mark_b = -1;
+        if (g_txt_mark > 0 && g_txt_mark <= g_txt_nlines) {
+            mark_a = g_txt_lines[g_txt_mark - 1];
+            mark_b = (g_txt_mark < g_txt_nlines) ? g_txt_lines[g_txt_mark] : g_txt_len + 1;
+        }
+
         float maxs = (float)g_nwraps * lh - g_tx_h;
         if (maxs < 0.0f) maxs = 0.0f;
         if (g_txt_scroll < 0.0f)  g_txt_scroll = 0.0f;
@@ -1893,6 +1932,12 @@ int inspector_build_emit(const Theme *th, int w, int h) {
             int ls = g_wraps[li].a;
             int le = g_wraps[li].b;
             float y = g_tx_y + (float)li * lh - g_txt_scroll;
+
+            if (mark_a >= 0 && ls >= mark_a && ls < mark_b) {
+                Color mc = th->accent; mc.a = 0.14f;
+                cnt += push_rect(&g_frame_arena, g_tx_x - 4.0f * dpi, y, g_tx_w + 8.0f * dpi, lh,
+                                 COL(mc), 2.0f, g_tx_x - 4.0f * dpi, g_tx_y, g_tx_w + 8.0f * dpi, g_tx_h);
+            }
 
             char line[1024];
             int n = le - ls;

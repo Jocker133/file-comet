@@ -98,12 +98,6 @@ int  query_key_clear(char *text, int cap, const char *key);
 // cliquee etait DEJA la seule -- auquel cas il faut l'eteindre, pas la reposer.
 int  query_key_count(const char *text, const char *key);
 
-// La PHRASE d'une requete : tout ce qui n'est pas un mot-cle reconnu, dans l'ordre, un espace
-// entre chaque jeton. C'est ce que la recherche dans le CONTENU cherche -- les mots-cles
-// (type:, ext:), eux, continuent de restreindre quels fichiers sont ouverts. "-mot" reste dans
-// la phrase tel quel : l'exclusion est une regle sur les noms, pas sur le texte d'un fichier.
-void query_phrase(const char *text, char *out, int cap);
-
 // Bits de categorie (QC_*) d'un nom de fichier, d'apres son extension ; 0 si aucune.
 // L'index de noms s'en sert pour CACHER la categorie dans l'entree au moment de l'indexation :
 // filtrer sur "type:document" n'a alors plus a suivre le pointeur vers le pool de noms, ni a

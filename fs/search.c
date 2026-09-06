@@ -19,7 +19,6 @@
 #include "query.h"
 #include "pool.h"
 #include "zipfmt.h"   // recherche DANS une archive .zip (index depuis le repertoire central)
-#include "grepsearch.h" // la seconde passe (contenu) s'annule avec l'index qu'elle lit
 
 // =============================== § Recherche parallele ========================
 // === Recherche recursive PARALLELE (fork-join sur le threadpool) ===
@@ -610,9 +609,6 @@ void search_shared_wait_then_free(SearchShared *sh) {
 void cancel_search(Pane *pane, int idx) {
     if (!pane->searching) return;
     LOG("cancel_search pane=%d gen=%d", idx, pane->search_gen);
-    grep_cancel(pane, idx);   // la passe de contenu lit l'index qu'on va rendre
-    pane->grep_mode = 0;
-
     pane->search_gen++;
     InterlockedExchange(&g_search_cur_gen[idx], (LONG)pane->search_gen);
 
@@ -690,8 +686,6 @@ static void final_merge(Pane *pn) {
     SearchShared *sh = pn->search_shared;
     if (!sh) return;
     double _t0 = now_ms();
-    // La passe de contenu lit search_files/reldir : on la stoppe avant de les remplacer.
-    grep_cancel(pn, (int)(pn - g_tabs));
 
     // 1. Totaux et stats
     int wcount = sh->worker_count;   // capture (sh est libere avant le LOG final)
@@ -877,9 +871,6 @@ static void apply_filter_impl(Pane *pane, const char *newq, int force_full) {
     if (!force_full && strcmp(pane->search_query, newq) == 0) return;
     double _t0 = now_ms();
     FilterRelation rel = force_full ? FILTER_DISJOINT : filter_relation(pane->search_query, newq);
-    // Recherche dans le CONTENU : le resultat ne depend pas du texte tape mais de la passe qui
-    // l'a lu -- aucun raccourci de retrecissement ne tient.
-    if (pane->grep_mode) rel = FILTER_DISJOINT;
     // Le RETRECISSEMENT en place (FILTER_EXTENSION) suppose qu'ajouter des caracteres ne peut
     // que retirer des resultats. Vrai pour des termes de nom -- un terme exige de plus ne fait
     // qu'enlever. FAUX des qu'un mot-cle entre en jeu : en tapant "type:ima" puis "type:image",
@@ -907,10 +898,6 @@ static void apply_filter_impl(Pane *pane, const char *newq, int force_full) {
     // et la pastille "type:dossier" doit pouvoir les ramener. Le comportement suit donc la
     // question posee, sans reglage a decouvrir.
     int drop_dirs = !newq[0];
-    // En mode CONTENU une entree passe si la passe y a trouve quelque chose ET si les mots-cles
-    // de la requete (type:, ext:) l'acceptent. Les termes de nom, eux, sont la PHRASE cherchee
-    // dans les fichiers : on ne les applique pas aux noms.
-    int grep_mode = pane->grep_mode;
 
     if (rel == FILTER_EXTENSION) {
         // newq etend oldq : on tightening en place sur search_filtered.
@@ -920,7 +907,7 @@ static void apply_filter_impl(Pane *pane, const char *newq, int force_full) {
             if (!(drop_dirs && pane->search_files.entries[idx].is_dir) &&
                 query_match_folded(&q, pane->search_files.entries[idx].name,
                                    pane->search_foldn[idx],
-                                   pane->search_files.entries[idx].is_dir)) {   // (jamais en mode contenu)
+                                   pane->search_files.entries[idx].is_dir)) {
                 pane->search_filtered[w++] = idx;
                 if (pane->search_files.entries[idx].is_dir) mf++; else mfi++;
             }
@@ -933,12 +920,7 @@ static void apply_filter_impl(Pane *pane, const char *newq, int force_full) {
         for (int i = 0; i < pane->search_sorted_count; i++) {
             int idx = pane->search_sorted[i];
             const FileEntry *fe = &pane->search_files.entries[idx];
-            int ok;
-            if (grep_mode)
-                ok = !fe->is_dir && pane->grep_n && pane->grep_n[idx] > 0 &&
-                     query_shape_ok(&q, fe->name, fe->is_dir);
-            else
-                ok = !(drop_dirs && fe->is_dir) &&
+            int ok = !(drop_dirs && fe->is_dir) &&
                      query_match_folded(&q, fe->name, pane->search_foldn[idx], fe->is_dir);
             if (ok) {
                 f_dst[w++] = idx;

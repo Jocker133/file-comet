@@ -1,0 +1,85 @@
+#ifndef GREPOP_H
+#define GREPOP_H
+
+// RECHERCHE DANS LE CONTENU : le POPUP et son modele.
+//
+// Un geste, pas un lieu. Ctrl+Maj+F ouvre une boite au-dessus du volet ; on tape, la passe part
+// quand la phrase se pose ; Echap referme, et rien n'occupe l'ecran tant qu'on ne cherche pas.
+// La boite a sa propre PORTEE -- le dossier courant, son sous-arbre, la selection -- qui n'est
+// pas le filtre du listing : on cherche d'un cote, on range de l'autre, et la liste derriere
+// n'est jamais filtree par ce qu'on trouve ici.
+//
+// Ce fichier tient l'etat VIVANT du popup et l'orchestration (ensemble de fichiers, passe,
+// apercu) ; la saisie (WndProc) et le dessin (build_frame_ui) restent dans main.c et LISENT
+// cet etat -- le partage habituel (cf. tfpop.h).
+
+#include "app.h"
+#include "editfield.h"
+#include "grepsearch.h"
+
+#define GREPOP_DEBOUNCE_MS 250.0   // la pause qui separe deux mots quand on tape
+
+enum { GREPOP_SCOPE_FOLDER = 0, GREPOP_SCOPE_TREE = 1, GREPOP_SCOPE_SEL = 2 };
+
+// --- Etat vivant ---
+extern int       g_grepop_open;
+extern char      g_grepop_query[GREP_NEEDLE];
+extern char      g_grepop_mask[128];
+extern EditField g_grepop_ef, g_grepop_mask_ef;
+extern int       g_grepop_focus;       // 0 = la phrase, 1 = le masque
+extern int       g_grepop_case;        // casse exacte
+extern int       g_grepop_word;        // mot entier
+extern int       g_grepop_scope;       // GREPOP_SCOPE_*
+extern int       g_grepop_sel;         // correspondance selectionnee (-1 = aucune)
+extern float     g_grepop_scroll;      // defilement de la liste (px)
+extern char      g_grepop_root[1024];  // dossier d'ou l'on cherche (chemins relatifs a lui)
+extern int       g_grepop_selcount;    // elements selectionnes a l'ouverture (portee Selection)
+// Rects poses par le dessin, lus par la saisie (clic dehors, molette).
+extern float     g_grepop_x, g_grepop_y, g_grepop_w, g_grepop_h;
+extern float     g_grepop_list_y, g_grepop_list_h;
+extern float     g_grepop_rowh;        // hauteur d'une ligne de resultat (molette, pages)
+extern int       g_grepop_reveal;      // la selection a bouge au clavier : l'amener a l'ecran
+
+// --- Resultats de la derniere passe terminee ---
+extern GrepResults g_grepop_res;
+extern GrepNeedle  g_grepop_needle;    // celle des resultats affiches (surlignage de l'apercu)
+
+// Ouvre sur `root`. `folders` = points de depart des portees Dossier/Sous-dossiers (le dossier
+// courant, ou les membres d'une collection) ; `sel` = la selection, pour la portee Selection.
+// Tout est copie : l'appelant peut passer des chaines de frame.
+void grepop_open(const char *root, const char *const *folders, int nfolders,
+                 const char *const *sel, int nsel);
+void grepop_close(void);
+void grepop_set_scope(int scope);
+void grepop_toggle_case(void);
+void grepop_toggle_word(void);
+
+// Par image : construit l'ensemble quand la portee change, lance la passe quand la phrase s'est
+// posee, fusionne quand elle finit. Pose g_dirty tant que quelque chose bouge.
+void grepop_tick(void);
+// 0 = au repos, 1 = parcours des dossiers, 2 = passe en vol (`done`/`total` = avancement).
+int  grepop_status(int *done, int *total);
+int  grepop_busy(void);   // quelque chose tourne : garder la boucle eveillee
+int  grepop_set_count(void);   // fichiers dans la portee (-1 tant que l'ensemble n'est pas pret)
+
+// Une correspondance : son dossier absolu, son nom, son chemin, son dossier RELATIF a la racine.
+const char *grepop_hit_dir(int i);
+const char *grepop_hit_name(int i);
+void        grepop_hit_path(int i, char *out, int cap);
+void        grepop_hit_reldir(int i, char *out, int cap);
+
+// APERCU du fichier de la correspondance `i` : charge (avec cache) et rend 1 si du texte est la.
+int  grepop_preview_load(int i);
+int  grepop_preview_nlines(void);
+// Copie la ligne `line` (a partir de 1), tabulations converties, CR/LF retires ; rend sa longueur.
+int  grepop_preview_line(int line, char *out, int cap);
+
+// ACTIVATION (Entree, double-clic) : le popup se ferme et laisse une demande de navigation que
+// main.c consomme hors emission -- aller au dossier, selectionner le fichier, ouvrir l'apercu
+// a la ligne.
+void grepop_activate(int i);
+extern char g_grepop_go_dir[1024];
+extern char g_grepop_go_name[520];
+extern int  g_grepop_go_line;   // 0 = rien a faire
+
+#endif // GREPOP_H

@@ -244,24 +244,23 @@ static char *utf16_to_utf8(char *raw, size_t n, int be, size_t *out_n) {
     return u;
 }
 
-int grep_file(const char *abs_path, const GrepNeedle *q, GrepHit *hits, int cap, GrepStats *st) {
-    if (!q || q->len <= 0) return GREP_BAD_NEEDLE;
+char *grep_load_text(const char *abs_path, size_t max_bytes, size_t *out_n, int *err) {
+    *out_n = 0; *err = 0;
     wchar_t w[1024];
-    if (!files_long_wpath(abs_path, w, 1024)) return GREP_ERR_OPEN;
+    if (!files_long_wpath(abs_path, w, 1024)) { *err = GREP_ERR_OPEN; return NULL; }
     // Partage TOTAL : un fichier ouvert en ecriture par un autre logiciel doit rester lisible,
     // c'est le cas de la moitie des documents sur lesquels on cherche.
     HANDLE h = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-    if (h == INVALID_HANDLE_VALUE) return GREP_ERR_OPEN;
+    if (h == INVALID_HANDLE_VALUE) { *err = GREP_ERR_OPEN; return NULL; }
     LARGE_INTEGER sz;
-    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0) { CloseHandle(h); return GREP_ERR_OPEN; }
-    if (q->o.max_bytes && (unsigned long long)sz.QuadPart > q->o.max_bytes) { CloseHandle(h); return GREP_SKIP_SIZE; }
-    if (sz.QuadPart == 0) { CloseHandle(h); return 0; }
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0) { CloseHandle(h); *err = GREP_ERR_OPEN; return NULL; }
+    if (max_bytes && (unsigned long long)sz.QuadPart > max_bytes) { CloseHandle(h); *err = GREP_SKIP_SIZE; return NULL; }
 
     size_t n = 0;
     char *buf = read_all(h, (size_t)sz.QuadPart, &n);
     CloseHandle(h);
-    if (!buf) return GREP_ERR_MEM;
+    if (!buf) { *err = GREP_ERR_MEM; return NULL; }
 
     // BOM : UTF-8 (saute), UTF-16 LE/BE (converti). Le test binaire vient APRES : un fichier
     // UTF-16 est plein d'octets nuls et n'est pourtant que du texte.
@@ -270,16 +269,26 @@ int grep_file(const char *abs_path, const GrepNeedle *q, GrepHit *hits, int cap,
     if (n >= 2 && u[0] == 0xFF && u[1] == 0xFE) {
         memmove(buf, buf + 2, n - 2); n -= 2;
         buf = utf16_to_utf8(buf, n, 0, &n);
-        if (!buf) return GREP_ERR_MEM;
+        if (!buf) { *err = GREP_ERR_MEM; return NULL; }
     } else if (n >= 2 && u[0] == 0xFE && u[1] == 0xFF) {
         memmove(buf, buf + 2, n - 2); n -= 2;
         buf = utf16_to_utf8(buf, n, 1, &n);
-        if (!buf) return GREP_ERR_MEM;
+        if (!buf) { *err = GREP_ERR_MEM; return NULL; }
     } else if (n >= 3 && u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF) {
         skip = 3;
     }
-    if (grep_is_binary(buf + skip, n - skip)) { free(buf); return GREP_SKIP_BINARY; }
-    int r = grep_buffer(buf + skip, n - skip, q, hits, cap, st);
+    if (grep_is_binary(buf + skip, n - skip)) { free(buf); *err = GREP_SKIP_BINARY; return NULL; }
+    if (skip) { memmove(buf, buf + skip, n - skip); n -= skip; buf[n] = 0; }
+    *out_n = n;
+    return buf;
+}
+
+int grep_file(const char *abs_path, const GrepNeedle *q, GrepHit *hits, int cap, GrepStats *st) {
+    if (!q || q->len <= 0) return GREP_BAD_NEEDLE;
+    size_t n = 0; int err = 0;
+    char *buf = grep_load_text(abs_path, q->o.max_bytes, &n, &err);
+    if (!buf) return err;
+    int r = grep_buffer(buf, n, q, hits, cap, st);
     free(buf);
     return r;
 }

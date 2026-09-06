@@ -47,7 +47,7 @@ Command g_commands[] = {
     { "ui.palette",   STR_HAM_COMMANDS,  MODK_CTRL | MODK_SHIFT, 'P',    cmd_app, CMDA_OPEN_PALETTE },
     { "ui.goto",      STR_HAM_GOTO,      MODK_CTRL, 'P',                 cmd_app, CMDA_OPEN_GOTO },
     // Chercher dans le CONTENU des fichiers : le raccourci que tout le monde connait deja.
-    { "search.content", STR_CMD_GREP,    MODK_CTRL | MODK_SHIFT, 'F',    cmd_app, CMDA_GREP_MODE },
+    { "search.content", STR_CMD_GREP,    MODK_CTRL | MODK_SHIFT, 'F',    cmd_app, CMDA_GREP_OPEN },
     // Panneaux.
     { "panel.splitv", STR_CMDA_SPLITV,   0,          VK_F6,              cmd_app, CMDA_SPLIT_V },
     { "panel.splith", STR_CMDA_SPLITH,   MODK_SHIFT, VK_F6,              cmd_app, CMDA_SPLIT_H },

@@ -55,7 +55,7 @@ enum {
     CMDA_ROTATE_CW, CMDA_ROTATE_CCW,    // pivoter la VUE de l'apercu (le fichier n'est pas touche)
     CMDA_ORDER_UP, CMDA_ORDER_DOWN,     // ranger a la main : monter/descendre la selection d'un cran
     CMDA_UNDO, CMDA_REDO,               // journal d'annulation des operations sur fichiers
-    CMDA_GREP_MODE,                     // chercher dans le CONTENU des fichiers (bascule du champ)
+    CMDA_GREP_OPEN,                     // chercher dans le CONTENU des fichiers (le popup)
 };
 void command_app_action(int what);   // definie dans main.c
 

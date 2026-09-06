@@ -1,71 +1,70 @@
-// fs/grepsearch.c -- la seconde passe (contenu) sur l'index de recherche. Voir grepsearch.h.
+// fs/grepsearch.c -- la passe (contenu) sur un ensemble de fichiers. Voir grepsearch.h.
 
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include "grepsearch.h"
-#include "search.h"    // search_refilter
 #include "files.h"     // files_path_join
 #include "pool.h"      // pool_submit, pool_aborting
-#include "arena.h"
+#include "app.h"       // g_hwnd, LOG
 
-volatile LONG g_grep_cur_gen[MAX_TABS];
-
-typedef struct GrepShared GrepShared;   // opaque pour app.h, concret ici
-
-#define GREP_CHUNK  64    // entrees prises d'un coup par un worker : assez pour amortir
+#define GREP_CHUNK  64    // fichiers pris d'un coup par un worker : assez pour amortir
                           // l'atomique, assez peu pour que les gros fichiers se repartissent
 #define GREP_JOBS   16    // taches soumises au pool ; chacune boucle sur les tranches
 
-typedef struct GrepRec { int entry; int off; int n; } GrepRec;   // une entree qui a des hits
+typedef struct GrepRec { int file; int off; int n; } GrepRec;   // un fichier qui a des hits
 
 typedef struct GrepWorker {
-    int      gen;
+    LONG     run_id;       // la passe a laquelle il appartient (cf. acquire_worker)
     Arena    hits_arena;   // GrepHit[] contigus
     GrepHit *hits;
     int      hit_count;
     Arena    rec_arena;    // GrepRec[] contigus
     GrepRec *recs;
     int      rec_count;
-    int      files_scanned, files_hit, skip_bin, skip_size;
+    int      files_scanned, files_hit, skip_bin, skip_size, skip_mask;
 } GrepWorker;
 
-struct GrepShared {
-    int              gen, pane;
-    volatile LONG    next;          // prochaine entree a distribuer
+struct GrepRun {
+    LONG             id;            // unique, jamais reutilise
+    const GrepSet   *set;
+    GrepNeedle       needle;
+    char             mask[128];
+    volatile LONG    cancel;
+    volatile LONG    next;          // prochain fichier a distribuer
     volatile LONG    outstanding;   // taches en vol ; 0 => fin
     volatile LONG    done;
     volatile LONG    total_hits;    // pour le plafond global
     volatile LONG    truncated;
-    int              count;
-    GrepNeedle       needle;
-    const FileEntry *entries;       // instantane des tableaux de l'index (le proprietaire
-    char           **reldir;        // -- le panneau -- ne les remplace qu'apres grep_cancel)
-    char             root[1024];
+    unsigned long long t0;
     CRITICAL_SECTION lock;
     GrepWorker      *workers[64];
     int              worker_count;
 };
 
+// Le worker d'un thread est retrouve par le NUMERO de la passe, jamais par son adresse : la
+// passe precedente est liberee avec ses workers, et calloc rend volontiers la meme adresse a la
+// suivante -- comparer des pointeurs aurait fait ecrire les resultats dans un worker mort.
 __declspec(thread) static GrepWorker *t_gw;
-__declspec(thread) static int         t_gw_gen;
+__declspec(thread) static LONG        t_gw_id;
+static volatile LONG s_run_seq;
 
-static int grep_aborted(const GrepShared *sh) {
-    return pool_aborting() || g_grep_cur_gen[sh->pane] != (LONG)sh->gen || sh->truncated;
+static int run_aborted(const GrepRun *r) {
+    return pool_aborting() || r->cancel || r->truncated;
 }
 
-static GrepWorker *acquire_worker(GrepShared *sh) {
-    if (t_gw && t_gw_gen == sh->gen) return t_gw;
+static GrepWorker *acquire_worker(GrepRun *r) {
+    if (t_gw && t_gw_id == r->id) return t_gw;
     GrepWorker *w = (GrepWorker *)calloc(1, sizeof(GrepWorker));
     if (!w) return NULL;
-    w->gen = sh->gen;
+    w->run_id = r->id;
     w->hits_arena = arena_create((size_t)GREP_HITS_MAX * sizeof(GrepHit));   // reserve, commit a la demande
     w->rec_arena  = arena_create((size_t)GREP_HITS_MAX * sizeof(GrepRec));
-    EnterCriticalSection(&sh->lock);
-    if (sh->worker_count < 64) sh->workers[sh->worker_count++] = w;
+    EnterCriticalSection(&r->lock);
+    if (r->worker_count < 64) r->workers[r->worker_count++] = w;
     else LOG("grep: workers[] PLEIN -- resultats du thread %lu perdus", GetCurrentThreadId());
-    LeaveCriticalSection(&sh->lock);
-    t_gw = w; t_gw_gen = sh->gen;
+    LeaveCriticalSection(&r->lock);
+    t_gw = w; t_gw_id = r->id;
     return w;
 }
 
@@ -76,192 +75,143 @@ static void worker_free(GrepWorker *w) {
     free(w);
 }
 
-static void shared_free(GrepShared *sh) {
-    for (int i = 0; i < sh->worker_count; i++) worker_free(sh->workers[i]);
-    DeleteCriticalSection(&sh->lock);
-    free(sh);
+static void run_free(GrepRun *r) {
+    for (int i = 0; i < r->worker_count; i++) worker_free(r->workers[i]);
+    DeleteCriticalSection(&r->lock);
+    free(r);
 }
 
 static void CALLBACK grep_job_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
     (void)inst;
-    GrepShared *sh = (GrepShared *)ctx;
-    GrepWorker *w = grep_aborted(sh) ? NULL : acquire_worker(sh);
+    GrepRun *r = (GrepRun *)ctx;
+    const GrepSet *set = r->set;
+    GrepWorker *w = run_aborted(r) ? NULL : acquire_worker(r);
     if (w) {
         GrepHit local[GREP_PER_FILE];
         for (;;) {
-            if (grep_aborted(sh)) break;
-            LONG start = InterlockedExchangeAdd(&sh->next, GREP_CHUNK);
-            if (start >= (LONG)sh->count) break;
-            LONG end = start + GREP_CHUNK; if (end > (LONG)sh->count) end = (LONG)sh->count;
+            if (run_aborted(r)) break;
+            LONG start = InterlockedExchangeAdd(&r->next, GREP_CHUNK);
+            if (start >= (LONG)set->n) break;
+            LONG end = start + GREP_CHUNK; if (end > (LONG)set->n) end = (LONG)set->n;
             for (LONG i = start; i < end; i++) {
-                if (grep_aborted(sh)) break;
-                const FileEntry *e = &sh->entries[i];
-                if (e->is_dir) continue;
-                if (sh->needle.o.max_bytes && e->size > sh->needle.o.max_bytes) { w->skip_size++; continue; }
-                char dir[1024], path[1200];
-                const char *rel = sh->reldir[i];
-                if (rel && rel[0]) files_path_join(dir, sizeof(dir), sh->root, rel);
-                else               snprintf(dir, sizeof(dir), "%s", sh->root);
-                files_path_join(path, sizeof(path), dir, e->name);
+                if (run_aborted(r)) break;
+                const char *name = grepset_name(set, (int)i);
+                if (r->mask[0] && !grepset_mask_match(name, r->mask)) { w->skip_mask++; continue; }
+                if (r->needle.o.max_bytes && set->f[i].size > r->needle.o.max_bytes) { w->skip_size++; continue; }
+                char path[1200];
+                files_path_join(path, sizeof(path), grepset_dir(set, (int)i), name);
                 GrepStats st;
-                int r = grep_file(path, &sh->needle, local, GREP_PER_FILE, &st);
+                int k = grep_file(path, &r->needle, local, GREP_PER_FILE, &st);
                 w->files_scanned++;
-                if (r == GREP_SKIP_BINARY) { w->skip_bin++; continue; }
-                if (r == GREP_SKIP_SIZE)   { w->skip_size++; continue; }
-                if (r <= 0) continue;
+                if (k == GREP_SKIP_BINARY) { w->skip_bin++; continue; }
+                if (k == GREP_SKIP_SIZE)   { w->skip_size++; continue; }
+                if (k <= 0) continue;
                 // Plafond GLOBAL : on s'arrete net et on le dit, plutot que de rendre un
                 // resultat "complet" qui ne l'est pas.
-                if (InterlockedExchangeAdd(&sh->total_hits, r) + r > GREP_HITS_MAX) {
-                    InterlockedExchange(&sh->truncated, 1);
+                if (InterlockedExchangeAdd(&r->total_hits, k) + k > GREP_HITS_MAX) {
+                    InterlockedExchange(&r->truncated, 1);
                     break;
                 }
-                GrepHit *dst = arena_push_array(&w->hits_arena, GrepHit, r);
+                GrepHit *dst = arena_push_array(&w->hits_arena, GrepHit, k);
                 if (w->hit_count == 0) w->hits = dst;
-                memcpy(dst, local, (size_t)r * sizeof(GrepHit));
+                memcpy(dst, local, (size_t)k * sizeof(GrepHit));
                 GrepRec *rc = arena_push_struct(&w->rec_arena, GrepRec);
                 if (w->rec_count == 0) w->recs = rc;
-                rc->entry = (int)i; rc->off = w->hit_count; rc->n = r;
-                w->hit_count += r; w->rec_count++;
+                rc->file = (int)i; rc->off = w->hit_count; rc->n = k;
+                w->hit_count += k; w->rec_count++;
                 w->files_hit++;
             }
         }
     }
-    if (InterlockedDecrement(&sh->outstanding) == 0) {
-        InterlockedExchange(&sh->done, 1);
+    if (InterlockedDecrement(&r->outstanding) == 0) {
+        InterlockedExchange(&r->done, 1);
         PostMessageA(g_hwnd, WM_APP, 0, 0);
     }
     CloseThreadpoolWork(work);
 }
 
-static void pane_results_reset(Pane *pane) {
-    pane->grep_hits = NULL; pane->grep_off = NULL; pane->grep_n = NULL;
-    pane->grep_files_hit = pane->grep_files_scanned = 0;
-    pane->grep_skip_bin = pane->grep_skip_size = 0;
-    pane->grep_total_hits = 0; pane->grep_truncated = 0;
-}
+GrepRun *grep_run_start(const GrepSet *set, const GrepNeedle *needle, const char *mask) {
+    if (!set || !needle || needle->len <= 0) return NULL;
+    GrepRun *r = (GrepRun *)calloc(1, sizeof(GrepRun));
+    if (!r) return NULL;
+    r->id     = InterlockedIncrement(&s_run_seq);
+    r->set    = set;
+    r->needle = *needle;
+    if (mask) snprintf(r->mask, sizeof(r->mask), "%s", mask);
+    r->t0 = GetTickCount64();
+    InitializeCriticalSection(&r->lock);
 
-void grep_cancel(Pane *pane, int idx) {
-    pane->grep_gen++;
-    InterlockedExchange(&g_grep_cur_gen[idx], (LONG)pane->grep_gen);
-    if (pane->grep_shared) {
-        GrepShared *sh = pane->grep_shared;
-        while (sh->outstanding > 0) Sleep(1);   // les workers voient la generation et lachent vite
-        shared_free(sh);
-        pane->grep_shared = NULL;
-    }
-    pane->grep_running = 0;
-    pane->grep_done    = 0;
-    pane->grep_query[0] = 0;
-    pane_results_reset(pane);
-}
-
-void grep_request(Pane *pane, int idx, const char *phrase) {
-    grep_cancel(pane, idx);
-    if (!phrase || !phrase[0] || !pane->search_done || pane->search_files.count <= 0) return;
-
-    GrepShared *sh = (GrepShared *)calloc(1, sizeof(GrepShared));
-    if (!sh) return;
-    GrepOpts o; memset(&o, 0, sizeof(o));
-    o.accents = 1; o.max_bytes = GREP_MAX_BYTES;
-    grep_prepare(&sh->needle, phrase, &o);
-    if (sh->needle.len <= 0) { free(sh); return; }
-
-    sh->gen     = pane->grep_gen;
-    sh->pane    = idx;
-    sh->count   = pane->search_files.count;
-    sh->entries = pane->search_files.entries;
-    sh->reldir  = pane->search_reldir;
-    snprintf(sh->root, sizeof(sh->root), "%s", pane->search_root);
-    InitializeCriticalSection(&sh->lock);
-
-    int jobs = (sh->count + GREP_CHUNK - 1) / GREP_CHUNK;
+    int jobs = (set->n + GREP_CHUNK - 1) / GREP_CHUNK;
     if (jobs > GREP_JOBS) jobs = GREP_JOBS;
     if (jobs < 1) jobs = 1;
-    sh->outstanding = jobs;
-
-    pane->grep_shared  = sh;
-    pane->grep_running = 1;
-    pane->grep_done    = 0;
-    pane->grep_t0_ms   = GetTickCount64();
-    snprintf(pane->grep_query, sizeof(pane->grep_query), "%s", phrase);
-    LOG("grep_request pane=%d \"%s\" sur %d entrees, %d taches", idx, phrase, sh->count, jobs);
-    for (int j = 0; j < jobs; j++) pool_submit(grep_job_run, sh);
+    r->outstanding = jobs;
+    LOG("grep_run \"%s\" sur %d fichiers, %d taches", needle->raw, set->n, jobs);
+    for (int j = 0; j < jobs; j++) pool_submit(grep_job_run, r);
+    return r;
 }
 
-static void grep_merge(Pane *pane, int idx) {
-    GrepShared *sh = pane->grep_shared;
-    int count = sh->count;
+int grep_run_done(const GrepRun *r)     { return r ? (r->done != 0) : 1; }
+int grep_run_progress(const GrepRun *r) {
+    if (!r) return 0;
+    LONG n = r->next;
+    return n > (LONG)r->set->n ? r->set->n : (int)n;
+}
+
+void grep_run_cancel(GrepRun *r) {
+    if (!r) return;
+    InterlockedExchange(&r->cancel, 1);
+    while (r->outstanding > 0) Sleep(1);   // les workers voient le drapeau et lachent vite
+    run_free(r);
+}
+
+// Les enregistrements de tous les workers, tries par fichier : c'est ce qui rend la liste
+// groupee, et dans l'ordre de l'ensemble, quel que soit l'ordre d'arrivee des tranches.
+typedef struct RecRef { int file; int worker; int off; int n; } RecRef;
+static int recref_cmp(const void *a, const void *b) {
+    const RecRef *x = (const RecRef *)a, *y = (const RecRef *)b;
+    return (x->file > y->file) - (x->file < y->file);
+}
+
+void grep_run_collect(GrepRun *r, GrepResults *out, Arena *arena) {
+    memset(out, 0, sizeof(*out));
+    if (!r) return;
+    while (r->outstanding > 0) Sleep(1);   // grep_run_done a ete vu ; ceinture
+
     int total = 0, recs = 0;
-    int fs = 0, fh = 0, sb = 0, ss = 0;
-    for (int w = 0; w < sh->worker_count; w++) {
-        GrepWorker *gw = sh->workers[w];
+    for (int w = 0; w < r->worker_count; w++) {
+        GrepWorker *gw = r->workers[w];
         total += gw->hit_count; recs += gw->rec_count;
-        fs += gw->files_scanned; fh += gw->files_hit; sb += gw->skip_bin; ss += gw->skip_size;
+        out->files_scanned += gw->files_scanned; out->files_hit += gw->files_hit;
+        out->skip_bin += gw->skip_bin; out->skip_size += gw->skip_size; out->skip_mask += gw->skip_mask;
     }
-    if (!pane->grep_arena_h.base) {
-        pane->grep_arena_h = arena_create((size_t)GREP_HITS_MAX * sizeof(GrepHit));
-        pane->grep_arena_i = arena_create((size_t)SEARCH_MAX * 2u * sizeof(int));
-    } else {
-        arena_reset(&pane->grep_arena_h);
-        arena_reset(&pane->grep_arena_i);
-    }
-    GrepHit *hits = (GrepHit *)arena_push_array(&pane->grep_arena_h, GrepHit, total > 0 ? total : 1);
-    int *off = arena_push_array(&pane->grep_arena_i, int, count > 0 ? count : 1);
-    int *n   = arena_push_array(&pane->grep_arena_i, int, count > 0 ? count : 1);
-    memset(n, 0, sizeof(int) * (size_t)(count > 0 ? count : 1));
-    int g = 0;
-    for (int w = 0; w < sh->worker_count; w++) {
-        GrepWorker *gw = sh->workers[w];
-        if (gw->hit_count > 0) memcpy(hits + g, gw->hits, (size_t)gw->hit_count * sizeof(GrepHit));
-        for (int r = 0; r < gw->rec_count; r++) {
-            GrepRec *rc = &gw->recs[r];
-            if (rc->entry >= 0 && rc->entry < count) { off[rc->entry] = g + rc->off; n[rc->entry] = rc->n; }
+    RecRef *refs = (RecRef *)malloc(sizeof(RecRef) * (size_t)(recs > 0 ? recs : 1));
+    int k = 0;
+    if (refs) {
+        for (int w = 0; w < r->worker_count; w++) {
+            GrepWorker *gw = r->workers[w];
+            for (int i = 0; i < gw->rec_count; i++) {
+                refs[k].file = gw->recs[i].file; refs[k].worker = w;
+                refs[k].off = gw->recs[i].off;   refs[k].n = gw->recs[i].n; k++;
+            }
         }
-        g += gw->hit_count;
+        qsort(refs, (size_t)k, sizeof(RecRef), recref_cmp);
     }
-    pane->grep_hits = hits; pane->grep_off = off; pane->grep_n = n;
-    pane->grep_total_hits = total; pane->grep_files_hit = fh; pane->grep_files_scanned = fs;
-    pane->grep_skip_bin = sb; pane->grep_skip_size = ss;
-    pane->grep_truncated = sh->truncated ? 1 : 0;
-    pane->grep_ms = GetTickCount64() - pane->grep_t0_ms;
-    LOG("grep: \"%s\" -> %d correspondances dans %d fichiers (%d lus, %d binaires, %d trop gros%s) en %llu ms",
-        pane->grep_query, total, fh, fs, sb, ss, sh->truncated ? ", TRONQUE" : "",
-        (unsigned long long)pane->grep_ms);
-    shared_free(sh);
-    pane->grep_shared  = NULL;
-    pane->grep_running = 0;
-    pane->grep_done    = 1;
-    search_refilter(pane);
-    (void)idx; (void)recs;
-}
-
-void grep_consume(void) {
-    for (int i = 0; i < MAX_TABS; i++) {
-        if (!g_tab_used[i]) continue;
-        Pane *pn = &g_tabs[i];
-        if (pn->grep_shared && pn->grep_shared->done) grep_merge(pn, i);
+    arena_reset(arena);
+    GrepHit *hits = arena_push_array(arena, GrepHit, total > 0 ? total : 1);
+    int *hf = arena_push_array(arena, int, total > 0 ? total : 1);
+    int g = 0;
+    for (int i = 0; i < k; i++) {
+        GrepWorker *gw = r->workers[refs[i].worker];
+        memcpy(hits + g, gw->hits + refs[i].off, (size_t)refs[i].n * sizeof(GrepHit));
+        for (int j = 0; j < refs[i].n; j++) hf[g + j] = refs[i].file;
+        g += refs[i].n;
     }
-}
-
-void grep_tick(Pane *pane, int idx) {
-    if (!pane->grep_mode || !pane->search_done) return;
-    if (strcmp(pane->grep_pending, pane->grep_query) == 0) return;   // deja lancee ou faite
-    if (now_ms() - pane->grep_pending_t < GREP_DEBOUNCE_MS) return;  // la phrase bouge encore
-    if (!pane->grep_pending[0]) { grep_cancel(pane, idx); search_refilter(pane); return; }
-    grep_request(pane, idx, pane->grep_pending);
-}
-
-int grep_entry_hits(const Pane *pane, int ei, const GrepHit **out) {
-    if (out) *out = NULL;
-    if (!pane->grep_n || !pane->grep_hits || ei < 0 || ei >= pane->search_files.count) return 0;
-    int n = pane->grep_n[ei];
-    if (n <= 0) return 0;
-    if (out) *out = pane->grep_hits + pane->grep_off[ei];
-    return n;
-}
-
-void grep_free_pane(Pane *pane, int idx) {
-    grep_cancel(pane, idx);
-    if (pane->grep_arena_h.base) arena_destroy(&pane->grep_arena_h);
-    if (pane->grep_arena_i.base) arena_destroy(&pane->grep_arena_i);
+    free(refs);
+    out->hits = hits; out->hit_file = hf; out->n = g;
+    out->truncated = r->truncated ? 1 : 0;
+    out->ms = GetTickCount64() - r->t0;
+    LOG("grep: \"%s\" -> %d correspondances dans %d fichiers (%d lus, %d binaires, %d trop gros, %d hors masque%s) en %llu ms",
+        r->needle.raw, g, out->files_hit, out->files_scanned, out->skip_bin, out->skip_size,
+        out->skip_mask, out->truncated ? ", TRONQUE" : "", (unsigned long long)out->ms);
+    run_free(r);
 }

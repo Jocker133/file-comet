@@ -183,30 +183,6 @@ void query_parse(Query *q, const char *text) {
     }
 }
 
-void query_phrase(const char *text, char *out, int cap) {
-    if (!out || cap <= 0) return;
-    out[0] = 0;
-    if (!text) return;
-    Query scratch;
-    int w = 0;
-    for (const char *p = text; *p; ) {
-        while (*p == ' ' || *p == '\t') p++;
-        if (!*p) break;
-        const char *s = p;
-        while (*p && *p != ' ' && *p != '\t') p++;
-        int len = (int)(p - s);
-        if (len <= 0) continue;
-        // Meme test que query_parse : un jeton n'est un mot-cle que s'il est reconnu ET porte une
-        // valeur connue ("type:banane" reste un mot de la phrase).
-        memset(&scratch, 0, sizeof(scratch));
-        if (s[0] != '-' && take_keyword(&scratch, s, len)) continue;
-        if (w + (w ? 1 : 0) + len >= cap) break;
-        if (w) out[w++] = ' ';
-        memcpy(out + w, s, (size_t)len); w += len;
-        out[w] = 0;
-    }
-}
-
 int query_empty(const Query *q) {
     return q->inc_n == 0 && q->exc_n == 0 && q->kinds == 0 && q->ext_n == 0;
 }
