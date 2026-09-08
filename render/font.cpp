@@ -204,6 +204,31 @@ void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
         ec->Release();
     }
 
+    // Police a CHASSE FIXE : celle de Windows Terminal d'abord, puis celle de la console, puis
+    // la vieille garde. Meme taille que le texte, meme atlas.
+    f->dw_mono_face = NULL;
+    {
+        const wchar_t *mono_names[3] = { L"Cascadia Mono", L"Consolas", L"Courier New" };
+        IDWriteFontCollection *mc = NULL;
+        factory->GetSystemFontCollection(&mc, FALSE);
+        for (int n = 0; n < 3 && !f->dw_mono_face; n++) {
+            UINT32 fi = 0; BOOL fe = FALSE;
+            mc->FindFamilyName(mono_names[n], &fi, &fe);
+            if (fe) {
+                IDWriteFontFamily *fam = NULL; mc->GetFontFamily(fi, &fam);
+                IDWriteFont *fo = NULL;
+                fam->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                          DWRITE_FONT_STYLE_NORMAL, &fo);
+                IDWriteFontFace *mface = NULL;
+                fo->CreateFontFace(&mface);
+                f->dw_mono_face = mface;
+                fo->Release(); fam->Release();
+            }
+        }
+        mc->Release();
+    }
+    for (int i = 0; i < 0x10000; i++) f->mono_lookup[i] = -1;
+
     // Atlas GPU (texture R8 remplie a la demande par glTexSubImage2D). Taille selon la
     // police : a fort DPI les glyphes sont plus gros, on double l'atlas pour garder la
     // meme capacite en nombre de glyphes (4 Mo en R8 2048Â², negligeable).
@@ -216,7 +241,7 @@ void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
 // Appele quand l'atlas est plein (ex. dossier plein de noms CJK varies) : les glyphes se
 // re-rasterisent a la demande, seuls ceux reellement visibles reprennent une cellule.
 static void font_atlas_flush(Font *f) {
-    for (int i = 0; i < 0x10000; i++) { f->lookup[i] = -1; f->lookup_gi[i] = -1; }
+    for (int i = 0; i < 0x10000; i++) { f->lookup[i] = -1; f->lookup_gi[i] = -1; f->mono_lookup[i] = -1; }
     memset(f->astral_key, 0, sizeof(f->astral_key));   // 0 = case libre (cf. astral_slot)
     f->glyph_count = 0;
     f->icon_count  = 0;
@@ -255,6 +280,7 @@ void font_shutdown(Font *f) {
     if (f->dw_analyzer)  ((IDWriteTextAnalyzer *)f->dw_analyzer)->Release();
     if (f->dw_icon_face) ((IDWriteFontFace *)f->dw_icon_face)->Release();
     if (f->dw_emoji_face)((IDWriteFontFace *)f->dw_emoji_face)->Release();
+    if (f->dw_mono_face) ((IDWriteFontFace *)f->dw_mono_face)->Release();
     if (f->dw_face)      ((IDWriteFontFace *)f->dw_face)->Release();
     if (f->dw_params)    ((IDWriteRenderingParams *)f->dw_params)->Release();
     if (f->dw_rt)        ((IDWriteBitmapRenderTarget *)f->dw_rt)->Release();
@@ -391,6 +417,33 @@ static Glyph *font_get_glyph(Font *f, unsigned int cp) {
     } else {
         f->lookup[cp] = idx;
     }
+    return &f->glyphs[idx];
+}
+
+// Le glyphe d'un codepoint dans la face a CHASSE FIXE (BMP seulement : au-dela, et quand la
+// face ne l'a pas, c'est le glyphe de texte -- un caractere lisible vaut mieux qu'un rectangle).
+static Glyph *font_get_glyph_mono(Font *f, unsigned int cp) {
+    if (!f->dw_mono_face || cp >= 0x10000) return font_get_glyph(f, cp);
+    int idx0 = f->mono_lookup[cp];
+    if (idx0 >= 0) return &f->glyphs[idx0];
+    IDWriteFontFace *face = (IDWriteFontFace *)f->dw_mono_face;
+    UINT32 codepoint = cp;
+    UINT16 gi = 0;
+    face->GetGlyphIndices(&codepoint, 1, &gi);
+    if (gi == 0) return font_get_glyph(f, cp);
+    if (f->glyph_count >= FONT_MAX_GLYPHS) font_atlas_flush(f);
+
+    Glyph g = {0};
+    DWRITE_FONT_METRICS fm;
+    face->GetMetrics(&fm);
+    float scale = f->em_size / (float)fm.designUnitsPerEm;
+    DWRITE_GLYPH_METRICS gm;
+    if (FAILED(face->GetDesignGlyphMetrics(&gi, 1, &gm, FALSE))) gm.advanceWidth = 0;
+    g.advance = (float)(int)((float)gm.advanceWidth * scale + 0.5f);
+    raster_glyph_index(f, face, gi, &g);
+    int idx = (f->glyph_count < FONT_MAX_GLYPHS) ? f->glyph_count++ : 0;
+    f->glyphs[idx] = g;
+    f->mono_lookup[cp] = idx;
     return &f->glyphs[idx];
 }
 
@@ -765,6 +818,47 @@ int font_emit_text(Arena *arena, Font *f, const char *str,
         pen_x += gl->advance;
     }
     return count;
+}
+
+int font_emit_text_mono(Arena *arena, Font *f, const char *str,
+                        float x, float y_top,
+                        float r, float g, float b, float a,
+                        float clip_x, float clip_y, float clip_w, float clip_h) {
+    int count = 0;
+    x     = floorf(x + 0.5f);
+    y_top = floorf(y_top + 0.5f);
+    float pen_x = x;
+    for (const char *p = str; *p; ) {
+        unsigned int cp = utf8_decode(&p);
+        if (cp < 32) continue;
+        Glyph *gl = font_get_glyph_mono(f, cp);
+        if (gl->w > 0.0f && gl->h > 0.0f) {
+            size_t save = arena->pos;
+            Shape *s = arena_push_struct(arena, Shape);
+            s->x = pen_x + gl->offset_x;  s->y = y_top + gl->offset_y;
+            s->w = gl->w;                 s->h = gl->h;
+            s->r = r; s->g = g; s->b = b; s->a = a;
+            s->radius_tl = s->radius_tr = s->radius_br = s->radius_bl = 0.0f;
+            s->clip_x = clip_x; s->clip_y = clip_y; s->clip_w = clip_w; s->clip_h = clip_h;
+            s->tex_u0 = gl->u0; s->tex_v0 = gl->v0;
+            s->tex_u1 = gl->u1; s->tex_v1 = gl->v1;
+            s->use_texture = 1.0f;
+            if (shape_clip_clamp(s)) count++;
+            else arena_pop_to(arena, save);
+        }
+        pen_x += gl->advance;
+    }
+    return count;
+}
+
+float font_text_width_mono(Font *f, const char *str) {
+    float w = 0.0f;
+    for (const char *p = str; *p; ) {
+        unsigned int cp = utf8_decode(&p);
+        if (cp < 32) continue;
+        w += font_get_glyph_mono(f, cp)->advance;
+    }
+    return w;
 }
 
 float font_text_width(Font *f, const char *str) {

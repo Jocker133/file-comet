@@ -34,6 +34,7 @@
 #include "collections.h"   // ensembles nommes d'elements ranges par l'utilisateur
 #include "crashdump.h"     // minidump sur plantage, a cote de l'executable
 #include "grepop.h"        // recherche dans le CONTENU des fichiers : le popup et son modele
+#include <share.h>         // _SH_DENYNO : journal lisible pendant que l'application tourne
 #include "undo.h"        // journal d'annulation des operations sur fichiers // couleur de reperage posee sur un element (menu contextuel)
 #include "itemorder.h"  // ordre manuel d'un dossier (Ctrl+fleches)
 #include "tooltip.h"    // infobulles de survol : service commun (app/tooltip.c)
@@ -664,6 +665,12 @@ static int mouse_over_histpop(void) {
 // Echap le ferme en WM_KEYDOWN ; le caractere 27 qui SUIT en WM_CHAR trouverait le popup deja
 // ferme et irait fermer l'apercu derriere -- deux fermetures pour une touche. On l'avale.
 static int g_grepop_eat_esc = 0;
+// Clic dans la bande de TITRE popup ouvert : on suspend le jugement, comme pour le cadenas. On
+// y attrape la fenetre pour la deplacer, et perdre le popup en la bougeant reviendrait a
+// interdire de le lire ailleurs sur l'ecran ; un simple clic, lui, doit bien le fermer. La
+// reponse vient au relache : la fenetre a-t-elle bouge ? (grepop_hdr_resolve)
+static int   g_grepop_hdr = 0;
+static POINT g_grepop_hdr_org;
 static int mouse_over_grepop(void) {
     return g_grepop_open && (float)g_mouse_x >= g_grepop_x && (float)g_mouse_x < g_grepop_x + g_grepop_w &&
            (float)g_mouse_y >= g_grepop_y && (float)g_mouse_y < g_grepop_y + g_grepop_h;
@@ -1513,6 +1520,17 @@ static void lockpop_hdr_resolve(HWND hwnd) {
         g_dirty = 1; if (g_ready) render_frame(hwnd);
     }
 }
+// Meme regle pour le popup de recherche dans le contenu : la fenetre n'a pas bouge = c'etait
+// un clic, il ferme ; elle a bouge = c'etait un deplacement, le popup reste.
+static void grepop_hdr_resolve(HWND hwnd) {
+    if (!g_grepop_hdr) return;
+    g_grepop_hdr = 0;
+    RECT rw; GetWindowRect(hwnd, &rw);
+    if (rw.left == g_grepop_hdr_org.x && rw.top == g_grepop_hdr_org.y && g_grepop_open) {
+        grepop_close();
+        g_dirty = 1; if (g_ready) render_frame(hwnd);
+    }
+}
 // start_rename / commit_rename / create_new_entry / collect_selected_paths -> app/fileactions.c.
 // pane_at / divider_at / leaf_strip_at -> declarees dans tabs.h.
 // settings_save / settings_load / restore_window -> declarees dans settings.h.
@@ -2114,11 +2132,19 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
                     g_dirty = 1; if (g_ready) render_frame(hwnd);
                     if (g_grepop_ef.drag || g_grepop_mask_ef.drag) SetCapture(hwnd);
+                    return 0;
+                }
+                if (g_mouse_y < (int)LEAF_TAB_H) {
+                    // Bande de titre : on laisse le clic suivre son cours (deplacement, onglets)
+                    // et l'on tranche au relache, quand on saura si la fenetre a bouge.
+                    RECT rw; GetWindowRect(hwnd, &rw);
+                    g_grepop_hdr_org.x = rw.left; g_grepop_hdr_org.y = rw.top;
+                    g_grepop_hdr = 1;
                 } else {
                     grepop_close();
                     g_dirty = 1; if (g_ready) render_frame(hwnd);
+                    return 0;
                 }
-                return 0;
             }
             // Panneau d'historique : dedans -> g_click (les lignes traitent) ; dehors -> ferme.
             if (g_histpop_open) {
@@ -2294,6 +2320,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 ReleaseCapture();
                 SendMessageA(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, lparam);   // BLOQUE jusqu'au relache
                 lockpop_hdr_resolve(hwnd);   // ce chemin AVALE le relache : c'est ici qu'on tranche
+                grepop_hdr_resolve(hwnd);
                 if (g_bcpop_hdr_t) {   // popup du fil d'Ariane ouvert : clic rapide = fermer, maintien = garder
                     if (GetTickCount64() - g_bcpop_hdr_t < 250) g_bcpop_open = 0;
                     g_bcpop_hdr_t = 0;
@@ -2368,6 +2395,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                             ReleaseCapture();
                             SendMessageA(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, lparam);   // BLOQUE jusqu'au relache
                             lockpop_hdr_resolve(hwnd);   // ce chemin AVALE le relache : c'est ici qu'on tranche
+                            grepop_hdr_resolve(hwnd);
                             if (g_bcpop_hdr_t) {   // popup du fil d'Ariane ouvert : clic rapide = fermer, maintien = garder
                                 if (GetTickCount64() - g_bcpop_hdr_t < 250) g_bcpop_open = 0;
                                 g_bcpop_hdr_t = 0;
@@ -2397,6 +2425,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
         case WM_LBUTTONUP:
             lockpop_hdr_resolve(hwnd);   // clic dans le header qui n'a pas pris la fenetre (onglets)
+            grepop_hdr_resolve(hwnd);
             g_fdrag_arm = 0;   // press sur une ligne relache sans mouvement : simple clic
             if (g_selrun_drag) {   // fin de l'extension d'une plage (deja peinte, image par image)
                 g_selrun_drag = 0; g_selrun_pane = -1;
@@ -6440,21 +6469,32 @@ static int grepop_field(const Theme *th, EditField *ef, char *buf, const char *h
     return count;
 }
 
+// Largeur d'un PREFIXE en chasse fixe (les extraits et l'apercu sont dans cette face : du texte
+// qu'on lit en colonnes, et dont les correspondances doivent s'aligner sous les yeux).
+static float mono_prefix_width(const char *s, int n) {
+    char tmp[1032];
+    if (n < 0) n = 0;
+    if (n > (int)sizeof(tmp) - 1) n = (int)sizeof(tmp) - 1;
+    memcpy(tmp, s, (size_t)n); tmp[n] = 0;
+    return font_text_width_mono(&g_font, tmp);
+}
+
 static int draw_grepop(const Theme *th, int w, int h) {
     if (!g_grepop_open) return 0;
     int   count = 0;
     float dpi = g_dpi_scale, lh = g_font.line_height;
     float pad = 10.0f * dpi;
-    float pw = 900.0f * dpi; if (pw > (float)w - 48.0f) pw = (float)w - 48.0f;
-    float ph = 640.0f * dpi; if (ph > (float)h - 48.0f) ph = (float)h - 48.0f;
+    // Une grande boite : on y LIT, et une ligne de code veut de la largeur.
+    float pw = (float)w * 0.84f; if (pw < 900.0f * dpi) pw = 900.0f * dpi; if (pw > (float)w - 48.0f) pw = (float)w - 48.0f;
+    float ph = (float)h * 0.86f; if (ph < 640.0f * dpi) ph = 640.0f * dpi; if (ph > (float)h - 48.0f) ph = (float)h - 48.0f;
     float px = (float)(int)(((float)w - pw) * 0.5f);
-    float py = (float)(int)(((float)h - ph) * 0.4f); if (py < 24.0f) py = 24.0f;
+    float py = (float)(int)(((float)h - ph) * 0.45f); if (py < 24.0f) py = 24.0f;
     g_grepop_x = px; g_grepop_y = py; g_grepop_w = pw; g_grepop_h = ph;
 
     // Bandes, de haut en bas : champ, portees, liste, apercu, pied. La liste prend ce qui reste.
     float fieldh = lh + 16.0f * dpi, scopeh = lh + 12.0f * dpi;
-    float rowh = lh + 8.0f * dpi; g_grepop_rowh = rowh;
-    float pvlh = lh + 4.0f * dpi; const int pvn = 7;
+    float rowh = lh + 10.0f * dpi; g_grepop_rowh = rowh;
+    float pvlh = lh + 5.0f * dpi; const int pvn = 9;
     float pvh = pvlh * (float)pvn + lh + 18.0f * dpi;
     float footh = lh + 12.0f * dpi;
     float listy = py + pad + fieldh + 8.0f * dpi + scopeh + 8.0f * dpi;
@@ -6494,7 +6534,11 @@ static int draw_grepop(const Theme *th, int w, int h) {
             count += push_rect(&g_frame_arena, bx, oby, bw, obh, COL(bg), 4.0f * dpi, px, py, pw, ph);
         count += font_emit_text(&g_frame_arena, &g_font, opts[k], bx + 7.0f * dpi, oby + (obh - lh) * 0.5f,
                                 COL(on ? th->accent : th->text_dim), px, py, pw, ph);
-        if (bhov) { g_hover_link = 1; g_hover_text = 0; }
+        if (bhov) {
+            g_hover_link = 1; g_hover_text = 0;
+            if (tooltip_hover(k == 0 ? "grepop.word" : "grepop.case", bx, oby + obh + 6.0f * dpi, TT_BELOW))
+                tooltip_row("", tr(k == 0 ? STR_GREP_TIP_WORD : STR_GREP_TIP_CASE));
+        }
         if (bhov && (g_click || g_dblclick)) { *ovals[k] = !*ovals[k]; g_click = 0; g_dblclick = 0; g_dirty = 1; }
     }
     {   // Clic dans le champ (hors options) : focus + curseur (double-clic : le mot).
@@ -6525,6 +6569,9 @@ static int draw_grepop(const Theme *th, int w, int h) {
         if (thov) {
             count += push_rect(&g_frame_arena, sx, sy, bw, scopeh, COL(th->hover), 4.0f * dpi, px, py, pw, ph);
             g_hover_link = 1;
+            static const char *skeys[3] = { "grepop.scope.folder", "grepop.scope.tree", "grepop.scope.sel" };
+            if (tooltip_hover(skeys[k], sx, sy + scopeh + 4.0f * dpi, TT_BELOW))
+                tooltip_row("", tr(k == 0 ? STR_GREP_TIP_FOLDER : k == 1 ? STR_GREP_TIP_TREE : STR_GREP_TIP_SEL));
         }
         Color tc = dis ? th->text_faint : cur ? th->text : th->text_dim;
         count += font_emit_text(&g_frame_arena, &g_font, lbl, sx + 10.0f * dpi, sy + (scopeh - lh) * 0.5f,
@@ -6608,7 +6655,7 @@ static int draw_grepop(const Theme *th, int w, int h) {
         // La correspondance doit rester VISIBLE meme loin dans la ligne : on decale alors le
         // debut, caractere par caractere, jusqu'a ce qu'elle tienne dans le premier tiers.
         int start = 0;
-        {   float wlo = prefix_width(ex, lo);
+        {   float wlo = mono_prefix_width(ex, lo);
             if (wlo > textw * 0.45f) {
                 float target = wlo - textw * 0.3f, acc = 0.0f;
                 int k = 0;
@@ -6616,7 +6663,7 @@ static int draw_grepop(const Theme *th, int w, int h) {
                     int nx = utf8_next(ex, k);
                     char ch[8]; int cl = nx - k; if (cl > 7) cl = 7;
                     memcpy(ch, ex + k, (size_t)cl); ch[cl] = 0;
-                    acc += font_text_width(&g_font, ch);
+                    acc += font_text_width_mono(&g_font, ch);
                     if (acc > target) break;
                     k = nx;
                 }
@@ -6627,19 +6674,19 @@ static int draw_grepop(const Theme *th, int w, int h) {
         float ellw = 0.0f;
         if (start > 0) {
             const char *ell = "\xE2\x80\xA6";
-            ellw = font_text_width(&g_font, ell) + 2.0f * dpi;
-            count += font_emit_text(&g_frame_arena, &g_font, ell, tx0, ty, COL(th->text_faint), lx, ry, textw, rowh);
+            ellw = font_text_width_mono(&g_font, ell) + 2.0f * dpi;
+            count += font_emit_text_mono(&g_frame_arena, &g_font, ell, tx0, ty, COL(th->text_faint), lx, ry, textw, rowh);
         }
         const char *shown = ex + start;
-        float hx0 = tx0 + ellw + prefix_width(shown, lo - start);
-        float hx1 = tx0 + ellw + prefix_width(shown, hi - start);
+        float hx0 = tx0 + ellw + mono_prefix_width(shown, lo - start);
+        float hx1 = tx0 + ellw + mono_prefix_width(shown, hi - start);
         if (hx1 > tx0 + textw) hx1 = tx0 + textw;
         if (hx1 > hx0) {
             Color hc = th->accent; hc.a = 0.38f;
             count += push_rect(&g_frame_arena, hx0, ry + 3.0f * dpi, hx1 - hx0, rowh - 6.0f * dpi, COL(hc),
                                2.0f * dpi, lx, ry, textw + 8.0f * dpi, rowh);
         }
-        count += font_emit_text(&g_frame_arena, &g_font, shown, tx0 + ellw, ty, COL(th->text), lx, ry, textw, rowh);
+        count += font_emit_text_mono(&g_frame_arena, &g_font, shown, tx0 + ellw, ty, COL(th->text), lx, ry, textw, rowh);
 
         {   // A droite : le nom, et devant lui le dossier relatif, attenue.
             char rel[1024]; grepop_hit_reldir(i, rel, sizeof(rel));
@@ -6688,6 +6735,10 @@ static int draw_grepop(const Theme *th, int w, int h) {
         char numbuf[16]; snprintf(numbuf, sizeof(numbuf), "%d", nl);
         float gut = font_text_width(&g_font, numbuf) + 16.0f * dpi;
         float ly = hy + lh + 8.0f * dpi;
+        // La marge des numeros se separe du texte par un filet : c'est ce qui fait lire les
+        // numeros comme des reperes et non comme le debut de chaque ligne.
+        count += push_rect(&g_frame_arena, pvx + gut + 3.0f * dpi, ly, 1.0f, pvlh * (float)pvn,
+                           COL(th->separator), 0, pvx, pvy, pvw, pvh);
         GrepHit lhit[16];
         for (int k = 0; k < pvn; k++) {
             int line = from + k;
@@ -6710,7 +6761,7 @@ static int draw_grepop(const Theme *th, int w, int h) {
                 int kh = grep_buffer(lbuf, (size_t)ln, &g_grepop_needle, lhit, 16, &st);
                 for (int m = 0; m < kh; m++) {
                     if (lhit[m].cut_left) continue;   // fenetre decalee : la plage n'est plus celle de la ligne
-                    float x0 = tx + prefix_width(lbuf, lhit[m].lo), x1 = tx + prefix_width(lbuf, lhit[m].hi);
+                    float x0 = tx + mono_prefix_width(lbuf, lhit[m].lo), x1 = tx + mono_prefix_width(lbuf, lhit[m].hi);
                     if (x1 > tx + tw) x1 = tx + tw;
                     if (x1 > x0) {
                         Color hc = th->accent; hc.a = 0.38f;
@@ -6719,7 +6770,7 @@ static int draw_grepop(const Theme *th, int w, int h) {
                     }
                 }
             }
-            count += font_emit_text(&g_frame_arena, &g_font, lbuf, tx, y + 2.0f * dpi, COL(th->text), tx, y, tw, pvlh);
+            count += font_emit_text_mono(&g_frame_arena, &g_font, lbuf, tx, y + 2.0f * dpi, COL(th->text), tx, y, tw, pvlh);
         }
     }
 
@@ -6729,7 +6780,12 @@ static int draw_grepop(const Theme *th, int w, int h) {
         char msg[320] = "";
         int setn = grepop_set_count();
         if (status == 1)      snprintf(msg, sizeof(msg), "%s", tr(STR_GREP_WALKING));
-        else if (status == 2) snprintf(msg, sizeof(msg), tr(STR_GREP_RUNNING), st_done, st_total);
+        else if (status == 2) {
+            int w0 = snprintf(msg, sizeof(msg), tr(STR_GREP_RUNNING), st_done, st_total);
+            if (w0 < 0) w0 = 0;
+            // Le parcours court encore : le total est provisoire, et on le dit.
+            if (grepop_walking()) snprintf(msg + w0, sizeof(msg) - (size_t)w0, " \xC2\xB7 %s", tr(STR_GREP_WALKING));
+        }
         else if (g_grepop_query[0] && setn == 0) snprintf(msg, sizeof(msg), "%s", tr(STR_GREP_NOFILES));
         else if (g_grepop_query[0]) {
             int w0 = snprintf(msg, sizeof(msg), tr(STR_GREP_STATS), g_grepop_res.n, g_grepop_res.files_hit);
@@ -15733,7 +15789,9 @@ int main(int argc, char **argv) {
     OleInitialize(NULL);
     QueryPerformanceFrequency(&g_qpc_freq);
     g_log_t0 = now_ms();
-    fopen_s(&g_log_file, "fc_debug.log", "w");
+    // Ouvert SANS interdire la lecture : le journal doit pouvoir se lire pendant que l'application
+    // tourne -- c'est justement quand quelque chose n'en finit pas qu'on veut le regarder.
+    g_log_file = _fsopen("fc_debug.log", "w", _SH_DENYNO);
     // Chronometrage du DEMARRAGE, permanent. Un demarrage lent ne se reproduit pas sur la
     // machine du developpeur : il depend du disque, du shell, et surtout des lecteurs RESEAU
     // montes. Sans releve, on en est reduit a supposer. Le cout est de quelques lignes de log.

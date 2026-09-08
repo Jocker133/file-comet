@@ -52,6 +52,13 @@ typedef struct Font {
     // renvoie .notdef pour un codepoint, on re-tente sur cette face. NULL si absente.
     void  *dw_emoji_face;     // IDWriteFontFace* (emoji), NULL si aucune police d'emoji
 
+    // Police a CHASSE FIXE : une face de plus dans le MEME atlas, a la meme taille, pour le
+    // texte qu'on lit en colonnes -- extraits de code, apercu d'un fichier. Une police a part
+    // (avec son atlas) aurait coute une passe de rendu de plus ; une face de plus ne coute que
+    // sa table. NULL si aucune n'est installee : les emissions "mono" retombent sur le texte.
+    void  *dw_mono_face;      // IDWriteFontFace* (chasse fixe)
+    int    mono_lookup[0x10000];           // codepoint (BMP) -> index dans glyphs, face fixe
+
     int    pen_x, pen_y, row_h;            // packing courant dans l'atlas
     int    lookup[0x10000];                // codepoint (BMP) -> index dans glyphs (-1 = absent)
     // Codepoints HORS BMP (emoji, ecritures rares) : une table plate de 1,1 M d'entrees serait
@@ -97,6 +104,15 @@ int font_emit_text(Arena *arena, Font *f, const char *str,
 
 // Largeur en pixels qu'occuperait `str` (UTF-8).
 float font_text_width(Font *f, const char *str);
+
+// Les memes, en CHASSE FIXE (cf. dw_mono_face). Pas de shaping : c'est du texte qu'on lit en
+// colonnes, pas une ecriture complexe ; un caractere absent de la face fixe prend son glyphe de
+// texte. Meme baseline et meme hauteur de ligne que le texte : les deux se melangent sur une ligne.
+int   font_emit_text_mono(Arena *arena, Font *f, const char *str,
+                          float x, float y_top,
+                          float r, float g, float b, float a,
+                          float clip_x, float clip_y, float clip_w, float clip_h);
+float font_text_width_mono(Font *f, const char *str);
 
 // Dessine une ICONE vectorielle (codepoint de la police d'icones) CENTREE dans la boite
 // (bx,by,bw,bh), teintee par (r,g,b,a). Renvoie le nb de Shapes ajoutees (0 si l'icone

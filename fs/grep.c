@@ -214,10 +214,8 @@ int grep_buffer(const char *buf, size_t len, const GrepNeedle *q, GrepHit *hits,
 // ------------------------------------------------------------------------------------------------
 // Fichier : lecture entiere sous plafond, BOM, binaire.
 
-static char *read_all(HANDLE h, size_t size, size_t *out_n) {
-    char *buf = (char *)malloc(size + 1);
-    if (!buf) return NULL;
-    size_t got = 0;
+// Lit la suite du fichier dans `buf` (dont les `got` premiers octets sont deja la), jusqu'a `size`.
+static void read_rest(HANDLE h, char *buf, size_t got, size_t size, size_t *out_n) {
     while (got < size) {
         DWORD want = (DWORD)((size - got) > (1u << 20) ? (1u << 20) : (size - got));
         DWORD rd = 0;
@@ -226,7 +224,6 @@ static char *read_all(HANDLE h, size_t size, size_t *out_n) {
     }
     buf[got] = 0;
     *out_n = got;
-    return buf;
 }
 
 // UTF-16 -> UTF-8 dans un nouveau tampon (l'ancien est libere). `be` = gros-boutiste.
@@ -257,13 +254,28 @@ char *grep_load_text(const char *abs_path, size_t max_bytes, size_t *out_n, int 
     if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0) { CloseHandle(h); *err = GREP_ERR_OPEN; return NULL; }
     if (max_bytes && (unsigned long long)sz.QuadPart > max_bytes) { CloseHandle(h); *err = GREP_SKIP_SIZE; return NULL; }
 
+    // La TETE d'abord : huit kilo-octets suffisent a reconnaitre un binaire (un octet nul) ou un
+    // BOM. Lire un executable de huit mega-octets pour le jeter ensuite, c'est ce qui coutait
+    // 29 Go de lecture pour une passe sur un disque entier -- les trois quarts des fichiers y
+    // sont binaires. Un fichier UTF-16 est plein d'octets nuls : on ne le juge qu'une fois
+    // converti, comme avant.
+    size_t size = (size_t)sz.QuadPart;
+    unsigned char head[8192];
+    DWORD hn = 0, hwant = (DWORD)(size < sizeof(head) ? size : sizeof(head));
+    if (!ReadFile(h, head, hwant, &hn, NULL)) { CloseHandle(h); *err = GREP_ERR_OPEN; return NULL; }
+    int utf16 = hn >= 2 && ((head[0] == 0xFF && head[1] == 0xFE) || (head[0] == 0xFE && head[1] == 0xFF));
+    if (!utf16) {
+        size_t hs = (hn >= 3 && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF) ? 3 : 0;
+        if (grep_is_binary((const char *)head + hs, hn - hs)) { CloseHandle(h); *err = GREP_SKIP_BINARY; return NULL; }
+    }
+    char *buf = (char *)malloc(size + 1);
+    if (!buf) { CloseHandle(h); *err = GREP_ERR_MEM; return NULL; }
+    memcpy(buf, head, hn);
     size_t n = 0;
-    char *buf = read_all(h, (size_t)sz.QuadPart, &n);
+    read_rest(h, buf, hn, size, &n);
     CloseHandle(h);
-    if (!buf) { *err = GREP_ERR_MEM; return NULL; }
 
-    // BOM : UTF-8 (saute), UTF-16 LE/BE (converti). Le test binaire vient APRES : un fichier
-    // UTF-16 est plein d'octets nuls et n'est pourtant que du texte.
+    // BOM : UTF-8 (saute), UTF-16 LE/BE (converti).
     const unsigned char *u = (const unsigned char *)buf;
     size_t skip = 0;
     if (n >= 2 && u[0] == 0xFF && u[1] == 0xFE) {

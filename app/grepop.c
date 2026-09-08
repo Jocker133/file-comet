@@ -49,23 +49,44 @@ static void strs_copy(char ***arr, int *n, const char *const *src, int count) {
     *n = count;
 }
 
-// --- Construction de l'ensemble, sur un thread du pool ------------------------------------------
+// Memoire du processus, pour les traces : ce qu'on occupe vraiment (working set), le pic, et ce
+// qu'on a engage (commit). C'est la question qu'on se pose sur C:\ entier.
+#define PSAPI_VERSION 2
+#include <psapi.h>
+static void log_mem(const char *when) {
+    PROCESS_MEMORY_COUNTERS_EX pm; pm.cb = sizeof(pm);
+    if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pm, sizeof(pm))) return;
+    LOG("grepop: memoire [%s] : working set %llu Mo (pic %llu Mo), engage %llu Mo (pic %llu Mo)", when,
+        (unsigned long long)pm.WorkingSetSize >> 20, (unsigned long long)pm.PeakWorkingSetSize >> 20,
+        (unsigned long long)pm.PagefileUsage >> 20, (unsigned long long)pm.PeakPagefileUsage >> 20);
+}
+
+// --- L'ensemble et sa construction, sur un thread du pool ---------------------------------------
 // La portee change rarement, la phrase change a chaque touche : l'ensemble se construit a part,
-// une fois, et les passes le relisent. Une construction en vol s'abandonne comme une passe.
+// une fois, et les passes le relisent -- y compris PENDANT sa construction (cf. grepset.h). Il vit
+// sur le tas, a une adresse fixe : la passe en vol le pointe.
 typedef struct SetBuild {
-    GrepSet        set;
+    GrepSet       *set;
     char         **seeds; int n;
     int            recursive;
     volatile LONG  cancel, done;
+    unsigned long long t0;
+    int            next_log;     // prochain jalon de trace (fichiers)
 } SetBuild;
 
-static SetBuild *s_build;        // en cours (NULL sinon)
-static GrepSet   s_set;          // l'ensemble adopte (vide tant que rien n'est fini)
-static int       s_set_ready;
+static GrepSet  *s_set;          // l'ensemble courant (NULL = aucun)
+static SetBuild *s_build;        // sa construction en cours (NULL sinon)
 static int       s_need_set = 1; // la portee a change : reconstruire
 
 static int build_aborted(void *ctx) {
     SetBuild *b = (SetBuild *)ctx;
+    // Trace de progression du parcours, tous les 50 000 fichiers : on sait ou il en est, et ce
+    // qu'il coute -- le seul moyen de repondre a "ca ne finit pas" autrement qu'en attendant.
+    if (b->set->n >= b->next_log) {
+        b->next_log += 50000;
+        LOG("grepop: parcours : %d fichiers, %d dossiers, %llu Mo de noms, t=%llu ms", b->set->n, b->set->dirs,
+            (unsigned long long)(b->set->strs.pos + b->set->files.pos) >> 20, GetTickCount64() - b->t0);
+    }
     return b->cancel || pool_aborting();
 }
 
@@ -79,16 +100,17 @@ static void CALLBACK build_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK w
         WIN32_FILE_ATTRIBUTE_DATA fad;
         if (!GetFileAttributesExW(w, GetFileExInfoStandard, &fad)) continue;   // membre disparu
         if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            grepset_walk(&b->set, p, b->recursive, build_aborted, b);
+            grepset_walk(b->set, p, b->recursive, build_aborted, b);
         } else {
             char dir[1024]; snprintf(dir, sizeof(dir), "%s", p);
             char *bs = strrchr(dir, '\\');
             const char *name = bs ? bs + 1 : dir;
             if (bs) { if (bs == dir + 2 && dir[1] == ':') bs[1] = 0; else *bs = 0; }   // "C:\" garde sa barre
-            grepset_add(&b->set, dir, name,
+            grepset_add(b->set, dir, name,
                         ((unsigned long long)fad.nFileSizeHigh << 32) | fad.nFileSizeLow);
         }
     }
+    grepset_seal(b->set);   // meme abandonne : les lecteurs qui attendent doivent s'arreter
     InterlockedExchange(&b->done, 1);
     PostMessageA(g_hwnd, WM_APP, 0, 0);
     CloseThreadpoolWork(work);
@@ -98,32 +120,14 @@ static void build_cancel(void) {
     if (!s_build) return;
     InterlockedExchange(&s_build->cancel, 1);
     while (!s_build->done) Sleep(1);
-    grepset_free(&s_build->set);
     strs_free(&s_build->seeds, &s_build->n);
     free(s_build);
     s_build = NULL;
 }
 
-static void build_start(void) {
-    build_cancel();
-    SetBuild *b = (SetBuild *)calloc(1, sizeof(SetBuild));
-    if (!b) return;
-    grepset_init(&b->set);
-    if (g_grepop_scope == GREPOP_SCOPE_SEL) {
-        strs_copy(&b->seeds, &b->n, (const char *const *)s_sel, s_nsel);
-        b->recursive = 1;
-    } else {
-        strs_copy(&b->seeds, &b->n, (const char *const *)s_folders, s_nfolders);
-        b->recursive = (g_grepop_scope == GREPOP_SCOPE_TREE);
-    }
-    s_build = b;
-    LOG("grepop: ensemble en construction (portee %d, %d departs, recursif=%d)", g_grepop_scope, b->n, b->recursive);
-    pool_submit(build_run, b);
-}
-
 // --- La passe ---------------------------------------------------------------------------------
 static GrepRun *s_run;
-static Arena    s_res_arena;
+static Arena    s_hits_arena, s_idx_arena;
 static char     s_run_query[GREP_NEEDLE];   // ce que la passe en vol (ou finie) cherche
 static char     s_run_mask[128];
 static int      s_run_case, s_run_word;
@@ -133,6 +137,8 @@ static double   s_seen_t;
 
 static void results_clear(void) {
     memset(&g_grepop_res, 0, sizeof(g_grepop_res));
+    if (s_hits_arena.base) arena_reset(&s_hits_arena);
+    if (s_idx_arena.base)  arena_reset(&s_idx_arena);
     g_grepop_sel = -1; g_grepop_scroll = 0.0f;
 }
 
@@ -140,18 +146,51 @@ static void run_cancel(void) {
     if (s_run) { grep_run_cancel(s_run); s_run = NULL; }
 }
 
+// Tout ce qui tient a l'ensemble s'en va dans l'ordre : la passe qui le lit, sa construction,
+// puis lui. Une passe qui survivrait a son ensemble lirait de la memoire rendue.
+static void set_drop(void) {
+    run_cancel();
+    build_cancel();
+    if (s_set) { grepset_free(s_set); free(s_set); s_set = NULL; }
+    results_clear();
+    s_run_query[0] = 0;
+}
+
+static void build_start(void) {
+    set_drop();
+    s_set = (GrepSet *)calloc(1, sizeof(GrepSet));
+    SetBuild *b = (SetBuild *)calloc(1, sizeof(SetBuild));
+    if (!s_set || !b) { free(s_set); s_set = NULL; free(b); return; }
+    grepset_init(s_set);
+    b->set = s_set;
+    if (g_grepop_scope == GREPOP_SCOPE_SEL) {
+        strs_copy(&b->seeds, &b->n, (const char *const *)s_sel, s_nsel);
+        b->recursive = 1;
+    } else {
+        strs_copy(&b->seeds, &b->n, (const char *const *)s_folders, s_nfolders);
+        b->recursive = (g_grepop_scope == GREPOP_SCOPE_TREE);
+    }
+    s_build = b;
+    b->t0 = GetTickCount64(); b->next_log = 50000;
+    LOG("grepop: ensemble en construction (portee %d, %d departs, recursif=%d) depuis \"%s\"",
+        g_grepop_scope, b->n, b->recursive, b->n > 0 ? b->seeds[0] : "");
+    log_mem("avant parcours");
+    pool_submit(build_run, b);
+}
+
 static void run_start(void) {
     run_cancel();
+    results_clear();
     snprintf(s_run_query, sizeof(s_run_query), "%s", g_grepop_query);
     snprintf(s_run_mask,  sizeof(s_run_mask),  "%s", g_grepop_mask);
     s_run_case = g_grepop_case; s_run_word = g_grepop_word;
-    if (!g_grepop_query[0] || !s_set_ready) { results_clear(); return; }
+    if (!g_grepop_query[0] || !s_set) return;
     GrepOpts o; memset(&o, 0, sizeof(o));
     o.match_case = g_grepop_case; o.whole_word = g_grepop_word;
     o.accents = 1; o.max_bytes = GREP_MAX_BYTES;
     grep_prepare(&g_grepop_needle, g_grepop_query, &o);
-    if (g_grepop_needle.len <= 0) { results_clear(); return; }
-    s_run = grep_run_start(&s_set, &g_grepop_needle, g_grepop_mask);
+    if (g_grepop_needle.len <= 0) return;
+    s_run = grep_run_start(s_set, &g_grepop_needle, g_grepop_mask);
 }
 
 // --- Apercu -----------------------------------------------------------------------------------
@@ -228,19 +267,13 @@ void grepop_open(const char *root, const char *const *folders, int nfolders,
     ef_select_all(&g_grepop_ef, g_grepop_query);
     ef_clamp(&g_grepop_mask_ef, g_grepop_mask);
     s_need_set = 1;
-    s_run_query[0] = 0;   // meme phrase qu'avant : elle se relance sur le nouvel ensemble
-    results_clear();
     g_grepop_go_line = 0;
 }
 
 void grepop_close(void) {
     if (!g_grepop_open) return;
     g_grepop_open = 0;
-    run_cancel();
-    build_cancel();
-    if (s_set.strs.base) grepset_free(&s_set);
-    s_set_ready = 0;
-    results_clear();
+    set_drop();
     preview_drop();
     strs_free(&s_folders, &s_nfolders);
     strs_free(&s_sel, &s_nsel);
@@ -258,37 +291,35 @@ void grepop_toggle_word(void) { g_grepop_word = !g_grepop_word; }
 
 void grepop_tick(void) {
     if (!g_grepop_open) return;
-    if (!s_res_arena.base)
-        s_res_arena = arena_create((size_t)GREP_HITS_MAX * (sizeof(GrepHit) + sizeof(int)) + 4096);
-
-    if (s_need_set) {
-        s_need_set = 0;
-        run_cancel();
-        results_clear();
-        s_run_query[0] = 0;
-        build_start();
+    if (!s_hits_arena.base) {
+        s_hits_arena = arena_create((size_t)GREP_HITS_MAX * sizeof(GrepHit) + 4096);
+        s_idx_arena  = arena_create((size_t)GREP_HITS_MAX * sizeof(int) + 4096);
     }
+
+    if (s_need_set) { s_need_set = 0; build_start(); }
+
     if (s_build && s_build->done) {
-        // Adoption : l'ensemble fini remplace l'ancien. La passe en vol lisait l'ancien et a deja
-        // ete annulee au changement de portee.
-        if (s_set.strs.base) grepset_free(&s_set);
-        s_set = s_build->set;
-        memset(&s_build->set, 0, sizeof(s_build->set));
-        s_set.f = (GrepSetFile *)s_set.files.base;
+        LOG("grepop: ensemble pret, %d fichiers dans %d dossiers%s, %llu Mo de noms, en %llu ms", s_set->n,
+            s_set->dirs, s_set->truncated ? " (TRONQUE)" : "",
+            (unsigned long long)(s_set->strs.pos + s_set->files.pos) >> 20, GetTickCount64() - s_build->t0);
+        log_mem("ensemble pret");
         strs_free(&s_build->seeds, &s_build->n);
         free(s_build); s_build = NULL;
-        s_set_ready = 1;
-        s_run_query[0] = 0;   // force la passe sur le nouvel ensemble
-        LOG("grepop: ensemble pret, %d fichiers dans %d dossiers%s", s_set.n, s_set.dirs,
-            s_set.truncated ? " (TRONQUE)" : "");
         g_dirty = 1;
     }
-    if (s_run && grep_run_done(s_run)) {
-        grep_run_collect(s_run, &g_grepop_res, &s_res_arena);
-        s_run = NULL;
-        g_grepop_sel = g_grepop_res.n > 0 ? 0 : -1;
-        g_grepop_scroll = 0.0f;
-        g_dirty = 1;
+    if (s_run) {
+        // Ramasser ce qui est arrive : les lignes s'ajoutent au bas de la liste, rien ne bouge
+        // au-dessus. La premiere selectionne la premiere ligne, comme a la fin d'une passe.
+        int before = g_grepop_res.n;
+        grep_run_snapshot(s_run, &g_grepop_res, &s_hits_arena, &s_idx_arena);
+        if (g_grepop_res.n != before) g_dirty = 1;
+        if (g_grepop_sel < 0 && g_grepop_res.n > 0) g_grepop_sel = 0;
+        if (grep_run_done(s_run)) {
+            log_mem("passe finie");
+            grep_run_cancel(s_run);   // finie : le bilan est loggue, la memoire des workers rendue
+            s_run = NULL;
+            g_dirty = 1;
+        }
     }
 
     // Anti-rebond : la frappe se pose, puis la passe part. Les options (casse, mot) partent tout
@@ -304,35 +335,41 @@ void grepop_tick(void) {
     if (changed) {
         int settled = (now - s_seen_t >= GREPOP_DEBOUNCE_MS) ||
                       s_run_case != g_grepop_case || s_run_word != g_grepop_word;
-        if (!g_grepop_query[0]) { run_start(); }              // vide : on efface sans attendre
-        else if (settled && s_set_ready && !s_build) run_start();
-        g_dirty = 1;   // on attend encore (pose, ou ensemble) : revenir voir
+        if (!g_grepop_query[0]) run_start();          // vide : on efface sans attendre
+        else if (settled && s_set) run_start();       // l'ensemble peut encore grandir : tant mieux
+        g_dirty = 1;   // on attend encore (pose) : revenir voir
     }
-    if (s_run || s_build) g_dirty = 1;
+    if (s_run || s_build) {
+        g_dirty = 1;
+        // Pendant que ca tourne : la memoire toutes les deux secondes.
+        static double s_mem_t;
+        if (now - s_mem_t >= 2000.0) { s_mem_t = now; log_mem(s_build ? "parcours en cours" : "passe en cours"); }
+    }
 }
 
 int grepop_status(int *done, int *total) {
     if (done) *done = 0;
     if (total) *total = 0;
-    if (s_build) return 1;
     if (s_run) {
         if (done)  *done  = grep_run_progress(s_run);
-        if (total) *total = s_set.n;
+        if (total) *total = s_set ? s_set->n : 0;
         return 2;
     }
+    if (s_build) return 1;
     return 0;
 }
 
-int grepop_busy(void) { return g_grepop_open && (s_run != NULL || s_build != NULL); }
-int grepop_set_count(void) { return s_set_ready ? s_set.n : -1; }
+int grepop_walking(void) { return s_build != NULL; }
+int grepop_busy(void)    { return g_grepop_open && (s_run != NULL || s_build != NULL); }
+int grepop_set_count(void) { return (s_set && s_set->complete) ? s_set->n : -1; }
 
 const char *grepop_hit_dir(int i) {
-    if (i < 0 || i >= g_grepop_res.n) return "";
-    return grepset_dir(&s_set, g_grepop_res.hit_file[i]);
+    if (i < 0 || i >= g_grepop_res.n || !s_set) return "";
+    return grepset_dir(s_set, g_grepop_res.hit_file[i]);
 }
 const char *grepop_hit_name(int i) {
-    if (i < 0 || i >= g_grepop_res.n) return "";
-    return grepset_name(&s_set, g_grepop_res.hit_file[i]);
+    if (i < 0 || i >= g_grepop_res.n || !s_set) return "";
+    return grepset_name(s_set, g_grepop_res.hit_file[i]);
 }
 void grepop_hit_path(int i, char *out, int cap) {
     out[0] = 0;

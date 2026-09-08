@@ -10,7 +10,7 @@
 
 void grepset_init(GrepSet *s) {
     memset(s, 0, sizeof(*s));
-    s->strs  = arena_create((size_t)256 << 20);                     // reserve : rien de commis
+    s->strs  = arena_create((size_t)1 << 30);                       // reserve : rien de commis
     s->files = arena_create((size_t)GREPSET_MAX * sizeof(GrepSetFile));
     s->f = (GrepSetFile *)s->files.base;
 }
@@ -20,6 +20,8 @@ void grepset_free(GrepSet *s) {
     if (s->files.base) arena_destroy(&s->files);
     memset(s, 0, sizeof(*s));
 }
+
+void grepset_seal(GrepSet *s) { MemoryBarrier(); s->complete = 1; }
 
 static int push_str(GrepSet *s, const char *str) {
     size_t len = strlen(str) + 1;
@@ -34,7 +36,8 @@ static int push_file(GrepSet *s, int dir_off, const char *name, unsigned long lo
     f->name_off = push_str(s, name);
     f->dir_off  = dir_off;
     f->size     = size;
-    s->n++;
+    MemoryBarrier();   // l'entree entiere avant le compte : un lecteur ne voit jamais une moitie
+    s->n = s->n + 1;
     return 1;
 }
 
@@ -89,7 +92,7 @@ static int walk_one(GrepSet *s, DirQueue *q, const char *dir, int recursive,
 }
 
 int grepset_walk(GrepSet *s, const char *dir, int recursive, int (*aborted)(void *), void *ctx) {
-    DirQueue q; q.a = arena_create((size_t)64 << 20); q.head = 0;
+    DirQueue q; q.a = arena_create((size_t)256 << 20); q.head = 0;
     queue_push(&q, dir);
     int ok = 1;
     while (q.head < q.a.pos && ok && !s->truncated) {

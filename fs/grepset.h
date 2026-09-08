@@ -16,10 +16,17 @@
 //
 // Ce module est pur au sens ou il n'a ni interface ni thread a lui : un appelant le fait
 // tourner ou il veut, et lui passe un test d'abandon qu'il sonde a chaque entree.
+//
+// UN PRODUCTEUR, DES LECTEURS : l'ensemble se lit PENDANT qu'il se construit. Chaque entree est
+// ecrite en entier avant que `n` avance, et les arenes ne bougent jamais (adresses reservees
+// d'un coup) : un lecteur qui voit n peut lire tout [0, n). C'est ce qui permet a la passe de
+// commencer sur un disque entier sans attendre la fin de son parcours -- vingt secondes de
+// silence, sinon, avant la premiere ligne.
 
 #include "arena.h"
 
-#define GREPSET_MAX 2000000   // fichiers au plus : au-dela on s'arrete et on le dit
+#define GREPSET_MAX 8000000   // fichiers au plus : au-dela on s'arrete et on le dit (un disque
+                              // systeme en compte deux a trois millions)
 
 typedef struct GrepSetFile {
     int                name_off;   // dans `strs`
@@ -31,13 +38,16 @@ typedef struct GrepSet {
     Arena        strs;
     Arena        files;
     GrepSetFile *f;
-    int          n;
+    volatile int n;           // publie APRES l'entree : [0, n) est lisible par un autre thread
     int          dirs;        // dossiers parcourus
     int          truncated;   // GREPSET_MAX atteint
+    volatile int complete;    // 1 = plus rien ne viendra (grepset_seal)
 } GrepSet;
 
 void grepset_init(GrepSet *s);
 void grepset_free(GrepSet *s);
+// Le producteur a fini : les lecteurs qui attendent des entrees peuvent s'arreter.
+void grepset_seal(GrepSet *s);
 
 // Ajoute un fichier seul. 0 si l'ensemble est plein.
 int  grepset_add(GrepSet *s, const char *dir, const char *name, unsigned long long size);

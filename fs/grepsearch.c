@@ -14,6 +14,9 @@
 
 typedef struct GrepRec { int file; int off; int n; } GrepRec;   // un fichier qui a des hits
 
+// Ce qu'un worker PUBLIE : ses enregistrements, ecrits avant que `pub_recs` avance. Le thread UI
+// lit le compte, puis les enregistrements en dessous -- jamais l'inverse. Les arenes ne bougent
+// pas (reservees d'un coup), donc ce qui est publie reste la ou il est.
 typedef struct GrepWorker {
     LONG     run_id;       // la passe a laquelle il appartient (cf. acquire_worker)
     Arena    hits_arena;   // GrepHit[] contigus
@@ -22,7 +25,11 @@ typedef struct GrepWorker {
     Arena    rec_arena;    // GrepRec[] contigus
     GrepRec *recs;
     int      rec_count;
-    int      files_scanned, files_hit, skip_bin, skip_size, skip_mask;
+    volatile LONG pub_recs;      // enregistrements publies (lisibles par le thread UI)
+    int      taken_recs;         // ...deja ramasses par le thread UI
+    volatile LONG files_scanned, files_hit, skip_bin, skip_size, skip_mask;
+    unsigned long long bytes;          // octets des fichiers effectivement lus
+    unsigned long long last_log_ms;    // trace de progression (par worker)
 } GrepWorker;
 
 struct GrepRun {
@@ -39,7 +46,7 @@ struct GrepRun {
     unsigned long long t0;
     CRITICAL_SECTION lock;
     GrepWorker      *workers[64];
-    int              worker_count;
+    volatile LONG    worker_count;
 };
 
 // Le worker d'un thread est retrouve par le NUMERO de la passe, jamais par son adresse : la
@@ -60,8 +67,10 @@ static GrepWorker *acquire_worker(GrepRun *r) {
     w->run_id = r->id;
     w->hits_arena = arena_create((size_t)GREP_HITS_MAX * sizeof(GrepHit));   // reserve, commit a la demande
     w->rec_arena  = arena_create((size_t)GREP_HITS_MAX * sizeof(GrepRec));
+    w->hits = (GrepHit *)w->hits_arena.base;
+    w->recs = (GrepRec *)w->rec_arena.base;
     EnterCriticalSection(&r->lock);
-    if (r->worker_count < 64) r->workers[r->worker_count++] = w;
+    if (r->worker_count < 64) { r->workers[r->worker_count] = w; MemoryBarrier(); r->worker_count++; }
     else LOG("grep: workers[] PLEIN -- resultats du thread %lu perdus", GetCurrentThreadId());
     LeaveCriticalSection(&r->lock);
     t_gw = w; t_gw_id = r->id;
@@ -76,9 +85,26 @@ static void worker_free(GrepWorker *w) {
 }
 
 static void run_free(GrepRun *r) {
-    for (int i = 0; i < r->worker_count; i++) worker_free(r->workers[i]);
+    for (LONG i = 0; i < r->worker_count; i++) worker_free(r->workers[i]);
     DeleteCriticalSection(&r->lock);
     free(r);
+}
+
+// Prend une tranche de ce qui est DISPONIBLE : l'ensemble grandit peut-etre encore. Rien a
+// prendre et rien a venir -> 0. Rien a prendre mais le producteur travaille -> on patiente.
+static int claim_chunk(GrepRun *r, LONG *start, LONG *end) {
+    for (;;) {
+        if (run_aborted(r)) return 0;
+        LONG cur = r->next;
+        LONG avail = r->set->n;
+        if (cur >= avail) {
+            if (r->set->complete && cur >= r->set->n) return 0;   // relu APRES complete : le dernier compte
+            Sleep(5);
+            continue;
+        }
+        LONG e = cur + GREP_CHUNK; if (e > avail) e = avail;
+        if (InterlockedCompareExchange(&r->next, e, cur) == cur) { *start = cur; *end = e; return 1; }
+    }
 }
 
 static void CALLBACK grep_job_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
@@ -88,11 +114,8 @@ static void CALLBACK grep_job_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WOR
     GrepWorker *w = run_aborted(r) ? NULL : acquire_worker(r);
     if (w) {
         GrepHit local[GREP_PER_FILE];
-        for (;;) {
-            if (run_aborted(r)) break;
-            LONG start = InterlockedExchangeAdd(&r->next, GREP_CHUNK);
-            if (start >= (LONG)set->n) break;
-            LONG end = start + GREP_CHUNK; if (end > (LONG)set->n) end = (LONG)set->n;
+        LONG start, end;
+        while (claim_chunk(r, &start, &end)) {
             for (LONG i = start; i < end; i++) {
                 if (run_aborted(r)) break;
                 const char *name = grepset_name(set, (int)i);
@@ -101,8 +124,22 @@ static void CALLBACK grep_job_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WOR
                 char path[1200];
                 files_path_join(path, sizeof(path), grepset_dir(set, (int)i), name);
                 GrepStats st;
+                unsigned long long t_file = GetTickCount64();
                 int k = grep_file(path, &r->needle, local, GREP_PER_FILE, &st);
+                unsigned long long dt = GetTickCount64() - t_file;
                 w->files_scanned++;
+                if (k != GREP_ERR_OPEN && k != GREP_SKIP_BINARY) w->bytes += set->f[i].size;
+                // Traces de progression : un fichier LENT est nomme (c'est lui qu'on cherche quand
+                // "ca ne finit pas"), et chaque worker dit ou il en est toutes les deux secondes.
+                if (dt >= 500)
+                    LOG("grep: fichier lent %llu ms (%llu Ko, code %d) %s", dt, set->f[i].size >> 10, k, path);
+                if (t_file - w->last_log_ms >= 2000) {
+                    w->last_log_ms = t_file;
+                    LOG("grep: worker %lu : %ld lus (%llu Mo), %ld binaires, %ld trop gros, %ld hors masque, %d hits ; distribue %ld / %d%s, t=%llu ms",
+                        GetCurrentThreadId(), (long)w->files_scanned, w->bytes >> 20, (long)w->skip_bin,
+                        (long)w->skip_size, (long)w->skip_mask, w->hit_count, (long)r->next, set->n,
+                        set->complete ? "" : " (en construction)", GetTickCount64() - r->t0);
+                }
                 if (k == GREP_SKIP_BINARY) { w->skip_bin++; continue; }
                 if (k == GREP_SKIP_SIZE)   { w->skip_size++; continue; }
                 if (k <= 0) continue;
@@ -113,13 +150,13 @@ static void CALLBACK grep_job_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WOR
                     break;
                 }
                 GrepHit *dst = arena_push_array(&w->hits_arena, GrepHit, k);
-                if (w->hit_count == 0) w->hits = dst;
                 memcpy(dst, local, (size_t)k * sizeof(GrepHit));
                 GrepRec *rc = arena_push_struct(&w->rec_arena, GrepRec);
-                if (w->rec_count == 0) w->recs = rc;
                 rc->file = (int)i; rc->off = w->hit_count; rc->n = k;
                 w->hit_count += k; w->rec_count++;
                 w->files_hit++;
+                MemoryBarrier();                                  // les donnees, puis le compte
+                InterlockedExchange(&w->pub_recs, w->rec_count);  // publie : le thread UI peut lire
             }
         }
     }
@@ -141,11 +178,14 @@ GrepRun *grep_run_start(const GrepSet *set, const GrepNeedle *needle, const char
     r->t0 = GetTickCount64();
     InitializeCriticalSection(&r->lock);
 
-    int jobs = (set->n + GREP_CHUNK - 1) / GREP_CHUNK;
+    // Autant de taches que de tranches connues, bornees ; un ensemble encore vide (le parcours
+    // vient de partir) prend le plein effectif, il aura de quoi faire.
+    int jobs = set->complete ? (set->n + GREP_CHUNK - 1) / GREP_CHUNK : GREP_JOBS;
     if (jobs > GREP_JOBS) jobs = GREP_JOBS;
     if (jobs < 1) jobs = 1;
     r->outstanding = jobs;
-    LOG("grep_run \"%s\" sur %d fichiers, %d taches", needle->raw, set->n, jobs);
+    LOG("grep_run \"%s\" sur %d fichiers%s, %d taches", needle->raw, set->n,
+        set->complete ? "" : " (ensemble en construction)", jobs);
     for (int j = 0; j < jobs; j++) pool_submit(grep_job_run, r);
     return r;
 }
@@ -157,61 +197,44 @@ int grep_run_progress(const GrepRun *r) {
     return n > (LONG)r->set->n ? r->set->n : (int)n;
 }
 
+void grep_run_snapshot(GrepRun *r, GrepResults *out, Arena *hits_arena, Arena *idx_arena) {
+    if (!r) return;
+    if (!out->hits)     out->hits     = (GrepHit *)(hits_arena->base + hits_arena->pos);
+    if (!out->hit_file) out->hit_file = (int *)(idx_arena->base + idx_arena->pos);
+    int fs = 0, fh = 0, sb = 0, ss = 0, sm = 0;
+    LONG wc = r->worker_count;   // les workers deja inscrits ; un nouveau sera vu au prochain appel
+    for (LONG w = 0; w < wc; w++) {
+        GrepWorker *gw = r->workers[w];
+        LONG pub = gw->pub_recs;
+        for (int k = gw->taken_recs; k < pub; k++) {
+            const GrepRec *rc = &gw->recs[k];
+            GrepHit *dst = arena_push_array(hits_arena, GrepHit, rc->n);
+            memcpy(dst, gw->hits + rc->off, (size_t)rc->n * sizeof(GrepHit));
+            int *hf = arena_push_array(idx_arena, int, rc->n);
+            for (int j = 0; j < rc->n; j++) hf[j] = rc->file;
+            out->n += rc->n;
+        }
+        gw->taken_recs = (int)pub;
+        fs += gw->files_scanned; fh += gw->files_hit; sb += gw->skip_bin; ss += gw->skip_size; sm += gw->skip_mask;
+    }
+    out->files_scanned = fs; out->files_hit = fh;
+    out->skip_bin = sb; out->skip_size = ss; out->skip_mask = sm;
+    out->truncated = r->truncated ? 1 : 0;
+    out->ms = GetTickCount64() - r->t0;
+}
+
 void grep_run_cancel(GrepRun *r) {
     if (!r) return;
     InterlockedExchange(&r->cancel, 1);
     while (r->outstanding > 0) Sleep(1);   // les workers voient le drapeau et lachent vite
-    run_free(r);
-}
-
-// Les enregistrements de tous les workers, tries par fichier : c'est ce qui rend la liste
-// groupee, et dans l'ordre de l'ensemble, quel que soit l'ordre d'arrivee des tranches.
-typedef struct RecRef { int file; int worker; int off; int n; } RecRef;
-static int recref_cmp(const void *a, const void *b) {
-    const RecRef *x = (const RecRef *)a, *y = (const RecRef *)b;
-    return (x->file > y->file) - (x->file < y->file);
-}
-
-void grep_run_collect(GrepRun *r, GrepResults *out, Arena *arena) {
-    memset(out, 0, sizeof(*out));
-    if (!r) return;
-    while (r->outstanding > 0) Sleep(1);   // grep_run_done a ete vu ; ceinture
-
-    int total = 0, recs = 0;
-    for (int w = 0; w < r->worker_count; w++) {
+    unsigned long long bytes = 0; int fs = 0, fh = 0, sb = 0, ss = 0, sm = 0, hits = 0;
+    for (LONG w = 0; w < r->worker_count; w++) {
         GrepWorker *gw = r->workers[w];
-        total += gw->hit_count; recs += gw->rec_count;
-        out->files_scanned += gw->files_scanned; out->files_hit += gw->files_hit;
-        out->skip_bin += gw->skip_bin; out->skip_size += gw->skip_size; out->skip_mask += gw->skip_mask;
+        bytes += gw->bytes; fs += gw->files_scanned; fh += gw->files_hit;
+        sb += gw->skip_bin; ss += gw->skip_size; sm += gw->skip_mask; hits += gw->hit_count;
     }
-    RecRef *refs = (RecRef *)malloc(sizeof(RecRef) * (size_t)(recs > 0 ? recs : 1));
-    int k = 0;
-    if (refs) {
-        for (int w = 0; w < r->worker_count; w++) {
-            GrepWorker *gw = r->workers[w];
-            for (int i = 0; i < gw->rec_count; i++) {
-                refs[k].file = gw->recs[i].file; refs[k].worker = w;
-                refs[k].off = gw->recs[i].off;   refs[k].n = gw->recs[i].n; k++;
-            }
-        }
-        qsort(refs, (size_t)k, sizeof(RecRef), recref_cmp);
-    }
-    arena_reset(arena);
-    GrepHit *hits = arena_push_array(arena, GrepHit, total > 0 ? total : 1);
-    int *hf = arena_push_array(arena, int, total > 0 ? total : 1);
-    int g = 0;
-    for (int i = 0; i < k; i++) {
-        GrepWorker *gw = r->workers[refs[i].worker];
-        memcpy(hits + g, gw->hits + refs[i].off, (size_t)refs[i].n * sizeof(GrepHit));
-        for (int j = 0; j < refs[i].n; j++) hf[g + j] = refs[i].file;
-        g += refs[i].n;
-    }
-    free(refs);
-    out->hits = hits; out->hit_file = hf; out->n = g;
-    out->truncated = r->truncated ? 1 : 0;
-    out->ms = GetTickCount64() - r->t0;
-    LOG("grep: \"%s\" -> %d correspondances dans %d fichiers (%d lus, %d binaires, %d trop gros, %d hors masque%s) en %llu ms",
-        r->needle.raw, g, out->files_hit, out->files_scanned, out->skip_bin, out->skip_size,
-        out->skip_mask, out->truncated ? ", TRONQUE" : "", (unsigned long long)out->ms);
+    LOG("grep: \"%s\" -> %d correspondances dans %d fichiers (%d lus = %llu Mo, %d binaires, %d trop gros, %d hors masque%s) en %llu ms, %ld workers%s",
+        r->needle.raw, hits, fh, fs, bytes >> 20, sb, ss, sm, r->truncated ? ", TRONQUE" : "",
+        GetTickCount64() - r->t0, (long)r->worker_count, r->done ? "" : " (ANNULEE)");
     run_free(r);
 }

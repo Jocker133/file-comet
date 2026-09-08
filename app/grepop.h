@@ -55,10 +55,13 @@ void grepop_toggle_case(void);
 void grepop_toggle_word(void);
 
 // Par image : construit l'ensemble quand la portee change, lance la passe quand la phrase s'est
-// posee, fusionne quand elle finit. Pose g_dirty tant que quelque chose bouge.
+// posee (sans attendre la fin du parcours), ramasse ce qu'elle a publie. Pose g_dirty tant que
+// quelque chose bouge.
 void grepop_tick(void);
-// 0 = au repos, 1 = parcours des dossiers, 2 = passe en vol (`done`/`total` = avancement).
+// 0 = au repos, 1 = parcours des dossiers seul, 2 = passe en vol (`done`/`total` = avancement ;
+// `total` grandit encore tant que grepop_walking).
 int  grepop_status(int *done, int *total);
+int  grepop_walking(void);   // le parcours de la portee est encore en cours
 int  grepop_busy(void);   // quelque chose tourne : garder la boucle eveillee
 int  grepop_set_count(void);   // fichiers dans la portee (-1 tant que l'ensemble n'est pas pret)
 
