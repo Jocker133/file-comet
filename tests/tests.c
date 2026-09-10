@@ -10,6 +10,8 @@
 #include "prunegate.h"
 #include "grep.h"
 #include "grepset.h"
+#include "pdftext.h"
+#include "officetext.h"
 #include "utf8.h"
 #include "fileops.h"
 #include "i18n.h"
@@ -2089,6 +2091,147 @@ static void test_marks_follow_and_die(void) {
     arena_destroy(&a);
 }
 
+// ------------------------------------------------------------------------------------------------
+// Texte des documents : PDF (pdftext) et Office (officetext).
+
+// Un flux zlib fait de blocs STORED (pas de compresseur ici) : en-tete, bloc final, adler32.
+static size_t zlib_stored(const unsigned char *src, size_t n, unsigned char *dst) {
+    size_t w = 0;
+    dst[w++] = 0x78; dst[w++] = 0x01;
+    dst[w++] = 0x01;                                    // BFINAL=1, BTYPE=00
+    dst[w++] = (unsigned char)(n & 255); dst[w++] = (unsigned char)(n >> 8);
+    dst[w++] = (unsigned char)(~n & 255); dst[w++] = (unsigned char)((~n >> 8) & 255);
+    memcpy(dst + w, src, n); w += n;
+    unsigned a = 1, b = 0;
+    for (size_t i = 0; i < n; i++) { a = (a + src[i]) % 65521; b = (b + a) % 65521; }
+    dst[w++] = (unsigned char)(b >> 8); dst[w++] = (unsigned char)b; dst[w++] = (unsigned char)(a >> 8); dst[w++] = (unsigned char)a;
+    return w;
+}
+
+static void test_pdftext(void) {
+    size_t n = 0;
+    // 1. Un PDF classique : catalogue, page, police simple re-encodee par /Differences, Tj et TJ
+    //    (le recul de -300 vaut un espace, +20 non), /Length par reference.
+    const char *pdf1 =
+        "%PDF-1.4\n"
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+        "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+        "3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj\n"
+        "4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Differences [200 /eacute] >> >> endobj\n"
+        "5 0 obj << /Length 6 0 R >> stream\n"
+        "BT /F1 12 Tf 50 700 Td (Bonjour caf\\310) Tj 0 -14 Td [(deux) -300 (mots) 20 (colles)] TJ ET\n"
+        "endstream endobj\n"
+        "6 0 obj 92 endobj\n"
+        "trailer << /Root 1 0 R >>\n%%EOF\n";
+    char *t = pdftext_extract((const unsigned char *)pdf1, strlen(pdf1), &n);
+    CHECK(t != NULL);
+    if (t) { CHECK_STR(t, "Bonjour caf\xC3\xA9\ndeux motscolles"); CHECK_EQ((int)n, (int)strlen(t)); free(t); }
+
+    // 2. Un PDF moderne : police Type0 (codes sur deux octets) avec sa ToUnicode (bfchar, bfrange
+    //    simple et en tableau), definie dans un FLUX D'OBJETS ; contenu en FlateDecode ; deux
+    //    flux de contenu bout a bout ; Tm change de ligne quand y change.
+    unsigned char pdf2[4096]; size_t w = 0;
+    #define PUT(s) do { size_t l_ = strlen(s); memcpy(pdf2 + w, s, l_); w += l_; } while (0)
+    const char *cmap =
+        "/CIDInit /ProcSet findresource begin begincmap\n"
+        "1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        "1 beginbfchar <0001> <0042> endbfchar\n"
+        "1 beginbfrange <0002> <0003> <0061> endbfrange\n"
+        "1 beginbfrange <0004> <0004> [<00660069>] endbfrange\n"
+        "endcmap\n";
+    const char *objstm_body = "<< /Type /Font /Subtype /Type0 /ToUnicode 8 0 R >>";
+    const char *content1 = "BT /F2 10 Tf 1 0 0 1 20 100 Tm <000100020003> Tj";
+    const char *content2 = " 1 0 0 1 20 80 Tm <0004> Tj ET";
+    unsigned char z1[256], z2[256];
+    size_t z1n = zlib_stored((const unsigned char *)content1, strlen(content1), z1);
+    size_t z2n = zlib_stored((const unsigned char *)content2, strlen(content2), z2);
+    char hdr[128];
+    PUT("%PDF-1.5\n");
+    PUT("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+    PUT("2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n");
+    PUT("3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F2 7 0 R >> >> /Contents [5 0 R 6 0 R] >> endobj\n");
+    snprintf(hdr, sizeof(hdr), "5 0 obj << /Length %d /Filter /FlateDecode >> stream\n", (int)z1n); PUT(hdr);
+    memcpy(pdf2 + w, z1, z1n); w += z1n;
+    PUT("\nendstream endobj\n");
+    snprintf(hdr, sizeof(hdr), "6 0 obj << /Length %d /Filter [/FlateDecode] >> stream\n", (int)z2n); PUT(hdr);
+    memcpy(pdf2 + w, z2, z2n); w += z2n;
+    PUT("\nendstream endobj\n");
+    snprintf(hdr, sizeof(hdr), "8 0 obj << /Length %d >> stream\n", (int)strlen(cmap)); PUT(hdr);
+    PUT(cmap);
+    PUT("endstream endobj\n");
+    snprintf(hdr, sizeof(hdr), "9 0 obj << /Type /ObjStm /N 1 /First 4 /Length %d >> stream\n", (int)(4 + strlen(objstm_body))); PUT(hdr);
+    PUT("7 0 "); PUT(objstm_body);
+    PUT("\nendstream endobj\n");
+    PUT("trailer << /Root 1 0 R >>\n%%EOF\n");
+    #undef PUT
+    t = pdftext_extract(pdf2, w, &n);
+    CHECK(t != NULL);
+    if (t) { CHECK_STR(t, "Bab\nfi"); free(t); }
+
+    // 3. Pas un PDF ; un PDF sans texte : NULL, pas une chaine vide.
+    CHECK(pdftext_extract((const unsigned char *)"bonjour tout le monde", 21, &n) == NULL);
+    const char *pdf3 = "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+                       "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+                       "3 0 obj << /Type /Page /Parent 2 0 R >> endobj\ntrailer << /Root 1 0 R >>\n";
+    CHECK(pdftext_extract((const unsigned char *)pdf3, strlen(pdf3), &n) == NULL);
+    // 4. Tronque n'importe ou : jamais de plantage, un resultat ou NULL.
+    for (size_t cut = 8; cut < strlen(pdf1); cut += 7) {
+        char *tt = pdftext_extract((const unsigned char *)pdf1, cut, &n);
+        free(tt);
+    }
+    for (size_t cut = 8; cut < w; cut += 13) { char *tt = pdftext_extract(pdf2, cut, &n); free(tt); }
+    CHECK(1);
+}
+
+static void test_officetext(void) {
+    size_t n = 0;
+    const char *xml =
+        "<?xml version=\"1.0\"?><w:document><w:body>"
+        "<w:p><w:r><w:t>Bonjour</w:t></w:r><w:r><w:t xml:space=\"preserve\"> le </w:t></w:r>"
+        "<w:r><w:t>monde &amp; co</w:t></w:r></w:p>"
+        "<w:p><w:r><w:t>Deux</w:t><w:tab/><w:t>col</w:t><w:br/><w:t>&#233;t&#xE9;</w:t></w:r></w:p>"
+        "<!-- <w:t>pas ceci</w:t> --></w:body></w:document>";
+    char *t = officetext_strip(xml, strlen(xml), &n);
+    CHECK(t != NULL);
+    if (t) { CHECK_STR(t, "Bonjour le monde & co\nDeux col\n\xC3\xA9t\xC3\xA9"); free(t); }
+    CHECK(officetext_is_name("rapport.DOCX")); CHECK(officetext_is_name("a.xlsx")); CHECK(officetext_is_name("a.pptx"));
+    CHECK(!officetext_is_name("a.doc")); CHECK(!officetext_is_name("a.zip")); CHECK(!officetext_is_name(NULL));
+    CHECK(officetext_strip("<a></a>", 7, &n) == NULL);
+
+    // Un docx forge : une archive stored avec le seul word/document.xml.
+    ZBuf z = {0};
+    const char *name = "word/document.xml";
+    unsigned int len = (unsigned int)strlen(xml), crc = zip_crc32(xml, len);
+    unsigned int lho = z.n;
+    zb32(&z, 0x04034B50); zb16(&z, 20); zb16(&z, 1u << 11); zb16(&z, 0);
+    zb16(&z, 0); zb16(&z, 0x2921); zb32(&z, crc); zb32(&z, len); zb32(&z, len);
+    zb16(&z, (unsigned)strlen(name)); zb16(&z, 0);
+    zbs(&z, name); zbs(&z, xml);
+    unsigned int cd_off = z.n;
+    zb32(&z, 0x02014B50); zb16(&z, 20); zb16(&z, 20); zb16(&z, 1u << 11); zb16(&z, 0);
+    zb16(&z, 0); zb16(&z, 0x2921); zb32(&z, crc); zb32(&z, len); zb32(&z, len);
+    zb16(&z, (unsigned)strlen(name)); zb16(&z, 0); zb16(&z, 0); zb16(&z, 0); zb16(&z, 0); zb32(&z, 0);
+    zb32(&z, lho); zbs(&z, name);
+    unsigned int cd_size = z.n - cd_off;
+    zb32(&z, 0x06054B50); zb16(&z, 0); zb16(&z, 0); zb16(&z, 1); zb16(&z, 1);
+    zb32(&z, cd_size); zb32(&z, cd_off); zb16(&z, 0);
+    char path[MAX_PATH];
+    GetTempPathA(MAX_PATH, path);
+    strcat_s(path, sizeof(path), "fc_test_office.docx");
+    FILE *f = NULL; fopen_s(&f, path, "wb"); CHECK(f != NULL);
+    if (f) { fwrite(z.b, 1, z.n, f); fclose(f); }
+    t = officetext_extract(path, &n);
+    CHECK(t != NULL);
+    if (t) { CHECK_STR(t, "Bonjour le monde & co\nDeux col\n\xC3\xA9t\xC3\xA9"); free(t); }
+    // ...et la chaine complete : grep_load_text le reconnait a son nom et a sa signature.
+    {   size_t gn = 0; int err = 0;
+        char *g = grep_load_text(path, 0, &gn, &err);
+        CHECK(g != NULL);
+        if (g) { CHECK(strstr(g, "monde & co") != NULL); free(g); }
+    }
+    DeleteFileA(path);
+}
+
 int main(void) {
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
@@ -2131,6 +2274,8 @@ int main(void) {
     RUN_TEST(test_prunegate);
     RUN_TEST(test_grep);
     RUN_TEST(test_grepset);
+    RUN_TEST(test_pdftext);
+    RUN_TEST(test_officetext);
 
     RUN_TEST(test_filter_relation);
     RUN_TEST(test_filter_match);

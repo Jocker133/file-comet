@@ -6,7 +6,9 @@
 #include <string.h>
 #include <stdio.h>
 #include "grep.h"
-#include "files.h"   // files_long_wpath
+#include "files.h"       // files_long_wpath
+#include "pdftext.h"     // le texte d'un PDF
+#include "officetext.h"  // le texte d'un docx / xlsx / pptx
 
 // ------------------------------------------------------------------------------------------------
 // Voie chaude ASCII : table de minuscules, comparaison octet a octet.
@@ -264,7 +266,19 @@ char *grep_load_text(const char *abs_path, size_t max_bytes, size_t *out_n, int 
     DWORD hn = 0, hwant = (DWORD)(size < sizeof(head) ? size : sizeof(head));
     if (!ReadFile(h, head, hwant, &hn, NULL)) { CloseHandle(h); *err = GREP_ERR_OPEN; return NULL; }
     int utf16 = hn >= 2 && ((head[0] == 0xFF && head[1] == 0xFE) || (head[0] == 0xFE && head[1] == 0xFF));
-    if (!utf16) {
+    // Les DOCUMENTS : leur texte n'est pas en clair. Un PDF le range dans des flux compresses,
+    // un docx dans le XML d'une archive. On les reconnait ici et on leur demande leur texte --
+    // le reste de la chaine (lignes, extraits, apercu) ne voit que de l'UTF-8.
+    int is_pdf = hn >= 5 && memcmp(head, "%PDF-", 5) == 0;
+    if (!is_pdf && hn >= 2 && head[0] == 'P' && head[1] == 'K' && officetext_is_name(abs_path)) {
+        CloseHandle(h);
+        size_t tn = 0;
+        char *t = officetext_extract(abs_path, &tn);
+        if (!t) { *err = GREP_SKIP_BINARY; return NULL; }
+        *out_n = tn;
+        return t;
+    }
+    if (!utf16 && !is_pdf) {
         size_t hs = (hn >= 3 && head[0] == 0xEF && head[1] == 0xBB && head[2] == 0xBF) ? 3 : 0;
         if (grep_is_binary((const char *)head + hs, hn - hs)) { CloseHandle(h); *err = GREP_SKIP_BINARY; return NULL; }
     }
@@ -274,6 +288,14 @@ char *grep_load_text(const char *abs_path, size_t max_bytes, size_t *out_n, int 
     size_t n = 0;
     read_rest(h, buf, hn, size, &n);
     CloseHandle(h);
+    if (is_pdf) {
+        size_t tn = 0;
+        char *t = pdftext_extract((const unsigned char *)buf, n, &tn);
+        free(buf);
+        if (!t) { *err = GREP_SKIP_BINARY; return NULL; }   // scanne, chiffre, ou vide : rien a lire
+        *out_n = tn;
+        return t;
+    }
 
     // BOM : UTF-8 (saute), UTF-16 LE/BE (converti).
     const unsigned char *u = (const unsigned char *)buf;
