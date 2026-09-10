@@ -71,7 +71,7 @@ typedef struct SetBuild {
     int            recursive;
     volatile LONG  cancel, done;
     unsigned long long t0;
-    int            next_log;     // prochain jalon de trace (fichiers)
+    volatile LONG  next_log;     // prochain jalon de trace (fichiers)
 } SetBuild;
 
 static GrepSet  *s_set;          // l'ensemble courant (NULL = aucun)
@@ -82,9 +82,11 @@ static int build_aborted(void *ctx) {
     SetBuild *b = (SetBuild *)ctx;
     // Trace de progression du parcours, tous les 50 000 fichiers : on sait ou il en est, et ce
     // qu'il coute -- le seul moyen de repondre a "ca ne finit pas" autrement qu'en attendant.
-    if (b->set->n >= b->next_log) {
-        b->next_log += 50000;
-        LOG("grepop: parcours : %d fichiers, %d dossiers, %llu Mo de noms, t=%llu ms", b->set->n, b->set->dirs,
+    // Plusieurs marcheurs sondent en meme temps : le jalon se prend par echange atomique, une
+    // seule trace par palier.
+    int n = b->set->n, jalon = b->next_log;
+    if (n >= jalon && InterlockedCompareExchange(&b->next_log, jalon + 50000, jalon) == jalon) {
+        LOG("grepop: parcours : %d fichiers, %d dossiers, %llu Mo de noms, t=%llu ms", n, b->set->dirs,
             (unsigned long long)(b->set->strs.pos + b->set->files.pos) >> 20, GetTickCount64() - b->t0);
     }
     return b->cancel || pool_aborting();

@@ -52,9 +52,12 @@ void grepset_seal(GrepSet *s);
 // Ajoute un fichier seul. 0 si l'ensemble est plein.
 int  grepset_add(GrepSet *s, const char *dir, const char *name, unsigned long long size);
 
-// Parcourt `dir` (UTF-8, absolu), en profondeur si `recursive`. Les points de reanalyse
+// Parcourt `dir` (UTF-8, absolu), en profondeur si `recursive` -- alors a PLUSIEURS marcheurs
+// (autant que de coeurs, huit au plus), qui se partagent une file de dossiers ; le disque est
+// ce qu'on attend, et l'attendre a plusieurs va d'autant plus vite. Les points de reanalyse
 // (jonctions, liens symboliques) ne sont pas suivis : ils bouclent. `aborted` est sonde a
-// chaque entree ; renvoie 0 si le parcours a ete abandonne, 1 sinon.
+// chaque entree, depuis n'importe quel marcheur ; renvoie 0 si le parcours a ete abandonne,
+// 1 sinon. Les fichiers d'un dossier precedent toujours ceux de ses sous-dossiers.
 int  grepset_walk(GrepSet *s, const char *dir, int recursive, int (*aborted)(void *), void *ctx);
 
 static inline const char *grepset_name(const GrepSet *s, int i) { return (const char *)s->strs.base + s->f[i].name_off; }
