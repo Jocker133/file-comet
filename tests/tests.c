@@ -848,9 +848,12 @@ static void test_grepset(void) {
     snprintf(p, sizeof(p), "%s\\sub\\c.txt", root);     write_small_file(p, "c");
     snprintf(p, sizeof(p), "%s\\sub\\deep\\d.txt", root); write_small_file(p, "dd");
 
+    snprintf(p, sizeof(p), "%s\\.git", root);           CreateDirectoryA(p, NULL);
+    snprintf(p, sizeof(p), "%s\\.git\\HEAD", root);     write_small_file(p, "ref");
+
     GrepSet s; grepset_init(&s);
     // A plat : les deux fichiers de la racine, un seul dossier lu.
-    CHECK(grepset_walk(&s, root, 0, NULL, NULL));
+    CHECK(grepset_walk(&s, root, 0, NULL, NULL, NULL));
     CHECK_EQ(s.n, 2); CHECK_EQ(s.dirs, 1);
     CHECK_STR(grepset_dir(&s, 0), root);
     CHECK_EQ(s.f[0].dir_off, s.f[1].dir_off);   // le dossier n'est pose qu'une fois par dossier
@@ -863,10 +866,10 @@ static void test_grepset(void) {
     CHECK_STR(grepset_name(&s, 2), "solo.txt");
     grepset_free(&s);
 
-    // En profondeur : quatre fichiers, quatre dossiers lus (dont le vide) ; les fichiers de la
-    // racine AVANT ceux des enfants (largeur d'abord), et d.txt tout au fond.
+    // En profondeur, .git EXCLU : quatre fichiers, quatre dossiers lus (dont le vide) ; les
+    // fichiers de la racine AVANT ceux des enfants, et d.txt tout au fond.
     grepset_init(&s);
-    CHECK(grepset_walk(&s, root, 1, NULL, NULL));
+    CHECK(grepset_walk(&s, root, 1, NULL, NULL, ".git, node_modules"));
     CHECK_EQ(s.n, 4); CHECK_EQ(s.dirs, 4); CHECK(!s.truncated);
     CHECK_STR(grepset_dir(&s, 0), root); CHECK_STR(grepset_dir(&s, 1), root);
     {   int id = -1;
@@ -877,18 +880,26 @@ static void test_grepset(void) {
     }
     grepset_free(&s);
 
+    // Sans exclusion : le .git et son fichier entrent dans l'ensemble.
+    grepset_init(&s);
+    CHECK(grepset_walk(&s, root, 1, NULL, NULL, NULL));
+    CHECK_EQ(s.n, 5); CHECK_EQ(s.dirs, 5);
+    grepset_free(&s);
+
     // Abandon : sonde a chaque entree, le parcours rend 0 et n'a rien range.
     grepset_init(&s);
-    CHECK(!grepset_walk(&s, root, 1, abort_always, NULL));
+    CHECK(!grepset_walk(&s, root, 1, abort_always, NULL, NULL));
     CHECK_EQ(s.n, 0);
     grepset_free(&s);
 
     // Dossier inexistant : pas une erreur, juste rien.
     grepset_init(&s);
-    CHECK(grepset_walk(&s, "C:\\n_existe_pas_fc_grepset", 1, NULL, NULL));
+    CHECK(grepset_walk(&s, "C:\\n_existe_pas_fc_grepset", 1, NULL, NULL, NULL));
     CHECK_EQ(s.n, 0); CHECK_EQ(s.dirs, 0);
     grepset_free(&s);
 
+    snprintf(p, sizeof(p), "%s\\.git\\HEAD", root);       DeleteFileA(p);
+    snprintf(p, sizeof(p), "%s\\.git", root);             RemoveDirectoryA(p);
     snprintf(p, sizeof(p), "%s\\sub\\deep\\d.txt", root); DeleteFileA(p);
     snprintf(p, sizeof(p), "%s\\sub\\c.txt", root);       DeleteFileA(p);
     snprintf(p, sizeof(p), "%s\\b.c", root);              DeleteFileA(p);

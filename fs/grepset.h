@@ -58,7 +58,10 @@ int  grepset_add(GrepSet *s, const char *dir, const char *name, unsigned long lo
 // (jonctions, liens symboliques) ne sont pas suivis : ils bouclent. `aborted` est sonde a
 // chaque entree, depuis n'importe quel marcheur ; renvoie 0 si le parcours a ete abandonne,
 // 1 sinon. Les fichiers d'un dossier precedent toujours ceux de ses sous-dossiers.
-int  grepset_walk(GrepSet *s, const char *dir, int recursive, int (*aborted)(void *), void *ctx);
+// `skip_dirs` : noms de dossiers a ne pas ouvrir (meme syntaxe que le masque : ".git, node_modules"),
+// NULL ou vide = aucun. Un depot git range des milliers d'objets qu'aucune recherche ne vise.
+int  grepset_walk(GrepSet *s, const char *dir, int recursive, int (*aborted)(void *), void *ctx,
+                  const char *skip_dirs);
 
 static inline const char *grepset_name(const GrepSet *s, int i) { return (const char *)s->strs.base + s->f[i].name_off; }
 static inline const char *grepset_dir (const GrepSet *s, int i) { return (const char *)s->strs.base + s->f[i].dir_off;  }

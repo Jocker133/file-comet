@@ -62,6 +62,7 @@ int grepset_add(GrepSet *s, const char *dir, const char *name, unsigned long lon
 typedef struct Walk {
     GrepSet *s;
     int      recursive;
+    const char *skip;            // dossiers a ne pas ouvrir (masque de noms), NULL = aucun
     int    (*aborted)(void *); void *ctx;
     CRITICAL_SECTION   lock;
     CONDITION_VARIABLE cv;
@@ -115,7 +116,8 @@ static void walk_dir(Walk *w, Local *lc, const char *dir) {
             (fd.cFileName[1] == 0 || (fd.cFileName[1] == L'.' && fd.cFileName[2] == 0))) continue;
         if (WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, name, sizeof(name), NULL, NULL) <= 0) continue;
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (w->recursive && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            if (w->recursive && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                !(w->skip && w->skip[0] && grepset_mask_match(name, w->skip))) {
                 files_path_join(child, sizeof(child), dir, name);
                 size_t cl = strlen(child) + 1;
                 if (local_reserve(&lc->subs, &lc->scap, lc->slen + cl)) { memcpy(lc->subs + lc->slen, child, cl); lc->slen += cl; lc->nsubs++; }
@@ -179,9 +181,10 @@ static void walker_loop(Walk *w) {
 
 static DWORD WINAPI walker_thread(LPVOID arg) { walker_loop((Walk *)arg); return 0; }
 
-int grepset_walk(GrepSet *s, const char *dir, int recursive, int (*aborted)(void *), void *ctx) {
+int grepset_walk(GrepSet *s, const char *dir, int recursive, int (*aborted)(void *), void *ctx,
+                 const char *skip_dirs) {
     Walk w; memset(&w, 0, sizeof(w));
-    w.s = s; w.recursive = recursive; w.aborted = aborted; w.ctx = ctx;
+    w.s = s; w.recursive = recursive; w.aborted = aborted; w.ctx = ctx; w.skip = skip_dirs;
     InitializeCriticalSection(&w.lock);
     InitializeConditionVariable(&w.cv);
     w.q = arena_create((size_t)256 << 20);

@@ -11,8 +11,18 @@
 int       g_grepop_open = 0;
 char      g_grepop_query[GREP_NEEDLE] = "";
 char      g_grepop_mask[128] = "";
-EditField g_grepop_ef, g_grepop_mask_ef;
+char      g_grepop_exclude[128] = ".git, node_modules";
+EditField g_grepop_ef, g_grepop_mask_ef, g_grepop_exclude_ef;
 int       g_grepop_focus = 0;
+
+EditField *grepop_focus_ef(void) {
+    return g_grepop_focus == 2 ? &g_grepop_exclude_ef : g_grepop_focus == 1 ? &g_grepop_mask_ef : &g_grepop_ef;
+}
+char *grepop_focus_buf(int *cap) {
+    if (g_grepop_focus == 2) { *cap = (int)sizeof(g_grepop_exclude); return g_grepop_exclude; }
+    if (g_grepop_focus == 1) { *cap = (int)sizeof(g_grepop_mask);    return g_grepop_mask; }
+    *cap = (int)sizeof(g_grepop_query); return g_grepop_query;
+}
 int       g_grepop_case  = 0;
 int       g_grepop_word  = 0;
 int       g_grepop_scope = GREPOP_SCOPE_TREE;
@@ -69,6 +79,7 @@ typedef struct SetBuild {
     GrepSet       *set;
     char         **seeds; int n;
     int            recursive;
+    char           skip[128];    // dossiers exclus, figes pour ce parcours
     volatile LONG  cancel, done;
     unsigned long long t0;
     volatile LONG  next_log;     // prochain jalon de trace (fichiers)
@@ -77,6 +88,9 @@ typedef struct SetBuild {
 static GrepSet  *s_set;          // l'ensemble courant (NULL = aucun)
 static SetBuild *s_build;        // sa construction en cours (NULL sinon)
 static int       s_need_set = 1; // la portee a change : reconstruire
+static char      s_set_exclude[128];   // l'exclusion avec laquelle l'ensemble courant a ete bati
+static char      s_seen_exclude[128];  // derniere frappe vue dans le champ (anti-rebond)
+static double    s_seen_exclude_t;
 
 static int build_aborted(void *ctx) {
     SetBuild *b = (SetBuild *)ctx;
@@ -102,7 +116,7 @@ static void CALLBACK build_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK w
         WIN32_FILE_ATTRIBUTE_DATA fad;
         if (!GetFileAttributesExW(w, GetFileExInfoStandard, &fad)) continue;   // membre disparu
         if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            grepset_walk(b->set, p, b->recursive, build_aborted, b);
+            grepset_walk(b->set, p, b->recursive, build_aborted, b, b->skip);
         } else {
             char dir[1024]; snprintf(dir, sizeof(dir), "%s", p);
             char *bs = strrchr(dir, '\\');
@@ -172,10 +186,12 @@ static void build_start(void) {
         strs_copy(&b->seeds, &b->n, (const char *const *)s_folders, s_nfolders);
         b->recursive = (g_grepop_scope == GREPOP_SCOPE_TREE);
     }
+    snprintf(b->skip, sizeof(b->skip), "%s", g_grepop_exclude);
+    snprintf(s_set_exclude, sizeof(s_set_exclude), "%s", g_grepop_exclude);
     s_build = b;
     b->t0 = GetTickCount64(); b->next_log = 50000;
-    LOG("grepop: ensemble en construction (portee %d, %d departs, recursif=%d) depuis \"%s\"",
-        g_grepop_scope, b->n, b->recursive, b->n > 0 ? b->seeds[0] : "");
+    LOG("grepop: ensemble en construction (portee %d, %d departs, recursif=%d, exclus \"%s\") depuis \"%s\"",
+        g_grepop_scope, b->n, b->recursive, b->skip, b->n > 0 ? b->seeds[0] : "");
     log_mem("avant parcours");
     pool_submit(build_run, b);
 }
@@ -268,6 +284,7 @@ void grepop_open(const char *root, const char *const *folders, int nfolders,
     g_grepop_focus = 0;
     ef_select_all(&g_grepop_ef, g_grepop_query);
     ef_clamp(&g_grepop_mask_ef, g_grepop_mask);
+    ef_clamp(&g_grepop_exclude_ef, g_grepop_exclude);
     s_need_set = 1;
     g_grepop_go_line = 0;
 }
@@ -298,6 +315,16 @@ void grepop_tick(void) {
         s_idx_arena  = arena_create((size_t)GREP_HITS_MAX * sizeof(int) + 4096);
     }
 
+    // L'exclusion change la PORTEE : l'ensemble se reconstruit, une fois la frappe posee.
+    double tnow = now_ms();
+    if (strcmp(s_seen_exclude, g_grepop_exclude) != 0) {
+        snprintf(s_seen_exclude, sizeof(s_seen_exclude), "%s", g_grepop_exclude);
+        s_seen_exclude_t = tnow;
+    }
+    if (s_set && strcmp(s_set_exclude, g_grepop_exclude) != 0) {
+        if (tnow - s_seen_exclude_t >= GREPOP_DEBOUNCE_MS) s_need_set = 1;
+        else g_dirty = 1;
+    }
     if (s_need_set) { s_need_set = 0; build_start(); }
 
     if (s_build && s_build->done) {

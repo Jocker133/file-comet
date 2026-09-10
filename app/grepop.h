@@ -25,8 +25,15 @@ enum { GREPOP_SCOPE_FOLDER = 0, GREPOP_SCOPE_TREE = 1, GREPOP_SCOPE_SEL = 2 };
 extern int       g_grepop_open;
 extern char      g_grepop_query[GREP_NEEDLE];
 extern char      g_grepop_mask[128];
-extern EditField g_grepop_ef, g_grepop_mask_ef;
-extern int       g_grepop_focus;       // 0 = la phrase, 1 = le masque
+// Dossiers que le parcours n'ouvre pas. Un depot git range des milliers d'objets, un
+// node_modules des dizaines de milliers de fichiers, qu'aucune recherche ne vise : ils sont
+// exclus par defaut, et le champ le dit -- un defaut qu'on voit est un defaut qu'on peut changer.
+extern char      g_grepop_exclude[128];
+extern EditField g_grepop_ef, g_grepop_mask_ef, g_grepop_exclude_ef;
+extern int       g_grepop_focus;       // 0 = la phrase, 1 = le masque, 2 = l'exclusion
+// Le champ qui a le focus : son etat d'edition et son tampon (avec sa capacite).
+EditField *grepop_focus_ef(void);
+char      *grepop_focus_buf(int *cap);
 extern int       g_grepop_case;        // casse exacte
 extern int       g_grepop_word;        // mot entier
 extern int       g_grepop_scope;       // GREPOP_SCOPE_*
