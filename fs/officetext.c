@@ -42,6 +42,30 @@ static void out_newline(Out *o) {
 
 static int tag_is(const char *t, size_t n, const char *name) { return strlen(name) == n && memcmp(t, name, n) == 0; }
 
+// Longueur d'une sequence UTF-8 VALIDE en tete de `p` (au plus `avail` octets), 0 si elle ne
+// l'est pas : suite manquante, forme trop longue, surrogate, au-dela de U+10FFFF. Un document
+// abime ne doit pas faire sortir des octets qui ne sont pas de l'UTF-8 -- tout ce qui suit
+// (recherche, extraits, apercu) le suppose.
+static size_t utf8_valid_len(const unsigned char *p, size_t avail) {
+    if (avail == 0) return 0;
+    unsigned char c = p[0];
+    if (c < 0x80) return 1;
+    size_t n; unsigned char lo = 0x80, hi = 0xBF;
+    if (c >= 0xC2 && c <= 0xDF) n = 2;
+    else if (c == 0xE0) { n = 3; lo = 0xA0; }
+    else if (c >= 0xE1 && c <= 0xEC) n = 3;
+    else if (c == 0xED) { n = 3; hi = 0x9F; }
+    else if (c >= 0xEE && c <= 0xEF) n = 3;
+    else if (c == 0xF0) { n = 4; lo = 0x90; }
+    else if (c >= 0xF1 && c <= 0xF3) n = 4;
+    else if (c == 0xF4) { n = 4; hi = 0x8F; }
+    else return 0;
+    if (avail < n) return 0;
+    if (p[1] < lo || p[1] > hi) return 0;
+    for (size_t i = 2; i < n; i++) if (p[i] < 0x80 || p[i] > 0xBF) return 0;
+    return n;
+}
+
 char *officetext_strip(const char *xml, size_t n, size_t *out_len) {
     Out o = { 0 };
     *out_len = 0;
@@ -87,13 +111,21 @@ char *officetext_strip(const char *xml, size_t n, size_t *out_len) {
                 else if (tag_is(e, el, "apos")) out_bytes(&o, "'", 1);
                 else if (el > 1 && e[0] == '#') {
                     unsigned cp = (e[1] == 'x' || e[1] == 'X') ? (unsigned)strtoul(e + 2, NULL, 16) : (unsigned)strtoul(e + 1, NULL, 10);
-                    if (cp && cp < 0x110000) out_cp(&o, cp);
+                    if (cp >= 0x20 && cp < 0x110000 && !(cp >= 0xD800 && cp <= 0xDFFF)) out_cp(&o, cp);
                 }
                 i = j + 1;
                 continue;
             }
         }
+        if ((unsigned char)c >= 0x80) {   // une sequence entiere, ou rien
+            size_t sl = utf8_valid_len((const unsigned char *)xml + i, n - i);
+            if (sl == 0) { i++; continue; }
+            out_bytes(&o, xml + i, sl);
+            i += sl;
+            continue;
+        }
         if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+        if ((unsigned char)c < 0x20) { i++; continue; }   // caracteres de controle : rien
         if (c == ' ' && (o.n == 0 || o.s[o.n - 1] == ' ' || o.s[o.n - 1] == '\n')) { i++; continue; }
         out_bytes(&o, &c, 1);
         i++;

@@ -18,6 +18,8 @@
 #include "utf8.h"
 #include "ui.h"
 #include "fileops.h"
+#include "pdftext.h"
+#include "officetext.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -26,6 +28,10 @@
 
 int g_check_count = 0;
 int g_fail_count  = 0;
+
+// Les modules lies (fileops, undo) journalisent ; ici, personne n'ecoute.
+void LOG(const char *fmt, ...);
+void LOG(const char *fmt, ...) { (void)fmt; }
 
 // ---- PRNG PCG32 (domaine public, ~10 lignes, deterministe & seedable) ----
 static uint64_t pcg_state, pcg_inc = 0xda3e39cb94b95bdbULL;
@@ -326,7 +332,151 @@ static void inv_filter_relation(void) {
     if (ab == FILTER_REDUCTION) CHECK(ba == FILTER_EXTENSION);
 }
 
+// 12) Les extracteurs de documents lisent des fichiers HOSTILES par nature : un PDF vient
+//     d'ailleurs, et un octet de travers ne doit jamais faire lire hors d'un tampon. On part de
+//     PDF forges (classique ; moderne avec flux d'objets, police Type0, Flate) et on les abime
+//     au hasard : octets retournes, troncatures, morceaux supprimes ou dupliques, nombres enormes
+//     glisses dans la structure. Invariants : jamais de plantage (ASan veille), et ce qui sort
+//     est de l'UTF-8 valide, sans caractere de controle, de la longueur annoncee.
+
+static size_t zlib_stored_f(const unsigned char *src, size_t n, unsigned char *dst) {
+    size_t w = 0;
+    dst[w++] = 0x78; dst[w++] = 0x01; dst[w++] = 0x01;
+    dst[w++] = (unsigned char)(n & 255); dst[w++] = (unsigned char)(n >> 8);
+    dst[w++] = (unsigned char)(~n & 255); dst[w++] = (unsigned char)((~n >> 8) & 255);
+    memcpy(dst + w, src, n); w += n;
+    unsigned a = 1, b = 0;
+    for (size_t i = 0; i < n; i++) { a = (a + src[i]) % 65521; b = (b + a) % 65521; }
+    dst[w++] = (unsigned char)(b >> 8); dst[w++] = (unsigned char)b; dst[w++] = (unsigned char)(a >> 8); dst[w++] = (unsigned char)a;
+    return w;
+}
+
+static unsigned char g_pdf_seed[2][4096]; static size_t g_pdf_seed_n[2];
+static const char *g_xml_seed =
+    "<?xml version=\"1.0\"?><w:document><w:body><w:p><w:r><w:t>Bonjour</w:t></w:r>"
+    "<w:r><w:t xml:space=\"preserve\"> le </w:t></w:r><w:r><w:t>monde &amp; co &#233;t&#xE9;</w:t></w:r></w:p>"
+    "<w:p><w:r><w:t>Deux</w:t><w:tab/><w:t>col</w:t><w:br/></w:r></w:p><!-- x --></w:body></w:document>";
+
+static void doc_seeds_init(void) {
+    const char *pdf1 =
+        "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+        "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+        "3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj\n"
+        "4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Differences [200 /eacute] >> >> endobj\n"
+        "5 0 obj << /Length 6 0 R >> stream\n"
+        "BT /F1 12 Tf 50 700 Td (Bonjour caf\\310) Tj 0 -14 Td [(deux) -300 (mots) 20 (colles)] TJ ET\n"
+        "endstream endobj\n6 0 obj 92 endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+    g_pdf_seed_n[0] = strlen(pdf1); memcpy(g_pdf_seed[0], pdf1, g_pdf_seed_n[0]);
+
+    unsigned char *p2 = g_pdf_seed[1]; size_t w = 0;
+    #define PUT(s) do { size_t l_ = strlen(s); memcpy(p2 + w, s, l_); w += l_; } while (0)
+    const char *cmap = "/CIDInit /ProcSet findresource begin begincmap\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+                       "1 beginbfchar <0001> <0042> endbfchar\n1 beginbfrange <0002> <0003> <0061> endbfrange\n"
+                       "1 beginbfrange <0004> <0004> [<00660069>] endbfrange\nendcmap\n";
+    const char *objstm_body = "<< /Type /Font /Subtype /Type0 /ToUnicode 8 0 R >>";
+    const char *c1 = "BT /F2 10 Tf 1 0 0 1 20 100 Tm <000100020003> Tj", *c2 = " 1 0 0 1 20 80 Tm <0004> Tj ET";
+    unsigned char z1[256], z2[256]; char hdr[128];
+    size_t z1n = zlib_stored_f((const unsigned char *)c1, strlen(c1), z1), z2n = zlib_stored_f((const unsigned char *)c2, strlen(c2), z2);
+    PUT("%PDF-1.5\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+        "3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F2 7 0 R >> >> /Contents [5 0 R 6 0 R] >> endobj\n");
+    snprintf(hdr, sizeof(hdr), "5 0 obj << /Length %d /Filter /FlateDecode >> stream\n", (int)z1n); PUT(hdr);
+    memcpy(p2 + w, z1, z1n); w += z1n; PUT("\nendstream endobj\n");
+    snprintf(hdr, sizeof(hdr), "6 0 obj << /Length %d /Filter [/FlateDecode] >> stream\n", (int)z2n); PUT(hdr);
+    memcpy(p2 + w, z2, z2n); w += z2n; PUT("\nendstream endobj\n");
+    snprintf(hdr, sizeof(hdr), "8 0 obj << /Length %d >> stream\n", (int)strlen(cmap)); PUT(hdr); PUT(cmap); PUT("endstream endobj\n");
+    snprintf(hdr, sizeof(hdr), "9 0 obj << /Type /ObjStm /N 1 /First 4 /Length %d >> stream\n", (int)(4 + strlen(objstm_body))); PUT(hdr);
+    PUT("7 0 "); PUT(objstm_body); PUT("\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n");
+    #undef PUT
+    g_pdf_seed_n[1] = w;
+}
+
+// Abime `buf` (n octets, capacite cap) : une a quatre operations. Renvoie la nouvelle longueur.
+static size_t mutate(unsigned char *buf, size_t n, size_t cap) {
+    static const char special[] = "<>()[]/\\%0123456789 \n\rRobjstream";
+    int ops = 1 + (int)rnd(4);
+    for (int k = 0; k < ops && n > 0; k++) {
+        size_t at = rnd((uint32_t)n);
+        switch (rnd(8)) {
+            case 0: buf[at] ^= (unsigned char)(1u << rnd(8)); break;
+            case 1: buf[at] = (unsigned char)rnd(256); break;
+            case 2: buf[at] = (unsigned char)special[rnd((uint32_t)(sizeof(special) - 1))]; break;
+            case 3: n = at; break;                                                    // troncature
+            case 4: { size_t len = 1 + rnd(64); if (at + len > n) len = n - at;       // suppression
+                      memmove(buf + at, buf + at + len, n - at - len); n -= len; break; }
+            case 5: { size_t len = 1 + rnd(64); if (at + len > n) len = n - at;       // duplication
+                      if (n + len <= cap) { size_t to = rnd((uint32_t)n + 1);
+                          unsigned char tmp[64]; memcpy(tmp, buf + at, len);
+                          memmove(buf + to + len, buf + to, n - to); memcpy(buf + to, tmp, len); n += len; }
+                      break; }
+            case 6: { size_t len = 1 + rnd(8);                                        // insertion
+                      if (n + len <= cap) { memmove(buf + at + len, buf + at, n - at);
+                          for (size_t i = 0; i < len; i++) buf[at + i] = (unsigned char)rnd(256); n += len; }
+                      break; }
+            default: { const char *big = "99999999999"; size_t len = strlen(big);     // un nombre enorme
+                       if (buf[at] >= '0' && buf[at] <= '9' && n + len <= cap) {
+                           memmove(buf + at + len, buf + at, n - at); memcpy(buf + at, big, len); n += len; }
+                       break; }
+        }
+    }
+    return n;
+}
+
+static void check_text_out(const char *t, size_t n) {
+    if (!t) return;
+    CHECK(strlen(t) == n);
+    CHECK(n > 0);
+    int ctrl = 0;
+    for (size_t i = 0; i < n; i++) if ((unsigned char)t[i] < 0x20 && t[i] != '\n') ctrl = 1;
+    CHECK(!ctrl);
+    CHECK(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, t, (int)n, NULL, 0) > 0);
+}
+
+// L'entree est posee JUSTE AVANT une page interdite : lire un octet au-dela du tampon fait
+// planter sur-le-champ, avec ou sans sanitizer. C'est la faute qui compte pour un parseur --
+// celle qu'un fichier hostile provoque -- et elle ne depend d'aucun composant a installer.
+#define GUARD_CAP 8192
+static unsigned char *guard_base;
+static unsigned char *guarded_copy(const unsigned char *src, size_t n) {
+    if (!guard_base) {
+        guard_base = (unsigned char *)VirtualAlloc(NULL, GUARD_CAP + 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        DWORD old = 0;
+        if (guard_base) VirtualProtect(guard_base + GUARD_CAP, 4096, PAGE_NOACCESS, &old);
+    }
+    if (!guard_base || n > GUARD_CAP) return NULL;
+    unsigned char *in = guard_base + GUARD_CAP - n;
+    memcpy(in, src, n);
+    return in;
+}
+
+static void inv_doctext(void) {
+    unsigned char buf[4096 + 512];
+    int which = (int)rnd(2);
+    size_t n = g_pdf_seed_n[which];
+    memcpy(buf, g_pdf_seed[which], n);
+    if (rnd(16)) n = mutate(buf, n, sizeof(buf));   // une fois sur seize, la graine intacte
+    size_t out = 0;
+    const unsigned char *in = guarded_copy(buf, n);
+    CHECK(in != NULL);
+    if (!in) return;
+    char *t = pdftext_extract(in, n, &out);
+    check_text_out(t, out);
+    if (n == g_pdf_seed_n[which] && memcmp(buf, g_pdf_seed[which], n) == 0)   // intacte : le texte attendu
+        CHECK(t && strcmp(t, which == 0 ? "Bonjour caf\xC3\xA9\ndeux motscolles" : "Bab\nfi") == 0);
+    free(t);
+
+    unsigned char xml[1024];
+    size_t xn = strlen(g_xml_seed);
+    memcpy(xml, g_xml_seed, xn);
+    if (rnd(16)) xn = mutate(xml, xn, sizeof(xml));
+    in = guarded_copy(xml, xn);
+    if (!in) return;
+    t = officetext_strip((const char *)in, xn, &out);
+    check_text_out(t, out);
+    free(t);
+}
+
 int main(int argc, char **argv) {
+    doc_seeds_init();
     uint64_t seed = (argc > 1) ? strtoull(argv[1], NULL, 0) : 0xC0FFEEULL;
     int iters     = (argc > 2) ? atoi(argv[2]) : 200000;
     pcg_seed(seed);
@@ -343,6 +493,7 @@ int main(int argc, char **argv) {
         inv_fileops();
         inv_paths();
         inv_filter_relation();
+        if ((it & 3) == 0) inv_doctext();                     // documents : un peu moins souvent (cher)
         if ((it & 0x3FF) == 0) inv_sort((it & 0x7FF) == 0);   // tri : moins souvent (cher)
 
         if (g_fail_count) {
