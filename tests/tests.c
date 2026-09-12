@@ -835,6 +835,12 @@ static void test_grepset(void) {
     CHECK(grepset_mask_match("abc", "a*b*c"));     CHECK(!grepset_mask_match("abd", "a*b*c"));
     CHECK(grepset_mask_match("x.tar.gz", "*.gz")); CHECK(grepset_mask_match("x.tar.gz", "*.tar.*"));
     CHECK(!grepset_mask_match("", "?"));           CHECK(grepset_mask_match("", "*"));
+    // Avec des virgules, un motif peut contenir des espaces ; sans, les espaces separent.
+    CHECK(grepset_mask_match("System Volume Information", ".git, System Volume Information"));
+    CHECK(!grepset_mask_match("System", ".git, System Volume Information"));
+    CHECK(grepset_mask_match("System", ".git System Volume Information"));
+    CHECK(grepset_mask_match("$Recycle.Bin", ".git, node_modules, $Recycle.Bin, System Volume Information"));
+    CHECK(!grepset_mask_match("Recycle", ".git, node_modules, $Recycle.Bin"));
 
     // --- Parcours : un petit arbre dans %TEMP%.
     char tmp[MAX_PATH], root[MAX_PATH + 32], p[MAX_PATH + 96];

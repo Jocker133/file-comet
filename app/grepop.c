@@ -12,7 +12,9 @@
 int       g_grepop_open = 0;
 char      g_grepop_query[GREP_NEEDLE] = "";
 char      g_grepop_mask[128] = "";
-char      g_grepop_exclude[128] = ".git, node_modules";
+// La corbeille et le dossier de restauration de Windows n'en font pas partie non plus : ce
+// qu'on a jete n'est presque jamais ce qu'on cherche, et il ressortait en tete des resultats.
+char      g_grepop_exclude[128] = ".git, node_modules, $Recycle.Bin, System Volume Information";
 EditField g_grepop_ef, g_grepop_mask_ef, g_grepop_exclude_ef;
 int       g_grepop_focus = 0;
 

@@ -247,15 +247,21 @@ static int pat_match(const char *name, const char *p, const char *pend) {
 
 int grepset_mask_match(const char *name, const char *mask) {
     if (!mask) return 1;
+    // Des virgules dans le masque : elles seules separent, et un motif peut contenir des espaces
+    // ("System Volume Information", "Program Files"). Sans virgule, les espaces separent.
+    int comma = strchr(mask, ',') != NULL || strchr(mask, ';') != NULL;
     const char *p = mask;
     int any = 0;
     for (;;) {
         while (*p == ' ' || *p == ',' || *p == ';' || *p == '\t') p++;
         if (!*p) break;
         const char *e = p;
-        while (*e && *e != ' ' && *e != ',' && *e != ';' && *e != '\t') e++;
+        if (comma) { while (*e && *e != ',' && *e != ';') e++; }
+        else       { while (*e && *e != ' ' && *e != '\t') e++; }
+        const char *t = e;
+        while (t > p && (t[-1] == ' ' || t[-1] == '\t')) t--;   // espaces de fin d'un motif
         any = 1;
-        if (pat_match(name, p, e)) return 1;
+        if (pat_match(name, p, t)) return 1;
         p = e;
     }
     return !any;   // masque vide (ou fait de separateurs) : tout passe

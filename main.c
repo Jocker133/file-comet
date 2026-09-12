@@ -6584,9 +6584,10 @@ static int draw_grepop(const Theme *th, int w, int h) {
         sx += bw + 4.0f * dpi;
     }
     {   // Le masque de noms et les dossiers exclus, a droite de la meme bande, de droite a gauche.
-        float mw = 190.0f * dpi; if (mw > pw * 0.22f) mw = pw * 0.22f;
         float right = fx + fw, my = sy + 1.0f * dpi, mh = scopeh - 2.0f * dpi;
         for (int k = 2; k >= 1; k--) {
+            // L'exclusion est plus large : sa valeur par defaut est une liste de dossiers.
+            float mw = (k == 2 ? 330.0f : 170.0f) * dpi; if (mw > pw * (k == 2 ? 0.32f : 0.18f)) mw = pw * (k == 2 ? 0.32f : 0.18f);
             EditField *fe = (k == 2) ? &g_grepop_exclude_ef : &g_grepop_mask_ef;
             char *fb = (k == 2) ? g_grepop_exclude : g_grepop_mask;
             const char *ml = tr(k == 2 ? STR_GREP_EXCLUDE : STR_GREP_MASK);

@@ -67,8 +67,9 @@ int  grepset_walk(GrepSet *s, const char *dir, int recursive, int (*aborted)(voi
 static inline const char *grepset_name(const GrepSet *s, int i) { return (const char *)s->strs.base + s->f[i].name_off; }
 static inline const char *grepset_dir (const GrepSet *s, int i) { return (const char *)s->strs.base + s->f[i].dir_off;  }
 
-// MASQUE DE NOMS : "*.c, *.h" -- des motifs separes par des virgules ou des espaces, ou '*'
-// vaut n'importe quoi et '?' un caractere. Un nom passe s'il correspond a l'un d'eux ; un
+// MASQUE DE NOMS : "*.c, *.h" -- des motifs separes par des virgules (ou, s'il n'y en a aucune,
+// par des espaces : un motif peut alors contenir des espaces, "System Volume Information"), ou
+// '*' vaut n'importe quoi et '?' un caractere. Un nom passe s'il correspond a l'un d'eux ; un
 // masque vide laisse tout passer. Casse ignoree (ASCII). Pur.
 int  grepset_mask_match(const char *name, const char *mask);
 
