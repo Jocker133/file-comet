@@ -42,8 +42,14 @@ static int set_insert(unsigned *tab, size_t cap, unsigned t) {   // 1 si nouveau
     }
 }
 
-int sig_build(const char *text, size_t n, unsigned char **bloom, unsigned *bits) {
+int sig_saturated(unsigned bits, unsigned distinct) {
+    // Moins de quatre bits par trigramme : plus d'un tiers de faux positifs a trois hachages.
+    return (unsigned long long)distinct * 4 > bits;
+}
+
+int sig_build(const char *text, size_t n, unsigned char **bloom, unsigned *bits, unsigned *distinct_out) {
     *bloom = NULL; *bits = 0;
+    if (distinct_out) *distinct_out = 0;
     low_init();
     // La table des trigrammes distincts n'a pas a depasser ce qu'un filtre de 4 Ko peut porter :
     // au-dela de quelques dizaines de milliers, le filtre sature de toute facon. Seize workers
@@ -88,7 +94,7 @@ int sig_build(const char *text, size_t n, unsigned char **bloom, unsigned *bits)
             f = (const unsigned char *)fold; fl = fn > 0 ? (size_t)fn : 0;
         }
         for (size_t i = 0; i + 3 <= fl; i++) {
-            if (distinct * 2 + 2 >= cap) break;   // table pleine : le reste ne compte plus (plafond)
+            if (distinct * 2 + 2 >= cap) { distinct++; break; }   // table pleine : au-dela, on ne compte plus (sature)
             distinct += (size_t)set_insert(t_tab, cap, TRI(f[i], f[i + 1], f[i + 2]));
         }
         free(lowdyn);
@@ -111,6 +117,7 @@ int sig_build(const char *text, size_t n, unsigned char **bloom, unsigned *bits)
         for (unsigned k = 0; k < 3; k++) { unsigned p = (ha + k * hb) >> shift; b[p >> 3] |= (unsigned char)(1u << (p & 7)); }
     }
     *bloom = b; *bits = m;
+    if (distinct_out) *distinct_out = (unsigned)(distinct > 0xFFFFFFFFu ? 0xFFFFFFFFu : distinct);
     return 1;
 }
 
@@ -153,6 +160,9 @@ typedef struct Pending { struct Pending *next; size_t len; unsigned char *data; 
 // A l'echelle d'un projet, cent vingt-huit mega-octets tiennent des centaines de milliers de
 // fichiers ; a l'echelle d'un disque, l'index ne couvre que le debut, et le dit.
 #define SIGINDEX_MAX_BYTES ((size_t)128 << 20)
+static size_t s_budget = SIGINDEX_MAX_BYTES;
+size_t sigindex_budget(void)             { return s_budget; }
+void   sigindex_set_budget(size_t bytes) { s_budget = bytes; }
 
 struct SigIndex {
     char            path[1024];
@@ -380,7 +390,7 @@ unsigned char *sigrec_make(const char *abs_path, unsigned long long mtime, unsig
 void sigindex_add(SigIndex *ix, unsigned char *rec, size_t len) {
     if (!ix || !rec) return;
     if (rec_check(rec, len) != len) { free(rec); return; }
-    if (ix->live_bytes + len > SIGINDEX_MAX_BYTES) { free(rec); return; }   // budget atteint : on n'apprend plus
+    if (ix->live_bytes + len > s_budget) { free(rec); return; }   // budget atteint : on n'apprend plus
     Pending *p = (Pending *)calloc(1, sizeof(Pending));
     if (!p) { free(rec); return; }
     p->data = rec; p->len = len;
@@ -418,6 +428,33 @@ int sigindex_flush(SigIndex *ix) {
     return ok;
 }
 
-int    sigindex_full(const SigIndex *ix)  { return ix ? (ix->live_bytes + 4096 >= SIGINDEX_MAX_BYTES) : 1; }
+// Binaires d'abord (kind NOTEXT), puis par taille croissante : c'est l'ordre du rendement.
+typedef struct RecRef { unsigned char *rec; size_t len; } RecRef;
+static int recref_cmp(const void *a, const void *b) {
+    const RecRef *x = (const RecRef *)a, *y = (const RecRef *)b;
+    int kx = x->rec[4] == SIG_NOTEXT ? 0 : 1, ky = y->rec[4] == SIG_NOTEXT ? 0 : 1;
+    if (kx != ky) return kx - ky;
+    return (x->len > y->len) - (x->len < y->len);
+}
+
+int sigindex_add_sorted(SigIndex *ix, unsigned char **recs, size_t *lens, int n) {
+    if (n <= 0) return 0;
+    RecRef *refs = (RecRef *)malloc(sizeof(RecRef) * (size_t)n);
+    if (!refs) { for (int i = 0; i < n; i++) free(recs[i]); return 0; }
+    for (int i = 0; i < n; i++) { refs[i].rec = recs[i]; refs[i].len = lens[i]; }
+    qsort(refs, (size_t)n, sizeof(RecRef), recref_cmp);
+    int added = 0;
+    for (int i = 0; i < n; i++) {
+        if (!ix) { free(refs[i].rec); continue; }
+        size_t before = ix->count;
+        size_t live = ix->live_bytes;
+        sigindex_add(ix, refs[i].rec, refs[i].len);
+        if (ix->count > before || ix->live_bytes != live) added++;
+    }
+    free(refs);
+    return added;
+}
+
+int    sigindex_full(const SigIndex *ix)  { return ix ? (ix->live_bytes + 4096 >= s_budget) : 1; }
 int    sigindex_count(const SigIndex *ix) { return ix ? (int)ix->count : 0; }
 size_t sigindex_bytes(const SigIndex *ix) { return ix ? ix->live_bytes + ix->dead_bytes : 0; }

@@ -185,7 +185,14 @@ static void walker_loop(Walk *w) {
     free(lc.names); free(lc.sizes); free(lc.mtimes); free(lc.subs);
 }
 
-static DWORD WINAPI walker_thread(LPVOID arg) { walker_loop((Walk *)arg); return 0; }
+// Les marcheurs aussi passent en arriere-plan : lister un disque entier est une charge de
+// disque comme une autre, et l'utilisateur n'a pas a attendre derriere elle (cf. grepsearch.c).
+static DWORD WINAPI walker_thread(LPVOID arg) {
+    int bg = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+    walker_loop((Walk *)arg);
+    if (bg) SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+    return 0;
+}
 
 int grepset_walk(GrepSet *s, const char *dir, int recursive, int (*aborted)(void *), void *ctx,
                  const char *skip_dirs) {
@@ -208,7 +215,9 @@ int grepset_walk(GrepSet *s, const char *dir, int recursive, int (*aborted)(void
         HANDLE t = CreateThread(NULL, 0, walker_thread, &w, 0, NULL);
         if (t) th[nth++] = t;
     }
+    int bg = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
     walker_loop(&w);   // le thread appelant marche aussi
+    if (bg) SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
     if (nth > 0) WaitForMultipleObjects((DWORD)nth, th, TRUE, INFINITE);
     for (int i = 0; i < nth; i++) CloseHandle(th[i]);
 

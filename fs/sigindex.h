@@ -25,8 +25,12 @@
 enum { SIG_TEXT = 0, SIG_NOTEXT = 1 };   // NOTEXT : binaire, scanne, chiffre -- rien a y lire
 
 // --- Signatures (pur) ---
-// Construit la signature du texte : `*bloom` (malloc, a liberer) de `*bits` bits. 0 si echec.
-int  sig_build(const char *text, size_t n, unsigned char **bloom, unsigned *bits);
+// Construit la signature du texte : `*bloom` (malloc, a liberer) de `*bits` bits, et le nombre
+// de trigrammes distincts vus (`*distinct`, facultatif). 0 si echec.
+int  sig_build(const char *text, size_t n, unsigned char **bloom, unsigned *bits, unsigned *distinct);
+// Un filtre SATURE ne sert plus a rien : trop de trigrammes pour sa taille, il repond "peut-etre"
+// a tout. Autant ne pas l'enregistrer -- le fichier sera lu, comme sans index.
+int  sig_saturated(unsigned bits, unsigned distinct);
 
 // Une phrase REPLIEE, prete a etre testee contre des signatures. n = 0 : trop courte pour
 // filtrer (moins de trois octets) -- tout fichier est alors candidat.
@@ -56,8 +60,16 @@ int  sigindex_lookup(const SigIndex *ix, const char *abs_path, unsigned long lon
 unsigned char *sigrec_make(const char *abs_path, unsigned long long mtime, unsigned long long size,
                            int kind, const unsigned char *bloom, unsigned bits, size_t *out_len);
 // Ajoute un enregistrement a l'index en memoire (en prend possession) ; il attend d'etre ecrit.
-// A appeler quand aucune lecture n'est en cours.
+// A appeler quand aucune lecture n'est en cours. Refuse (et libere) au-dela du budget.
 void sigindex_add(SigIndex *ix, unsigned char *rec, size_t len);
+// Ajoute un LOT dans l'ordre de ce qu'il rapporte par octet : les binaires d'abord (le plus
+// petit enregistrement, une ouverture epargnee a chaque passe), puis les textes par taille de
+// filtre croissante. Quand le budget ne suffit pas, c'est ce qui decide de ce qu'on retient.
+// Prend possession de tout ; renvoie le nombre retenu.
+int  sigindex_add_sorted(SigIndex *ix, unsigned char **recs, size_t *lens, int n);
+// Le budget par racine (octets), et sa surcharge pour les tests.
+size_t sigindex_budget(void);
+void   sigindex_set_budget(size_t bytes);
 // Ecrit ce qui attend a la fin du fichier. Peut tourner sur un autre thread que les ajouts :
 // la file d'attente est protegee. 1 = OK.
 int  sigindex_flush(SigIndex *ix);

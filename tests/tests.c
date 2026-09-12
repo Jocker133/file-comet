@@ -2251,9 +2251,10 @@ static void test_officetext(void) {
 static void test_sigindex(void) {
     // --- Signatures : la phrase repliee (casse, accents) est contenue ; l'absente ne l'est pas.
     const char *txt = "Bonjour Carthage\nUn caf\xC3\xA9 serr\xC3\xA9, l'\xC3\xA9t\xC3\xA9\n";
-    unsigned char *bl = NULL; unsigned bits = 0;
-    CHECK(sig_build(txt, strlen(txt), &bl, &bits));
+    unsigned char *bl = NULL; unsigned bits = 0, distinct = 0;
+    CHECK(sig_build(txt, strlen(txt), &bl, &bits, &distinct));
     CHECK(bl != NULL); CHECK(bits >= 512); CHECK((bits & (bits - 1)) == 0);
+    CHECK(distinct > 20 && distinct < 60); CHECK(!sig_saturated(bits, distinct));
     SigQuery q;
     sig_query(&q, "carthage");   CHECK_EQ(q.n, 6); CHECK(sig_may_contain(bl, bits, &q));
     sig_query(&q, "cafe serre"); CHECK(sig_may_contain(bl, bits, &q));      // les accents sont replies
@@ -2261,12 +2262,14 @@ static void test_sigindex(void) {
     sig_query(&q, "xyzzyqwv");   CHECK(!sig_may_contain(bl, bits, &q));
     sig_query(&q, "ab");         CHECK_EQ(q.n, 0); CHECK(sig_may_contain(bl, bits, &q));   // trop court : candidat
     free(bl);
-    CHECK(sig_build("", 0, &bl, &bits)); sig_query(&q, "abc"); CHECK(!sig_may_contain(bl, bits, &q)); free(bl);
-    // Un gros texte fait grandir le filtre, jusqu'au plafond.
+    CHECK(sig_build("", 0, &bl, &bits, NULL)); sig_query(&q, "abc"); CHECK(!sig_may_contain(bl, bits, &q)); free(bl);
+    // Un gros texte fait grandir le filtre jusqu'au plafond, puis le SATURE : on ne l'enregistre pas.
     {   char *big = (char *)malloc(300000);
         unsigned x = 12345;   // une suite pseudo-aleatoire : des milliers de trigrammes distincts
         for (int i = 0; i < 300000; i++) { x = x * 1664525u + 1013904223u; big[i] = (char)('a' + (x >> 24) % 26); }
-        CHECK(sig_build(big, 300000, &bl, &bits)); CHECK(bits > 512); CHECK(bits <= (1u << 15)); free(bl); free(big); }
+        CHECK(sig_build(big, 300000, &bl, &bits, &distinct)); CHECK(bits > 512); CHECK(bits <= (1u << 15));
+        CHECK(sig_saturated(bits, distinct)); free(bl); free(big); }
+    CHECK(!sig_saturated(4096, 512)); CHECK(sig_saturated(4096, 1025));
 
     // --- Index : un fichier temporaire, vide au depart.
     char path[MAX_PATH]; GetTempPathA(MAX_PATH, path);
@@ -2275,7 +2278,7 @@ static void test_sigindex(void) {
     SigIndex *ix = sigindex_open(path);
     CHECK(ix != NULL); CHECK_EQ(sigindex_count(ix), 0);
     size_t l1 = 0, l2 = 0, l3 = 0;
-    CHECK(sig_build(txt, strlen(txt), &bl, &bits));
+    CHECK(sig_build(txt, strlen(txt), &bl, &bits, NULL));
     unsigned char *r1 = sigrec_make("C:\\a\\b.txt", 111, 22, SIG_TEXT, bl, bits, &l1); free(bl);
     unsigned char *r2 = sigrec_make("C:\\a\\bin.exe", 5, 6, SIG_NOTEXT, NULL, 0, &l2);
     CHECK(r1 && r2);
@@ -2331,6 +2334,26 @@ static void test_sigindex(void) {
     sigindex_close(ix);
     CHECK(GetFileAttributesExA(path, GetFileExInfoStandard, &fa2));
     CHECK(fa2.nFileSizeLow < 64u << 10);
+    DeleteFileA(path);
+
+    // --- Le budget, et l'ordre d'adoption : binaires d'abord, puis textes par taille croissante.
+    //     Avec 600 octets de budget, un lot [gros texte, binaire, petit texte] retient le binaire
+    //     et le petit texte ; le gros est refuse, quel que soit l'ordre d'arrivee.
+    sigindex_set_budget(600);
+    ix = sigindex_open(path);
+    unsigned char *small = (unsigned char *)calloc(64, 1), *bigb = (unsigned char *)calloc(4096, 1);
+    unsigned char *recs[3]; size_t lens[3];
+    recs[0] = sigrec_make("C:\\x\\gros.txt", 1, 1, SIG_TEXT, bigb, 32768, &lens[0]);
+    recs[1] = sigrec_make("C:\\x\\a.exe", 1, 1, SIG_NOTEXT, NULL, 0, &lens[1]);
+    recs[2] = sigrec_make("C:\\x\\petit.txt", 1, 1, SIG_TEXT, small, 512, &lens[2]);
+    free(small); free(bigb);
+    CHECK_EQ(sigindex_add_sorted(ix, recs, lens, 3), 2);
+    CHECK(sigindex_lookup(ix, "C:\\x\\a.exe", 1, 1, &rec));
+    CHECK(sigindex_lookup(ix, "C:\\x\\petit.txt", 1, 1, &rec));
+    CHECK(!sigindex_lookup(ix, "C:\\x\\gros.txt", 1, 1, &rec));
+    CHECK(sigindex_full(ix) || sigindex_bytes(ix) <= 600);
+    sigindex_close(ix);
+    sigindex_set_budget((size_t)128 << 20);
     DeleteFileA(path);
 }
 

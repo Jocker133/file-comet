@@ -41,6 +41,9 @@ struct GrepRun {
     SigIndex *volatile *idx;        // l'index de la portee, s'il est la (cf. grepsearch.h)
     SigQuery         sq;            // les trigrammes de la phrase repliee
     GrepNewRec      *newrecs;       // signatures produites, sous `lock`
+    volatile LONG    newrec_text_bytes;   // octets des enregistrements TEXTE en attente : bornes
+                                          // au budget, sinon la premiere passe sur un disque en
+                                          // fabriquait un giga-octet que l'adoption jetait
     volatile LONG    cancel;
     volatile LONG    next;          // prochain fichier a distribuer
     volatile LONG    outstanding;   // taches en vol ; 0 => fin
@@ -131,6 +134,13 @@ static void CALLBACK grep_job_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WOR
     (void)inst;
     GrepRun *r = (GrepRun *)ctx;
     const GrepSet *set = r->set;
+    // ARRIERE-PLAN : une passe sur un disque entier le lit a pleine vitesse, et tout ce que
+    // l'utilisateur fait d'autre attendait derriere elle -- le disque a 100 %, le navigateur qui
+    // se fige. En mode arriere-plan, les lectures, le processeur et la memoire de ce thread sont
+    // servis apres ceux des applications au premier plan : machine libre, meme vitesse ; machine
+    // occupee, c'est la recherche qui ralentit, pas l'utilisateur. C'est le mecanisme de
+    // l'indexeur de Windows. Le thread appartient au pool : on rend son mode normal en sortant.
+    int bg = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
     GrepWorker *w = run_aborted(r) ? NULL : acquire_worker(r);
     if (w) {
         GrepHit local[GREP_PER_FILE];
@@ -171,9 +181,17 @@ static void CALLBACK grep_job_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WOR
                 w->bytes += set->f[i].size;
                 GrepStats st;
                 int k = grep_buffer(text, tn, &r->needle, local, GREP_PER_FILE, &st);
-                if (learn) {
-                    unsigned char *bl = NULL; unsigned bits = 0;
-                    if (sig_build(text, tn, &bl, &bits)) { rec_push(r, w, path, set->f[i].mtime, set->f[i].size, SIG_TEXT, bl, bits); free(bl); }
+                if (learn && (size_t)r->newrec_text_bytes < sigindex_budget()) {
+                    unsigned char *bl = NULL; unsigned bits = 0, distinct = 0;
+                    if (sig_build(text, tn, &bl, &bits, &distinct)) {
+                        // Un filtre sature n'ecarte rien : on ne l'enregistre pas, le fichier
+                        // sera lu comme sans index. Les autres comptent dans la borne de la passe.
+                        if (!sig_saturated(bits, distinct)) {
+                            InterlockedExchangeAdd(&r->newrec_text_bytes, (LONG)(bits / 8 + 128));
+                            rec_push(r, w, path, set->f[i].mtime, set->f[i].size, SIG_TEXT, bl, bits);
+                        }
+                        free(bl);
+                    }
                 }
                 free(text);
                 unsigned long long dt = GetTickCount64() - t_file;
@@ -198,6 +216,7 @@ static void CALLBACK grep_job_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WOR
             }
         }
     }
+    if (bg) SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
     if (InterlockedDecrement(&r->outstanding) == 0) {
         InterlockedExchange(&r->done, 1);
         PostMessageA(g_hwnd, WM_APP, 0, 0);

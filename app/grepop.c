@@ -267,16 +267,25 @@ static void run_start(void) {
 // tache de fond.
 static void index_adopt(GrepRun *run) {
     GrepNewRec *recs = grep_run_take_records(run);
-    int added = 0;
-    for (GrepNewRec *n = recs; n; ) {
-        GrepNewRec *nx = n->next;
-        if (s_idx) { sigindex_add(s_idx, n->data, n->len); added++; } else free(n->data);
-        free(n);
-        n = nx;
+    int n = 0;
+    for (GrepNewRec *r = recs; r; r = r->next) n++;
+    unsigned char **arr = (unsigned char **)malloc(sizeof(void *) * (size_t)(n > 0 ? n : 1));
+    size_t *lens = (size_t *)malloc(sizeof(size_t) * (size_t)(n > 0 ? n : 1));
+    int k = 0;
+    for (GrepNewRec *r = recs; r; ) {
+        GrepNewRec *nx = r->next;
+        if (arr && lens) { arr[k] = r->data; lens[k] = r->len; k++; } else free(r->data);
+        free(r);
+        r = nx;
     }
+    // Le lot entre dans l'ordre de ce qu'il rapporte : binaires, puis textes par taille. Ce
+    // n'est pas un pari sur ce qu'on cherche -- l'index n'a jamais decide ou l'on cherche --,
+    // c'est ce qui epargne le plus d'ouvertures par octet quand le budget ne suffit pas.
+    int added = (arr && lens) ? sigindex_add_sorted(s_idx, arr, lens, k) : 0;
+    free(arr); free(lens);
     if (added > 0 && s_idx) {
-        LOG("grepop: index +%d enregistrements -> %d, %llu Mo", added, sigindex_count(s_idx),
-            (unsigned long long)sigindex_bytes(s_idx) >> 20);
+        LOG("grepop: index +%d enregistrements sur %d produits -> %d, %llu Mo%s", added, k, sigindex_count(s_idx),
+            (unsigned long long)sigindex_bytes(s_idx) >> 20, sigindex_full(s_idx) ? " (budget atteint)" : "");
         InterlockedIncrement(&s_idx_busy);
         pool_submit(flush_job, s_idx);
     }
