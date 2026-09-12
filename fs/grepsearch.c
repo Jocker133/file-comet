@@ -7,6 +7,7 @@
 #include "files.h"     // files_path_join
 #include "pool.h"      // pool_submit, pool_aborting
 #include "app.h"       // g_hwnd, LOG
+#include "search_match.h"   // smatch_fold_map (la phrase repliee pour l'index)
 
 #define GREP_CHUNK  64    // fichiers pris d'un coup par un worker : assez pour amortir
                           // l'atomique, assez peu pour que les gros fichiers se repartissent
@@ -27,7 +28,7 @@ typedef struct GrepWorker {
     int      rec_count;
     volatile LONG pub_recs;      // enregistrements publies (lisibles par le thread UI)
     int      taken_recs;         // ...deja ramasses par le thread UI
-    volatile LONG files_scanned, files_hit, skip_bin, skip_size, skip_mask;
+    volatile LONG files_scanned, files_hit, skip_bin, skip_size, skip_mask, skip_index, indexed;
     unsigned long long bytes;          // octets des fichiers effectivement lus
     unsigned long long last_log_ms;    // trace de progression (par worker)
 } GrepWorker;
@@ -37,6 +38,9 @@ struct GrepRun {
     const GrepSet   *set;
     GrepNeedle       needle;
     char             mask[128];
+    SigIndex *volatile *idx;        // l'index de la portee, s'il est la (cf. grepsearch.h)
+    SigQuery         sq;            // les trigrammes de la phrase repliee
+    GrepNewRec      *newrecs;       // signatures produites, sous `lock`
     volatile LONG    cancel;
     volatile LONG    next;          // prochain fichier a distribuer
     volatile LONG    outstanding;   // taches en vol ; 0 => fin
@@ -86,8 +90,24 @@ static void worker_free(GrepWorker *w) {
 
 static void run_free(GrepRun *r) {
     for (LONG i = 0; i < r->worker_count; i++) worker_free(r->workers[i]);
+    for (GrepNewRec *n = r->newrecs; n; ) { GrepNewRec *nx = n->next; free(n->data); free(n); n = nx; }
     DeleteCriticalSection(&r->lock);
     free(r);
+}
+
+// Une signature produite par un worker : mise de cote pour l'index, sous le verrou.
+static void rec_push(GrepRun *r, GrepWorker *w, const char *path, unsigned long long mtime,
+                     unsigned long long size, int kind, const unsigned char *bloom, unsigned bits) {
+    size_t len = 0;
+    unsigned char *data = sigrec_make(path, mtime, size, kind, bloom, bits, &len);
+    if (!data) return;
+    GrepNewRec *n = (GrepNewRec *)calloc(1, sizeof(GrepNewRec));
+    if (!n) { free(data); return; }
+    n->data = data; n->len = len;
+    EnterCriticalSection(&r->lock);
+    n->next = r->newrecs; r->newrecs = n;
+    LeaveCriticalSection(&r->lock);
+    w->indexed++;
 }
 
 // Prend une tranche de ce qui est DISPONIBLE : l'ensemble grandit peut-etre encore. Rien a
@@ -123,25 +143,43 @@ static void CALLBACK grep_job_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WOR
                 if (r->needle.o.max_bytes && set->f[i].size > r->needle.o.max_bytes) { w->skip_size++; continue; }
                 char path[1200];
                 files_path_join(path, sizeof(path), grepset_dir(set, (int)i), name);
-                GrepStats st;
                 unsigned long long t_file = GetTickCount64();
-                int k = grep_file(path, &r->needle, local, GREP_PER_FILE, &st);
-                unsigned long long dt = GetTickCount64() - t_file;
-                w->files_scanned++;
-                if (k != GREP_ERR_OPEN && k != GREP_SKIP_BINARY) w->bytes += set->f[i].size;
-                // Traces de progression : un fichier LENT est nomme (c'est lui qu'on cherche quand
-                // "ca ne finit pas"), et chaque worker dit ou il en est toutes les deux secondes.
-                if (dt >= 500)
-                    LOG("grep: fichier lent %llu ms (%llu Ko, code %d) %s", dt, set->f[i].size >> 10, k, path);
                 if (t_file - w->last_log_ms >= 2000) {
                     w->last_log_ms = t_file;
-                    LOG("grep: worker %lu : %ld lus (%llu Mo), %ld binaires, %ld trop gros, %ld hors masque, %d hits ; distribue %ld / %d%s, t=%llu ms",
+                    LOG("grep: worker %lu : %ld lus (%llu Mo), %ld binaires, %ld trop gros, %ld hors masque, %ld par l'index, %ld signes, %d hits ; distribue %ld / %d%s, t=%llu ms",
                         GetCurrentThreadId(), (long)w->files_scanned, w->bytes >> 20, (long)w->skip_bin,
-                        (long)w->skip_size, (long)w->skip_mask, w->hit_count, (long)r->next, set->n,
-                        set->complete ? "" : " (en construction)", GetTickCount64() - r->t0);
+                        (long)w->skip_size, (long)w->skip_mask, (long)w->skip_index, (long)w->indexed, w->hit_count,
+                        (long)r->next, set->n, set->complete ? "" : " (en construction)", GetTickCount64() - r->t0);
                 }
-                if (k == GREP_SKIP_BINARY) { w->skip_bin++; continue; }
-                if (k == GREP_SKIP_SIZE)   { w->skip_size++; continue; }
+                // L'INDEX d'abord : un fichier qu'il connait, a cette date et cette taille, se
+                // juge sans etre ouvert -- binaire connu, ou signature qui exclut la phrase.
+                SigIndex *idx = r->idx ? *r->idx : NULL;
+                SigRec rec; memset(&rec, 0, sizeof(rec));
+                int known = idx && sigindex_lookup(idx, path, set->f[i].mtime, set->f[i].size, &rec);
+                if (known && rec.kind == SIG_NOTEXT) { w->skip_bin++; w->skip_index++; continue; }
+                if (known && r->sq.n > 0 && !sig_may_contain(rec.bloom, rec.bits, &r->sq)) { w->skip_index++; continue; }
+
+                size_t tn = 0; int err = 0;
+                char *text = grep_load_text(path, r->needle.o.max_bytes, &tn, &err);
+                w->files_scanned++;
+                int learn = idx && !known && !sigindex_full(idx);   // l'index plein n'apprend plus : on ne signe plus
+                if (!text) {
+                    if (err == GREP_SKIP_BINARY) { w->skip_bin++; if (learn) rec_push(r, w, path, set->f[i].mtime, set->f[i].size, SIG_NOTEXT, NULL, 0); }
+                    else if (err == GREP_SKIP_SIZE) w->skip_size++;
+                    continue;
+                }
+                w->bytes += set->f[i].size;
+                GrepStats st;
+                int k = grep_buffer(text, tn, &r->needle, local, GREP_PER_FILE, &st);
+                if (learn) {
+                    unsigned char *bl = NULL; unsigned bits = 0;
+                    if (sig_build(text, tn, &bl, &bits)) { rec_push(r, w, path, set->f[i].mtime, set->f[i].size, SIG_TEXT, bl, bits); free(bl); }
+                }
+                free(text);
+                unsigned long long dt = GetTickCount64() - t_file;
+                // Un fichier LENT est nomme : c'est lui qu'on cherche quand "ca ne finit pas".
+                if (dt >= 500)
+                    LOG("grep: fichier lent %llu ms (%llu Ko, code %d) %s", dt, set->f[i].size >> 10, k, path);
                 if (k <= 0) continue;
                 // Plafond GLOBAL : on s'arrete net et on le dit, plutot que de rendre un
                 // resultat "complet" qui ne l'est pas.
@@ -167,14 +205,25 @@ static void CALLBACK grep_job_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WOR
     CloseThreadpoolWork(work);
 }
 
-GrepRun *grep_run_start(const GrepSet *set, const GrepNeedle *needle, const char *mask) {
+GrepRun *grep_run_start(const GrepSet *set, const GrepNeedle *needle, const char *mask,
+                        SigIndex *volatile *idx) {
     if (!set || !needle || needle->len <= 0) return NULL;
     GrepRun *r = (GrepRun *)calloc(1, sizeof(GrepRun));
     if (!r) return NULL;
     r->id     = InterlockedIncrement(&s_run_seq);
     r->set    = set;
     r->needle = *needle;
+    r->idx    = idx;
     if (mask) snprintf(r->mask, sizeof(r->mask), "%s", mask);
+    // La phrase sous la forme que le grep cherche : repliee (casse, accents) quand la casse est
+    // ignoree ; sinon repliee quand meme -- une correspondance exacte en est une repliee, donc
+    // le filtre reste un sur-ensemble.
+    if (!needle->o.match_case) sig_query(&r->sq, needle->folded.folded);
+    else {
+        char fb[2048]; int s0[2048], s1[2048];
+        int fn = smatch_fold_map(needle->raw, needle->len, fb, 2048, s0, s1);
+        if (fn > 0) sig_query(&r->sq, fb);
+    }
     r->t0 = GetTickCount64();
     InitializeCriticalSection(&r->lock);
 
@@ -190,6 +239,14 @@ GrepRun *grep_run_start(const GrepSet *set, const GrepNeedle *needle, const char
     return r;
 }
 
+GrepNewRec *grep_run_take_records(GrepRun *r) {
+    if (!r) return NULL;
+    EnterCriticalSection(&r->lock);
+    GrepNewRec *list = r->newrecs; r->newrecs = NULL;
+    LeaveCriticalSection(&r->lock);
+    return list;
+}
+
 int grep_run_done(const GrepRun *r)     { return r ? (r->done != 0) : 1; }
 int grep_run_progress(const GrepRun *r) {
     if (!r) return 0;
@@ -201,7 +258,7 @@ void grep_run_snapshot(GrepRun *r, GrepResults *out, Arena *hits_arena, Arena *i
     if (!r) return;
     if (!out->hits)     out->hits     = (GrepHit *)(hits_arena->base + hits_arena->pos);
     if (!out->hit_file) out->hit_file = (int *)(idx_arena->base + idx_arena->pos);
-    int fs = 0, fh = 0, sb = 0, ss = 0, sm = 0;
+    int fs = 0, fh = 0, sb = 0, ss = 0, sm = 0, si = 0, ni = 0;
     LONG wc = r->worker_count;   // les workers deja inscrits ; un nouveau sera vu au prochain appel
     for (LONG w = 0; w < wc; w++) {
         GrepWorker *gw = r->workers[w];
@@ -216,9 +273,11 @@ void grep_run_snapshot(GrepRun *r, GrepResults *out, Arena *hits_arena, Arena *i
         }
         gw->taken_recs = (int)pub;
         fs += gw->files_scanned; fh += gw->files_hit; sb += gw->skip_bin; ss += gw->skip_size; sm += gw->skip_mask;
+        si += gw->skip_index; ni += gw->indexed;
     }
     out->files_scanned = fs; out->files_hit = fh;
     out->skip_bin = sb; out->skip_size = ss; out->skip_mask = sm;
+    out->skip_index = si; out->indexed = ni;
     out->truncated = r->truncated ? 1 : 0;
     out->ms = GetTickCount64() - r->t0;
 }
@@ -227,14 +286,15 @@ void grep_run_cancel(GrepRun *r) {
     if (!r) return;
     InterlockedExchange(&r->cancel, 1);
     while (r->outstanding > 0) Sleep(1);   // les workers voient le drapeau et lachent vite
-    unsigned long long bytes = 0; int fs = 0, fh = 0, sb = 0, ss = 0, sm = 0, hits = 0;
+    unsigned long long bytes = 0; int fs = 0, fh = 0, sb = 0, ss = 0, sm = 0, si = 0, ni = 0, hits = 0;
     for (LONG w = 0; w < r->worker_count; w++) {
         GrepWorker *gw = r->workers[w];
         bytes += gw->bytes; fs += gw->files_scanned; fh += gw->files_hit;
-        sb += gw->skip_bin; ss += gw->skip_size; sm += gw->skip_mask; hits += gw->hit_count;
+        sb += gw->skip_bin; ss += gw->skip_size; sm += gw->skip_mask; si += gw->skip_index; ni += gw->indexed;
+        hits += gw->hit_count;
     }
-    LOG("grep: \"%s\" -> %d correspondances dans %d fichiers (%d lus = %llu Mo, %d binaires, %d trop gros, %d hors masque%s) en %llu ms, %ld workers%s",
-        r->needle.raw, hits, fh, fs, bytes >> 20, sb, ss, sm, r->truncated ? ", TRONQUE" : "",
+    LOG("grep: \"%s\" -> %d correspondances dans %d fichiers (%d lus = %llu Mo, %d binaires, %d trop gros, %d hors masque, %d ecartes par l'index, %d signes%s) en %llu ms, %ld workers%s",
+        r->needle.raw, hits, fh, fs, bytes >> 20, sb, ss, sm, si, ni, r->truncated ? ", TRONQUE" : "",
         GetTickCount64() - r->t0, (long)r->worker_count, r->done ? "" : " (ANNULEE)");
     run_free(r);
 }

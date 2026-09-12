@@ -6,6 +6,7 @@
 #include "grepop.h"
 #include "ui_state.h"   // g_dirty
 #include "files.h"      // files_long_wpath, files_path_join, files_path_within
+#include "settings.h"   // settings_dir : ou vivent les index
 #include "pool.h"
 
 int       g_grepop_open = 0;
@@ -75,11 +76,45 @@ static void log_mem(const char *when) {
 // La portee change rarement, la phrase change a chaque touche : l'ensemble se construit a part,
 // une fois, et les passes le relisent -- y compris PENDANT sa construction (cf. grepset.h). Il vit
 // sur le tas, a une adresse fixe : la passe en vol le pointe.
+// --- L'index de la racine (cf. sigindex.h) ------------------------------------------------------
+// Un fichier par racine, dans le dossier des reglages. Charge par le job de construction (un
+// index de disque entier pese des centaines de mega-octets : pas sur le thread UI), pose dans
+// `s_idx` d'un seul mouvement ; la passe le lit a chaque fichier. Il survit a la fermeture du
+// popup et ne change qu'avec la racine.
+static SigIndex *s_idx;
+static char      s_idx_root[1024];
+static volatile LONG s_idx_busy;   // un vidage sur disque est en cours : ne pas fermer
+
+static unsigned long long fnv64_ci(const char *s) {
+    unsigned long long h = 1469598103934665603ULL;
+    for (; *s; s++) { unsigned char c = (unsigned char)*s; if (c >= 'A' && c <= 'Z') c += 32; h ^= c; h *= 1099511628211ULL; }
+    return h;
+}
+
+static void index_path_for(const char *root, char *out, int cap) {
+    char dir[1024];
+    settings_dir(dir, sizeof(dir));
+    char idir[1100];
+    snprintf(idir, sizeof(idir), "%s\\index", dir);
+    wchar_t w[1024];
+    if (files_long_wpath(idir, w, 1024)) CreateDirectoryW(w, NULL);
+    snprintf(out, (size_t)cap, "%s\\%016llx.fci", idir, fnv64_ci(root));
+}
+
+static void CALLBACK flush_job(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
+    (void)inst;
+    SigIndex *ix = (SigIndex *)ctx;
+    if (!sigindex_flush(ix)) LOG("grepop: index : ECHEC d'ecriture");
+    InterlockedDecrement(&s_idx_busy);
+    CloseThreadpoolWork(work);
+}
+
 typedef struct SetBuild {
     GrepSet       *set;
     char         **seeds; int n;
     int            recursive;
     char           skip[128];    // dossiers exclus, figes pour ce parcours
+    char           idx_path[1200];   // index a charger avant le parcours ("" = deja la)
     volatile LONG  cancel, done;
     unsigned long long t0;
     volatile LONG  next_log;     // prochain jalon de trace (fichiers)
@@ -109,6 +144,13 @@ static int build_aborted(void *ctx) {
 static void CALLBACK build_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
     (void)inst;
     SetBuild *b = (SetBuild *)ctx;
+    if (b->idx_path[0] && !build_aborted(b)) {
+        unsigned long long t0 = GetTickCount64();
+        SigIndex *ix = sigindex_open(b->idx_path);
+        InterlockedExchangePointer((void *volatile *)&s_idx, ix);
+        LOG("grepop: index \"%s\" : %d enregistrements, %llu Mo, charge en %llu ms", b->idx_path,
+            sigindex_count(ix), (unsigned long long)sigindex_bytes(ix) >> 20, GetTickCount64() - t0);
+    }
     for (int i = 0; i < b->n && !build_aborted(b); i++) {
         const char *p = b->seeds[i];
         wchar_t w[1024];
@@ -123,7 +165,8 @@ static void CALLBACK build_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK w
             const char *name = bs ? bs + 1 : dir;
             if (bs) { if (bs == dir + 2 && dir[1] == ':') bs[1] = 0; else *bs = 0; }   // "C:\" garde sa barre
             grepset_add(b->set, dir, name,
-                        ((unsigned long long)fad.nFileSizeHigh << 32) | fad.nFileSizeLow);
+                        ((unsigned long long)fad.nFileSizeHigh << 32) | fad.nFileSizeLow,
+                        ((unsigned long long)fad.ftLastWriteTime.dwHighDateTime << 32) | fad.ftLastWriteTime.dwLowDateTime);
         }
     }
     grepset_seal(b->set);   // meme abandonne : les lecteurs qui attendent doivent s'arreter
@@ -188,6 +231,14 @@ static void build_start(void) {
     }
     snprintf(b->skip, sizeof(b->skip), "%s", g_grepop_exclude);
     snprintf(s_set_exclude, sizeof(s_set_exclude), "%s", g_grepop_exclude);
+    // L'index suit la racine : une autre racine, un autre index. L'ancien se ferme quand plus
+    // personne ne le lit (la passe est annulee) ni ne l'ecrit (le vidage est attendu).
+    if (strcmp(s_idx_root, g_grepop_root) != 0 || !s_idx) {
+        while (s_idx_busy) Sleep(1);
+        if (s_idx) { sigindex_close(s_idx); s_idx = NULL; }
+        snprintf(s_idx_root, sizeof(s_idx_root), "%s", g_grepop_root);
+        if (g_grepop_root[0] && g_grepop_root[0] != ':') index_path_for(g_grepop_root, b->idx_path, sizeof(b->idx_path));
+    }
     s_build = b;
     b->t0 = GetTickCount64(); b->next_log = 50000;
     LOG("grepop: ensemble en construction (portee %d, %d departs, recursif=%d, exclus \"%s\") depuis \"%s\"",
@@ -208,7 +259,27 @@ static void run_start(void) {
     o.accents = 1; o.max_bytes = GREP_MAX_BYTES;
     grep_prepare(&g_grepop_needle, g_grepop_query, &o);
     if (g_grepop_needle.len <= 0) return;
-    s_run = grep_run_start(s_set, &g_grepop_needle, g_grepop_mask);
+    s_run = grep_run_start(s_set, &g_grepop_needle, g_grepop_mask, &s_idx);
+}
+
+// La passe a lu des fichiers que l'index ne connaissait pas : leurs signatures entrent dans
+// l'index en memoire (personne ne le lit : la passe est finie), puis partent sur disque en
+// tache de fond.
+static void index_adopt(GrepRun *run) {
+    GrepNewRec *recs = grep_run_take_records(run);
+    int added = 0;
+    for (GrepNewRec *n = recs; n; ) {
+        GrepNewRec *nx = n->next;
+        if (s_idx) { sigindex_add(s_idx, n->data, n->len); added++; } else free(n->data);
+        free(n);
+        n = nx;
+    }
+    if (added > 0 && s_idx) {
+        LOG("grepop: index +%d enregistrements -> %d, %llu Mo", added, sigindex_count(s_idx),
+            (unsigned long long)sigindex_bytes(s_idx) >> 20);
+        InterlockedIncrement(&s_idx_busy);
+        pool_submit(flush_job, s_idx);
+    }
 }
 
 // --- Apercu -----------------------------------------------------------------------------------
@@ -345,6 +416,7 @@ void grepop_tick(void) {
         if (g_grepop_sel < 0 && g_grepop_res.n > 0) g_grepop_sel = 0;
         if (grep_run_done(s_run)) {
             log_mem("passe finie");
+            index_adopt(s_run);
             grep_run_cancel(s_run);   // finie : le bilan est loggue, la memoire des workers rendue
             s_run = NULL;
             g_dirty = 1;

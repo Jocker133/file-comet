@@ -92,6 +92,15 @@ static const char *settings_path(void) {
     return g_spath;
 }
 
+void settings_dir(char *out, int cap) {
+    const char *p = settings_path();
+    const char *bs = strrchr(p, '\\');
+    int n = bs ? (int)(bs - p) : 0;
+    if (n >= cap) n = cap - 1;
+    memcpy(out, p, (size_t)n); out[n] = 0;
+    if (n == 0) snprintf(out, (size_t)cap, ".");
+}
+
 // =============================== § E/S fichier ================================
 static char *read_all(const char *path_utf8, int *out_len) {
     wchar_t wp[1024];

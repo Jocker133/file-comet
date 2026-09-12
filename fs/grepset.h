@@ -32,6 +32,7 @@ typedef struct GrepSetFile {
     int                name_off;   // dans `strs`
     int                dir_off;    // dans `strs` ; partage entre les fichiers d'un meme dossier
     unsigned long long size;
+    unsigned long long mtime;      // FILETIME : avec la taille, ce qui dit si l'index est a jour
 } GrepSetFile;
 
 typedef struct GrepSet {
@@ -50,7 +51,7 @@ void grepset_free(GrepSet *s);
 void grepset_seal(GrepSet *s);
 
 // Ajoute un fichier seul. 0 si l'ensemble est plein.
-int  grepset_add(GrepSet *s, const char *dir, const char *name, unsigned long long size);
+int  grepset_add(GrepSet *s, const char *dir, const char *name, unsigned long long size, unsigned long long mtime);
 
 // Parcourt `dir` (UTF-8, absolu), en profondeur si `recursive` -- alors a PLUSIEURS marcheurs
 // (autant que de coeurs, huit au plus), qui se partagent une file de dossiers ; le disque est

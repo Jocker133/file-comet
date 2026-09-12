@@ -12,6 +12,7 @@
 #include "grepset.h"
 #include "pdftext.h"
 #include "officetext.h"
+#include "sigindex.h"
 #include "utf8.h"
 #include "fileops.h"
 #include "i18n.h"
@@ -862,7 +863,8 @@ static void test_grepset(void) {
         CHECK_STR(grepset_name(&s, ia), "a.txt"); CHECK_EQ((int)s.f[ia].size, 5);
     }
     // Ajout d'un fichier seul.
-    CHECK(grepset_add(&s, root, "solo.txt", 3)); CHECK_EQ(s.n, 3);
+    CHECK(grepset_add(&s, root, "solo.txt", 3, 42)); CHECK_EQ(s.n, 3);
+    CHECK_EQ((int)s.f[2].mtime, 42);
     CHECK_STR(grepset_name(&s, 2), "solo.txt");
     grepset_free(&s);
 
@@ -2243,6 +2245,95 @@ static void test_officetext(void) {
     DeleteFileA(path);
 }
 
+// ------------------------------------------------------------------------------------------------
+// Signatures de contenu et index persistant.
+
+static void test_sigindex(void) {
+    // --- Signatures : la phrase repliee (casse, accents) est contenue ; l'absente ne l'est pas.
+    const char *txt = "Bonjour Carthage\nUn caf\xC3\xA9 serr\xC3\xA9, l'\xC3\xA9t\xC3\xA9\n";
+    unsigned char *bl = NULL; unsigned bits = 0;
+    CHECK(sig_build(txt, strlen(txt), &bl, &bits));
+    CHECK(bl != NULL); CHECK(bits >= 512); CHECK((bits & (bits - 1)) == 0);
+    SigQuery q;
+    sig_query(&q, "carthage");   CHECK_EQ(q.n, 6); CHECK(sig_may_contain(bl, bits, &q));
+    sig_query(&q, "cafe serre"); CHECK(sig_may_contain(bl, bits, &q));      // les accents sont replies
+    sig_query(&q, "l'ete");      CHECK(sig_may_contain(bl, bits, &q));
+    sig_query(&q, "xyzzyqwv");   CHECK(!sig_may_contain(bl, bits, &q));
+    sig_query(&q, "ab");         CHECK_EQ(q.n, 0); CHECK(sig_may_contain(bl, bits, &q));   // trop court : candidat
+    free(bl);
+    CHECK(sig_build("", 0, &bl, &bits)); sig_query(&q, "abc"); CHECK(!sig_may_contain(bl, bits, &q)); free(bl);
+    // Un gros texte fait grandir le filtre, jusqu'au plafond.
+    {   char *big = (char *)malloc(300000);
+        unsigned x = 12345;   // une suite pseudo-aleatoire : des milliers de trigrammes distincts
+        for (int i = 0; i < 300000; i++) { x = x * 1664525u + 1013904223u; big[i] = (char)('a' + (x >> 24) % 26); }
+        CHECK(sig_build(big, 300000, &bl, &bits)); CHECK(bits > 512); CHECK(bits <= (1u << 15)); free(bl); free(big); }
+
+    // --- Index : un fichier temporaire, vide au depart.
+    char path[MAX_PATH]; GetTempPathA(MAX_PATH, path);
+    strcat_s(path, sizeof(path), "fc_test_index.fci");
+    DeleteFileA(path);
+    SigIndex *ix = sigindex_open(path);
+    CHECK(ix != NULL); CHECK_EQ(sigindex_count(ix), 0);
+    size_t l1 = 0, l2 = 0, l3 = 0;
+    CHECK(sig_build(txt, strlen(txt), &bl, &bits));
+    unsigned char *r1 = sigrec_make("C:\\a\\b.txt", 111, 22, SIG_TEXT, bl, bits, &l1); free(bl);
+    unsigned char *r2 = sigrec_make("C:\\a\\bin.exe", 5, 6, SIG_NOTEXT, NULL, 0, &l2);
+    CHECK(r1 && r2);
+    sigindex_add(ix, r1, l1); sigindex_add(ix, r2, l2);
+    CHECK_EQ(sigindex_count(ix), 2);
+    SigRec rec;
+    CHECK(sigindex_lookup(ix, "C:\\a\\b.txt", 111, 22, &rec)); CHECK_EQ(rec.kind, SIG_TEXT); CHECK(rec.bloom != NULL);
+    sig_query(&q, "carthage"); CHECK(sig_may_contain(rec.bloom, rec.bits, &q));
+    CHECK(!sigindex_lookup(ix, "C:\\a\\b.txt", 112, 22, &rec));   // autre date : l'index se tait
+    CHECK(!sigindex_lookup(ix, "C:\\a\\b.txt", 111, 23, &rec));   // autre taille : idem
+    CHECK(!sigindex_lookup(ix, "C:\\a\\c.txt", 111, 22, &rec));   // inconnu
+    CHECK(sigindex_lookup(ix, "C:\\a\\bin.exe", 5, 6, &rec)); CHECK_EQ(rec.kind, SIG_NOTEXT); CHECK(rec.bloom == NULL);
+    CHECK(sigindex_flush(ix));
+    sigindex_close(ix);
+
+    // Relecture : tout est la ; le plus recent d'un chemin l'emporte, avant et apres relecture.
+    ix = sigindex_open(path);
+    CHECK(ix != NULL); CHECK_EQ(sigindex_count(ix), 2);
+    CHECK(sigindex_lookup(ix, "C:\\a\\b.txt", 111, 22, &rec));
+    sig_query(&q, "carthage"); CHECK(sig_may_contain(rec.bloom, rec.bits, &q));
+    unsigned char *r3 = sigrec_make("C:\\a\\b.txt", 200, 22, SIG_NOTEXT, NULL, 0, &l3);
+    sigindex_add(ix, r3, l3);
+    CHECK(!sigindex_lookup(ix, "C:\\a\\b.txt", 111, 22, &rec));
+    CHECK(sigindex_lookup(ix, "C:\\a\\b.txt", 200, 22, &rec)); CHECK_EQ(rec.kind, SIG_NOTEXT);
+    CHECK_EQ(sigindex_count(ix), 2);
+    CHECK(sigindex_flush(ix)); sigindex_close(ix);
+    ix = sigindex_open(path);
+    CHECK_EQ(sigindex_count(ix), 2);
+    CHECK(sigindex_lookup(ix, "C:\\a\\b.txt", 200, 22, &rec)); CHECK_EQ(rec.kind, SIG_NOTEXT);
+    sigindex_close(ix);
+
+    // Une queue mal formee (ecriture interrompue) : ce qui precede reste valable.
+    {   FILE *f = NULL; fopen_s(&f, path, "ab"); CHECK(f != NULL);
+        if (f) { fwrite("\x40\x00\x00\x00garbage", 1, 11, f); fclose(f); } }
+    ix = sigindex_open(path);
+    CHECK(ix != NULL); CHECK_EQ(sigindex_count(ix), 2);
+    // Compaction : des remplacements repetes gonflent le fichier de morts ; a la relecture
+    // suivante il ne reste que les vivants.
+    unsigned char *fat = (unsigned char *)calloc(1 << 14, 1);   // 131072 bits = 16 Ko
+    for (int i = 0; i < 400; i++) {
+        size_t l = 0; unsigned char *r = sigrec_make("C:\\a\\big.txt", (unsigned long long)i, 1, SIG_TEXT, fat, 1u << 17, &l);
+        sigindex_add(ix, r, l);
+    }
+    free(fat);
+    CHECK_EQ(sigindex_count(ix), 3);
+    CHECK(sigindex_flush(ix)); sigindex_close(ix);
+    WIN32_FILE_ATTRIBUTE_DATA fa1, fa2;
+    CHECK(GetFileAttributesExA(path, GetFileExInfoStandard, &fa1));
+    CHECK(fa1.nFileSizeLow > 6u << 20);
+    ix = sigindex_open(path);
+    CHECK_EQ(sigindex_count(ix), 3);
+    CHECK(sigindex_lookup(ix, "C:\\a\\big.txt", 399, 1, &rec));
+    sigindex_close(ix);
+    CHECK(GetFileAttributesExA(path, GetFileExInfoStandard, &fa2));
+    CHECK(fa2.nFileSizeLow < 64u << 10);
+    DeleteFileA(path);
+}
+
 int main(void) {
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
@@ -2287,6 +2378,7 @@ int main(void) {
     RUN_TEST(test_grepset);
     RUN_TEST(test_pdftext);
     RUN_TEST(test_officetext);
+    RUN_TEST(test_sigindex);
 
     RUN_TEST(test_filter_relation);
     RUN_TEST(test_filter_match);

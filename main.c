@@ -6806,6 +6806,12 @@ static int draw_grepop(const Theme *th, int w, int h) {
                               g_grepop_res.skip_bin, g_grepop_res.skip_size);
                 if (w1 > 0) w0 += w1;
             }
+            if (g_grepop_res.skip_index > 0) {
+                int w1 = snprintf(msg + w0, sizeof(msg) - (size_t)w0, " \xC2\xB7 ");
+                if (w1 > 0) w0 += w1;
+                w1 = snprintf(msg + w0, sizeof(msg) - (size_t)w0, tr(STR_GREP_SKIPPED_INDEX), g_grepop_res.skip_index);
+                if (w1 > 0) w0 += w1;
+            }
             if (g_grepop_res.truncated)
                 snprintf(msg + w0, sizeof(msg) - (size_t)w0, " \xC2\xB7 %s", tr(STR_GREP_TRUNC));
         }

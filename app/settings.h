@@ -14,6 +14,9 @@
 
 void settings_save(HWND hwnd);   // serialise tout l'etat -> JSON (ecriture atomique)
 void settings_load(void);        // recharge layout + theme + bookmarks + recents au demarrage
+// Le DOSSIER des reglages (portable a cote de l'exe, sinon %APPDATA%\FileComet), sans barre
+// finale : c'est la que vivent aussi les autres fichiers persistants de l'application.
+void settings_dir(char *out, int cap);
 void restore_window(HWND hwnd);  // positionne/affiche la fenetre depuis le JSON (ou defaut)
 int  settings_get_lang(void);    // langue sauvegardee (avant places_init) ; -1 si aucune
 

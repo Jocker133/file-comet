@@ -22,6 +22,7 @@
 #include "arena.h"
 #include "grep.h"
 #include "grepset.h"
+#include "sigindex.h"
 
 #define GREP_PER_FILE    200          // correspondances gardees par fichier
 #define GREP_HITS_MAX    200000       // au total (~55 Mo d'extraits) ; au-dela on s'arrete, et on le dit
@@ -36,14 +37,25 @@ typedef struct GrepResults {
     int     *hit_file;     // indice dans l'ensemble, par correspondance
     int      n;
     int      files_scanned, files_hit, skip_bin, skip_size, skip_mask;
+    int      skip_index;   // ecartes par l'index sans etre lus (signature ou binaire connu)
+    int      indexed;      // signatures produites pendant la passe (fichiers lus, inconnus de l'index)
     int      truncated;    // GREP_HITS_MAX atteint : la liste est incomplete
     unsigned long long ms;
 } GrepResults;
 
+// Un enregistrement d'index produit par la passe, a remettre a sigindex_add (les donnees) puis a
+// liberer (le noeud).
+typedef struct GrepNewRec { struct GrepNewRec *next; unsigned char *data; size_t len; } GrepNewRec;
+
 // Lance la passe sur `set` (qui doit lui survivre, et peut encore grandir) avec `needle` (copiee) ;
-// `mask` restreint les noms (cf. grepset_mask_match ; NULL ou vide = tous). Poste WM_APP a g_hwnd
+// `mask` restreint les noms (cf. grepset_mask_match ; NULL ou vide = tous). `idx` : la case ou
+// l'appelant pose l'index de la portee (NULL tant qu'il n'est pas charge ; lue a chaque fichier,
+// donc un index qui arrive en cours de passe sert aux fichiers suivants). Poste WM_APP a g_hwnd
 // a la fin.
-GrepRun *grep_run_start(const GrepSet *set, const GrepNeedle *needle, const char *mask);
+GrepRun *grep_run_start(const GrepSet *set, const GrepNeedle *needle, const char *mask,
+                        SigIndex *volatile *idx);
+// Les enregistrements produits (fichiers lus que l'index ne connaissait pas), detaches de la passe.
+GrepNewRec *grep_run_take_records(GrepRun *r);
 int      grep_run_done(const GrepRun *r);       // 1 quand tous les workers ont fini
 int      grep_run_progress(const GrepRun *r);   // fichiers deja distribues (0..set->n)
 // Ramasse ce qui a ete publie depuis le dernier appel : ajoute a `out` (memoire prise dans

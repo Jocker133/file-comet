@@ -30,20 +30,21 @@ static int push_str(GrepSet *s, const char *str) {
     return (int)(p - (char *)s->strs.base);
 }
 
-static int push_file(GrepSet *s, int dir_off, const char *name, unsigned long long size) {
+static int push_file(GrepSet *s, int dir_off, const char *name, unsigned long long size, unsigned long long mtime) {
     if (s->n >= GREPSET_MAX) { s->truncated = 1; return 0; }
     GrepSetFile *f = arena_push_struct(&s->files, GrepSetFile);
     f->name_off = push_str(s, name);
     f->dir_off  = dir_off;
     f->size     = size;
+    f->mtime    = mtime;
     MemoryBarrier();   // l'entree entiere avant le compte : un lecteur ne voit jamais une moitie
     s->n = s->n + 1;
     return 1;
 }
 
-int grepset_add(GrepSet *s, const char *dir, const char *name, unsigned long long size) {
+int grepset_add(GrepSet *s, const char *dir, const char *name, unsigned long long size, unsigned long long mtime) {
     if (s->n >= GREPSET_MAX) { s->truncated = 1; return 0; }
-    return push_file(s, push_str(s, dir), name, size);
+    return push_file(s, push_str(s, dir), name, size, mtime);
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -74,7 +75,7 @@ typedef struct Walk {
 // Tampons d'UN marcheur : les fichiers du dossier en cours, ses sous-dossiers, reutilises.
 typedef struct Local {
     char   *names; size_t nlen, ncap;              // noms bout a bout
-    unsigned long long *sizes; int count, cap;
+    unsigned long long *sizes, *mtimes; int count, cap;
     char   *subs;  size_t slen, scap;              // sous-dossiers (chemins complets) bout a bout
     int     nsubs;
 } Local;
@@ -129,11 +130,16 @@ static void walk_dir(Walk *w, Local *lc, const char *dir) {
         if (lc->count == lc->cap) {
             int nc = lc->cap ? lc->cap * 2 : 256;
             unsigned long long *ns = (unsigned long long *)realloc(lc->sizes, sizeof(unsigned long long) * (size_t)nc);
-            if (!ns) break;
-            lc->sizes = ns; lc->cap = nc;
+            unsigned long long *nm = (unsigned long long *)realloc(lc->mtimes, sizeof(unsigned long long) * (size_t)nc);
+            if (ns) lc->sizes = ns;
+            if (nm) lc->mtimes = nm;
+            if (!ns || !nm) break;
+            lc->cap = nc;
         }
         memcpy(lc->names + lc->nlen, name, nl); lc->nlen += nl;
-        lc->sizes[lc->count++] = ((unsigned long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+        lc->sizes[lc->count]  = ((unsigned long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+        lc->mtimes[lc->count] = ((unsigned long long)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+        lc->count++;
     } while (FindNextFileW(h, &fd));
     FindClose(h);
 
@@ -143,7 +149,7 @@ static void walk_dir(Walk *w, Local *lc, const char *dir) {
         int dir_off = push_str(s, dir);
         const char *p = lc->names;
         for (int i = 0; i < lc->count; i++) {
-            if (!push_file(s, dir_off, p, lc->sizes[i])) { w->abort = 1; break; }   // plein : fin
+            if (!push_file(s, dir_off, p, lc->sizes[i], lc->mtimes[i])) { w->abort = 1; break; }   // plein : fin
             p += strlen(p) + 1;
         }
     }
@@ -176,7 +182,7 @@ static void walker_loop(Walk *w) {
         if (w->active == 0 || w->abort) WakeAllConditionVariable(&w->cv);   // fin possible : que chacun la constate
         LeaveCriticalSection(&w->lock);
     }
-    free(lc.names); free(lc.sizes); free(lc.subs);
+    free(lc.names); free(lc.sizes); free(lc.mtimes); free(lc.subs);
 }
 
 static DWORD WINAPI walker_thread(LPVOID arg) { walker_loop((Walk *)arg); return 0; }
