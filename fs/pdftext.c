@@ -53,6 +53,7 @@ typedef struct Doc {
     int     use_scratch;         // 1 pendant une page : dalloc sert dans le tas de travail
     Loc    *locs; int nlocs;     // par numero d'objet
     PObj  **cache;               // objets deja analyses, par numero
+    unsigned char *visited;      // noeuds de l'arbre des pages deja parcourus, par numero
     int     resolving;           // garde contre les references circulaires
     FontDec *fonts;
     // sortie
@@ -909,12 +910,22 @@ static void run_page(Doc *d, PObj *page) {
 }
 
 // L'arbre des pages depuis le catalogue (/Root du dernier trailer), dans l'ordre de lecture.
+// Chaque noeud n'est parcouru qu'UNE fois : un fichier abime peut faire d'un noeud son propre
+// enfant, deux fois, et une borne de profondeur seule laissait alors 2^48 descentes -- le
+// fuzzer a mis vingt minutes a ne pas finir.
 static void walk_pages(Doc *d, PObj *node, int depth, int *count) {
+    if (node && node->t == PO_REF) {
+        int num = node->ref;
+        if (num < 0 || num >= d->nlocs || !d->visited) return;
+        if (d->visited[num]) return;
+        d->visited[num] = 1;
+    }
     node = resolve(d, node);
     if (!node || node->t != PO_DICT || depth > DEPTH_MAX * 4 || *count > 20000) return;
+    (*count)++;   // tout noeud compte, pas seulement les pages : la borne tient meme sans page
     PObj *type = resolve(d, dict_get(node, "Type"));
     PObj *kids = resolve(d, dict_get(node, "Kids"));
-    if (name_is(type, "Page") || (!kids && dict_get(node, "Contents"))) { (*count)++; run_page(d, node); return; }
+    if (name_is(type, "Page") || (!kids && dict_get(node, "Contents"))) { run_page(d, node); return; }
     if (kids && kids->t == PO_ARR) for (int i = 0; i < kids->n; i++) walk_pages(d, kids->items[i], depth + 1, count);
 }
 
@@ -941,6 +952,7 @@ char *pdftext_extract(const unsigned char *buf, size_t len, size_t *out_len) {
 
     scan_objects(&d);
     expand_objstms(&d);
+    d.visited = (unsigned char *)calloc((size_t)(d.nlocs > 0 ? d.nlocs : 1), 1);
 
     PObj *root = find_root(&d);
     PObj *pages = root ? resolve(&d, dict_get(root, "Pages")) : NULL;
@@ -965,7 +977,7 @@ char *pdftext_extract(const unsigned char *buf, size_t len, size_t *out_len) {
     for (FontDec *f = d.fonts; f; ) { FontDec *nx = f->next; free(f->map); free(f->multi); free(f); f = nx; }
     for (Block *b = d.blocks; b; ) { Block *nx = b->next; free(b); b = nx; }
     scratch_reset(&d);
-    free(d.locs); free(d.cache);
+    free(d.locs); free(d.cache); free(d.visited);
 
     if (d.out_len == 0) { free(d.out); return NULL; }
     while (d.out_len > 0 && (d.out[d.out_len - 1] == '\n' || d.out[d.out_len - 1] == ' ')) d.out_len--;

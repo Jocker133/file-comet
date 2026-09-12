@@ -52,5 +52,7 @@ if errorlevel 1 ( echo TESTS UNITAIRES ECHOUES & exit /b 1 )
 
 echo.
 echo === Fuzzer (graine=%1) ===
-build\fc_fuzz.exe %1 %2
+REM   %3 = "trace" : ecrit l'iteration courante dans build\fuzz_trace.txt (pour retrouver un cas
+REM   qui ne finit pas) ; %4 = numero d'iteration dont l'entree est posee dans build\fuzz_case.*
+build\fc_fuzz.exe %1 %2 %3 %4
 exit /b %errorlevel%

@@ -448,7 +448,18 @@ static unsigned char *guarded_copy(const unsigned char *src, size_t n) {
     return in;
 }
 
-static void inv_doctext(void) {
+// Pour retrouver un cas qui ne finit pas : `trace` ecrit l'iteration courante (sans tampon)
+// avant chaque extraction, `dump` pose l'entree de l'iteration demandee dans build\.
+static FILE *g_trace;
+static int   g_dump_iter = -1;
+
+static void dump_case(const char *name, const unsigned char *p, size_t n) {
+    char path[260]; snprintf(path, sizeof(path), "build\\fuzz_case.%s", name);
+    FILE *f = NULL; fopen_s(&f, path, "wb");
+    if (f) { fwrite(p, 1, n, f); fclose(f); printf("cas ecrit : %s (%zu octets)\n", path, n); }
+}
+
+static void inv_doctext(int it) {
     unsigned char buf[4096 + 512];
     int which = (int)rnd(2);
     size_t n = g_pdf_seed_n[which];
@@ -458,6 +469,8 @@ static void inv_doctext(void) {
     const unsigned char *in = guarded_copy(buf, n);
     CHECK(in != NULL);
     if (!in) return;
+    if (g_trace) { fprintf(g_trace, "%d pdf\n", it); fflush(g_trace); }
+    if (it == g_dump_iter) dump_case("pdf", buf, n);
     char *t = pdftext_extract(in, n, &out);
     check_text_out(t, out);
     if (n == g_pdf_seed_n[which] && memcmp(buf, g_pdf_seed[which], n) == 0)   // intacte : le texte attendu
@@ -470,6 +483,8 @@ static void inv_doctext(void) {
     if (rnd(16)) xn = mutate(xml, xn, sizeof(xml));
     in = guarded_copy(xml, xn);
     if (!in) return;
+    if (g_trace) { fprintf(g_trace, "%d xml\n", it); fflush(g_trace); }
+    if (it == g_dump_iter) dump_case("xml", xml, xn);
     t = officetext_strip((const char *)in, xn, &out);
     check_text_out(t, out);
     free(t);
@@ -479,6 +494,8 @@ int main(int argc, char **argv) {
     doc_seeds_init();
     uint64_t seed = (argc > 1) ? strtoull(argv[1], NULL, 0) : 0xC0FFEEULL;
     int iters     = (argc > 2) ? atoi(argv[2]) : 200000;
+    if (argc > 3 && strcmp(argv[3], "trace") == 0) fopen_s(&g_trace, "build\\fuzz_trace.txt", "w");
+    if (argc > 4) g_dump_iter = atoi(argv[4]);
     pcg_seed(seed);
     printf("fuzz: seed=%llu iterations=%d\n", (unsigned long long)seed, iters);
 
@@ -493,7 +510,7 @@ int main(int argc, char **argv) {
         inv_fileops();
         inv_paths();
         inv_filter_relation();
-        if ((it & 3) == 0) inv_doctext();                     // documents : un peu moins souvent (cher)
+        if ((it & 3) == 0) inv_doctext(it);                   // documents : un peu moins souvent (cher)
         if ((it & 0x3FF) == 0) inv_sort((it & 0x7FF) == 0);   // tri : moins souvent (cher)
 
         if (g_fail_count) {
