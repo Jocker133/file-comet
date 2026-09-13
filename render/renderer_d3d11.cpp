@@ -513,6 +513,19 @@ int renderer_create(void *hwnd) {
     return 1;
 }
 
+static int g_dev_lost = 0;   // le device a ete perdu (veille/hibernation, reset/TDR du driver)
+
+// Un redimensionnement peut TOMBER sur un device perdu : le driver vient d'etre reinitialise
+// (une autre application a fait sauter le GPU), l'ecran se reconfigure et la fenetre recoit
+// son WM_SIZE au milieu de ca. ResizeBuffers echoue alors, GetBuffer ne rend rien, et un code
+// qui enchainerait sans regarder tiendrait un backbuffer NUL et s'ecraserait dessus. Ici chaque
+// etape est testee, et une perte constatee est signalee comme apres un Present : tout sera
+// recree.
+static int hr_device_lost(HRESULT hr) {
+    return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
+           hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
+}
+
 void renderer_resize(int w, int h) {
     if (!g_swap || w <= 0 || h <= 0) return;   // minimisee : rien a faire
     if (g_rtv) { g_rtv->Release(); g_rtv = NULL; }
@@ -524,14 +537,26 @@ void renderer_resize(int w, int h) {
     g_ctx->ClearState();
     g_ctx->Flush();
     HRESULT hr = g_swap->ResizeBuffers(0, (UINT)w, (UINT)h, DXGI_FORMAT_UNKNOWN, 0);
-    if (FAILED(hr)) {   // tentative unique de rattrapage
+    if (FAILED(hr) && !hr_device_lost(hr)) {   // tentative unique de rattrapage
         g_ctx->Flush();
-        g_swap->ResizeBuffers(0, (UINT)w, (UINT)h, DXGI_FORMAT_UNKNOWN, 0);
+        hr = g_swap->ResizeBuffers(0, (UINT)w, (UINT)h, DXGI_FORMAT_UNKNOWN, 0);
     }
-    create_rtv();
+    if (hr_device_lost(hr)) {
+        LOG("gpu: ResizeBuffers -> device perdu (0x%08lx, raison 0x%08lx)",
+            (unsigned long)hr, (unsigned long)g_dev->GetDeviceRemovedReason());
+        g_dev_lost = 1;   // pas de cible cette frame ; main.c recree tout apres le present
+        return;
+    }
+    if (!create_rtv()) {
+        HRESULT why = g_dev->GetDeviceRemovedReason();
+        LOG("gpu: pas de cible de rendu apres ResizeBuffers (0x%08lx, raison 0x%08lx)",
+            (unsigned long)hr, (unsigned long)why);
+        if (FAILED(why)) g_dev_lost = 1;
+    }
 }
 
 void renderer_begin(int w, int h, float r, float g, float b, float a) {
+    if (!g_rtv) return;   // pas de cible (device perdu en plein redimensionnement) : rien a lier
     D3D11_VIEWPORT vp = {};
     vp.Width    = (float)w;
     vp.Height   = (float)h;
@@ -548,11 +573,10 @@ void renderer_begin(int w, int h, float r, float g, float b, float a) {
 }
 
 static int g_vsync = 1;
-static int g_dev_lost = 0;   // le device a ete perdu (veille/hibernation, reset/TDR du driver)
 
 void renderer_present(void) {
     HRESULT hr = g_swap->Present(g_vsync ? 1 : 0, 0);   // 1 = attendre la synchro verticale (vsync)
-    if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
+    if (hr_device_lost(hr))
         g_dev_lost = 1;   // consulte par main.c apres le present -> recreation complete
 }
 
@@ -645,7 +669,7 @@ void renderer_set_preview(unsigned int preview_tex) { g_preview = preview_tex; }
 void renderer_set_thumbs(unsigned int thumbs_tex)   { g_thumbs = thumbs_tex; }
 
 void renderer_draw(const Shape *shapes, int count, int screen_w, int screen_h) {
-    if (count <= 0) return;
+    if (count <= 0 || !g_rtv) return;   // sans cible de rendu, rien ne peut etre dessine
 
     // Buffer d'instances : agrandi a la demande (Map/DISCARD = l'equivalent de l'orphaning GL).
     if (count > g_inst_cap) {
