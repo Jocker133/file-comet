@@ -19,6 +19,8 @@ typedef struct Place {
     int   netloc_idx;     // index dans g_nl si is_netloc
     char  unc[1024];      // racine UNC "\\serveur\partage" si is_remote, "" sinon
     float fill;           // taux de remplissage 0..1 (si is_drive), -1 sinon
+    int   probed;         // 1 = le lecteur a repondu (etiquette, espace, vraie icone posees)
+    unsigned drive_type;  // valeur de GetDriveType (si is_drive)
     unsigned long long free_bytes, total_bytes;  // espace libre / total (si is_drive)
     float u0, v0, u1, v1; // UV de l'icone (si !is_header)
 } Place;

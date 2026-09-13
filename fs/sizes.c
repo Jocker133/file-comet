@@ -235,14 +235,12 @@ void size_cache_load(void) {
         SizeCacheEntry e;
         while (fread(&e, sizeof(e), 1, f) == 1) {
             if (!e.used || !e.path[0]) continue;
-            // Purge des ORPHELINS : un dossier supprime ou deplace depuis la derniere session
-            // laissait son entree dans le cache (jamais invalidee) -> valeur perimee au premier
-            // affichage, et fichier de cache qui gonfle. On ne recharge que ce qui existe encore
-            // en tant que dossier. (Cout : un GetFileAttributes par entree, au demarrage.)
-            wchar_t wp[1024];
-            if (MultiByteToWideChar(CP_UTF8, 0, e.path, -1, wp, 1024) <= 0) continue;
-            DWORD att = GetFileAttributesW(wp);
-            if (att == INVALID_FILE_ATTRIBUTES || !(att & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            // Pas de verification d'existence ici : elle coutait un GetFileAttributes par entree,
+            // AU DEMARRAGE, sur le thread d'interface -- et une entree sur un disque a plateaux
+            // endormi ou sur un partage mort bloquait le lancement jusqu'au reveil ou au delai.
+            // Un orphelin (dossier supprime depuis) ne nuit pas : le cache n'est lu que pour les
+            // dossiers d'un listing, donc qui existent, et sa place est reprise par l'eviction du
+            // plus ancien. Le fichier reste borne par la capacite de la table.
             size_cache_put(e.path, e.size, e.nfolders, e.nfiles);
         }
     }

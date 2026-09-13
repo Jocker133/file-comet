@@ -27,20 +27,25 @@ static double g_pl_icon_ms, g_pl_free_ms, g_pl_free_remote_ms;
 static Place g_places[MAX_PLACES];
 static int   g_count;
 
-// --- Espace disque des lecteurs RESEAU, mesure en tache de fond --------------------------------
+// --- Sondage des lecteurs, en tache de fond ------------------------------------------------------
 //
-// places_init tourne sur le thread d'interface. GetDiskFreeSpaceExW sur une lettre reseau parle au
-// serveur : s'il dort, est eteint ou repond mal, l'appel attend le delai SMB ENTIER -- et la
-// fenetre reste vide pendant ce temps, sans que rien n'indique pourquoi. Une machine portant cinq
-// partages paie cinq fois cette attente avant d'afficher quoi que ce soit.
+// places_init tourne sur le thread d'interface : tout ce qu'il attend, l'utilisateur l'attend,
+// fenetre vide. Or trois choses attendent un volume : son etiquette (GetVolumeInformationW), son
+// espace libre (GetDiskFreeSpaceExW) et sa vraie icone (le shell lit autorun.inf a la racine).
+// Une lettre reseau dont le serveur dort y coute le delai SMB entier ; un disque a plateaux
+// endormi y coute son reveil, plusieurs secondes -- et un utilisateur rapportait dix secondes de
+// lancement, le temps d'entendre son disque tourner. Un SSD repond en microsecondes, mais rien ne
+// dit, avant d'avoir demande, lequel des deux on a devant soi.
 //
-// Les lecteurs LOCAUX repondent en microsecondes : ils restent mesures sur place, il n'y a rien a
-// gagner a les differer. Seules les lettres reseau partent au fond.
+// La regle est donc la meme pour tous : au demarrage, AUCUN lecteur n'est sonde sur le thread
+// d'interface. Chacun s'affiche avec une etiquette generique et l'icone de stock de son type
+// (deux choses qui ne touchent rien), puis un job les sonde tous et les vraies valeurs remplacent
+// les provisoires quand elles arrivent -- une frame plus tard pour un SSD, au reveil pour un
+// plateau, jamais pour un serveur mort, ce qui n'empeche alors rien d'autre de s'afficher.
 //
 // Rien ne s'affiche "faux" en attendant : fill = -1 et total_bytes = 0 sont deja les sentinelles
-// d'inconnu, et les quatre sites de dessin les testent. Une mesure absente ne dessine pas de barre
-// -- elle n'en dessine pas une erronee qu'il faudrait ensuite corriger sous les yeux de l'utilisateur.
-typedef struct { char letter; unsigned long long total, freeb; } FsMeasure;
+// d'inconnu, et les sites de dessin les testent. Une mesure absente ne dessine pas de barre.
+typedef struct { char letter; unsigned long long total, freeb; char label[80]; } FsMeasure;
 static FsMeasure    g_fs[26];
 static int          g_fs_n;              // ecrit par le worker, lu apres la barriere g_fs_ready
 static char         g_fs_pending[26];
@@ -54,13 +59,22 @@ static volatile LONG g_fs_busy;          // 1 = un job tourne deja
 static int fs_apply_cache(void) {
     int changed = 0;
     for (int r = 0; r < g_fs_n; r++) {
-        if (g_fs[r].total == 0) continue;
         for (int i = 0; i < g_count; i++) {
-            if (!g_places[i].is_drive) continue;
-            if (g_places[i].path[0] != g_fs[r].letter) continue;
-            g_places[i].total_bytes = g_fs[r].total;
-            g_places[i].free_bytes  = g_fs[r].freeb;
-            g_places[i].fill = (float)((double)(g_fs[r].total - g_fs[r].freeb) / (double)g_fs[r].total);
+            Place *p = &g_places[i];
+            if (!p->is_drive || p->path[0] != g_fs[r].letter) continue;
+            if (g_fs[r].total > 0) {
+                p->total_bytes = g_fs[r].total;
+                p->free_bytes  = g_fs[r].freeb;
+                p->fill = (float)((double)(g_fs[r].total - g_fs[r].freeb) / (double)g_fs[r].total);
+            }
+            // Etiquette de volume (les lettres reseau gardent la leur, batie sur la racine UNC).
+            if (g_fs[r].label[0] && !p->is_remote)
+                snprintf(p->label, sizeof(p->label), "%s (%c:)", g_fs[r].label, p->path[0]);
+            // Le lecteur a repondu au fond : il est eveille, sa vraie icone ne coute plus rien.
+            if (!p->probed && !p->is_remote) {
+                p->probed = 1;
+                icons_get_path(p->path, &p->u0, &p->v0, &p->u1, &p->v1);
+            }
             changed = 1;
         }
     }
@@ -73,13 +87,21 @@ static VOID CALLBACK fs_job(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work
     for (int i = 0; i < g_fs_pending_n && n < 26; i++) {
         wchar_t root[8];
         root[0] = (wchar_t)g_fs_pending[i]; root[1] = L':'; root[2] = L'\\'; root[3] = 0;
+        FsMeasure *m = &g_fs[n];
+        memset(m, 0, sizeof(*m));
+        m->letter = g_fs_pending[i];
+        unsigned long long t0 = GetTickCount64();
+        wchar_t vol[128] = {0};
+        if (GetVolumeInformationW(root, vol, 128, NULL, NULL, NULL, NULL, 0) && vol[0])
+            WideCharToMultiByte(CP_UTF8, 0, vol, -1, m->label, sizeof(m->label), NULL, NULL);
         ULARGE_INTEGER avail, total, freeTotal;
         if (GetDiskFreeSpaceExW(root, &avail, &total, &freeTotal) && total.QuadPart > 0) {
-            g_fs[n].letter = g_fs_pending[i];
-            g_fs[n].total  = total.QuadPart;
-            g_fs[n].freeb  = freeTotal.QuadPart;
-            n++;
+            m->total = total.QuadPart;
+            m->freeb = freeTotal.QuadPart;
         }
+        unsigned long long dt = GetTickCount64() - t0;
+        if (dt > 200) LOG("places: lecteur %c: sonde en %llu ms (reveil d'un disque, ou reseau lent)", m->letter, dt);
+        n++;
     }
     g_fs_n = n;
     InterlockedExchange(&g_fs_ready, 1);   // publie : barriere de sortie
@@ -232,49 +254,31 @@ void places_init(void) {
         // GetVolumeInformationW attend l'expiration du delai reseau, et le demarrage entier
         // (places_init tourne sur le thread UI) attendrait avec lui.
         char unc[1024] = "";
-        int  remote = (GetDriveTypeW(wroot) == DRIVE_REMOTE);
+        unsigned dtype = GetDriveTypeW(wroot);   // sans I/O sur le volume : lit la table des lettres
+        int  remote = (dtype == DRIVE_REMOTE);
         if (remote) drive_unc((char)('A' + i), unc, sizeof(unc));
 
         char server[128]; const char *share = "";
         if (remote && unc_split(unc, server, sizeof(server), &share)) {
             snprintf(label, sizeof(label), "%s (%s) (%c:)", share, server, 'A' + i);
-        } else if (GetVolumeInformationW(wroot, vol, 128, NULL, NULL, NULL, NULL, 0) && vol[0]) {
-            char volu[80];
-            WideCharToMultiByte(CP_UTF8, 0, vol, -1, volu, sizeof(volu), NULL, NULL);
-            snprintf(label, sizeof(label), "%s (%c:)", volu, 'A' + i);
         } else {
+            // Generique pour l'instant : l'etiquette du volume arrive du sondage au fond (cf.
+            // fs_job). La demander ici reveillerait un plateau endormi, fenetre vide.
             snprintf(label, sizeof(label), "%s (%c:)", tr(STR_DRIVE_GENERIC), 'A' + i);
         }
-        // Lettre RESEAU : aucune interrogation du shell pour son icone. SHGetFileInfo irait
-        // questionner la machine distante, sur le thread d'interface, pendant places_init --
-        // c'est-a-dire au demarrage, fenetre vide. On pose l'icone standard a la place.
-        Place *dp = remote ? add_entry_ex(label, root, 0) : add_entry(label, root);
+        (void)vol;
+        // Aucune interrogation du shell pour l'icone, quel que soit le lecteur : SHGetFileInfo
+        // lit la racine (autorun.inf), donc attend le volume. L'icone de stock du type suffit
+        // jusqu'a ce que le lecteur ait repondu au fond.
+        Place *dp = add_entry_ex(label, root, 0);
         if (dp) {
-            if (remote) icons_get_drivenet(&dp->u0, &dp->v0, &dp->u1, &dp->v1);
+            dp->drive_type = dtype;
+            icons_get_drive_stock(dtype, &dp->u0, &dp->v0, &dp->u1, &dp->v1);
             dp->is_drive  = 1;
             dp->is_remote = remote;
             snprintf(dp->unc, sizeof(dp->unc), "%s", unc);
-            // Taux de remplissage du lecteur (utilise / total) pour la petite barre bleue.
-            ULARGE_INTEGER freeAvail, total, totalFree;
-            if (remote) {
-                // Lettre reseau : on ne l'interroge PAS ici. Elle part au fond, et la barre
-                // apparaitra quand la reponse arrivera -- ou jamais, si le serveur est mort,
-                // ce qui n'empeche alors rien d'autre de s'afficher.
-                if (g_fs_pending_n < 26) g_fs_pending[g_fs_pending_n++] = (char)('A' + i);
-                continue;
-            }
-            LARGE_INTEGER _a, _b, _f; QueryPerformanceFrequency(&_f); QueryPerformanceCounter(&_a);
-            int _ok = GetDiskFreeSpaceExW(wroot, &freeAvail, &total, &totalFree);
-            QueryPerformanceCounter(&_b);
-            double _ms = 1000.0 * (double)(_b.QuadPart - _a.QuadPart) / (double)_f.QuadPart;
-            g_pl_free_ms += _ms;
-            if (remote) g_pl_free_remote_ms += _ms;
-            if (_ms > 50.0) LOG("places: espace libre %c: = %.0f ms%s", (char)(65+i), _ms, remote ? " (RESEAU)" : "");
-            if (_ok && total.QuadPart > 0) {
-                dp->total_bytes = total.QuadPart;
-                dp->free_bytes  = totalFree.QuadPart;
-                dp->fill = (float)((double)(total.QuadPart - totalFree.QuadPart) / (double)total.QuadPart);
-            }
+            // Etiquette, espace libre, vraie icone : tout vient du sondage au fond.
+            if (g_fs_pending_n < 26) g_fs_pending[g_fs_pending_n++] = (char)('A' + i);
         }
     }
 
@@ -309,12 +313,13 @@ void places_init(void) {
     append_network();
     // Ce qu'on sait deja s'applique tout de suite (reconstruction apres changement de langue).
     fs_apply_cache();
-    // Puis on (re)mesure au fond. Un seul job a la fois : si l'un traine sur un serveur mort,
+    // Puis on (re)sonde au fond. Un seul job a la fois : si l'un traine sur un serveur mort,
     // en empiler d'autres ne ferait qu'occuper le pool pour la meme reponse.
     if (g_fs_pending_n > 0 && InterlockedCompareExchange(&g_fs_busy, 1, 0) == 0)
         pool_submit(fs_job, NULL);
-    LOG("places: icones %.1f ms | espace libre %.1f ms (dont reseau %.1f)",
-        g_pl_icon_ms, g_pl_free_ms, g_pl_free_remote_ms);
+    LOG("places: icones %.1f ms (dossiers connus), %d lecteurs sondes au fond",
+        g_pl_icon_ms, g_fs_pending_n);
+    (void)g_pl_free_ms; (void)g_pl_free_remote_ms;
 }
 
 const Place *places_list(int *count) { *count = g_count; return g_places; }

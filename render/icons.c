@@ -695,22 +695,39 @@ void icons_get_thispc(float *u0, float *v0, float *u1, float *v1) {
 // d'interface, une machine qui dort y coute son delai reseau entier, et le demarrage entier
 // attend avec elle. On perd la personnalisation eventuelle du serveur ; on gagne un demarrage
 // qui ne depend plus de l'etat du reseau.
-void icons_get_drivenet(float *u0, float *v0, float *u1, float *v1) {
+// La meme chose pour TOUT type de lecteur : un disque a plateaux endormi met plusieurs secondes
+// a se reveiller, et la vraie icone (SHGetFileInfo lit autorun.inf a la racine) l'attendrait,
+// fenetre vide. L'icone de stock du type (fixe, amovible, optique, reseau...) ne touche rien ;
+// la vraie la remplace quand le lecteur a ete sonde au fond.
+void icons_get_drive_stock(unsigned drive_type, float *u0, float *v0, float *u1, float *v1) {
     *u0 = *v0 = *u1 = *v1 = 0.0f;
-    static int idx = -2;   // -2 = jamais tente ; -1 = tente et echoue
-    if (idx == -2) {
-        idx = -1;
+    static int idx[8] = { -2, -2, -2, -2, -2, -2, -2, -2 };   // par type : -2 jamais tente, -1 echec
+    unsigned t = drive_type < 8 ? drive_type : 0;
+    if (idx[t] == -2) {
+        idx[t] = -1;
+        SHSTOCKICONID sid = SIID_DRIVEUNKNOWN;
+        switch (drive_type) {
+            case DRIVE_REMOVABLE: sid = SIID_DRIVEREMOVE; break;
+            case DRIVE_FIXED:     sid = SIID_DRIVEFIXED;  break;
+            case DRIVE_REMOTE:    sid = SIID_DRIVENET;    break;
+            case DRIVE_CDROM:     sid = SIID_DRIVECD;     break;
+            case DRIVE_RAMDISK:   sid = SIID_DRIVERAM;    break;
+            default: break;
+        }
         SHSTOCKICONINFO sii;
         memset(&sii, 0, sizeof(sii));
         sii.cbSize = sizeof(sii);
-        if (SUCCEEDED(SHGetStockIconInfo(SIID_DRIVENET, SHGSI_ICON | SHGSI_SMALLICON, &sii))
-            && sii.hIcon) {
+        if (SUCCEEDED(SHGetStockIconInfo(sid, SHGSI_ICON | SHGSI_SMALLICON, &sii)) && sii.hIcon) {
             int sz = GetSystemMetrics(SM_CXSMICON); if (sz <= 0) sz = 16;
-            idx = store_small_from_icon(sii.hIcon, sz);
+            idx[t] = store_small_from_icon(sii.hIcon, sz);
             DestroyIcon(sii.hIcon);
         }
     }
-    if (idx >= 0) sm_uv(idx, u0, v0, u1, v1);
+    if (idx[t] >= 0) sm_uv(idx[t], u0, v0, u1, v1);
+}
+
+void icons_get_drivenet(float *u0, float *v0, float *u1, float *v1) {
+    icons_get_drive_stock(DRIVE_REMOTE, u0, v0, u1, v1);
 }
 
 void icons_get_folder(float *u0, float *v0, float *u1, float *v1) {

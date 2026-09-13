@@ -70,5 +70,9 @@ int icons_add_hicon_keyed(const char *key, void *hicon, float *u0, float *v0, fl
 void icons_get_folder(float *u0, float *v0, float *u1, float *v1);
 // Icone STANDARD du lecteur reseau, sans aucune I/O (cf. icons.c).
 void icons_get_drivenet(float *u0, float *v0, float *u1, float *v1);
+// Icone de STOCK d'un type de lecteur (valeur de GetDriveType), sans aucune I/O : celle qu'on
+// affiche tant que le lecteur n'a pas ete sonde au fond (un plateau endormi met des secondes
+// a repondre, le demarrage ne l'attend plus).
+void icons_get_drive_stock(unsigned drive_type, float *u0, float *v0, float *u1, float *v1);
 
 #endif // ICONS_H
