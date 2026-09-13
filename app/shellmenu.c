@@ -404,6 +404,19 @@ static int enum_hmenu(HMENU m, ShellMenuItem *items, int cap, IContextMenu *cm) 
     return out;
 }
 
+// Trace de ce que le shell a rendu : le verdict de QueryContextMenu et les libelles, verbes
+// compris. C'est la seule facon de savoir, sur la machine d'un utilisateur, si une extension
+// manque au premier clic droit -- un symptome rapporte sans qu'on puisse le voir autrement.
+static void log_items(const char *kind, const char *path, HRESULT qhr, const ShellMenuItem *items, int n) {
+    char line[1500]; int w = 0;
+    for (int i = 0; i < n && w < (int)sizeof(line) - 80; i++) {
+        const char *lbl = items[i].cmd == -1 ? "---" : items[i].label;
+        w += snprintf(line + w, sizeof(line) - (size_t)w, "%s%s%s%s%s", i ? " | " : "", lbl,
+                      items[i].verb[0] ? " [" : "", items[i].verb, items[i].verb[0] ? "]" : "");
+    }
+    LOG("shellmenu: %s \"%s\" : QueryContextMenu=0x%08lX, %d entrees : %s", kind, path, (unsigned long)qhr, n, line);
+}
+
 static int shellmenu_build_impl(const char *path, ShellMenuItem *items, int cap) {
     shellmenu_free_impl();   // libere un eventuel menu precedent
     g_shell_ctx_bg = 0;   // les commandes du menu qui s'ouvre visent le contexte de l'ITEM
@@ -442,9 +455,11 @@ static int shellmenu_build_impl(const char *path, ShellMenuItem *items, int cap)
     // 3) Peuple un HMENU temporaire avec les verbes, puis enumere le niveau racine.
     g_hmenu = CreatePopupMenu();
     if (!g_hmenu) { shellmenu_free(); return 0; }
-    g_cm->lpVtbl->QueryContextMenu(g_cm, g_hmenu, 0, ID_FIRST, ID_LAST, CMF_NORMAL);
+    HRESULT qhr = g_cm->lpVtbl->QueryContextMenu(g_cm, g_hmenu, 0, ID_FIRST, ID_LAST, CMF_NORMAL);
     if (g_cm2) g_cm2->lpVtbl->HandleMenuMsg(g_cm2, WM_INITMENUPOPUP, (WPARAM)g_hmenu, 0);
-    return enum_hmenu(g_hmenu, items, cap, g_cm);
+    int n = enum_hmenu(g_hmenu, items, cap, g_cm);
+    log_items("item", path, qhr, items, n);
+    return n;
 }
 
 static int shellmenu_build_bg_impl(const char *folder, ShellMenuItem *items, int cap) {
@@ -484,11 +499,12 @@ static int shellmenu_build_bg_impl(const char *folder, ShellMenuItem *items, int
 
     g_bg_menu = CreatePopupMenu();
     if (!g_bg_menu) { shellmenu_free_bg(); return 0; }
-    g_bg_cm->lpVtbl->QueryContextMenu(g_bg_cm, g_bg_menu, 0, ID_FIRST, ID_LAST, CMF_NORMAL);
+    HRESULT qhr = g_bg_cm->lpVtbl->QueryContextMenu(g_bg_cm, g_bg_menu, 0, ID_FIRST, ID_LAST, CMF_NORMAL);
     // Sans ce message, les extensions qui posent leur icone a l'ouverture du popup (Git, ...)
     // n'ont pas encore renseigne hbmpItem -> leur entree s'affichait sans icone, au hasard.
     if (g_bg_cm2) g_bg_cm2->lpVtbl->HandleMenuMsg(g_bg_cm2, WM_INITMENUPOPUP, (WPARAM)g_bg_menu, 0);
     int n = enum_hmenu(g_bg_menu, items, cap, g_bg_cm);
+    log_items("fond", folder, qhr, items, n);
     // Icone encore absente (ex. Terminal, empaquete AppX : pas de cle registre exploitable) ?
     // On RENVOIE juste WM_INITMENUPOPUP et on re-enumere -- SANS refaire QueryContextMenu (le
     // cout lourd). Ca suffit souvent a ce que le handler pose enfin son bitmap.
