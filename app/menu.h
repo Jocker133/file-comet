@@ -42,7 +42,10 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
        // ACT_COL_NEW en cree une et y range dans la foulee ; ACT_COL_REMOVE l'en retire.
        // Le glisser-deposer visera les memes actions -- le menu n'est pas un repli pour qui
        // ne saurait pas glisser, c'est la voie du clavier et celle des grandes selections.
-       ACT_COL_BASE = 700, ACT_COL_NEW = 790, ACT_COL_REMOVE };
+       ACT_COL_BASE = 700, ACT_COL_NEW = 790, ACT_COL_REMOVE,
+       // CORBEILLE : ramener la selection a son emplacement d'origine, l'effacer pour de bon,
+       // ou tout vider. Les seules actions qui aient un sens sur ce qui n'est plus nulle part.
+       ACT_BIN_RESTORE = 800, ACT_BIN_PURGE, ACT_BIN_EMPTY };
 
 // --- Geometrie / glyphes du menu ---
 #define MENU_W        (236.0f * g_dpi_scale)
@@ -91,6 +94,7 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
 #define ICON_M_NEWFILE  0xE7C3
 #define ICON_M_COPYPATH 0xE71B
 #define ICON_M_PROPS    0xE946
+#define ICON_M_RESTORE  0xE7A7
 // ICON_CHEVRON_RIGHT / ICON_CHEVRON_DOWN -> deplaces dans glyphs.h (partages avec l'inspector).
 #include "glyphs.h"
 

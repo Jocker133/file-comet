@@ -34,6 +34,7 @@ int  g_shellnew_n = 0;
 #include "shellmenu.h"
 #include "icons.h"
 #include "places.h"
+#include "binview.h"     // BIN_PATH : la corbeille a son propre menu
 
 // =============================== § Menu : rendu ===============================
 static float panel_height(const MenuItem *items, int count) {
@@ -696,10 +697,25 @@ void menu_open_for_item(int ei, int w, int h) {
     g_menu_nroots = 0;
     g_menu_searchable = 1; g_menu_search[0] = 0; g_menu_cur = -1;   // palette de commandes : champ de recherche en haut
     MNode *last;
+    menu_fill_shortcuts();
+
+    // CORBEILLE : ce qui s'y trouve n'est plus nulle part. On ne l'ouvre pas, on ne le copie
+    // pas, aucun verbe du shell ne s'y applique par son chemin -- il n'existe plus. Deux
+    // actions ont un sens : le ramener la ou il etait, ou l'effacer pour de bon.
+    if (strcmp(P->dir, BIN_PATH) == 0) {
+        last = mroot_add(tr(STR_BIN_RESTORE), ACT_BIN_RESTORE, ICON_M_RESTORE, NULL);
+        last->sep_after = 1;
+        mroot_add(tr(STR_DELPERM_TITLE), ACT_BIN_PURGE, ICON_M_DELETE, sc_del);
+        g_shellitem_n = 0;
+        menu_reflatten();
+        menu_compute_width(w);
+        g_menu_target = ei;
+        menu_place((float)g_mouse_x, (float)g_mouse_y, w, h);
+        return;
+    }
 
     // Groupe 1 : Ouvrir.
     last = mroot_add(tr(STR_MENU_OPEN), ACT_OPEN, ICON_M_OPEN, NULL); last->sep_after = 1;
-    menu_fill_shortcuts();
     mroot_add(tr(STR_MENU_CUT),   ACT_CUT,   ICON_M_CUT,   sc_cut);
     mroot_add(tr(STR_MENU_COPY),  ACT_COPY,  ICON_M_COPY,  sc_copy);
     last = mroot_add(tr(STR_MENU_PASTE), ACT_PASTE, ICON_M_PASTE, sc_paste);
@@ -912,6 +928,18 @@ void menu_open_for_bg(int w, int h) {
         mchild_add(sub, tr(STR_COL_MODIFIED), ACT_GROUP_DATE, 0, NULL);
         last = mroot_add(tr(STR_CMDA_REFRESH), ACT_REFRESH, 0, sc_refresh); last->sep_after = 1;
         menu_bg_sync_radios();
+    }
+    // CORBEILLE : rien ne s'y colle, rien ne s'y cree, et le shell n'a pas de verbes pour son
+    // fond. La seule action propre au lieu est de le vider.
+    if (strcmp(P->dir, BIN_PATH) == 0) {
+        last = mroot_add(tr(STR_BIN_EMPTY), ACT_BIN_EMPTY, ICON_M_DELETE, NULL);
+        last->dis = (pane_list(P)->count == 0);
+        g_shellitem_n = 0;
+        menu_reflatten();
+        menu_compute_width(w);
+        g_menu_target = -1;
+        menu_place((float)g_mouse_x, (float)g_mouse_y, w, h);
+        return;
     }
     // Coller : grise quand le presse-papiers ne contient pas de fichiers.
     last = mroot_add(tr(STR_MENU_PASTE), ACT_PASTE, ICON_M_PASTE, sc_paste_bg);

@@ -2,6 +2,7 @@
 #include "netloc.h"  // emplacements reseau saisis a la main (g_nl)
 #include "unc.h"      // unc_split (logique pure, testee a part)
 #include "icons.h"
+#include "binview.h"  // BIN_PATH : la corbeille de la barre laterale est la vue du shell
 #include "app.h"      // LOG (chronometrage du demarrage)
 #include "pool.h"     // mesure d'espace disque des lettres reseau, hors thread UI
 
@@ -296,14 +297,12 @@ void places_init(void) {
     if (known_folder(&FOLDERID_Pictures,  buf, sizeof(buf))) add_entry(tr(STR_FOLDER_PICTURES), buf);
     if (known_folder(&FOLDERID_Videos,    buf, sizeof(buf))) add_entry(tr(STR_FOLDER_VIDEOS), buf);
 
-    // Corbeille : dossier physique "<lecteur systeme>:\$Recycle.Bin" (chemin reel, navigable).
+    // Corbeille : la vue VIRTUELLE du shell, qui rassemble les corbeilles de tous les volumes.
+    // Le dossier physique "<lecteur systeme>:\$Recycle.Bin" ne montrait que celle du lecteur
+    // systeme, sous des noms internes, et rien n'y etait restaurable.
     {
-        wchar_t wwin[MAX_PATH] = {0};
-        if (GetWindowsDirectoryW(wwin, MAX_PATH) >= 2 && wwin[1] == L':') {
-            char rb[1024];
-            snprintf(rb, sizeof(rb), "%c:\\$Recycle.Bin", (char)wwin[0]);
-            add_entry(tr(STR_FOLDER_RECYCLEBIN), rb);
-        }
+        Place *p = add_entry_ex(tr(STR_FOLDER_RECYCLEBIN), BIN_PATH, 0);
+        if (p) icons_get_bin(&p->u0, &p->v0, &p->u1, &p->v1);
     }
     if (known_folder(&FOLDERID_Favorites, buf, sizeof(buf))) add_entry(tr(STR_FOLDER_FAVORITES), buf);
 

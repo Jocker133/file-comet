@@ -1,4 +1,4 @@
-﻿#include "test.h"
+#include "test.h"
 #include "arena.h"
 #include "ui.h"
 #include "files.h"
@@ -15,6 +15,7 @@
 #include "sigindex.h"
 #include "utf8.h"
 #include "fileops.h"
+#include "binview.h"
 #include "i18n.h"
 #include "unc.h"
 #include "shares.h"
@@ -2252,6 +2253,41 @@ static void test_officetext(void) {
 }
 
 // ------------------------------------------------------------------------------------------------
+// Corbeille : la part pure du listing (choix du nom, date de suppression).
+
+static void test_binview(void) {
+    char out[64];
+    // Extension cachee par le shell : le nom trouve la complete.
+    bin_pick_name("photo", "photo.jpg", out, sizeof(out));       CHECK_STR(out, "photo.jpg");
+    // Extension visible : les deux disent la meme chose.
+    bin_pick_name("photo.jpg", "photo.jpg", out, sizeof(out));   CHECK_STR(out, "photo.jpg");
+    bin_pick_name("Photo.JPG", "photo.jpg", out, sizeof(out));   CHECK_STR(out, "Photo.JPG");
+    // Nom interne de la corbeille : il ne dit rien, on garde l'affiche.
+    bin_pick_name("photo", "$R3K2J1.jpg", out, sizeof(out));      CHECK_STR(out, "photo");
+    bin_pick_name("photo.jpg", "$I3K2J1.jpg", out, sizeof(out));  CHECK_STR(out, "photo.jpg");
+    // Un nom trouve qui ne prolonge pas l'affiche n'a rien a voir avec lui.
+    bin_pick_name("photo", "photographie.jpg", out, sizeof(out)); CHECK_STR(out, "photo");
+    bin_pick_name("photo", "autre.jpg", out, sizeof(out));        CHECK_STR(out, "photo");
+    // Sans donnees de fichier, ou sans nom affiche.
+    bin_pick_name("photo", "", out, sizeof(out));                 CHECK_STR(out, "photo");
+    bin_pick_name("photo", NULL, out, sizeof(out));               CHECK_STR(out, "photo");
+    bin_pick_name("", "photo.jpg", out, sizeof(out));             CHECK_STR(out, "");
+    // Un dossier supprime : le nom trouve est le meme, sans extension.
+    bin_pick_name("Projets", "Projets", out, sizeof(out));        CHECK_STR(out, "Projets");
+
+    // Date de l'automation -> FILETIME : 0 reste 0 ; douze heures plus tard, c'est douze heures
+    // de plus en unites de 100 ns (1er janvier : pas de changement d'heure entre les deux).
+    CHECK_EQ(bin_vdate_to_filetime(0.0), 0ULL);
+    unsigned long long a = bin_vdate_to_filetime(43831.0);    // 2020-01-01 00:00 local
+    unsigned long long b = bin_vdate_to_filetime(43831.5);    // 2020-01-01 12:00 local
+    CHECK(a != 0);
+    CHECK_EQ(b - a, 12ULL * 3600ULL * 10000000ULL);
+    // Et la valeur est bien dans la bonne annee : entre 2019 et 2021 en FILETIME (UTC).
+    // 2019-01-01 = 132 ... 10^7 * secondes depuis 1601 ; on borne largement.
+    unsigned long long y2019 = 131909184000000000ULL, y2021 = 132540768000000000ULL;
+    CHECK(a > y2019 && a < y2021);
+}
+
 // Signatures de contenu et index persistant.
 
 static void test_sigindex(void) {
@@ -2408,6 +2444,7 @@ int main(void) {
     RUN_TEST(test_pdftext);
     RUN_TEST(test_officetext);
     RUN_TEST(test_sigindex);
+    RUN_TEST(test_binview);
 
     RUN_TEST(test_filter_relation);
     RUN_TEST(test_filter_match);

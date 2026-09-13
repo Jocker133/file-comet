@@ -200,6 +200,8 @@ typedef enum {
     // dessinees, la portee dit LESQUELLES existent.
     STR_SCOPE_FOLDER, STR_SCOPE_FLAT,
     STR_SCOPE_OTHER, STR_SCOPE_DIM, STR_SCOPE_HIDE,
+    // CORBEILLE : ramener, vider, et l'en-tete de la colonne qui porte la date de suppression.
+    STR_BIN_RESTORE, STR_BIN_EMPTY, STR_BIN_DELETED_ON,
     STR_COUNT
 } StrId;
 

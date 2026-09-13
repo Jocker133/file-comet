@@ -38,6 +38,8 @@ void icons_get_file(const char *path, const char *name, int is_dir, int want_big
 
 // Icone shell NATIVE du dossier virtuel "Ce PC" (celle de l'Explorateur), via son PIDL.
 void icons_get_thispc(float *u0, float *v0, float *u1, float *v1);
+// Meme chose pour la CORBEILLE (pleine ou vide selon son etat au moment de l'appel).
+void icons_get_bin(float *u0, float *v0, float *u1, float *v1);
 
 // Remplit les UV de l'icone REELLE d'un chemin existant (lecteur, dossier connu...).
 // Ne met PAS en cache : a appeler une fois (ex: a la construction de la sidebar).

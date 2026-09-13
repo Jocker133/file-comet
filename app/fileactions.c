@@ -17,6 +17,7 @@
 #include "menu.h"       // ACT_*, g_menu_*, menu_action
 #include "i18n.h"       // tr, i18n_set_lang, Lang, STR_MENU_*
 #include "places.h"     // places_init
+#include "binview.h"    // BIN_PATH : dans la corbeille, seules ramener et purger ont un sens
 #include "tree.h"       // tree_rescan_path (rechargement d'une branche apres renommage)
 #include "labelcolor.h"  // ACT_LABEL_* : couleur de reperage posee sur la selection
 #include "collections.h" // ACT_COL_*   : rangement de la selection dans une collection
@@ -91,6 +92,7 @@ int collect_selected_paths(const char ***out) {
 // Ouvre le champ d'edition sur l'entree `ei` (index dans P->files).
 void start_rename(int ei) {
     if (ei < 0 || ei >= P->files.count) return;
+    if (strcmp(P->dir, BIN_PATH) == 0) return;   // un element de la corbeille n'a plus de nom a changer
     g_rename_active = 1;
     g_rename_creating = 0;   // par defaut un renommage n'est PAS une creation (F2/menu) ; le flux
                              // de creation (consume_scan_result) repositionne le flag a 1 apres.
@@ -117,6 +119,7 @@ void start_rename(int ei) {
 // n'est PAS celui du panneau.
 void start_rename_path(const char *abs_path) {
     if (!abs_path || !abs_path[0]) return;
+    if (strcmp(P->dir, BIN_PATH) == 0) return;
     const char *leaf = strrchr(abs_path, '\\');
     leaf = leaf ? leaf + 1 : abs_path;
     if (!leaf[0]) return;
@@ -299,6 +302,7 @@ void create_new_from_template(int idx) {
 // nom unique, puis re-scanne. La nouvelle entree sera selectionnee + renommee a
 // l'arrivee du scan (g_rename_pending, consomme dans consume_scan_result).
 void create_new_entry(int is_dir) {
+    if (P->dir[0] == ':' && P->dir[1] == ':') return;   // "Ce PC", une collection, la corbeille : rien ne s'y cree
     const char *stem = is_dir ? tr(STR_MENU_NEWDIR) : tr(STR_MENU_NEWFILE);
     const char *ext  = is_dir ? "" : ".txt";
 
@@ -320,6 +324,35 @@ void create_new_entry(int is_dir) {
 
 // Execute l'action du menu contextuel (par id ACT_*, pas par position).
 void menu_action(int action) {
+    // CORBEILLE. Les chemins qu'on y rassemble sont des chemins d'ORIGINE : ils ne designent
+    // plus rien sur le disque. Copier, couper, ouvrir, renommer, en lire les proprietes
+    // agiraient sur un fantome -- on ne garde que ce qui parle a la corbeille elle-meme.
+    // Supprimer (la touche, le menu) y veut dire effacer pour de bon : c'est ce que fait
+    // l'Explorateur, et il n'y a pas d'autre corbeille ou aller.
+    if (strcmp(P->dir, BIN_PATH) == 0) {
+        if (action == ACT_DELETE || action == ACT_DELETE_PERM) action = ACT_BIN_PURGE;
+        if (action == ACT_BIN_RESTORE || action == ACT_BIN_PURGE) {
+            const char **orig = NULL;
+            int on = collect_selected_paths(&orig);
+            if (on > 0) {
+                FopCtx c = {0};
+                c.pane = g_active;
+                c.no_journal = 1;   // rien a annuler : ramener est deja l'annulation, purger est sans retour
+                snprintf(c.dir, sizeof(c.dir), "%s", P->dir);
+                if (action == ACT_BIN_RESTORE) fileops_restore(orig, on, g_hwnd, &c);
+                else                           fileops_bin_purge(orig, on, g_hwnd, &c);
+            }
+            return;
+        }
+        if (action == ACT_BIN_EMPTY) {
+            FopCtx c = {0};
+            c.pane = g_active; c.no_journal = 1;
+            snprintf(c.dir, sizeof(c.dir), "%s", P->dir);
+            fileops_bin_empty(g_hwnd, &c);
+            return;
+        }
+        if (action != ACT_REFRESH && action != ACT_COPYPATH) return;
+    }
     // Selection de langue : action >= ACT_LANG_BASE. On change la langue, on reconstruit
     // la sidebar (ses libelles sont batis via tr() dans places_init) et on redessine.
     // L'UI etant immediate-mode, tout le reste se retraduit a la frame suivante.

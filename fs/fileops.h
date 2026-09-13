@@ -34,6 +34,7 @@ typedef struct {
 typedef struct FopDone {
     int  kind;        // 1 suppression | 2 copie | 3 deplacement | 4 collage-copie | 5 restauration
                       // | 6 suppression DEFINITIVE (rien a annuler, rien a restaurer)
+                      // | 7 purge d'elements de la corbeille | 8 corbeille videe
     int  ok;          // 0 = echec OU annulation par l'utilisateur
     int  no_journal;  // recopie du FopCtx : ne pas enregistrer au journal d'annulation
     int  pane, gen, count;
@@ -93,6 +94,13 @@ int fileops_paste(const char *dest_dir, HWND owner, const FopCtx *ctx);
 // Quand un meme chemin y figure plusieurs fois, c'est la suppression la plus RECENTE qui est
 // rendue.
 void fileops_restore(const char *const *orig_paths, int count, HWND owner, const FopCtx *ctx);
+
+// Efface POUR DE BON des elements de la corbeille, vises par leur chemin d'origine (verbe
+// "delete" du shell : c'est lui qui pose la question, et il n'y a plus rien a journaliser).
+// Resultat de kind 7.
+void fileops_bin_purge(const char *const *orig_paths, int count, HWND owner, const FopCtx *ctx);
+// Vide la corbeille de tous les volumes (question et progression du shell). Resultat de kind 8.
+void fileops_bin_empty(HWND owner, const FopCtx *ctx);
 
 // Deplace `count` elements vers `dest_dir` en IMPOSANT le nom d'arrivee de chacun (`names`,
 // noms simples sans dossier). Sert a l'ANNULATION d'un deplacement : un element que le shell a

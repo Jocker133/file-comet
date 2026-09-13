@@ -15,6 +15,7 @@
 #include "menu.h"       // g_menu_open
 #include "i18n.h"       // tr, STR_SIDEBAR_DRIVES
 #include "places.h"     // THISPC_PATH
+#include "binview.h"    // BIN_PATH : la corbeille aussi
 #include "collections.h" // une collection porte son nom sur son onglet
 #include "arena.h"
 
@@ -26,6 +27,7 @@ void tab_label(const char *dir, char *out, int cap) {
     // rien de ce qu'il regarde.
     {   int cid = col_path_id(dir);
         if (cid >= 0) { snprintf(out, (size_t)cap, "%s", col_name(cid)); return; } }
+    if (strcmp(dir, BIN_PATH) == 0) { snprintf(out, (size_t)cap, "%s", tr(STR_FOLDER_RECYCLEBIN)); return; }
     if (places_drive_label(dir, out, cap)) return;   // racine de lecteur -> "Disque local (C:)"
     int len = (int)strlen(dir);
     while (len > 0 && dir[len - 1] == '\\') len--;          // ignore le backslash final

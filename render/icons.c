@@ -687,6 +687,20 @@ void icons_get_thispc(float *u0, float *v0, float *u1, float *v1) {
     if (g_thispc_idx >= 0) sm_uv(g_thispc_idx, u0, v0, u1, v1);
 }
 
+static int g_bin_idx = -2;   // -2 jamais tente, -1 echec
+void icons_get_bin(float *u0, float *v0, float *u1, float *v1) {
+    *u0 = *v0 = *u1 = *v1 = 0.0f;
+    if (g_bin_idx == -2) {
+        g_bin_idx = -1;
+        LPITEMIDLIST pidl = NULL;
+        if (SUCCEEDED(SHGetSpecialFolderLocation(NULL, CSIDL_BITBUCKET, &pidl)) && pidl) {
+            g_bin_idx = store_small((const wchar_t *)pidl, 0, SHGFI_PIDL);
+            CoTaskMemFree(pidl);
+        }
+    }
+    if (g_bin_idx >= 0) sm_uv(g_bin_idx, u0, v0, u1, v1);
+}
+
 // Icone STANDARD du lecteur reseau, obtenue SANS aucune I/O : SHGetStockIconInfo lit une
 // ressource du systeme, il n'ouvre rien.
 //

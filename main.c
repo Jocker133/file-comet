@@ -26,6 +26,7 @@
 #include "theme.h"
 #include "icons.h"
 #include "places.h"
+#include "binview.h"    // BIN_PATH : la vue corbeille (listing du shell, restauration)
 #include "i18n.h"
 #include "shellmenu.h"
 #include "bookmarks.h"
@@ -4264,6 +4265,8 @@ static void do_navigate_into(int index) {
         return;
     }
     if (index < 0 || index >= P->files.count) return;
+    // Corbeille : un element supprime ne s'ouvre pas et ne se parcourt pas -- il n'est plus la.
+    if (strcmp(P->dir, BIN_PATH) == 0) return;
     FileEntry e = P->files.entries[index];   // copie : P->files peut changer ensuite
 
     char path[1024];
@@ -4584,7 +4587,7 @@ void command_app_action(int what) {
             break;
         case CMDA_SELECT_ALL: selection_all(P, 1); break;
         case CMDA_NEW_FOLDER:
-            if (!P->search_mode) g_new_request = 1;
+            if (!P->search_mode && !(P->dir[0] == ':' && P->dir[1] == ':')) g_new_request = 1;
             break;
         case CMDA_RENAME: {
             // UNE SEULE commande : un element se renomme sur sa ligne, plusieurs ouvrent le
@@ -4988,7 +4991,9 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         // chaque ligne est "ou vit-il ?", pas "combien contient-il ?". C'est un ajustement du jeu
         // GLOBAL, pas un second modele : l'ordre et les largeurs des autres colonnes restent ceux
         // que l'utilisateur a regles, et Chemin garde la largeur qu'il lui donne ici.
-        int in_col = col_path_id(pane->dir) >= 0;
+        // La CORBEILLE pose la meme question : ses elements viennent de partout, et le chemin
+        // qu'elle montre est celui d'ou ils ont ete retires.
+        int in_col = col_path_id(pane->dir) >= 0 || strcmp(pane->dir, BIN_PATH) == 0;
         for (int i = 0; i < COL_COUNT; i++) {
             ColId cid = g_cols[i].id;
             int   vis = g_cols[i].visible;
@@ -5783,9 +5788,10 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         }
 
         // Zone cliquable du chevron (devant l'icone), uniquement pour les dossiers en mode arbre.
+        // Pas dans la corbeille : un dossier supprime n'a plus de contenu a deplier.
         float indent = (float)depth * TREE_INDENT;
         int on_chevron = 0;
-        if (pane->disp_active && !pane->group_date && r_is_dir) {
+        if (pane->disp_active && !pane->group_date && r_is_dir && strcmp(pane->dir, BIN_PATH) != 0) {
             float chx = x_name + indent;
             on_chevron = (g_mouse_x >= chx - 2.0f && g_mouse_x < chx + TREE_CHEV_W);
         }
@@ -7668,10 +7674,12 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // La RECLIQUER en sort. Ce n'est qu'un raccourci vers "precedent" : la collection est une
         // destination de l'historique comme une autre, donc les fleches, les onglets et la session
         // la traitent sans rien savoir d'elle.
+        // La CORBEILLE prend la meme pastille : elle n'est pas davantage un endroit du disque.
         int col_here = col_path_id(pane->dir);
-        if (col_here >= 0) {
+        int bin_here = strcmp(pane->dir, BIN_PATH) == 0;
+        if (col_here >= 0 || bin_here) {
             char lbl[COL_NAME_MAX + 8];
-            snprintf(lbl, sizeof(lbl), "%s", col_name(col_here));
+            snprintf(lbl, sizeof(lbl), "%s", bin_here ? tr(STR_FOLDER_RECYCLEBIN) : col_name(col_here));
             float sw = font_text_width(&g_menu_font, lbl);
             float pw = seg_pad + 16.0f + sw + seg_pad;
             int hov = !g_bcpop_open && g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h &&
@@ -7679,7 +7687,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             Color fill = th->accent; fill.a = hov ? 0.30f : 0.18f;
             count += push_rect(&g_frame_arena, bcx + 2.0f, pill_y, pw, pill_h, COL(fill), 8.0f,
                                bx, tb_y, bc_right - bx, tb_h + 2.0f);
-            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_COLLECTION,
+            count += font_emit_icon_sized(&g_frame_arena, &g_font, bin_here ? ICON_TRASH : ICON_COLLECTION,
                                           bcx + seg_pad, pill_y, 14.0f, pill_h, 11.0f,
                                           COL(th->accent), bx, tb_y, bc_right - bx, tb_h + 2.0f);
             font_emit_text(&g_small_arena, &g_menu_font, lbl, bcx + seg_pad + 16.0f, ty_tb,
@@ -7696,7 +7704,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // Racine "Ce PC" devant un chemin de lecteur LOCAL ("X:\..."). Cliquable -> vue "Ce PC".
         // (Plus tard les emplacements reseau auront une autre racine : le fil d'Ariane distinguera.)
         int bc_root_open = 0;
-                if (col_here < 0 && (pane->is_thispc || (p[0] && p[1] == ':'))) {
+                if (col_here < 0 && !bin_here && (pane->is_thispc || (p[0] && p[1] == ':'))) {
             const char *root = tr(STR_SIDEBAR_DRIVES);
             float sw = font_text_width(&g_menu_font, root);
             float pw = seg_pad + sw + seg_pad;
@@ -7738,7 +7746,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // Une collection ne parcourt AUCUN segment : la pastille au-dessus dit tout, et le
         // trail memorise (crumb) est celui du dernier vrai dossier -- l'afficher derriere le
         // nom de la collection donnerait a croire qu'on est encore quelque part sur le disque.
-        const char *trail = (col_here >= 0) ? ""
+        const char *trail = (col_here >= 0 || bin_here) ? ""
                           : (g_breadcrumbs && pane->crumb[0]) ? pane->crumb
                                                              : (pane->is_thispc ? "" : pane->dir);
         p = trail;                                         // itere sur le TRAIL (la racine est deja rendue)
@@ -8517,7 +8525,12 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                                             COL(hlbl), cx + half, colhead_y, half - 6, ROW_H);
                     continue;   // ni chevron ni entonnoir sur cette colonne
                 }
-                snprintf(lbl, sizeof(lbl), "%s", col_label((ColId)id));
+                // Dans la corbeille, la colonne de modification porte la date de SUPPRESSION :
+                // c'est celle-la que le listing y met, et l'en-tete doit le dire.
+                if (id == COL_DATEMODIFIED && strcmp(pane->dir, BIN_PATH) == 0)
+                    snprintf(lbl, sizeof(lbl), "%s", tr(STR_BIN_DELETED_ON));
+                else
+                    snprintf(lbl, sizeof(lbl), "%s", col_label((ColId)id));
                 count += font_emit_text(&g_frame_arena, &g_font, lbl, cx + tdx, hy,
                                         COL(hlbl), cx, colhead_y, cw - 6, ROW_H);
                 // Chevron pilote par le MODELE (comme le clic de tri, qui passe deja par
@@ -8831,8 +8844,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
 
         float name_hit_w = 0.0f;   // largeur du nom AFFICHE (cf. la carte de survol, plus bas)
 
-        // Chevron de pliage (dossiers seulement, mode arbre -- pas en chronologie).
-        if (pane->disp_active && !pane->group_date && e->is_dir) {
+        // Chevron de pliage (dossiers seulement, mode arbre -- pas en chronologie, ni dans la
+        // corbeille ou un dossier supprime n'a plus rien a montrer).
+        if (pane->disp_active && !pane->group_date && e->is_dir && strcmp(pane->dir, BIN_PATH) != 0) {
             float chx = x_name + indent;
             Color cc = rsel ? sel_t : th->text_dim;
             count += font_emit_icon_sized(&g_frame_arena, &g_font,
@@ -12686,6 +12700,7 @@ int dnd_resolve_target(int cx, int cy, char *out, int cap) {
     if (!l || l->kind != NODE_LEAF || l->ntabs <= 0) return 0;
     Pane *p = &g_tabs[l->tabs[l->active]];
     if (p->is_thispc || p->search_mode || !p->dir[0]) return 0;   // pas de drop sur une vue virtuelle
+    if (strcmp(p->dir, BIN_PATH) == 0) return 0;                  // ni dans la corbeille ouverte
     snprintf(out, (size_t)cap, "%s", p->dir);
     g_dnd_rx = l->x; g_dnd_ry = l->y + LEAF_TAB_H;
     g_dnd_rw = l->w; g_dnd_rh = l->h - LEAF_TAB_H;
@@ -13003,7 +13018,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             toast(fr3 ? "Aucun autre panneau" : "No other panel");
         } else {
             Pane *dp = &g_tabs[dst->tabs[dst->active]];
-            if (dp->is_thispc || !dp->dir[0]) {
+            if (dp->is_thispc || !dp->dir[0] || (dp->dir[0] == ':' && dp->dir[1] == ':') ||
+                strcmp(P->dir, BIN_PATH) == 0) {
                 toast(fr3 ? "L'autre panneau n'est pas un dossier" : "Other panel is not a folder");
             } else if (mv && _stricmp(dp->dir, P->dir) == 0) {
                 toast(fr3 ? "Déjà dans ce dossier" : "Already in this folder");
@@ -14814,6 +14830,15 @@ static void fileops_pump(void) {
             // ne suffit pas (sortie de recherche, dossier tout juste redevenu affiche).
             if (d.pane >= 0 && d.pane == g_active) refresh_current_dir();
         }
+        // La CORBEILLE n'a pas de watcher : tout ce qui y entre ou en sort passe par ici. Chaque
+        // panneau qui la montre est relu, que l'operation ait abouti ou non -- interrompue en
+        // route, elle a quand meme bouge une partie du lot.
+        for (int t = 0; t < MAX_TABS; t++) {
+            if (!g_tab_used[t] || strcmp(g_tabs[t].dir, BIN_PATH) != 0) continue;
+            if (d.ok && t == g_active && d.pane == g_active) continue;   // deja relu juste au-dessus
+            char bp[16]; snprintf(bp, sizeof(bp), "%s", BIN_PATH);   // kick_scan refuse l'alias de pane->dir
+            kick_scan(&g_tabs[t], t, bp);
+        }
         free(d.sel);
         free(d.moves);
         g_dirty = 1;
@@ -15547,7 +15572,9 @@ static void render_frame(HWND hwnd) {
         snprintf(p, sizeof(p), "%s", g_tree_open_path);
         int is_dir = g_tree_open_is_dir;
         g_tree_open_path[0] = 0;
-        if (is_dir || zip_is_archive_name(p)) navigate_to(p);   // archive .zip : on y entre
+        // Corbeille : le chemin est celui d'AVANT suppression, il ne mene plus nulle part.
+        if (strcmp(P->dir, BIN_PATH) == 0) { /* rien a ouvrir */ }
+        else if (is_dir || zip_is_archive_name(p)) navigate_to(p);   // archive .zip : on y entre
         else        open_file_reported(p);
         g_dirty = 1;
     }

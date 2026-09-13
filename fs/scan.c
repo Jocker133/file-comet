@@ -17,6 +17,7 @@
 #include "tree.h"      // tree_free_all
 #include "search.h"    // cancel_search
 #include "places.h"    // THISPC_PATH
+#include "binview.h"   // BIN_PATH, bin_scan
 #include "pool.h"      // pool_submit
 #include "itemorder.h" // ordre manuel d'un dossier (prime sur le tri par colonne)
 #include "zipfmt.h"    // navigation DANS les archives .zip (chemins virtuels)
@@ -190,11 +191,13 @@ void CALLBACK scan_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
     Arena arena   = arena_create(256 * 1024 * 1024);   // entrees (FileEntry)
     Arena arena_s = arena_create(256 * 1024 * 1024);   // noms (longueur variable)
     FileList list;
-    {   // Trois producteurs, choisis par l'ADRESSE demandee : une collection, une archive, ou
-        // un dossier. Aucun des trois ne sait que les autres existent.
+    {   // Quatre producteurs, choisis par l'ADRESSE demandee : une collection, la corbeille, une
+        // archive, ou un dossier. Aucun ne sait que les autres existent.
         char zpath[1024], zinner[1024];
         if (req->items)
             list = col_scan(&arena, &arena_s, req->items, req->items_n);
+        else if (strcmp(req->path, BIN_PATH) == 0)
+            list = bin_scan(&arena, &arena_s);
         else if (zip_split_path(req->path, zpath, sizeof(zpath), zinner, sizeof(zinner)))
             list = zip_scan(&arena, &arena_s, zpath, zinner);
         else

@@ -18,6 +18,7 @@
 #include <string.h>
 #include "dragdrop.h"
 #include "collections.h"   // une collection est une cible de depot
+#include "binview.h"       // BIN_PATH : la corbeille aussi -- y deposer, c'est supprimer
 #include "fileops.h"
 #include "files.h"   // files_name_shell_hostile : nom que le shell ne sait pas designer
 #include "app.h"     // app_toast
@@ -175,10 +176,15 @@ static void dt_update(DropTarget *dt, POINTL pt, DWORD keys, DWORD *eff) {
     // Pseudo-cibles "::..." (bouton <- de la barre d'outils) : valides pour le SPRING et le
     // surlignage, mais on ne peut rien y DEPOSER. EXCEPTION : une collection, ou l'on RANGE.
     int is_col = ok && (col_path_id(dest) >= 0 || strcmp(dest, "::col:new") == 0);
-    int droppable = ok && (dest[0] != ':' || is_col);
+    // La CORBEILLE de la barre laterale : y glisser un element le supprime, comme dans
+    // l'Explorateur. L'effet annonce est DEPLACER -- l'element quitte bien son dossier.
+    int is_bin = ok && strcmp(dest, BIN_PATH) == 0;
+    int droppable = ok && (dest[0] != ':' || is_col || is_bin);
     if (ok) snprintf(g_dnd_target, sizeof(g_dnd_target), "%s", dest);
     else    g_dnd_target[0] = 0;
-    if (is_col) {
+    if (is_bin) {
+        *eff = (*eff & DROPEFFECT_MOVE) ? DROPEFFECT_MOVE : DROPEFFECT_NONE;
+    } else if (is_col) {
         // Ranger n'est ni copier ni deplacer : l'effet annonce a la source est LIEN, pour qu'elle
         // ne supprime rien -- un depot dans une collection qui ferait disparaitre le fichier de
         // son dossier serait la pire surprise possible. Si la source ne propose pas le lien
@@ -306,6 +312,13 @@ static HRESULT STDMETHODCALLTYPE dt_Drop(IDropTarget *self, IDataObject *dobj, D
                     // COLLECTION : on range, quel que soit le bouton. Pas de menu "copier /
                     // deplacer" pour un drag droit : il n'y a qu'une chose a faire ici.
                     dnd_drop_collection(dest, (const char *const *)paths, (int)ok);
+                } else if (strcmp(dest, BIN_PATH) == 0) {
+                    // CORBEILLE : on supprime (vers la corbeille, donc reversible), quel que
+                    // soit le bouton -- il n'y a rien d'autre a y faire.
+                    FopCtx c = {0};
+                    c.pane = -1;
+                    fileops_delete((const char *const *)paths, (int)ok, dt->hwnd, &c, NULL, 0);
+                    *eff = DROPEFFECT_MOVE;
                 } else if (dt->right_drag) {
                     // BOUTON DROIT : on DIFFERE -- main.c affiche "Copier ici / Deplacer ici /
                     // Annuler" au point du lacher et rappelle dnd_rdrop_finish avec le choix.
