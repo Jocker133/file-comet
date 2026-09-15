@@ -60,6 +60,7 @@ typedef enum {
     STR_TREE_TOGGLE,
     // Menu du hamburger (menu d'application)
     STR_HAM_GOTO, STR_HAM_COMMANDS, STR_HAM_LOADLAYOUT, STR_HAM_SAVELAYOUT, STR_HAM_OPTIONS, STR_HAM_SETUP,
+    STR_HAM_GREP,   // entree du menu hamburger qui ouvre la recherche dans le contenu (libelle court)
     // Popup "Commandes" (palette hierarchique) : invite + categories de tete
     STR_CMD_PROMPT,
     STR_CMD_QUICK, STR_CMD_FOLDER, STR_CMD_VIEW, STR_CMD_SORT, STR_CMD_INSPECTOR, STR_CMD_PANELS,

@@ -1464,6 +1464,8 @@ static float g_path_anchor_x = 0, g_path_anchor_y = 0;   // ou ancrer l'editeur 
 
 // --- Creation d'entree (0 = aucune, 1 = dossier, 2 = fichier) ---
 static int  g_new_request = 0;
+// --- Recherche dans le contenu demandee par le menu hamburger (consommee en fin de frame) ---
+static int  g_grep_request = 0;
 
 // --- Operation demandee au clavier (ACT_*, -1 = aucune), consommee dans la frame ---
 static int  g_op_request = -1;
@@ -7947,7 +7949,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // --- Bouton des COLLECTIONS, tout au bout de la barre. -------------------------------
         {
             float cb_x = header->x + header->w - cb_w - 3.0f;
-            float cb_y = fb_y, cb_h = fb_h;
+            // Un peu moins haut que le champ de filtre, et descendu d'autant : cale sur le champ,
+            // le bouton montait jusque sous les boutons de fenetre du coin, qu'il touchait.
+            float cb_y = fb_y + 3.0f * g_dpi_scale, cb_h = fb_h - 4.0f * g_dpi_scale;
             int chov2 = g_mouse_x >= (int)cb_x && g_mouse_x < (int)(cb_x + cb_w) &&
                         g_mouse_y >= (int)cb_y && g_mouse_y < (int)(cb_y + cb_h);
             int here2 = col_path_id(pane->dir) >= 0;   // ce panneau montre une collection
@@ -9593,16 +9597,19 @@ static int emit_window_buttons(const Theme *th, int w, int h) {
                 Color pc = (pressed || g_tabsw_open) ? th->accent : theme_hover_fill(th);
                 count += push_rect(&g_frame_arena, bx + (bw - pwd) * 0.5f, (bh - phh) * 0.5f, pwd, phh,
                                    COL(pc), 8.0f * g_dpi_scale, 0, 0, (float)w, (float)h);   // arrondi plus prononce
-            } else if (is_close) {   // FERMER : survol = rouge CLAIR, presse = rouge FONCE
-                Color bg = pressed ? (Color){ 0.80f, 0.15f, 0.15f, 1.0f } : (Color){ 0.96f, 0.62f, 0.59f, 1.0f };
+            } else if (is_close) {   // FERMER : survol = rouge FONCE, presse = rouge VIF
+                // Le survol pale d'avant se lisait comme un bouton grise, pas comme un bouton
+                // rouge ; le survol prend donc le rouge franc, et l'appui monte encore d'un cran.
+                Color bg = pressed ? (Color){ 0.93f, 0.11f, 0.14f, 1.0f } : (Color){ 0.80f, 0.15f, 0.15f, 1.0f };
                 count += push_rect(&g_frame_arena, bx, 0.0f, bw, bh, COL(bg), 0, 0, 0, (float)w, (float)h);
             } else {         // reduire/agrandir : survol = bleu clair #99DEF8, presse = accent plein
                 Color bg = pressed ? th->accent : theme_hover_fill(th);
                 count += push_rect(&g_frame_arena, bx, 0.0f, bw, bh, COL(bg), 0, 0, 0, (float)w, (float)h);
             }
         }
-        // Glyphe : BLANC quand presse (ou chevron avec popup ouvert), sombre sinon (repos ET survol).
-        Color gc = (pressed || (is_chev && g_tabsw_open)) ? (Color){ 1.0f, 1.0f, 1.0f, 1.0f } : th->text_dim;
+        // Glyphe : BLANC quand presse (ou chevron avec popup ouvert), sombre sinon (repos ET
+        // survol) -- sauf Fermer, dont le fond de survol est deja rouge plein.
+        Color gc = (pressed || (is_chev && g_tabsw_open) || (is_close && hov)) ? (Color){ 1.0f, 1.0f, 1.0f, 1.0f } : th->text_dim;
         float gsz = (i == 2) ? 11.5f * g_dpi_scale : 10.0f * g_dpi_scale;   // icone agrandir/restaurer un peu plus grande
         count += font_emit_icon_sized(&g_frame_arena, &g_font, cps[i], bx, 0.0f, bw, bh, gsz,
                                       COL(gc), bx, 0.0f, bw, bh);
@@ -9674,12 +9681,13 @@ static int emit_sidebar_buttons(const Theme *th, int w, int h) {
 
 // --- Popup du HAMBURGER (menu d'application) ---
 // Actions :
-enum { HACT_GOTO = 1, HACT_COMMANDS, HACT_LOADLAYOUT, HACT_SAVELAYOUT, HACT_OPTIONS, HACT_SETUP };
+enum { HACT_GOTO = 1, HACT_GREP, HACT_COMMANDS, HACT_LOADLAYOUT, HACT_SAVELAYOUT, HACT_OPTIONS, HACT_SETUP };
 // `icon` = codepoint de glyphe Segoe a gauche du libelle ; 0 = dessiner notre logo COMETE.
 // shortcut / shortcut2 : jusqu'a DEUX keycaps a droite ("Ctrl+P" + "F4").
 typedef struct { int label_id; const char *shortcut; const char *shortcut2; int action; int enabled; int sep_before; unsigned icon; } HamItem;
 static const HamItem g_hamitems[] = {
     { STR_HAM_GOTO,       "Ctrl+P",       "F4", HACT_GOTO,       1, 0, 2      },  // 2 -> composite page + loupe
+    { STR_HAM_GREP,       "Ctrl+Maj+F",   "",   HACT_GREP,       1, 0, ICON_M_SEARCH },  // loupe : recherche dans le contenu
     { STR_HAM_COMMANDS,   "Ctrl+Maj+P",   "",   HACT_COMMANDS,   1, 0, 1      },  // 1 -> texte ">_" (invite terminal, lisible en petit)
     { STR_HAM_LOADLAYOUT, "",             "",   HACT_LOADLAYOUT, 0, 1, 0xE896 },  // fleche bas (charger)
     { STR_HAM_SAVELAYOUT, "",             "",   HACT_SAVELAYOUT, 1, 0, 0xE898 },  // fleche haut (enregistrer)
@@ -10248,6 +10256,18 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
     float dpi = g_dpi_scale;
     float rowh = 24.0f * dpi, padv = 5.0f * dpi, footh = lh + 12.0f * dpi;
     float pw = 234.0f * dpi;
+    // La largeur suit le CONTENU : l'entree la plus longue, libelle et raccourcis compris, fixe
+    // le popup dans la langue courante. Une largeur figee finissait par etre depassee, et le
+    // libelle passait sous son raccourci. Les termes reprennent la geometrie du dessin plus bas
+    // (marge de ligne, icone, ecart, pilules de raccourci avec leur padding).
+    for (int i = 0; i < HAM_N; i++) {
+        const HamItem *it = &g_hamitems[i];
+        float need = 6.0f + 32.0f * dpi + font_text_width(f, tr(it->label_id)) + 12.0f * dpi;
+        if (it->shortcut[0])  need += font_text_width(f, it->shortcut)  + 14.0f * dpi;
+        if (it->shortcut2[0]) need += font_text_width(f, it->shortcut2) + 14.0f * dpi + 6.0f * dpi;
+        need += 8.0f * dpi + 6.0f;
+        if (need > pw) pw = need;
+    }
     float seps = 0.0f;
     for (int i = 0; i < HAM_N; i++) if (g_hamitems[i].sep_before) seps += 9.0f * dpi;
     float ph = padv + (float)HAM_N * rowh + seps + footh;
@@ -10317,6 +10337,12 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
             case HACT_SAVELAYOUT: settings_save(g_hwnd); break;   // sauvegarde immediate de la disposition
             case HACT_GOTO:                                       // ouvre le popup central "Aller a..."
                 g_goto_open = 1; g_goto_query[0] = 0; g_goto_ftags[0] = 0; g_goto_caret = 0; g_goto_sel = 0; g_goto_scroll = 0.0f; g_goto_h = 0.0f; g_goto_open_t = 0.0f; g_goto_fresh = 1;
+                break;
+            case HACT_GREP:                                       // recherche dans le contenu (Ctrl+Maj+F)
+                // DIFFEREE : l'ouverture rassemble la selection dans l'arene de frame, et on
+                // est ici en pleine emission -- y pousser autre chose que des shapes casserait
+                // le tableau contigu. Elle se fera en fin de frame, comme la creation d'entree.
+                g_grep_request = 1;
                 break;
             case HACT_COMMANDS:                                   // ouvre la palette de commandes
                 g_cmd_open = 1; g_cmd_query[0] = 0; g_cmd_caret = 0; g_cmd_sel = 0; g_cmd_cat = -1; g_cmd_scroll = 0.0f; g_cmd_h = 0.0f; g_cmd_open_t = 0.0f; g_cmd_fresh = 1;
@@ -12932,6 +12958,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
     // Creation d'entree demandee au clavier (Ctrl+Maj+N).
     if (g_new_request) { int d = g_new_request; g_new_request = 0; create_new_entry(d == 1); }
+    // Recherche dans le contenu demandee par le menu hamburger : meme chemin que Ctrl+Maj+F.
+    if (g_grep_request) { g_grep_request = 0; command_app_action(CMDA_GREP_OPEN); }
     if (g_hist_undo_req) { g_hist_undo_req = 0; undo_apply(g_hwnd); }
     // Collections : creer, supprimer, ranger, ouvrir. Rien de tout ca ne peut se faire pendant
     // l'emission -- creer une collection remue la liste que le panneau est en train de dessiner,
