@@ -2134,7 +2134,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
                     g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
                     g_dirty = 1; if (g_ready) render_frame(hwnd);
-                    if (g_grepop_ef.drag || g_grepop_mask_ef.drag || g_grepop_exclude_ef.drag) SetCapture(hwnd);
+                    if (g_grepop_ef.drag || g_grepop_mask_ef.drag) SetCapture(hwnd);
                     return 0;
                 }
                 if (g_mouse_y < (int)LEAF_TAB_H) {
@@ -2422,7 +2422,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // Glissements qui doivent recevoir leur relachement meme si la souris sort de la
             // fenetre (champ / popup / scroll / slider / balayage de selection).
             if (g_filter_ef.drag || g_sbar_drag || g_tfpop_ef.drag || g_vslider_drag ||
-                g_cbsweep_on || g_grepop_ef.drag || g_grepop_mask_ef.drag || g_grepop_exclude_ef.drag) SetCapture(hwnd);
+                g_cbsweep_on || g_grepop_ef.drag || g_grepop_mask_ef.drag) SetCapture(hwnd);
             return 0;
         }
 
@@ -2527,8 +2527,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
-            if (g_grepop_ef.drag || g_grepop_mask_ef.drag || g_grepop_exclude_ef.drag) {   // idem, champs du popup de contenu
-                g_grepop_ef.drag = 0; g_grepop_mask_ef.drag = 0; g_grepop_exclude_ef.drag = 0; ReleaseCapture();
+            if (g_grepop_ef.drag || g_grepop_mask_ef.drag) {   // idem, champs du popup de contenu
+                g_grepop_ef.drag = 0; g_grepop_mask_ef.drag = 0; ReleaseCapture();
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
@@ -2684,7 +2684,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             g_tfpop_ef.drag   = 0;      // selection dans le champ du popup filtre-type
             g_grepop_ef.drag  = 0;      // ... et dans les champs du popup de recherche de contenu
             g_grepop_mask_ef.drag = 0;
-            g_grepop_exclude_ef.drag = 0;
             g_vslider_drag = 0;      // rond du slider de taille d'affichage
             g_dirty = 1;
             return 0;
@@ -2999,9 +2998,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 if (page < 1) page = 1;
                 ef_clamp(ge, gb);
                 switch (wparam) {
-                    case VK_ESCAPE: grepop_close(); g_grepop_eat_esc = 1; break;
-                    case VK_TAB: {   // phrase -> masque -> exclusion -> phrase (Maj : a rebours)
-                        g_grepop_focus = (g_grepop_focus + (gshift ? 2 : 1)) % 3;
+                    case VK_ESCAPE:   // la liste des exclusions d'abord, si elle est deroulee
+                        if (g_grepop_excl_open) g_grepop_excl_open = 0; else grepop_close();
+                        g_grepop_eat_esc = 1; break;
+                    case VK_TAB: {   // phrase <-> masque
+                        g_grepop_focus = (g_grepop_focus + 1) % 2;
                         int c2 = 0; char *b2 = grepop_focus_buf(&c2);
                         ef_select_all(grepop_focus_ef(), b2);
                         break; }
@@ -6500,6 +6501,20 @@ static int draw_grepop(const Theme *th, int w, int h) {
     float py = (float)(int)(((float)h - ph) * 0.45f); if (py < 24.0f) py = 24.0f;
     g_grepop_x = px; g_grepop_y = py; g_grepop_w = pw; g_grepop_h = ph;
 
+    // La liste des exclusions est deroulee PAR-DESSUS le reste, mais dessinee en dernier : ce
+    // qu'elle recouvre ne doit ni s'allumer ni recevoir le clic. La souris est donc retiree du
+    // dessin tant qu'elle est sur la liste, et rendue au moment de la dessiner ; un clic ailleurs
+    // referme la liste et ne fait rien d'autre -- un geste, un effet.
+    int excl_click = 0, excl_hover = 0, saved_mx = g_mouse_x, saved_my = g_mouse_y;
+    if (g_grepop_excl_open) {
+        int inl = g_mouse_x >= (int)g_grepop_excl_lx && g_mouse_x < (int)(g_grepop_excl_lx + g_grepop_excl_lw) &&
+                  g_mouse_y >= (int)g_grepop_excl_ly && g_mouse_y < (int)(g_grepop_excl_ly + g_grepop_excl_lh);
+        int inb = g_mouse_x >= (int)g_grepop_excl_bx && g_mouse_x < (int)(g_grepop_excl_bx + g_grepop_excl_bw) &&
+                  g_mouse_y >= (int)g_grepop_excl_by && g_mouse_y < (int)(g_grepop_excl_by + g_grepop_excl_bh);
+        if (inl) { excl_hover = 1; excl_click = g_click || g_dblclick; g_click = 0; g_dblclick = 0; g_mouse_x = -10000; g_mouse_y = -10000; }
+        else if (!inb && (g_click || g_dblclick)) { g_grepop_excl_open = 0; g_click = 0; g_dblclick = 0; g_dirty = 1; }
+    }
+
     // Bandes, de haut en bas : champ, portees, liste, apercu, pied. La liste prend ce qui reste.
     float fieldh = lh + 16.0f * dpi, scopeh = lh + 12.0f * dpi;
     float rowh = lh + 10.0f * dpi; g_grepop_rowh = rowh;
@@ -6591,32 +6606,79 @@ static int draw_grepop(const Theme *th, int w, int h) {
         if (thov && (g_click || g_dblclick)) { grepop_set_scope(k); g_click = 0; g_dblclick = 0; g_dirty = 1; }
         sx += bw + 4.0f * dpi;
     }
-    {   // Le masque de noms et les dossiers exclus, a droite de la meme bande, de droite a gauche.
+    {   // Le masque de noms et les exclusions, a droite de la meme bande, de droite a gauche.
         float right = fx + fw, my = sy + 1.0f * dpi, mh = scopeh - 2.0f * dpi;
-        for (int k = 2; k >= 1; k--) {
-            // L'exclusion est plus large : sa valeur par defaut est une liste de dossiers.
-            float mw = (k == 2 ? 330.0f : 170.0f) * dpi; if (mw > pw * (k == 2 ? 0.32f : 0.18f)) mw = pw * (k == 2 ? 0.32f : 0.18f);
-            EditField *fe = (k == 2) ? &g_grepop_exclude_ef : &g_grepop_mask_ef;
-            char *fb = (k == 2) ? g_grepop_exclude : g_grepop_mask;
-            const char *ml = tr(k == 2 ? STR_GREP_EXCLUDE : STR_GREP_MASK);
+        {   // --- Les EXCLUSIONS : un bouton qui resume ce qui est coche et deroule les choix.
+            //     Pas un champ : on choisit dans une liste, on ne redige pas un masque.
+            float mw = 330.0f * dpi; if (mw > pw * 0.32f) mw = pw * 0.32f;
+            const char *ml = tr(STR_GREP_EXCLUDE);
+            float mx = right - mw;
+            float mlw = font_text_width(&g_font, ml);
+            count += font_emit_text(&g_frame_arena, &g_font, ml, mx - mlw - 8.0f * dpi, sy + (scopeh - lh) * 0.5f,
+                                    COL(th->text_faint), px, py, pw, ph);
+            g_grepop_excl_bx = mx; g_grepop_excl_by = my; g_grepop_excl_bw = mw; g_grepop_excl_bh = mh;
+            int bhov = g_mouse_x >= (int)mx && g_mouse_x < (int)(mx + mw) &&
+                       g_mouse_y >= (int)my && g_mouse_y < (int)(my + mh);
+            const float R = 5.0f * dpi;
+            Color ring = g_grepop_excl_open ? th->accent : th->separator;
+            count += push_rect(&g_frame_arena, mx, my, mw, mh, COL(bhov ? th->hover : th->base), R, px, py, pw, ph);
+            count += push_ring4(&g_frame_arena, (float)(int)mx + 0.5f, (float)(int)my + 0.5f,
+                                (float)(int)mw - 1.0f, (float)(int)mh - 1.0f, COL(ring), R, R, R, R, 1.0f,
+                                px, py, pw, ph);
+            char sum[512];
+            grepop_excl_summary(sum, sizeof(sum));
+            float chevw = 22.0f * dpi;
+            // Ce qui ne tient pas est coupe a une virgule et termine par "..." : le bouton dit
+            // qu'il y a plus, au lieu de tronquer un libelle au milieu.
+            float avail = mw - chevw - 16.0f * dpi;
+            if (sum[0] && font_text_width(&g_font, sum) > avail) {
+                char cut[520];
+                for (;;) {
+                    char *last = strrchr(sum, ',');
+                    if (!last) { sum[0] = 0; break; }
+                    *last = 0;
+                    snprintf(cut, sizeof(cut), "%s, \xE2\x80\xA6", sum);
+                    if (font_text_width(&g_font, cut) <= avail) { snprintf(sum, sizeof(sum), "%s", cut); break; }
+                }
+                if (!sum[0]) snprintf(sum, sizeof(sum), "\xE2\x80\xA6");
+            }
+            count += font_emit_text(&g_frame_arena, &g_font, sum[0] ? sum : "\xE2\x80\x94", mx + 8.0f * dpi,
+                                    my + (mh - lh) * 0.5f, COL(sum[0] ? th->text : th->text_faint),
+                                    mx, my, mw - chevw - 8.0f * dpi, mh);
+            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_CHEVRON_DOWN, mx + mw - chevw, my,
+                                          16.0f * dpi, mh, 10.0f * dpi, COL(th->text_dim), px, py, pw, ph);
+            if (bhov) {
+                g_hover_link = 1;
+                // Pas d'infobulle quand la liste est deroulee : elle se poserait sur ses choix.
+                if (!g_grepop_excl_open && tooltip_hover("grepop.exclude", mx, my + mh + 4.0f * dpi, TT_BELOW))
+                    tooltip_row("", tr(STR_GREP_TIP_EXCLUDE));
+            }
+            if (bhov && (g_click || g_dblclick)) {
+                g_grepop_excl_open = !g_grepop_excl_open;
+                g_click = 0; g_dblclick = 0; g_dirty = 1;
+            }
+            right = mx - mlw - 22.0f * dpi;
+        }
+        {   // --- Le masque de noms : un champ, lui.
+            float mw = 170.0f * dpi; if (mw > pw * 0.18f) mw = pw * 0.18f;
+            const char *ml = tr(STR_GREP_MASK);
             float mx = right - mw;
             float mlw = font_text_width(&g_font, ml);
             count += font_emit_text(&g_frame_arena, &g_font, ml, mx - mlw - 8.0f * dpi, sy + (scopeh - lh) * 0.5f,
                                     COL(th->text_faint), px, py, pw, ph);
             int mhov = g_mouse_x >= (int)mx && g_mouse_x < (int)(mx + mw) &&
                        g_mouse_y >= (int)my && g_mouse_y < (int)(my + mh);
-            if (mhov && tooltip_hover(k == 2 ? "grepop.exclude" : "grepop.mask", mx, my + mh + 4.0f * dpi, TT_BELOW))
-                tooltip_row("", tr(k == 2 ? STR_GREP_TIP_EXCLUDE : STR_GREP_TIP_MASK));
+            if (mhov && tooltip_hover("grepop.mask", mx, my + mh + 4.0f * dpi, TT_BELOW))
+                tooltip_row("", tr(STR_GREP_TIP_MASK));
             if (mhov && (g_click || g_dblclick)) {
-                g_grepop_focus = k;
+                g_grepop_focus = 1;
                 float relx = (float)g_mouse_x - (mx + 8.0f * dpi);
-                if (g_dblclick) ef_click_word(fe, &g_font, fb, relx);
-                else            ef_click(fe, &g_font, fb, relx);
+                if (g_dblclick) ef_click_word(&g_grepop_mask_ef, &g_font, g_grepop_mask, relx);
+                else            ef_click(&g_grepop_mask_ef, &g_font, g_grepop_mask, relx);
                 g_click = 0; g_dblclick = 0;
             }
-            count += grepop_field(th, fe, fb, k == 1 ? "*.txt, *.md" : NULL, g_grepop_focus == k,
+            count += grepop_field(th, &g_grepop_mask_ef, g_grepop_mask, "*.txt, *.md", g_grepop_focus == 1,
                                   mx, my, mw, mh, mx + mw - 6.0f * dpi, px, py, pw, ph);
-            right = mx - mlw - 22.0f * dpi;
         }
     }
 
@@ -6831,6 +6893,68 @@ static int draw_grepop(const Theme *th, int w, int h) {
             count += push_spinner(&g_frame_arena, px + pw - pad - 10.0f * dpi, fyy + footh * 0.5f, 6.0f * dpi,
                                   th->accent, (unsigned)GetTickCount64(), px, py, pw, ph);
             g_dirty = 1;
+        }
+    }
+
+    // --- La liste des exclusions, deroulee sous son bouton, par-dessus tout le reste : deux
+    //     groupes (dossiers, types de fichiers), une case par choix. Cocher ne la referme pas --
+    //     on en coche plusieurs d'affilee. Sa largeur suit le plus long libelle.
+    if (g_grepop_excl_open) {
+        g_mouse_x = saved_mx; g_mouse_y = saved_my;   // la souris lui est rendue (cf. en tete)
+        float rowh2 = lh + 8.0f * dpi, hdrh2 = lh + 10.0f * dpi, padl = 6.0f * dpi;
+        float cbsz = 14.0f * dpi, inset = 12.0f * dpi;
+        float need = 0.0f;
+        for (int i = 0; i < g_grepop_excl_n; i++) {
+            float tw = font_text_width(&g_font, grepop_excl_label(i));
+            if (tw > need) need = tw;
+        }
+        float lw2 = need + cbsz + 2.0f * inset + 24.0f * dpi;
+        if (lw2 < g_grepop_excl_bw) lw2 = g_grepop_excl_bw;
+        float lh2 = 2.0f * padl + 2.0f * hdrh2 + (float)g_grepop_excl_n * rowh2;
+        float lx2 = g_grepop_excl_bx + g_grepop_excl_bw - lw2;
+        float ly2 = g_grepop_excl_by + g_grepop_excl_bh + 4.0f * dpi;
+        if (lx2 < px + pad) lx2 = px + pad;
+        g_grepop_excl_lx = lx2; g_grepop_excl_ly = ly2; g_grepop_excl_lw = lw2; g_grepop_excl_lh = lh2;
+
+        const float R2 = 7.0f * dpi;
+        Color brd2 = th->text_faint; brd2.a = 0.35f;
+        count += push_shadow(&g_frame_arena, lx2, ly2 + 3.0f * dpi, lw2, lh2, R2, 16.0f * dpi, 0.30f, 0, 0, (float)w, (float)h);
+        count += push_rect(&g_frame_arena, lx2, ly2, lw2, lh2, COL(brd2), R2, 0, 0, (float)w, (float)h);
+        count += push_rect(&g_frame_arena, lx2 + 1.0f, ly2 + 1.0f, lw2 - 2.0f, lh2 - 2.0f, COL(th->menu_bg), R2 - 1.0f, 0, 0, (float)w, (float)h);
+
+        float y = ly2 + padl;
+        int last_dir = -1;
+        for (int i = 0; i < g_grepop_excl_n; i++) {
+            const GrepExcl *e = &g_grepop_excl_tab[i];
+            if (e->is_dir != last_dir) {   // en-tete de groupe
+                last_dir = e->is_dir;
+                count += font_emit_text(&g_frame_arena, &g_font, tr(e->is_dir ? STR_GREP_EXCL_DIRS : STR_GREP_EXCL_TYPES),
+                                        lx2 + inset, y + (hdrh2 - lh) * 0.5f + 2.0f * dpi, COL(th->text_faint),
+                                        lx2, ly2, lw2, lh2);
+                y += hdrh2;
+            }
+            int on   = (int)((g_grepop_excl >> i) & 1u);
+            int rhov = excl_hover && g_mouse_x >= (int)(lx2 + padl) && g_mouse_x < (int)(lx2 + lw2 - padl) &&
+                       g_mouse_y >= (int)y && g_mouse_y < (int)(y + rowh2);
+            if (rhov)
+                count += push_rect(&g_frame_arena, lx2 + padl, y, lw2 - 2.0f * padl, rowh2, COL(th->hover),
+                                   4.0f * dpi, lx2, ly2, lw2, lh2);
+            count += push_checkbox(&g_font, lx2 + inset, y + (rowh2 - cbsz) * 0.5f, cbsz, on, th, lx2, ly2, lw2, lh2);
+            count += font_emit_text(&g_frame_arena, &g_font, grepop_excl_label(i), lx2 + inset + cbsz + 10.0f * dpi,
+                                    y + (rowh2 - lh) * 0.5f, COL(on ? th->text : th->text_dim), lx2, ly2, lw2, lh2);
+            if (rhov) {
+                g_hover_link = 1;
+                // Un type se lit par ses extensions : l'infobulle les donne, le libelle reste
+                // court. Elle se pose SOUS la liste, jamais sur les choix qu'on est en train de lire.
+                if (e->label_id && tooltip_hover(e->pattern, lx2, ly2 + lh2 + 4.0f * dpi, TT_BELOW))
+                    tooltip_row("", e->pattern);
+            }
+            if (rhov && excl_click) {
+                grepop_excl_toggle(i);
+                settings_mark_dirty();
+                excl_click = 0; g_dirty = 1;
+            }
+            y += rowh2;
         }
     }
     return count;

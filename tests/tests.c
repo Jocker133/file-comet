@@ -861,7 +861,7 @@ static void test_grepset(void) {
 
     GrepSet s; grepset_init(&s);
     // A plat : les deux fichiers de la racine, un seul dossier lu.
-    CHECK(grepset_walk(&s, root, 0, NULL, NULL, NULL));
+    CHECK(grepset_walk(&s, root, 0, NULL, NULL, NULL, NULL));
     CHECK_EQ(s.n, 2); CHECK_EQ(s.dirs, 1);
     CHECK_STR(grepset_dir(&s, 0), root);
     CHECK_EQ(s.f[0].dir_off, s.f[1].dir_off);   // le dossier n'est pose qu'une fois par dossier
@@ -878,7 +878,7 @@ static void test_grepset(void) {
     // En profondeur, .git EXCLU : quatre fichiers, quatre dossiers lus (dont le vide) ; les
     // fichiers de la racine AVANT ceux des enfants, et d.txt tout au fond.
     grepset_init(&s);
-    CHECK(grepset_walk(&s, root, 1, NULL, NULL, ".git, node_modules"));
+    CHECK(grepset_walk(&s, root, 1, NULL, NULL, ".git, node_modules", NULL));
     CHECK_EQ(s.n, 4); CHECK_EQ(s.dirs, 4); CHECK(!s.truncated);
     CHECK_STR(grepset_dir(&s, 0), root); CHECK_STR(grepset_dir(&s, 1), root);
     {   int id = -1;
@@ -891,19 +891,31 @@ static void test_grepset(void) {
 
     // Sans exclusion : le .git et son fichier entrent dans l'ensemble.
     grepset_init(&s);
-    CHECK(grepset_walk(&s, root, 1, NULL, NULL, NULL));
+    CHECK(grepset_walk(&s, root, 1, NULL, NULL, NULL, NULL));
     CHECK_EQ(s.n, 5); CHECK_EQ(s.dirs, 5);
+    grepset_free(&s);
+
+    // Types de fichiers ecartes : les .txt n'entrent pas, les dossiers sont tous lus quand meme.
+    grepset_init(&s);
+    CHECK(grepset_walk(&s, root, 1, NULL, NULL, ".git", "*.txt, *.png"));
+    CHECK_EQ(s.n, 1); CHECK_EQ(s.dirs, 4);
+    CHECK_STR(grepset_name(&s, 0), "b.c");
+    grepset_free(&s);
+    // Un seul motif avec des espaces, virgule finale : reste en mode virgule, donc entier.
+    grepset_init(&s);
+    CHECK(grepset_walk(&s, root, 1, NULL, NULL, NULL, "a b c,"));
+    CHECK_EQ(s.n, 5);
     grepset_free(&s);
 
     // Abandon : sonde a chaque entree, le parcours rend 0 et n'a rien range.
     grepset_init(&s);
-    CHECK(!grepset_walk(&s, root, 1, abort_always, NULL, NULL));
+    CHECK(!grepset_walk(&s, root, 1, abort_always, NULL, NULL, NULL));
     CHECK_EQ(s.n, 0);
     grepset_free(&s);
 
     // Dossier inexistant : pas une erreur, juste rien.
     grepset_init(&s);
-    CHECK(grepset_walk(&s, "C:\\n_existe_pas_fc_grepset", 1, NULL, NULL, NULL));
+    CHECK(grepset_walk(&s, "C:\\n_existe_pas_fc_grepset", 1, NULL, NULL, NULL, NULL));
     CHECK_EQ(s.n, 0); CHECK_EQ(s.dirs, 0);
     grepset_free(&s);
 

@@ -25,12 +25,36 @@ enum { GREPOP_SCOPE_FOLDER = 0, GREPOP_SCOPE_TREE = 1, GREPOP_SCOPE_SEL = 2 };
 extern int       g_grepop_open;
 extern char      g_grepop_query[GREP_NEEDLE];
 extern char      g_grepop_mask[128];
-// Dossiers que le parcours n'ouvre pas. Un depot git range des milliers d'objets, un
-// node_modules des dizaines de milliers de fichiers, qu'aucune recherche ne vise : ils sont
-// exclus par defaut, et le champ le dit -- un defaut qu'on voit est un defaut qu'on peut changer.
-extern char      g_grepop_exclude[128];
-extern EditField g_grepop_ef, g_grepop_mask_ef, g_grepop_exclude_ef;
-extern int       g_grepop_focus;       // 0 = la phrase, 1 = le masque, 2 = l'exclusion
+extern EditField g_grepop_ef, g_grepop_mask_ef;
+extern int       g_grepop_focus;       // 0 = la phrase, 1 = le masque
+
+// --- EXCLUSIONS : ce que la portee laisse de cote. ---
+// Deux familles : des DOSSIERS jamais ouverts (un depot git range des milliers d'objets, un
+// node_modules des dizaines de milliers de fichiers, la corbeille ce qu'on a jete) et des TYPES
+// de fichiers qu'une recherche de texte n'a aucune raison de lire (images, archives...). Une
+// liste de choix a cocher, pas un masque a rediger : on reconnait ce qu'on ecarte, et les
+// choix coches par defaut se voient -- un defaut qu'on voit est un defaut qu'on peut changer.
+typedef struct GrepExcl {
+    int         label_id;     // libelle traduit ; 0 = le motif lui-meme sert de libelle
+    const char *pattern;      // masque de noms (syntaxe de grepset_mask_match, virgules)
+    int         is_dir;       // 1 = dossiers a ne pas ouvrir ; 0 = fichiers a ne pas lire
+    int         on_default;
+} GrepExcl;
+extern const GrepExcl g_grepop_excl_tab[];
+extern const int      g_grepop_excl_n;
+extern unsigned       g_grepop_excl;        // bit i = le choix i est coche (persiste)
+extern int            g_grepop_excl_open;   // la liste des choix est deroulee
+// Rects poses par le dessin, relus par lui a l'image suivante (clic hors de la liste = la fermer).
+extern float g_grepop_excl_bx, g_grepop_excl_by, g_grepop_excl_bw, g_grepop_excl_bh;   // le bouton
+extern float g_grepop_excl_lx, g_grepop_excl_ly, g_grepop_excl_lw, g_grepop_excl_lh;   // la liste
+unsigned    grepop_excl_default(void);        // les choix coches par defaut, d'apres la table
+const char *grepop_excl_label(int i);
+void        grepop_excl_toggle(int i);
+// Masques composes des choix coches -- dossiers, fichiers -- pour le parcours. Rendent la longueur.
+int         grepop_excl_dirs(char *out, int cap);
+int         grepop_excl_files(char *out, int cap);
+// Resume pour le bouton : les libelles coches, separes par des virgules ("" si aucun).
+int         grepop_excl_summary(char *out, int cap);
 // Le champ qui a le focus : son etat d'edition et son tampon (avec sa capacite).
 EditField *grepop_focus_ef(void);
 char      *grepop_focus_buf(int *cap);

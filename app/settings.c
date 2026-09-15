@@ -25,6 +25,7 @@
 #include "netloc.h"
 #include "columns.h"
 #include "places.h"    // THISPC_PATH (dossier de demarrage)
+#include "grepop.h"    // exclusions de la recherche dans le contenu (choix coches)
 #include "json.h"
 
 #pragma comment(lib, "advapi32.lib")   // registre (migration uniquement)
@@ -353,6 +354,8 @@ void settings_load(void) {
         g_single_click      = json_get_int(g_sroot, "single_click", 0);
         g_single_click_dirs = json_get_int(g_sroot, "single_click_dirs", 0);
         g_hover_select      = json_get_int(g_sroot, "hover_select", 0);
+        // Exclusions de la recherche dans le contenu : un bit par choix de la table (grepop.c).
+        g_grepop_excl       = (unsigned)json_get_int(g_sroot, "grep_exclude", (int)grepop_excl_default());
         inspector_set_sel_sort(json_get_int(g_sroot, "insp_sel_sort", 0));
         g_inspector_layout  = json_get_int(g_sroot, "inspector_layout", 0);
         if (g_inspector_layout < 0 || g_inspector_layout > 2) g_inspector_layout = 0;
@@ -643,6 +646,7 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "single_click", g_single_click);
     json_w_kv_int(&w, "single_click_dirs", g_single_click_dirs);
     json_w_kv_int(&w, "hover_select", g_hover_select);
+    json_w_kv_int(&w, "grep_exclude", (int)g_grepop_excl);
     json_w_kv_int(&w, "inspector_layout", g_inspector_layout);
     json_w_kv_int(&w, "insp_sel_sort", inspector_sel_sort());
     json_w_kv_int(&w, "newtab_show", g_newtab_show);
