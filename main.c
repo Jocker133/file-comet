@@ -582,6 +582,10 @@ float        g_dpi_scale   = 1.0f; // echelle DPI per-monitor (1.0 = 96 DPI) -- 
 static int   g_in_sizemove = 0;
 // Drag SORTANT de fichiers : arme au PRESS sur une ligne (dans l'emission), demarre dans
 // WM_MOUSEMOVE apres ~5px de mouvement (DoDragDrop bloque jusqu'au lacher).
+// Activation DIFFEREE de la fenetre : un appui dans la zone cliente d'une fenetre inactive ne
+// la fait pas passer devant tout de suite (cf. WM_MOUSEACTIVATE). Vaut le message d'appui
+// (WM_LBUTTONDOWN / WM_RBUTTONDOWN) tant que le relache n'a pas tranche, 0 sinon.
+static int   g_activate_pending = 0;
 static int   g_fdrag_arm = 0;
 static int   g_fdrag_x0 = 0, g_fdrag_y0 = 0;
 
@@ -1727,6 +1731,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                                 sn++;
                             }
                             if (sn > 0) {
+                                g_activate_pending = 0;   // un glissement : la fenetre reste ou elle est
                                 dragdrop_begin((const char *const *)stable, sn, hwnd);   // BLOQUE jusqu'au lacher
                                 g_refresh_pending = 1;   // un deplacement a pu vider la vue source
                             }
@@ -1758,6 +1763,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                                 sn++;
                             }
                             if (sn > 0) {
+                                g_activate_pending = 0;   // idem : un glissement n'active pas
                                 dragdrop_begin_right((const char *const *)stable, sn, hwnd);   // BLOQUE jusqu'au lacher
                                 g_refresh_pending = 1;
                             }
@@ -1858,6 +1864,23 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             g_dirty = 1;
             return 0;
 
+        case WM_MOUSEACTIVATE: {
+            // Un appui dans une fenetre INACTIVE l'active par defaut, donc la fait passer devant
+            // -- avant meme de savoir si c'est un clic ou le debut d'un glissement. Pour deposer
+            // un fichier dans un Bloc-notes pose par-dessus, c'est perdu : la fenetre recouvre la
+            // cible au moment ou on la vise. On fait comme l'Explorateur : dans la zone cliente,
+            // l'appui n'active pas ; le RELACHE active si aucun glissement n'est parti, et un
+            // glissement laisse la fenetre ou elle est. Bande de titre, bords et boutons de
+            // fenetre gardent le comportement natif : on les prend pour bouger la fenetre, elle
+            // doit venir devant.
+            int hit = LOWORD(lparam), mmsg = HIWORD(lparam);
+            if (hit == HTCLIENT && (mmsg == WM_LBUTTONDOWN || mmsg == WM_RBUTTONDOWN)) {
+                g_activate_pending = mmsg;
+                return MA_NOACTIVATE;
+            }
+            g_activate_pending = 0;
+            return DefWindowProc(hwnd, msg, wparam, lparam);
+        }
         case WM_ACTIVATE:   // focus fenetre : la bande titre change de gris
             g_win_active = (LOWORD(wparam) != WA_INACTIVE);
             g_dirty = 1; if (g_ready) render_frame(hwnd);
@@ -2427,6 +2450,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         }
 
         case WM_LBUTTONUP:
+            // L'appui n'avait pas active la fenetre (cf. WM_MOUSEACTIVATE) : c'etait un clic,
+            // pas un glissement, elle vient devant maintenant.
+            if (g_activate_pending == WM_LBUTTONDOWN) { g_activate_pending = 0; SetForegroundWindow(hwnd); }
             lockpop_hdr_resolve(hwnd);   // clic dans le header qui n'a pas pris la fenetre (onglets)
             grepop_hdr_resolve(hwnd);
             g_fdrag_arm = 0;   // press sur une ligne relache sans mouvement : simple clic
@@ -2641,6 +2667,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         case WM_RBUTTONUP:
             g_mouse_x = (int)(short)LOWORD(lparam);
             g_mouse_y = (int)(short)HIWORD(lparam);
+            if (g_activate_pending == WM_RBUTTONDOWN) { g_activate_pending = 0; SetForegroundWindow(hwnd); }   // cf. WM_MOUSEACTIVATE
             g_rdrag_arm = 0;   // press relache sans mouvement : simple clic droit
             if (g_rdown_consumed) { g_rdown_consumed = 0; return 0; }
             g_rclick = 1;
