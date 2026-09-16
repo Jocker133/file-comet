@@ -57,6 +57,24 @@ void renderer_present(void);
 // il faut TOUT recreer (renderer_destroy + renderer_create + re-upload des atlas).
 int  renderer_device_lost(void);
 
+// 1 si l'ecran SCANNE NOTRE IMAGE DIRECTEMENT, sans passer par la composition du bureau --
+// ce que Windows fait pour une fenetre qui couvre l'ecran (maximisee). Dans ce mode, un ecran a
+// rafraichissement variable (G-Sync, FreeSync) se cale sur NOS Present ; une application qui ne
+// redessine qu'a la demande le fait tomber a quelques hertz, souris comprise. L'appelant doit
+// alors continuer a presenter a cadence fixe (renderer_present_repeat). -1 tant que ce n'est
+// pas su : la reponse ne vient qu'apres une composition, et une fenetre qu'on vient de
+// maximiser n'a presente qu'une image -- il faut alors representer a faible cadence pour que
+// la reponse arrive. 0 = compose par le bureau, rien a faire. Toujours 0 en GL.
+int  renderer_direct_scanout(void);
+// Represente la DERNIERE image telle quelle, sans rien redessiner (une copie GPU). 1 si une
+// image etait gardee ; 0 sinon, et il faut alors rendre une vraie frame.
+int  renderer_present_repeat(void);
+// Temps (ms) entre deux balayages de l'ecran qui porte la fenetre, MESURE en les attendant
+// (bloque le temps de deux balayages). C'est ce qui dit si un ecran a rafraichissement
+// variable s'est cale sur nous : au repos, l'intervalle s'allonge bien au-dela de la periode
+// nominale de la dalle. -1 si la mesure est impossible (toujours en GL).
+double renderer_vblank_interval_ms(void);
+
 // Active/coupe l'attente de la synchro verticale au present. COUPER pendant un
 // redimensionnement interactif (WM_ENTERSIZEMOVE) : un present bloquant prend du retard
 // sur la souris et DWM comble les zones manquantes en NOIR ; sans vsync le rendu suit.

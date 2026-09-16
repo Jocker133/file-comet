@@ -21,6 +21,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>  // IDXGIFactory2 / CreateSwapChainForHwnd (controle du Scaling)
+#include <dxgi1_3.h>  // IDXGISwapChainMedia : mode de presentation (compose / scan direct)
 #include <d3dcompiler.h>
 #include <stddef.h>   // offsetof
 #include <stdio.h>
@@ -521,6 +522,7 @@ static int g_dev_lost = 0;   // le device a ete perdu (veille/hibernation, reset
 // qui enchainerait sans regarder tiendrait un backbuffer NUL et s'ecraserait dessus. Ici chaque
 // etape est testee, et une perte constatee est signalee comme apres un Present : tout sera
 // recree.
+static void keep_drop(void);   // l'image gardee pour le scan direct (definie plus bas)
 static int hr_device_lost(HRESULT hr) {
     return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
            hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
@@ -529,6 +531,7 @@ static int hr_device_lost(HRESULT hr) {
 void renderer_resize(int w, int h) {
     if (!g_swap || w <= 0 || h <= 0) return;   // minimisee : rien a faire
     if (g_rtv) { g_rtv->Release(); g_rtv = NULL; }
+    keep_drop();   // l'image gardee n'a plus la bonne taille
     // ResizeBuffers EXIGE que plus aucune reference au backbuffer ne traine. ClearState
     // delie tout du contexte (re-lie de toute facon a chaque frame par begin/draw) et
     // Flush vide les destructions differees -- sinon, pendant un redimensionnement
@@ -574,10 +577,112 @@ void renderer_begin(int w, int h, float r, float g, float b, float a) {
 
 static int g_vsync = 1;
 
+// MODE DE PRESENTATION, tel que DXGI le rapporte apres coup : COMPOSE (DWM recopie notre
+// buffer dans sa propre image, a la cadence de l'ecran) ou OVERLAY (notre buffer est scanne
+// DIRECTEMENT par l'ecran, sans DWM -- ce que Windows fait pour une fenetre qui couvre tout
+// l'ecran). Le second cas est celui ou un ecran a rafraichissement variable (G-Sync, FreeSync)
+// se cale sur NOS Present : une application qui ne redessine qu'a la demande le fait alors
+// tomber a quelques hertz, souris comprise. On journalise chaque changement pour le voir.
+static int g_present_mode = -1;
+static IDXGISwapChainMedia *g_swap_media = NULL;
+static int g_swap_media_tried = 0;
+// La derniere image presentee, GARDEE tant que l'ecran nous scanne directement : c'est elle
+// qu'on represente a cadence fixe sans rien redessiner (cf. renderer_present_repeat). Une copie
+// GPU par image reelle, et seulement dans ce mode -- en composition par DWM, rien n'est copie.
+static ID3D11Texture2D *g_keep = NULL;
+static UINT g_keep_w = 0, g_keep_h = 0;
+static long g_repeat_count = 0;
+
+static void present_mode_probe(void);   // definie plus bas, apres l'etat qu'elle sonde
+int renderer_direct_scanout(void) {
+    if (g_present_mode == (int)DXGI_FRAME_PRESENTATION_MODE_OVERLAY)  return 1;
+    if (g_present_mode == (int)DXGI_FRAME_PRESENTATION_MODE_COMPOSED) return 0;
+    return -1;   // pas encore su : DXGI ne repond qu'une fois la composition passee
+}
+
+static void keep_drop(void) {
+    if (g_keep) { g_keep->Release(); g_keep = NULL; }
+    g_keep_w = g_keep_h = 0;
+}
+
+// Copie le backbuffer courant dans l'image gardee (creee ou recreee a sa taille).
+static void keep_copy(void) {
+    ID3D11Texture2D *bb = NULL;
+    if (FAILED(g_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&bb)) || !bb) return;
+    D3D11_TEXTURE2D_DESC d = {};
+    bb->GetDesc(&d);
+    if (g_keep && (d.Width != g_keep_w || d.Height != g_keep_h)) keep_drop();
+    if (!g_keep) {
+        D3D11_TEXTURE2D_DESC kd = {};
+        kd.Width = d.Width; kd.Height = d.Height; kd.MipLevels = 1; kd.ArraySize = 1;
+        kd.Format = d.Format; kd.SampleDesc.Count = 1; kd.Usage = D3D11_USAGE_DEFAULT;
+        if (SUCCEEDED(g_dev->CreateTexture2D(&kd, NULL, &g_keep))) { g_keep_w = d.Width; g_keep_h = d.Height; }
+    }
+    if (g_keep) g_ctx->CopyResource(g_keep, bb);
+    bb->Release();
+}
+
+double renderer_vblank_interval_ms(void) {
+    if (!g_swap) return -1.0;
+    IDXGIOutput *out = NULL;
+    if (FAILED(g_swap->GetContainingOutput(&out)) || !out) return -1.0;
+    LARGE_INTEGER f, t1, t2;
+    QueryPerformanceFrequency(&f);
+    HRESULT h1 = out->WaitForVBlank();
+    QueryPerformanceCounter(&t1);
+    HRESULT h2 = out->WaitForVBlank();
+    QueryPerformanceCounter(&t2);
+    out->Release();
+    if (FAILED(h1) || FAILED(h2)) return -1.0;
+    return 1000.0 * (double)(t2.QuadPart - t1.QuadPart) / (double)f.QuadPart;
+}
+
+int renderer_present_repeat(void) {
+    if (!g_swap || !g_keep) return 0;
+    ID3D11Texture2D *bb = NULL;
+    if (FAILED(g_swap->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&bb)) || !bb) return 0;
+    D3D11_TEXTURE2D_DESC d = {};
+    bb->GetDesc(&d);
+    int ok = (d.Width == g_keep_w && d.Height == g_keep_h);
+    if (ok) g_ctx->CopyResource(bb, g_keep);
+    bb->Release();
+    if (!ok) { keep_drop(); return 0; }   // la taille a change : il faut une vraie image
+    // Sans attendre la synchro verticale : l'image est la meme, il n'y a rien a caler, et le
+    // modele flip n'affiche jamais une image dechiree. Ce que ca epargne, c'est l'attente du
+    // pilote a chaque repetition.
+    HRESULT hr = g_swap->Present(0, 0);
+    if (hr_device_lost(hr)) { g_dev_lost = 1; return 1; }
+    if (++g_repeat_count % 300 == 0) LOG("gpu: %ld presentations repetees (scan direct)", g_repeat_count);
+    present_mode_probe();   // le mode peut retomber en composition (fenetre restauree)
+    return 1;
+}
+
+static void present_mode_probe(void) {
+    if (!g_swap_media_tried) {
+        g_swap_media_tried = 1;
+        if (FAILED(g_swap->QueryInterface(__uuidof(IDXGISwapChainMedia), (void **)&g_swap_media))) g_swap_media = NULL;
+    }
+    if (!g_swap_media) return;
+    DXGI_FRAME_STATISTICS_MEDIA st = {};
+    if (FAILED(g_swap_media->GetFrameStatisticsMedia(&st))) return;
+    int mode = (int)st.CompositionMode;
+    if (mode != g_present_mode) {
+        static const char *names[4] = { "compose par DWM", "OVERLAY (scan direct, sans DWM)", "aucun", "echec de composition" };
+        LOG("gpu: presentation -> %s", (mode >= 0 && mode < 4) ? names[mode] : "?");
+        g_present_mode = mode;
+    }
+}
+
 void renderer_present(void) {
+    // En scan direct -- ou tant qu'on ne sait pas encore --, l'image part aussi dans la copie
+    // gardee AVANT le Present : apres, le modele flip ne garantit plus le contenu du backbuffer.
+    // En composition, rien n'est copie.
+    if (renderer_direct_scanout() != 0) keep_copy();
     HRESULT hr = g_swap->Present(g_vsync ? 1 : 0, 0);   // 1 = attendre la synchro verticale (vsync)
     if (hr_device_lost(hr))
         g_dev_lost = 1;   // consulte par main.c apres le present -> recreation complete
+    else
+        present_mode_probe();
 }
 
 int renderer_device_lost(void) { return g_dev_lost; }
@@ -588,6 +693,9 @@ void renderer_set_vsync(int on) {
 
 void renderer_destroy(void) {
     g_dev_lost = 0;   // un renderer_create qui suit repart sain
+    if (g_swap_media) { g_swap_media->Release(); g_swap_media = NULL; }
+    g_swap_media_tried = 0; g_present_mode = -1;
+    keep_drop();
     for (int i = 1; i < MAX_RTEX; i++) {
         if (g_textures[i].srv) g_textures[i].srv->Release();
         if (g_textures[i].tex) g_textures[i].tex->Release();

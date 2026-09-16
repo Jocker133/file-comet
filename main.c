@@ -16346,11 +16346,47 @@ int main(int argc, char **argv) {
             double refr_in = refresh_due_in_ms();   // meme raison : une echeance sans temoin
             if (insp_in >= 0.0 && insp_in < (double)tmo) tmo = (DWORD)insp_in + 1;
             if (refr_in >= 0.0 && refr_in < (double)tmo) tmo = (DWORD)refr_in + 1;
-            MsgWaitForMultipleObjectsEx(0, NULL, tmo, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            // SCAN DIRECT (fenetre maximisee : l'ecran lit notre image sans passer par le bureau).
+            // Un ecran a rafraichissement variable se cale alors sur nos Present, et au repos on
+            // n'en fait aucun : il tombait a quelques hertz, souris comprise. Mais un Present
+            // coute son prix au pilote (mesure : 4 % d'un coeur a 60 Hz), et la plupart des ecrans
+            // ne varient pas. On ne represente donc que si le rafraichissement S'EFFONDRE
+            // vraiment : en scan direct, toutes les VRR_PROBE_MS, on mesure l'intervalle entre
+            // deux balayages ; au-dela du double de la periode de la dalle, l'ecran s'est cale sur
+            // nous, et on represente la derniere image telle quelle -- une copie GPU, pas une
+            // frame -- au rythme de la dalle plafonne a 60 Hz. Le retour en composition (fenetre
+            // restauree) remet tout a zero. Tant que le mode n'est PAS SU (DXGI ne repond qu'apres
+            // une composition, et une fenetre qu'on vient de maximiser n'a presente qu'une
+            // image), on represente a faible cadence : c'est ce qui fait venir la reponse.
+            const double REPEAT_MIN_MS = 1000.0 / 60.0, PROBE_MS = 250.0, VRR_PROBE_MS = 3000.0;
+            static int    s_vrr = 0;          // l'ecran suit nos Present : on represente
+            static double s_vrr_probe_t = 0.0;
+            int direct = renderer_direct_scanout();
+            if (direct <= 0) s_vrr = 0;
+            else if (!s_vrr && _loop_now - s_vrr_probe_t >= VRR_PROBE_MS) {
+                s_vrr_probe_t = _loop_now;
+                double vb = renderer_vblank_interval_ms();
+                if (vb > FRAME_MS * 2.0 + 4.0) {
+                    s_vrr = 1;
+                    LOG("gpu: l'ecran s'est cale sur nous (%.1f ms entre deux balayages, dalle a %.1f ms) : on represente a cadence fixe", vb, FRAME_MS);
+                } else {
+                    LOG("gpu: scan direct, rafraichissement stable (%.1f ms entre deux balayages) : rien a faire", vb);
+                }
+            }
+            if (direct < 0 || s_vrr) {
+                double per = s_vrr ? (FRAME_MS > REPEAT_MIN_MS ? FRAME_MS : REPEAT_MIN_MS) : PROBE_MS;
+                DWORD rep = (DWORD)per;
+                if (rep < 1) rep = 1;
+                if (rep < tmo) tmo = rep;
+            }
+            DWORD wr = MsgWaitForMultipleObjectsEx(0, NULL, tmo, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             // Une frame de plus SEULEMENT si une echeance est effectivement tombee. Demander un
             // rendu tant qu'une echeance est simplement EN ATTENTE ferait tourner la boucle a
             // pleine cadence pendant tout le delai -- exactement ce qu'on cherche a eviter.
             if (insp_due_in_ms() == 0.0 || refresh_due_in_ms() == 0.0) g_dirty = 1;
+            // Reveil par l'horloge, rien a rendre : on represente. Un message en attente passe
+            // d'abord (il peut demander une vraie frame) ; sans image gardee, on en rend une.
+            if ((direct < 0 || s_vrr) && wr == WAIT_TIMEOUT && !g_dirty && !renderer_present_repeat()) g_dirty = 1;
         }
     }
 
