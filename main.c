@@ -8782,18 +8782,20 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         }
 
         // EN-TETE de section (chronologie) : chevron + libelle accent + filet horizontal.
-        // Rien d'autre (e == NULL : aucune colonne, pas de carte de survol).
+        // Rien d'autre (e == NULL : aucune colonne, pas de carte de survol). Le libelle est en
+        // police NORMALE et dans l'accent lisible sur le panneau : en petite police et en accent
+        // pur, il se perdait sur un theme sombre.
         if (pane->disp_active && pane->disp[first + k].is_header) {
             DispRow *hr = &pane->disp[first + k];
             float hcy = row->clip_y, hch = row->clip_h;
-            float hys = row->y + ty_soff;
+            float hys = row->y + ty_off;
             count += font_emit_icon_sized(&g_frame_arena, &g_font,
                         hr->expanded ? ICON_CHEVRON_DOWN : ICON_CHEVRON_RIGHT,
                         x_name, row->y, TREE_CHEV_W, row_h, 9.0f, COL(th->text_dim),
                         x_name, hcy, x_nameend - x_name - 6, hch);
-            font_emit_text(&g_small_arena, &g_menu_font, hr->path, x_name + TREE_CHEV_W + 4.0f, hys,
-                           COL(th->accent), x_name, hcy, v->inner_w - 20.0f, hch);
-            float lw3 = font_text_width(&g_menu_font, hr->path);
+            count += font_emit_text(&g_frame_arena, &g_font, hr->path, x_name + TREE_CHEV_W + 4.0f, hys,
+                                    COL(theme_accent_text(th)), x_name, hcy, v->inner_w - 20.0f, hch);
+            float lw3 = font_text_width(&g_font, hr->path);
             float lx3 = x_name + TREE_CHEV_W + 4.0f + lw3 + 12.0f;
             float rx3 = v->list_x + v->inner_w - (v->has_bar ? SBAR_W : 0.0f) - 8.0f;
             if (rx3 > lx3) {

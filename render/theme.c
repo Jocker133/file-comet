@@ -112,6 +112,15 @@ const Theme g_themes[] = {
 
 const int g_theme_count = (int)(sizeof(g_themes) / sizeof(g_themes[0]));
 
+Color theme_accent_text(const Theme *th) {
+    float lum = 0.299f * th->panel.r + 0.587f * th->panel.g + 0.114f * th->panel.b;
+    if (lum >= 0.5f) return th->accent;
+    const float w = 0.45f;   // 45 % de blanc : le bleu reste un bleu, mais il sort du fond
+    Color c = { th->accent.r * (1.0f - w) + w, th->accent.g * (1.0f - w) + w,
+                th->accent.b * (1.0f - w) + w, 1.0f };
+    return c;
+}
+
 Color theme_hover_fill(const Theme *th) {
     const float a = 0.40f;   // 40% : accent sur panel blanc = #99DEF8 pile (verifie sur les 3 canaux)
     Color c = { th->panel.r * (1.0f - a) + th->accent.r * a,

@@ -50,4 +50,10 @@ extern const int   g_theme_count;
 // coherent sur les themes sombres, puisque calcule depuis panel+accent et non en dur).
 Color theme_hover_fill(const Theme *th);
 
+// L'accent en tant que TEXTE sur le panneau : sur un fond sombre, l'accent pur est un bleu
+// trop profond pour se lire (les en-tetes de la chronologie l'ont montre) ; il est eclairci
+// vers le blanc. Sur un fond clair il se lit tel quel. Decide par la luminance du panneau,
+// pas par le nom du theme.
+Color theme_accent_text(const Theme *th);
+
 #endif // THEME_H
