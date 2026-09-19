@@ -152,7 +152,8 @@ void tabsw_draw(const Theme *th, int w, int h, float right_x) {
         Color pcc = selrow ? (Color){ 1, 1, 1, 0.85f } : th->text_faint;
         float isz = 26.0f * dpi, ix = rx + 8.0f * dpi, iy = y + (rowh - isz) * 0.5f;
         float u0, v0, u1, v1;
-        if (!places_drive_icon(g_tabs[i].dir, &u0, &v0, &u1, &v1)) icons_get(g_tabs[i].dir, 1, 0, &u0, &v0, &u1, &v1);
+        if (!places_drive_icon(g_tabs[i].dir, &u0, &v0, &u1, &v1) &&
+            !places_known_icon(g_tabs[i].dir, &u0, &v0, &u1, &v1)) icons_get(g_tabs[i].dir, 1, 0, &u0, &v0, &u1, &v1);
         push_icon(&g_small_arena, ix, iy, isz, u0, v0, u1, v1, px, py, pw, ph);
         float lx = ix + isz + 10.0f * dpi, ny = y + (rowh - 2.0f * lh) * 0.5f;
         char nm[80]; tab_label(g_tabs[i].dir, nm, sizeof(nm));

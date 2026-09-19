@@ -40,6 +40,12 @@ int places_drive_label(const char *root, char *out, int cap);
 // UV de l'icone de disque d'une RACINE de lecteur, depuis le cache (pas d'I/O disque). 1 si trouve.
 int places_drive_icon(const char *root, float *u0, float *v0, float *u1, float *v1);
 
+// DOSSIER CONNU (Bureau, Telechargements, Documents...) : son libelle dans la langue de
+// l'utilisateur ("Telechargements", la ou le disque dit "Downloads") et son icone speciale,
+// ceux de la barre laterale. Compare sans la casse ni la barre finale. 1 si `path` en est un.
+int places_known_label(const char *path, char *out, int cap);
+int places_known_icon(const char *path, float *u0, float *v0, float *u1, float *v1);
+
 // Racine UNC d'une lettre de lecteur RESEAU ("Z:" ou "Z:\" -> "\\serveur\partage") dans `out`.
 // 1 si c'est bien un lecteur reseau monte, 0 sinon (`out` vide). Lu dans le cache : pas d'I/O.
 int places_drive_unc(const char *root, char *out, int cap);

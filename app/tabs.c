@@ -29,6 +29,7 @@ void tab_label(const char *dir, char *out, int cap) {
         if (cid >= 0) { snprintf(out, (size_t)cap, "%s", col_name(cid)); return; } }
     if (strcmp(dir, BIN_PATH) == 0) { snprintf(out, (size_t)cap, "%s", tr(STR_FOLDER_RECYCLEBIN)); return; }
     if (places_drive_label(dir, out, cap)) return;   // racine de lecteur -> "Disque local (C:)"
+    if (places_known_label(dir, out, cap)) return;   // dossier connu -> son nom dans la langue ("Telechargements")
     int len = (int)strlen(dir);
     while (len > 0 && dir[len - 1] == '\\') len--;          // ignore le backslash final
     int start = len;

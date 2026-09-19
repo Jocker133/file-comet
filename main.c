@@ -4088,10 +4088,12 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
                                 // invalides jusqu'au prochain tree_flatten (dans pane_build).
                                 // Sans ca, un lecteur d'AVANT-build (bloc Inspector de
                                 // render_frame) deference des FileEntry liberes -> crash.
-        // Dossier Telechargements : tri par DATE DECROISSANTE par defaut (le plus recent en
-        // haut), comme l'Explorateur. (Le user peut toujours re-trier en cliquant une colonne.)
+        // Dossier Telechargements : REGROUPE par date, du plus recent au plus ancien, comme
+        // l'Explorateur -- "Aujourd'hui", "Hier", "Cette semaine"... C'est le dossier ou l'on
+        // cherche ce qui vient d'arriver, et un fichier telecharge n'a pas de nom qu'on connait.
+        // (Le user peut toujours re-trier ou degrouper ; un dossier verrouille garde son reglage.)
         { const char *dl = places_downloads();
-          if (dl[0] && _stricmp(pane->dir, dl) == 0) { pane->sort_col = SORT_DATE; pane->sort_desc = 1; } }
+          if (dl[0] && _stricmp(pane->dir, dl) == 0) { pane->sort_col = SORT_DATE; pane->sort_desc = 1; pane->group_date = 1; } }
         // Dossier VERROUILLE : ses reglages figes reprennent la main. Applique APRES le cas
         // Telechargements, qui n'est qu'un defaut -- un choix explicite de l'utilisateur passe
         // avant une convention. Avant reset_view_to_all, qui trie d'apres ces valeurs.
@@ -7941,9 +7943,11 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 size_t tl = strlen(target);
                 if (tl >= 2 && target[tl - 1] == ':') { target[tl] = '\\'; target[tl + 1] = 0; tl++; }
 
-                // Racine de lecteur -> nom convivial "Disque local (C:)".
+                // Racine de lecteur -> nom convivial "Disque local (C:)" ; dossier connu -> son
+                // nom dans la langue ("Telechargements", la ou le disque dit "Downloads").
                 char dlbl[80];
-                const char *segtxt = places_drive_label(target, dlbl, sizeof(dlbl)) ? dlbl : seg;
+                const char *segtxt = (places_drive_label(target, dlbl, sizeof(dlbl)) ||
+                                      places_known_label(target, dlbl, sizeof(dlbl))) ? dlbl : seg;
                 // Reglage "Chemins compacts" : les segments longs sont tronques avec une
                 // ellipse. On le fait ICI, avant la mesure : la largeur du libelle pilote
                 // toute la geometrie de la pastille (survol, chevron, clic), qui reste donc
@@ -9603,7 +9607,8 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
                                   ic * 0.5f, th->accent, GetTickCount(), tx, sy, tw, LEAF_TAB_H);
         } else {
             float u0, v0, u1, v1;
-            if (!places_drive_icon(tp->dir, &u0, &v0, &u1, &v1))   // racine de lecteur -> icone de DISQUE (cache, I/O-free)
+            if (!places_drive_icon(tp->dir, &u0, &v0, &u1, &v1) &&   // racine de lecteur -> icone de DISQUE (cache, I/O-free)
+                !places_known_icon(tp->dir, &u0, &v0, &u1, &v1))     // dossier connu -> son icone speciale (Telechargements...)
                 icons_get(tp->dir, 1, 0, &u0, &v0, &u1, &v1);       // sinon : icone de dossier/fichier
             count += push_icon(&g_frame_arena, tx + 11.0f, iy, ic, u0, v0, u1, v1, tx, sy, tw, LEAF_TAB_H);
         }
@@ -10581,12 +10586,14 @@ static int goto_build(GotoRow *out, int cap) {
         int hdr = -1, coll = g_goto_collapsed[GS_RECENTS];
         if (!filtering && n < cap) { hdr = n; out[n++] = (GotoRow){ tr(STR_SIDEBAR_RECENTS), "", 0,0,0,0, 0, 1, GS_RECENTS, ICON_CLOCK }; }
         if (filtering || !coll)
+        static char known_lbl[RECENTS_MAX][80];   // libelles localises des dossiers connus (les lignes n'en gardent qu'un pointeur)
         for (int i = 0; i < g_recents_n && n < cap; i++) {
             const char *p = g_recents[i];
             const char *bs = strrchr(p, '\\');
             const char *label = (bs && bs[1]) ? bs + 1 : p;     // nom du dossier (ou chemin si racine)
             int tp = (_stricmp(p, THISPC_PATH) == 0);           // recent "Ce PC" : libelle traduit + glyphe
             if (tp) label = tr(STR_SIDEBAR_DRIVES);
+            else if (i < RECENTS_MAX && places_known_label(p, known_lbl[i], sizeof(known_lbl[i]))) label = known_lbl[i];
             if (filtering && !goto_q_keep(&gq, label, p)) continue;
             float u0 = 0, v0 = 0, u1 = 0, v1 = 0;
             if (!tp) icons_get_path(p, &u0, &v0, &u1, &v1);
@@ -13586,6 +13593,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     const char *label = (bs && bs[1]) ? bs + 1 : p;
                     int rtp = (_stricmp(p, THISPC_PATH) == 0);          // recent "Ce PC" : libelle
                     if (rtp) label = tr(STR_SIDEBAR_DRIVES);            // traduit + glyphe dedie
+                    char klb[80];                                       // dossier connu : son nom dans la langue
+                    if (!rtp && places_known_label(p, klb, sizeof(klb))) label = klb;
                     int rhov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
                                g_mouse_y >= sy && g_mouse_y < sy + row_h &&
                                !mouse_over_hampop() && !g_bcpop_open && !mouse_over_goto();

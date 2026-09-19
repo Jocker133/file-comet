@@ -353,6 +353,40 @@ int places_drive_icon(const char *root, float *u0, float *v0, float *u1, float *
     return 0;
 }
 
+// Un DOSSIER CONNU (Bureau, Telechargements, Documents...) porte sur le disque son nom
+// systeme -- "Downloads" -- et a l'ecran le nom de la langue de l'utilisateur, celui que la
+// barre laterale affiche deja. L'onglet et le fil d'Ariane doivent dire le meme. Comparaison
+// sans la casse ni la barre finale ; les lecteurs, partages et vues virtuelles ne sont pas
+// concernes (ils ont leurs propres libelles).
+static const Place *known_place(const char *path) {
+    if (!path || !path[0] || path[0] == ':' || path[0] == '\\') return NULL;
+    size_t pl = strlen(path);
+    while (pl > 3 && path[pl - 1] == '\\') pl--;
+    for (int i = 0; i < g_count; i++) {
+        const Place *p = &g_places[i];
+        if (p->is_header || p->is_drive || p->is_share || p->is_thispc || p->is_netadd || !p->path[0]) continue;
+        if (p->path[0] == ':') continue;
+        size_t ql = strlen(p->path);
+        while (ql > 3 && p->path[ql - 1] == '\\') ql--;
+        if (ql == pl && _strnicmp(p->path, path, pl) == 0) return p;
+    }
+    return NULL;
+}
+
+int places_known_label(const char *path, char *out, int cap) {
+    const Place *p = known_place(path);
+    if (!p) return 0;
+    snprintf(out, (size_t)cap, "%s", p->label);
+    return 1;
+}
+
+int places_known_icon(const char *path, float *u0, float *v0, float *u1, float *v1) {
+    const Place *p = known_place(path);
+    if (!p || !(p->u1 > p->u0)) return 0;
+    *u0 = p->u0; *v0 = p->v0; *u1 = p->u1; *v1 = p->v1;
+    return 1;
+}
+
 int places_drive_unc(const char *root, char *out, int cap) {
     if (cap > 0) out[0] = 0;
     if (!root || !root[0] || root[1] != ':') return 0;
