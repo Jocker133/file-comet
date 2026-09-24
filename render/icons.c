@@ -687,7 +687,11 @@ void icons_get_thispc(float *u0, float *v0, float *u1, float *v1) {
     if (g_thispc_idx >= 0) sm_uv(g_thispc_idx, u0, v0, u1, v1);
 }
 
+// Caches d'index de cellule, comme g_thispc_idx : tous remis a -2 par icons_reset_gpu, sans
+// quoi, apres une perte du device, ils designeraient une case du NOUVEL atlas qui contient autre
+// chose -- la Corbeille aurait pris l'icone d'un fichier au hasard.
 static int g_bin_idx = -2;   // -2 jamais tente, -1 echec
+static int g_drvstock_idx[8] = { -2, -2, -2, -2, -2, -2, -2, -2 };   // par type de lecteur
 void icons_get_bin(float *u0, float *v0, float *u1, float *v1) {
     *u0 = *v0 = *u1 = *v1 = 0.0f;
     if (g_bin_idx == -2) {
@@ -715,7 +719,7 @@ void icons_get_bin(float *u0, float *v0, float *u1, float *v1) {
 // la vraie la remplace quand le lecteur a ete sonde au fond.
 void icons_get_drive_stock(unsigned drive_type, float *u0, float *v0, float *u1, float *v1) {
     *u0 = *v0 = *u1 = *v1 = 0.0f;
-    static int idx[8] = { -2, -2, -2, -2, -2, -2, -2, -2 };   // par type : -2 jamais tente, -1 echec
+    int *idx = g_drvstock_idx;   // par type : -2 jamais tente, -1 echec (remis a zero au device perdu)
     unsigned t = drive_type < 8 ? drive_type : 0;
     if (idx[t] == -2) {
         idx[t] = -1;
@@ -811,6 +815,8 @@ void icons_reset_gpu(void) {
     InterlockedIncrement(&g_ico_gen);   // l'atlas change : ce qui est en vol ne le vise plus
     g_ficache_n  = 0;
     g_thispc_idx = -2;
+    g_bin_idx    = -2;
+    for (int i = 0; i < 8; i++) g_drvstock_idx[i] = -2;
     icons_menu_cache_clear();   // les UV memorisees pointent vers l'ancien atlas
     icons_init(g_dpi);   // MEME echelle : une perte de device ne doit pas changer la taille
 }

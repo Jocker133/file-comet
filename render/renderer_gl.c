@@ -433,6 +433,8 @@ int renderer_device_lost(void) {
     return 0;
 }
 
+void renderer_simulate_loss(int where) { (void)where; }   // pas de perte de device en GL
+
 // Pas de scan direct connu en GL : la composition du bureau fait le travail.
 int renderer_direct_scanout(void) { return 0; }
 int renderer_present_repeat(void) { return 0; }

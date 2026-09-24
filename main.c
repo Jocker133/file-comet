@@ -4712,8 +4712,11 @@ void command_app_action(int what) {
 // ce qui FIGE des references GPU : polices (atlas de glyphes), atlas d'icones, UV
 // memorisees dans les Places/marque-pages, texture de preview. Sans ca : freeze ou crash
 // au reveil (bug de la meme famille).
+static int g_sim_gpu_loss = 0;   // argument --simulate-gpu-loss (test seulement)
+
 static void gpu_device_recover(void) {
     LOG("GPU device PERDU -> recreation complete");
+    double t0 = now_ms();
     renderer_destroy();
     if (!renderer_create(g_hwnd)) {
         LOG("  recreation ECHOUEE (nouvel essai au prochain rendu)");
@@ -4733,6 +4736,7 @@ static void gpu_device_recover(void) {
     thumbs_reset_gpu();                         // atlas de miniatures neuf (se re-extraient)
     renderer_set_thumbs(thumbs_atlas_tex());
     g_dirty = 1;
+    LOG("  recreation terminee en %.0f ms", now_ms() - t0);
 }
 
 // Taille d'AFFICHAGE de l'icone selon le zoom (0..100) : 16 px en Details, croit jusqu'a 64 px.
@@ -16001,6 +16005,10 @@ int main(int argc, char **argv) {
         // utilisateur qui dit "ca se ferme tout seul, sans message" peut ainsi prouver en une
         // commande que le mecanisme fonctionne chez lui -- ou qu'il ne fonctionne pas.
         if (strcmp(argv[a], "--crash-test") == 0) { crash_test = 1; continue; }
+        // "--simulate-gpu-loss" : exercer la recreation complete apres une perte du GPU, qu'on
+        // ne sait pas provoquer pour de vrai sans reinitialiser le pilote de toute la machine.
+        // Le renderer fait semblant ; rien ne sort de ce processus (cf. renderer_simulate_loss).
+        if (strcmp(argv[a], "--simulate-gpu-loss") == 0) { g_sim_gpu_loss = 1; continue; }
         if (g_cli_dir[0]) continue;
         DWORD att = GetFileAttributesA(argv[a]);
         if (att != INVALID_FILE_ATTRIBUTES && (att & FILE_ATTRIBUTE_DIRECTORY))
@@ -16274,6 +16282,23 @@ int main(int argc, char **argv) {
         _iter++;
         if (_iter % 30 == 0)
             LOG("iter %ld (g_dirty=%d busy=%d)", _iter, g_dirty, any_pane_busy());
+
+        // Perte de GPU SIMULEE (--simulate-gpu-loss) : a 5 s, sur le Present d'une frame qu'on
+        // demande exprès ; a 10 s, armee sur le prochain redimensionnement -- le chemin du crash
+        // rapporte pendant une installation de pilote. Il faut alors maximiser ou retailler.
+        if (g_sim_gpu_loss) {
+            static int    sim_stage = 0;
+            static double sim_t0 = 0.0;
+            double tn = now_ms();
+            if (sim_t0 == 0.0) sim_t0 = tn;
+            if (sim_stage == 0 && tn - sim_t0 >= 5000.0) {
+                sim_stage = 1; renderer_simulate_loss(1); g_dirty = 1;
+                LOG("simulation: perte du GPU armee sur le prochain Present");
+            } else if (sim_stage == 1 && tn - sim_t0 >= 10000.0) {
+                sim_stage = 2; renderer_simulate_loss(2);
+                LOG("simulation: perte du GPU armee sur le prochain redimensionnement");
+            }
+        }
 
         // Heartbeat : etat detaille toutes les 500 ms.
         {

@@ -57,6 +57,11 @@ void renderer_present(void);
 // il faut TOUT recreer (renderer_destroy + renderer_create + re-upload des atlas).
 int  renderer_device_lost(void);
 
+// TEST SEULEMENT (argument --simulate-gpu-loss) : fait croire au renderer que le prochain
+// Present (where = 1) ou le prochain ResizeBuffers (where = 2) a perdu le device, pour exercer
+// la recreation complete sans toucher au vrai GPU ni au pilote -- rien hors de ce processus.
+void renderer_simulate_loss(int where);
+
 // 1 si l'ecran SCANNE NOTRE IMAGE DIRECTEMENT, sans passer par la composition du bureau --
 // ce que Windows fait pour une fenetre qui couvre l'ecran (maximisee). Dans ce mode, un ecran a
 // rafraichissement variable (G-Sync, FreeSync) se cale sur NOS Present ; une application qui ne

@@ -523,6 +523,12 @@ static int g_dev_lost = 0;   // le device a ete perdu (veille/hibernation, reset
 // etape est testee, et une perte constatee est signalee comme apres un Present : tout sera
 // recree.
 static void keep_drop(void);   // l'image gardee pour le scan direct (definie plus bas)
+
+// Perte SIMULEE (test) : 1 = le prochain Present, 2 = le prochain ResizeBuffers. Le vrai appel
+// a lieu et reussit ; seul son resultat est remplace, comme le rendrait un pilote qui vient de
+// tomber. Le device reel est intact, et c'est ce qui rend le test sans danger.
+static int g_sim_loss = 0;
+void renderer_simulate_loss(int where) { g_sim_loss = where; }
 static int hr_device_lost(HRESULT hr) {
     return hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
            hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
@@ -540,6 +546,7 @@ void renderer_resize(int w, int h) {
     g_ctx->ClearState();
     g_ctx->Flush();
     HRESULT hr = g_swap->ResizeBuffers(0, (UINT)w, (UINT)h, DXGI_FORMAT_UNKNOWN, 0);
+    if (g_sim_loss == 2) { g_sim_loss = 0; hr = DXGI_ERROR_DEVICE_REMOVED; LOG("gpu: perte SIMULEE sur ResizeBuffers"); }
     if (FAILED(hr) && !hr_device_lost(hr)) {   // tentative unique de rattrapage
         g_ctx->Flush();
         hr = g_swap->ResizeBuffers(0, (UINT)w, (UINT)h, DXGI_FORMAT_UNKNOWN, 0);
@@ -679,6 +686,7 @@ void renderer_present(void) {
     // En composition, rien n'est copie.
     if (renderer_direct_scanout() != 0) keep_copy();
     HRESULT hr = g_swap->Present(g_vsync ? 1 : 0, 0);   // 1 = attendre la synchro verticale (vsync)
+    if (g_sim_loss == 1) { g_sim_loss = 0; hr = DXGI_ERROR_DEVICE_REMOVED; LOG("gpu: perte SIMULEE sur Present"); }
     if (hr_device_lost(hr))
         g_dev_lost = 1;   // consulte par main.c apres le present -> recreation complete
     else
@@ -701,19 +709,25 @@ void renderer_destroy(void) {
         if (g_textures[i].tex) g_textures[i].tex->Release();
         g_textures[i].srv = NULL; g_textures[i].tex = NULL;
     }
-    if (g_samp)   g_samp->Release();
-    if (g_rast)   g_rast->Release();
-    if (g_blend)  g_blend->Release();
-    if (g_cb)     g_cb->Release();
-    if (g_inst)   g_inst->Release();
-    if (g_quad)   g_quad->Release();
-    if (g_layout) g_layout->Release();
-    if (g_ps)     g_ps->Release();
-    if (g_vs)     g_vs->Release();
-    if (g_rtv)    g_rtv->Release();
-    if (g_swap)   g_swap->Release();
-    if (g_ctx)    g_ctx->Release();
-    if (g_dev)    g_dev->Release();
+    // Chaque pointeur est REMIS A ZERO apres liberation, et la capacite du tampon d'instances
+    // avec. Ce n'etait pas le cas : apres une perte du GPU, renderer_create recreait tout sauf
+    // ce tampon, cree a la demande quand une image depasse la capacite connue -- or la capacite
+    // gardee etait celle d'avant, et l'image suivante ecrivait dans le tampon libere. Plantage
+    // dans d3d11.dll a chaque image, trouve en simulant la perte (--simulate-gpu-loss).
+    if (g_samp)   { g_samp->Release();   g_samp   = NULL; }
+    if (g_rast)   { g_rast->Release();   g_rast   = NULL; }
+    if (g_blend)  { g_blend->Release();  g_blend  = NULL; }
+    if (g_cb)     { g_cb->Release();     g_cb     = NULL; }
+    if (g_inst)   { g_inst->Release();   g_inst   = NULL; }
+    g_inst_cap = 0;
+    if (g_quad)   { g_quad->Release();   g_quad   = NULL; }
+    if (g_layout) { g_layout->Release(); g_layout = NULL; }
+    if (g_ps)     { g_ps->Release();     g_ps     = NULL; }
+    if (g_vs)     { g_vs->Release();     g_vs     = NULL; }
+    if (g_rtv)    { g_rtv->Release();    g_rtv    = NULL; }
+    if (g_swap)   { g_swap->Release();   g_swap   = NULL; }
+    if (g_ctx)    { g_ctx->Release();    g_ctx    = NULL; }
+    if (g_dev)    { g_dev->Release();    g_dev    = NULL; }
 }
 
 unsigned int renderer_texture_create(int w, int h, int format) {
