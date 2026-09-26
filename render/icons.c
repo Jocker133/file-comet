@@ -761,24 +761,69 @@ void icons_get_path(const char *path, float *u0, float *v0, float *u1, float *v1
     // appele a CHAQUE frame (ex: sidebar "Recents") il alloue une nouvelle cellule a chaque fois
     // et sature l'atlas -> les icones finissent par disparaitre. On memorise donc l'index une fois.
     unsigned long long hsh = hash_path(path);
+    FileIcon *hit = NULL;
     for (int i = 0; i < g_ficache_n; i++)
-        if (g_ficache[i].hash == hsh) {
-            if (g_ficache[i].sm >= 0) sm_uv(g_ficache[i].sm, u0, v0, u1, v1);
-            return;
-        }
+        if (g_ficache[i].hash == hsh) { hit = &g_ficache[i]; break; }
+    // Une entree EN ATTENTE (posee par icons_get_path_lazy) ne suffit pas a cet appelant-ci :
+    // il fige ce qu'on lui rend (barre laterale, marque-pages). On extrait donc maintenant, et
+    // l'arrivee de l'extraction de fond ne fera que remplacer la case.
+    if (hit && !hit->pending) {
+        if (hit->sm >= 0) sm_uv(hit->sm, u0, v0, u1, v1);
+        return;
+    }
+    // Cache plein : ne RIEN extraire. Extraire sans memoriser reprendrait le shell et une
+    // nouvelle case d'atlas a chaque appel -- a chaque image pour les appelants qui redemandent.
+    if (!hit && g_ficache_n >= FICACHE_MAX) return;
     int idx = -1;
     wchar_t w[1024];
     if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) > 0)
         idx = store_small(w, 0, 0);   // chemin reel : petite icone native (sidebar)
-    if (g_ficache_n < FICACHE_MAX) {  // memorise (meme si idx<0 : evite de re-tenter en boucle)
-        g_ficache[g_ficache_n].hash    = hsh;
-        g_ficache[g_ficache_n].dirhash = hash_dir_of(path);
-        g_ficache[g_ficache_n].perfile = 0;
-        g_ficache[g_ficache_n].sm   = idx;
-        g_ficache[g_ficache_n].lg   = -1;
-        g_ficache_n++;
+    if (hit) { hit->sm = idx; hit->pending = 0; }
+    else {                            // memorise (meme si idx<0 : evite de re-tenter en boucle)
+        FileIcon *fi = &g_ficache[g_ficache_n++];
+        fi->hash    = hsh;
+        fi->dirhash = hash_dir_of(path);
+        fi->perfile = 0;
+        fi->pending = 0;
+        fi->sm      = idx;
+        fi->lg      = -1;
     }
     if (idx >= 0) sm_uv(idx, u0, v0, u1, v1);
+}
+
+// Variante pour les appelants qui redemandent l'icone A CHAQUE IMAGE (popup du chemin, recents,
+// resultats d'index). icons_get_path, elle, interroge le shell sur le VRAI chemin, sur le thread
+// d'interface : pour un chemin tape vers un NAS endormi ou un partage eteint, c'est le delai
+// reseau entier, fenetre figee. Ici la demande part au thread d'extraction, deja la pour les
+// icones par fichier ; en attendant, l'icone GENERIQUE du dossier ou du type, sans aucune I/O.
+//
+// Elle laisse de la place dans le cache aux appelants qui figent leur icone : les chemins qu'on
+// traverse en tapant sont nombreux et ephemeres, les dossiers de la barre laterale ne le sont
+// pas. Au-dela, l'icone generique -- jamais d'extraction sans memoire.
+#define FICACHE_LAZY_MAX (FICACHE_MAX - FICACHE_MAX / 8)
+void icons_get_path_lazy(const char *path, int is_dir, float *u0, float *v0, float *u1, float *v1) {
+    *u0 = *v0 = *u1 = *v1 = 0.0f;
+    if (!path || !path[0]) return;
+    unsigned long long hsh = hash_path(path);
+    FileIcon *fi = NULL;
+    for (int i = 0; i < g_ficache_n; i++) if (g_ficache[i].hash == hsh) { fi = &g_ficache[i]; break; }
+    if (!fi && g_ficache_n < FICACHE_LAZY_MAX) {
+        wchar_t w[1024];
+        if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) > 0 &&
+            ico_request(hsh, hash_dir_of(path), w, 0)) {
+            fi = &g_ficache[g_ficache_n++];
+            fi->hash    = hsh;
+            fi->dirhash = hash_dir_of(path);
+            fi->perfile = 0;
+            fi->pending = 1;
+            fi->sm      = -1;
+            fi->lg      = -1;
+        }
+    }
+    if (fi && !fi->pending && fi->sm >= 0) { sm_uv(fi->sm, u0, v0, u1, v1); return; }
+    const char *leaf = strrchr(path, '\\');
+    leaf = (leaf && leaf[1]) ? leaf + 1 : path;
+    icons_get(leaf, is_dir, 0, u0, v0, u1, v1);   // generique : chemin factice, pas d'I/O
 }
 
 // Le watcher a vu `dir` changer : oublie les icones PAR-FICHIER (exe/lnk/ico) de ce dossier

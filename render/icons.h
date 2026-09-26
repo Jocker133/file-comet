@@ -44,6 +44,11 @@ void icons_get_bin(float *u0, float *v0, float *u1, float *v1);
 // Remplit les UV de l'icone REELLE d'un chemin existant (lecteur, dossier connu...).
 // Ne met PAS en cache : a appeler une fois (ex: a la construction de la sidebar).
 void icons_get_path(const char *path, float *u0, float *v0, float *u1, float *v1);
+// Meme icone, SANS BLOQUER : pour les appelants qui la redemandent a chaque image. L'extraction
+// part au thread de fond ; en attendant (ou si le cache est plein), l'icone generique du dossier
+// (`is_dir`) ou du type, obtenue sans toucher au disque. A preferer pour tout chemin qui peut
+// etre sur un lecteur lent ou injoignable -- tape par l'utilisateur, recent, resultat d'index.
+void icons_get_path_lazy(const char *path, int is_dir, float *u0, float *v0, float *u1, float *v1);
 
 // Le watcher a vu `dir` (UTF-8) changer : oublie les icones par-fichier de ce dossier
 // (exe/lnk/ico ecrases ou renommes reprennent leur VRAIE icone a la frame suivante).

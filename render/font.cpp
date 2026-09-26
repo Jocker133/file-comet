@@ -231,7 +231,7 @@ void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
 
     // Atlas GPU (texture R8 remplie a la demande par glTexSubImage2D). Taille selon la
     // police : a fort DPI les glyphes sont plus gros, on double l'atlas pour garder la
-    // meme capacite en nombre de glyphes (4 Mo en R8 2048Â², negligeable).
+    // meme capacite en nombre de glyphes (4 Mo en R8 2048x2048, negligeable).
     f->atlas_w = (pixel_height > 20) ? 2048 : 1024;
     f->atlas_h = f->atlas_w;
     f->atlas_tex = renderer_texture_create(f->atlas_w, f->atlas_h, RTEX_R8);

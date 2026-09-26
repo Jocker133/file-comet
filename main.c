@@ -806,6 +806,10 @@ static char  g_bcpop_names[BCPOP_MAX][264]; // listing leger (noms UTF-8 tronque
 static unsigned char g_bcpop_isdir[BCPOP_MAX];
 static int   g_bcpop_ord[BCPOP_MAX];        // ordre trie (dossiers d'abord, alpha)
 static int   g_bcpop_n = 0;
+// Listage ASYNCHRONE (cf. bcpop_scan) : chaque demande porte une generation ; seul le resultat
+// de la derniere est pris, les autres -- dossiers deja depasses par la frappe -- sont jetes.
+static volatile LONG g_bcpop_gen = 0;
+static int   g_bcpop_loading = 0;           // un listage est en vol pour g_bcpop_dir
 static int   g_bcpop_vis[BCPOP_MAX];        // indices filtres (poses par le draw)
 static int   g_bcpop_visn = 0;
 static unsigned long long g_bcpop_hdr_t = 0;   // press dans la bande TITRE popup ouvert (0 = aucun) ; clic rapide = fermer
@@ -6131,10 +6135,83 @@ static int bcpop_cmp(const void *a, const void *b) {
     if (g_bcpop_isdir[ia] != g_bcpop_isdir[ib]) return (int)g_bcpop_isdir[ib] - (int)g_bcpop_isdir[ia];
     return _stricmp(g_bcpop_names[ia], g_bcpop_names[ib]);
 }
-// Scanne `dir` dans g_bcpop_names (tri dossiers d'abord). N'ouvre PAS le popup : sert a
+// Le listage d'un dossier TAPE part sur un thread du pool. Sur le thread d'interface, chaque
+// '\' tape vers un NAS endormi ou un partage eteint figeait la fenetre pendant tout le delai
+// reseau -- le geste le plus banal d'une barre d'adresse. Le resultat revient par une boite a
+// une place ; il n'y remplace qu'un resultat plus ancien, jamais un plus recent (un NAS lent
+// peut repondre APRES un dossier local demande ensuite).
+typedef struct BcpopScan {
+    LONG          gen;
+    int           n;
+    char          dir[1024];
+    char          names[BCPOP_MAX][264];
+    unsigned char isdir[BCPOP_MAX];
+} BcpopScan;
+static SRWLOCK    g_bcpop_res_lock = SRWLOCK_INIT;
+static BcpopScan *g_bcpop_res = NULL;   // resultat en attente (possede par la boite)
+
+static void CALLBACK bcpop_scan_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
+    (void)inst;
+    BcpopScan *s = (BcpopScan *)ctx;
+    char pat[1024]; wchar_t wq[1024];
+    size_t dl = strlen(s->dir);
+    snprintf(pat, sizeof(pat), (dl && s->dir[dl - 1] == '\\') ? "%s*" : "%s\\*", s->dir);
+    if (MultiByteToWideChar(CP_UTF8, 0, pat, -1, wq, 1024) > 0) {
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(wq, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (pool_aborting()) break;
+                if (fd.cFileName[0] == L'.' && (fd.cFileName[1] == 0 ||
+                    (fd.cFileName[1] == L'.' && fd.cFileName[2] == 0))) continue;
+                if (s->n >= BCPOP_MAX) break;
+                WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, s->names[s->n],
+                                    (int)sizeof(s->names[0]), NULL, NULL);
+                s->isdir[s->n] = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+                s->n++;
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+    }
+    BcpopScan *drop = s;
+    AcquireSRWLockExclusive(&g_bcpop_res_lock);
+    if (!g_bcpop_res || g_bcpop_res->gen < s->gen) { drop = g_bcpop_res; g_bcpop_res = s; }
+    ReleaseSRWLockExclusive(&g_bcpop_res_lock);
+    free(drop);
+    PostMessageA(g_hwnd, WM_APP, 0, 0);   // reveille la boucle : le popup ramassera
+    CloseThreadpoolWork(work);
+}
+
+// (thread d'interface) Ramasse le listage arrive, s'il est bien celui de la derniere demande.
+static void bcpop_consume(void) {
+    AcquireSRWLockExclusive(&g_bcpop_res_lock);
+    BcpopScan *s = g_bcpop_res;
+    g_bcpop_res = NULL;
+    ReleaseSRWLockExclusive(&g_bcpop_res_lock);
+    if (!s) return;
+    if (s->gen == g_bcpop_gen) {
+        g_bcpop_n = s->n;
+        for (int i = 0; i < s->n; i++) {
+            memcpy(g_bcpop_names[i], s->names[i], sizeof(g_bcpop_names[0]));
+            g_bcpop_isdir[i] = s->isdir[i];
+            g_bcpop_ord[i] = i;
+        }
+        qsort(g_bcpop_ord, (size_t)g_bcpop_n, sizeof(int), bcpop_cmp);
+        g_bcpop_loading = 0;
+        g_dirty = 1;
+    }
+    free(s);
+}
+
+// Liste `dir` dans g_bcpop_names (tri dossiers d'abord). N'ouvre PAS le popup : sert a
 // l'ouverture ET a la COMPLETION du mode chemin (la partie dossier du champ change -> rescan).
+// g_bcpop_dir est pose TOUT DE SUITE : le dessin ne relance donc pas la demande a chaque image,
+// et la liste arrive des que le thread du pool a fini (bcpop_consume).
 static void bcpop_scan(const char *dir) {
     g_bcpop_n = 0;
+    snprintf(g_bcpop_dir, sizeof(g_bcpop_dir), "%s", dir);
+    LONG gen = InterlockedIncrement(&g_bcpop_gen);   // tout listage encore en vol devient caduc
+    g_bcpop_loading = 0;
     // Vue "Ce PC" : le dropdown liste les LECTEURS (pas de FindFirstFile sur un chemin virtuel).
     // g_bcpop_names recoit le CHEMIN ("C:\\") ; l'affichage le convertit en nom convivial.
     if (_stricmp(dir, THISPC_PATH) == 0) {
@@ -6146,31 +6223,14 @@ static void bcpop_scan(const char *dir) {
             g_bcpop_ord[g_bcpop_n] = g_bcpop_n;
             g_bcpop_n++;
         }
-        snprintf(g_bcpop_dir, sizeof(g_bcpop_dir), "%s", dir);
         return;
     }
-    char pat[1024]; wchar_t wq[1024];
-    size_t dl = strlen(dir);
-    snprintf(pat, sizeof(pat), (dl && dir[dl - 1] == '\\') ? "%s*" : "%s\\*", dir);
-    if (MultiByteToWideChar(CP_UTF8, 0, pat, -1, wq, 1024) > 0) {
-        WIN32_FIND_DATAW fd;
-        HANDLE h = FindFirstFileW(wq, &fd);
-        if (h != INVALID_HANDLE_VALUE) {
-            do {
-                if (fd.cFileName[0] == L'.' && (fd.cFileName[1] == 0 ||
-                    (fd.cFileName[1] == L'.' && fd.cFileName[2] == 0))) continue;
-                if (g_bcpop_n >= BCPOP_MAX) break;
-                WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, g_bcpop_names[g_bcpop_n],
-                                    (int)sizeof(g_bcpop_names[0]), NULL, NULL);
-                g_bcpop_isdir[g_bcpop_n] = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
-                g_bcpop_ord[g_bcpop_n] = g_bcpop_n;
-                g_bcpop_n++;
-            } while (FindNextFileW(h, &fd));
-            FindClose(h);
-        }
-    }
-    qsort(g_bcpop_ord, (size_t)g_bcpop_n, sizeof(int), bcpop_cmp);
-    snprintf(g_bcpop_dir, sizeof(g_bcpop_dir), "%s", dir);
+    BcpopScan *s = (BcpopScan *)calloc(1, sizeof(BcpopScan));
+    if (!s) return;
+    s->gen = gen;
+    snprintf(s->dir, sizeof(s->dir), "%s", dir);
+    g_bcpop_loading = 1;
+    pool_submit(bcpop_scan_work, s);
 }
 static void bcpop_open_for(const char *dir, float ax, float ay) {
     bcpop_scan(dir);
@@ -10059,6 +10119,7 @@ static int draw_filter_pills(const Theme *th, char *query, int qcap, float bx, f
 
 static void draw_bcpop(const Theme *th, int w, int h) {
     if (!g_bcpop_open) return;
+    bcpop_consume();   // un listage arrive du pool ?
     Font *f = &g_menu_font;
     float lh = f->line_height, dpi = g_dpi_scale;
 
@@ -10150,7 +10211,7 @@ static void draw_bcpop(const Theme *th, int w, int h) {
     float msz = 13.0f * dpi, mx = px + 12.0f * dpi;
     float qx;
     if (g_bcpop_path_mode && !gmode) {   // mode completion : icone du DOSSIER courant
-        float du0, dv0, du1, dv1; icons_get_path(g_bcpop_dir, &du0, &dv0, &du1, &dv1);
+        float du0, dv0, du1, dv1; icons_get_path_lazy(g_bcpop_dir, 1, &du0, &dv0, &du1, &dv1);   // chemin TAPE : jamais d'I/O ici
         float isz2 = 16.0f * dpi;
         if (du1 > du0) push_icon(&g_small_arena, mx, fcy - isz2 * 0.5f, isz2, du0, dv0, du1, dv1, px, py, pw, ph);
         qx = mx + isz2 + 8.0f * dpi;
@@ -10297,8 +10358,17 @@ static void draw_bcpop(const Theme *th, int w, int h) {
 
     // Liste (dossiers d'abord) : icone + nom ; selection = bande accent + texte blanc.
     float y = fy + fieldh + 1.0f + pillsh + 4.0f * dpi; g_bcpop_listy = y;
+    if (n == 0 && g_bcpop_loading && !gmode) {
+        // Listage en vol (un NAS qui se reveille peut prendre des secondes) : on le montre au
+        // lieu d'annoncer un dossier vide, et la fenetre reste vivante -- on peut continuer a
+        // taper, la frappe suivante rend ce listage caduc.
+        push_spinner(&g_small_arena, px + 22.0f * dpi, y + rowh * 0.5f, 6.0f * dpi, th->accent,
+                     (unsigned)GetTickCount64(), px, py, pw, ph);
+        g_dirty = 1;
+        return;
+    }
     if (n == 0) {
-        font_emit_text(&g_small_arena, f, "â", px + 14.0f * dpi, y + (rowh - lh) * 0.5f,   // tiret cadratin : aucun resultat
+        font_emit_text(&g_small_arena, f, "\xE2\x80\x94", px + 14.0f * dpi, y + (rowh - lh) * 0.5f,   // tiret cadratin : aucun resultat
                        COL(th->text_faint), px, py, pw, ph);
         return;
     }
@@ -10344,7 +10414,7 @@ static void draw_bcpop(const Theme *th, int w, int h) {
             else {
                 float iu0 = gr->u0, iv0 = gr->v0, iu1 = gr->u1, iv1 = gr->v1;
                 if (iu1 <= iu0 && gr->path[0])   // resultat d'index : icone cherchee a l'affichage seulement
-                    icons_get_path(gr->path, &iu0, &iv0, &iu1, &iv1);
+                    icons_get_path_lazy(gr->path, !gr->is_file, &iu0, &iv0, &iu1, &iv1);
                 if (iu1 > iu0) push_icon(&g_small_arena, gix, giy, isz2, iu0, iv0, iu1, iv1, px, ly0, pw, lyh);
             }
             float nx = gix + isz2 + 8.0f * dpi;
@@ -10378,9 +10448,9 @@ static void draw_bcpop(const Theme *th, int w, int h) {
         if (label[0] && label[1] == ':' && places_drive_label(label, dlbl, sizeof(dlbl))) {
             label = dlbl;
             if (!places_drive_icon(g_bcpop_names[i], &u0, &v0, &u1, &v1))
-                icons_get_path(g_bcpop_names[i], &u0, &v0, &u1, &v1);
+                icons_get_path_lazy(g_bcpop_names[i], 1, &u0, &v0, &u1, &v1);
         } else {
-            icons_get_path(full, &u0, &v0, &u1, &v1);
+            icons_get_path_lazy(full, g_bcpop_isdir[i], &u0, &v0, &u1, &v1);   // un .lnk vers un partage eteint bloquerait ici
         }
         if (u1 > u0) push_icon(&g_small_arena, ix, iy, isz, u0, v0, u1, v1, px, ly0, pw, lyh);
         font_emit_text(&g_small_arena, f, label, ix + isz + 8.0f * dpi,
@@ -10602,7 +10672,7 @@ static int goto_build(GotoRow *out, int cap) {
             else if (i < RECENTS_MAX && places_known_label(p, known_lbl[i], sizeof(known_lbl[i]))) label = known_lbl[i];
             if (filtering && !goto_q_keep(&gq, label, p)) continue;
             float u0 = 0, v0 = 0, u1 = 0, v1 = 0;
-            if (!tp) icons_get_path(p, &u0, &v0, &u1, &v1);
+            if (!tp) icons_get_path_lazy(p, 1, &u0, &v0, &u1, &v1);   // un recent peut etre sur un NAS endormi
             out[n++] = (GotoRow){ label, p, u0, v0, u1, v1, tp, 0, -1, 0 };
         }
         if (hdr >= 0 && g_recents_n == 0) out[hdr].dim = 1;   // vide -> en-tete grisee
@@ -10994,7 +11064,7 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
         else {
             float iu0 = r->u0, iv0 = r->v0, iu1 = r->u1, iv1 = r->v1;
             if (iu1 <= iu0 && r->path[0])   // resultat d'index : icone cherchee a l'affichage seulement
-                icons_get_path(r->path, &iu0, &iv0, &iu1, &iv1);
+                icons_get_path_lazy(r->path, !r->is_file, &iu0, &iv0, &iu1, &iv1);
             if (iu1 > iu0) cnt += push_icon(&g_small_arena, ix, iy, ic, iu0, iv0, iu1, iv1, px, ry, pw, rowclip);
         }
         float nx = ix + ic + 8.0f * dpi;
@@ -13615,7 +13685,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                         float tu0, tv0, tu1, tv1; icons_get_thispc(&tu0, &tv0, &tu1, &tv1);
                         if (tu1 > tu0) count += push_icon(&g_frame_arena, rtx, riy, ic, tu0, tv0, tu1, tv1, scx, scy, scw, sch);
                     } else {
-                        float u0, v0, u1, v1; icons_get_path(p, &u0, &v0, &u1, &v1);
+                        float u0, v0, u1, v1; icons_get_path_lazy(p, 1, &u0, &v0, &u1, &v1);   // jamais d'I/O a chaque image
                         count += push_icon(&g_frame_arena, rtx, riy, ic, u0, v0, u1, v1, scx, scy, scw, sch);
                     }
                     float rly = sy + (row_h - g_menu_font.line_height) * 0.5f;

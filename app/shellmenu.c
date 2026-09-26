@@ -249,7 +249,7 @@ static int shell_call(void) {
     return c->req.result;
 }
 
-// --- FaÃ§ades appelees par le reste de l'app (thread UI) ---
+// --- Facades appelees par le reste de l'app (thread UI) ---
 int shellmenu_build(const char *path, ShellMenuItem *items, int cap) {
     memset(&g_pending, 0, sizeof(g_pending));
     g_pending.op = SHOP_BUILD; g_pending.path = path; g_pending.items = items; g_pending.cap = cap;
