@@ -16442,14 +16442,22 @@ int main(int argc, char **argv) {
             // prechauffage : avant ca les DLL ne sont pas toutes chargees et le menu obtenu
             // serait INCOMPLET (l'entree "Ouvrir dans le Terminal" manquait) -- or on le fige
             // dans le cache. Une seule fois par dossier (le build est cache par chemin).
+            //
+            // SANS L'ATTENDRE : les extensions passent des centaines de ms sur un dossier neuf
+            // (633 ms mesurees, dossier vide d'un depot Git), et l'attente ne laissait passer
+            // aucun clic -- chaque entree dans un sous-dossier rendait la fenetre sourde le temps
+            // qu'elles finissent. Le travail part au thread du shell ; un clic droit arrive avant
+            // sa fin l'attend, lui seul.
             if (g_shell_prewarm_done && P && P->dir[0] && !P->search_mode) {
-                static char warmed[1024] = "";
-                if (strcmp(warmed, P->dir) != 0) {
+                static char   warmed[1024] = "";
+                static double warm_t0 = 0.0;
+                if (warm_t0 != 0.0 && !shellmenu_async_busy()) {
+                    LOG("menu du fond prepare en fond : %.0f ms", now_ms() - warm_t0);
+                    warm_t0 = 0.0;
+                }
+                if (strcmp(warmed, P->dir) != 0 && shellmenu_warm_dir_async(P->dir, hwnd)) {
                     snprintf(warmed, sizeof(warmed), "%s", P->dir);
-                    ShellMenuItem tmp[48];
-                    shellmenu_build_bg(P->dir, tmp, 48);
-                    shellnew_build(P->dir, tmp, 48);   // idem pour le sous-menu "Nouveau"
-                    SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_ARROW));   // efface leur curseur d'attente
+                    warm_t0 = now_ms();
                 }
             }
             // On dort jusqu'au prochain evenement OU 2 s max (pour que le rapport ressources

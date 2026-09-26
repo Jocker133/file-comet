@@ -37,6 +37,14 @@ int  shellmenu_build_bg(const char *folder, ShellMenuItem *items, int cap);
 // l'etat global) -> peut tourner sur un thread worker (qui doit avoir fait CoInitializeEx STA).
 void shellmenu_prewarm(const char *path);
 
+// Prepare EN FOND le menu du fond et le sous-menu "Nouveau" de `folder`, SANS ATTENDRE : les
+// extensions tierces y passent des centaines de ms au premier passage dans un dossier, et
+// l'attente synchrone rendait la fenetre sourde aux clics pendant ce temps. `notify` recoit
+// WM_APP a la fin. Renvoie 0 si une preparation court encore (a retenter plus tard), 1 sinon.
+int  shellmenu_warm_dir_async(const char *folder, HWND notify);
+// 1 tant qu'une preparation court. L'interroger fait aussi respecter le delai de garde.
+int  shellmenu_async_busy(void);
+
 // Peuple puis enumere le SOUS-MENU `hsub` (HMENU renvoye dans items[].hsub), situe a la
 // position `pos` dans son parent. Remplit out[] (jusqu'a `cap`), renvoie le nombre d'items.
 // Doit etre appele alors que le menu courant (shellmenu_build) est encore vivant.

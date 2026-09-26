@@ -48,7 +48,7 @@
 // Pendant ce temps le clic droit perd les verbes du shell, mais garde les notres. Degradation
 // visible, et de loin preferable a une fenetre qui ne repond plus.
 enum { SHOP_NONE = 0, SHOP_BUILD, SHOP_BUILD_BG, SHOP_EXPAND, SHOP_INVOKE, SHOP_FREE,
-       SHOP_PREWARM, SHOP_NEW_BUILD, SHOP_NEW_INVOKE, SHOP_NEW_PREWARM, SHOP_QUIT };
+       SHOP_PREWARM, SHOP_NEW_BUILD, SHOP_NEW_INVOKE, SHOP_NEW_PREWARM, SHOP_WARM_DIR, SHOP_QUIT };
 
 #define SH_TIMEOUT_MS   5000   // large : un premier chargement d'extensions sur disque lent tient dedans
 #define SH_ABANDON_MAX  3      // au-dela, la chaine d'extensions de la machine est malade
@@ -62,7 +62,7 @@ typedef struct ShellReq {
     void          *hsub;      // EXPAND
     int            pos;       // EXPAND
     int            cmd;       // INVOKE
-    HWND           owner;     // INVOKE
+    HWND           owner;     // INVOKE ; WARM_DIR : fenetre a reveiller (WM_APP) une fois fini
     int            result;
 } ShellReq;
 
@@ -81,6 +81,10 @@ static ShellCtx *g_sh_lost  = NULL;   // contexte abandonne, tant qu'il n'est pa
 static int       g_sh_ever  = 0;      // un thread a-t-il deja existe ? (shellmenu_free)
 static int       g_sh_abandons = 0;
 static ShellReq  g_pending;           // requete en cours de composition (facades -> shell_call)
+// Requete partie SANS que l'UI l'attende (shellmenu_warm_dir_async). Tant qu'elle court, le
+// thread est occupe : un appel synchrone commence par attendre sa fin (shell_async_settle).
+static int       g_sh_async    = 0;
+static ULONGLONG g_sh_async_t0 = 0;
 
 // Implementations REELLES (executees sur le thread dedie uniquement).
 static int  shellmenu_build_impl(const char *path, ShellMenuItem *items, int cap);
@@ -144,6 +148,11 @@ static DWORD WINAPI shell_thread_run(void *arg) {
                 case SHOP_NEW_BUILD:   r->result = shellnew_build_impl(c->path, c->items, r->cap); break;
                 case SHOP_NEW_INVOKE:  shellnew_invoke_impl(r->cmd, r->owner); break;
                 case SHOP_NEW_PREWARM: shellnew_prewarm_impl(c->path); break;
+                case SHOP_WARM_DIR:    // resultats jetes : seuls comptent les caches ainsi remplis
+                    shellmenu_build_bg_impl(c->path, c->items, r->cap);
+                    shellnew_build_impl(c->path, c->items, r->cap);
+                    r->result = 0;
+                    break;
                 default: break;
             }
         } __except (shell_guard_filter(GetExceptionInformation())) {
@@ -159,6 +168,8 @@ static DWORD WINAPI shell_thread_run(void *arg) {
             break;
         }
         SetEvent(c->done);
+        // Personne n'attend une requete asynchrone : on reveille la boucle, qui dort peut-etre.
+        if (r->op == SHOP_WARM_DIR && r->owner) PostMessageW(r->owner, WM_APP, 0, 0);
     }
     CoUninitialize();
     return 0;
@@ -198,8 +209,57 @@ static int shell_thread_ready(void) {
     return 1;
 }
 
+// Le thread n'a pas rendu dans les temps : on RENONCE a son resultat. 1 = abandonne ; 0 = il a
+// fini dans l'intervalle (l'echange atomique a echoue), son resultat est donc lisible.
+static int shell_abandon(ShellCtx *c) {
+    if (InterlockedCompareExchange(&c->state, 2, 0) == 0) {
+        g_sh_abandons++;
+        LOG("shellmenu: extension bloquee au-dela de %d ms, thread abandonne (%d/%d)",
+            SH_TIMEOUT_MS, g_sh_abandons, SH_ABANDON_MAX);
+        if (g_sh_abandons >= SH_ABANDON_MAX)
+            LOG("shellmenu: %d abandons -- la chaine d'extensions de la machine est malade, "
+                "les verbes du shell sont abandonnes pour cette session", SH_ABANDON_MAX);
+        g_sh_lost = c;
+        g_sh = NULL;
+        return 1;
+    }
+    // Course perdue de justesse : son SetEvent est l'instruction suivante.
+    WaitForSingleObject(c->done, 1000);
+    return 0;
+}
+
+// Attend au plus `wait_ms` la fin de la requete asynchrone en vol, sans jamais depasser le delai
+// de garde compte depuis son depart. 1 = plus rien en vol (finie ou abandonnee) ; 0 = elle court.
+static int shell_async_settle(DWORD wait_ms) {
+    if (!g_sh_async) return 1;
+    ShellCtx *c = g_sh;
+    if (!c) { g_sh_async = 0; return 1; }
+    ULONGLONG el = GetTickCount64() - g_sh_async_t0;
+    DWORD left = el >= SH_TIMEOUT_MS ? 0 : (DWORD)(SH_TIMEOUT_MS - el);
+    if (wait_ms > left) wait_ms = left;
+    int ok;
+    if (wait_ms == 0) {
+        ok = (WaitForSingleObject(c->done, 0) == WAIT_OBJECT_0);
+    } else {
+        DWORD idx = 0;
+        HRESULT hr = CoWaitForMultipleHandles(COWAIT_DEFAULT, wait_ms, 1, &c->done, &idx);
+        if      (hr == RPC_S_CALLPENDING) ok = 0;
+        else if (SUCCEEDED(hr))           ok = 1;
+        else ok = (WaitForSingleObject(c->done, wait_ms) == WAIT_OBJECT_0);
+    }
+    if (ok) { g_sh_async = 0; return 1; }
+    if (wait_ms < left) return 0;   // encore dans les temps
+    shell_abandon(c);
+    g_sh_async = 0;
+    return 1;
+}
+
 // Poste la requete composee dans g_pending et attend sa fin, DELAI BORNE.
 static int shell_call(void) {
+    // Un prechauffage court encore : le thread ne prend qu'une requete a la fois. On attend sa
+    // fin (c'est le seul cas ou il fait attendre l'UI -- un clic droit juste apres l'arrivee
+    // dans un dossier), et le menu qu'on vient chercher est alors deja en cache.
+    shell_async_settle(SH_TIMEOUT_MS);
     if (!shell_thread_ready()) return 0;
     ShellCtx *c = g_sh;
 
@@ -223,23 +283,9 @@ static int shell_call(void) {
     else if (SUCCEEDED(hr))           ok = 1;
     else ok = (WaitForSingleObject(c->done, SH_TIMEOUT_MS) == WAIT_OBJECT_0);   // repli
 
-    if (!ok) {
-        // On renonce -- sauf si le thread a fini dans l'intervalle, auquel cas l'echange
-        // atomique echoue et le resultat nous revient normalement.
-        if (InterlockedCompareExchange(&c->state, 2, 0) == 0) {
-            g_sh_abandons++;
-            LOG("shellmenu: extension bloquee au-dela de %d ms, thread abandonne (%d/%d)",
-                SH_TIMEOUT_MS, g_sh_abandons, SH_ABANDON_MAX);
-            if (g_sh_abandons >= SH_ABANDON_MAX)
-                LOG("shellmenu: %d abandons -- la chaine d'extensions de la machine est malade, "
-                    "les verbes du shell sont abandonnes pour cette session", SH_ABANDON_MAX);
-            g_sh_lost = c;
-            g_sh = NULL;
-            return 0;
-        }
-        // Course perdue de justesse : son SetEvent est l'instruction suivante.
-        WaitForSingleObject(c->done, 1000);
-    }
+    // On renonce -- sauf si le thread a fini dans l'intervalle, auquel cas l'echange atomique
+    // echoue et le resultat nous revient normalement.
+    if (!ok && shell_abandon(c)) return 0;
 
     if (g_pending.items && c->req.cap > 0) {
         int n = c->req.result;
@@ -297,6 +343,22 @@ void shellnew_prewarm(const char *folder) {
     g_pending.op = SHOP_NEW_PREWARM; g_pending.path = folder;
     shell_call();
 }
+int shellmenu_warm_dir_async(const char *folder, HWND notify) {
+    if (!shell_async_settle(0)) return 0;   // le precedent court encore : a retenter
+    if (!shell_thread_ready()) return 1;    // plus de thread shell : rien a faire, ne pas insister
+    ShellCtx *c = g_sh;
+    memset(&c->req, 0, sizeof(c->req));
+    c->req.op    = SHOP_WARM_DIR;
+    c->req.cap   = SH_ITEMS_CAP;
+    c->req.owner = notify;
+    snprintf(c->path, sizeof(c->path), "%s", folder);
+    InterlockedExchange(&c->state, 0);
+    g_sh_async    = 1;
+    g_sh_async_t0 = GetTickCount64();
+    SetEvent(c->go);
+    return 1;
+}
+int shellmenu_async_busy(void) { return !shell_async_settle(0); }
 
 // Etat du menu d'ITEM (clic droit sur un fichier), conserve entre build / expand / invoke.
 // Libere a la fermeture du menu.
