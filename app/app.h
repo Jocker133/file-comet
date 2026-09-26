@@ -118,6 +118,10 @@ typedef struct Pane {
     int      view_mode;           // taille d'affichage de la liste (0 = Details)
     int      view_zoom;           // zoom des elements 0..100
     int      group_date;          // 1 = CHRONOLOGIE : liste groupee par date (mode Details)
+    // Vue du panneau AVANT d'entrer dans Telechargements (qui impose tri + regroupement par
+    // date) : reprise en le quittant, pour que ce defaut reste propre a ce seul dossier.
+    int      dl_saved;            // 1 = les trois champs suivants attendent d'etre repris
+    int      dl_sort_col, dl_sort_desc, dl_group_date;
     unsigned tl_collapsed;        // sections repliees de la chronologie (bitmask par bucket)
     int      treemap;             // 1 = vue TREEMAP des tailles (remplace la liste)
     int      scan_gen;            // generation de scan (superseding)

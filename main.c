@@ -4096,8 +4096,21 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
         // l'Explorateur -- "Aujourd'hui", "Hier", "Cette semaine"... C'est le dossier ou l'on
         // cherche ce qui vient d'arriver, et un fichier telecharge n'a pas de nom qu'on connait.
         // (Le user peut toujours re-trier ou degrouper ; un dossier verrouille garde son reglage.)
+        // Ce defaut appartient au DOSSIER : en le quittant, le panneau reprend la vue qu'il avait
+        // en y entrant -- sinon, un dossier sans reglage fige gardant la vue du panneau, le
+        // regroupement suivait partout ailleurs.
         { const char *dl = places_downloads();
-          if (dl[0] && _stricmp(pane->dir, dl) == 0) { pane->sort_col = SORT_DATE; pane->sort_desc = 1; pane->group_date = 1; } }
+          int in_dl = dl[0] && _stricmp(pane->dir, dl) == 0;
+          if (in_dl && !pane->dl_saved) {
+              pane->dl_saved = 1;
+              pane->dl_sort_col = (int)pane->sort_col; pane->dl_sort_desc = pane->sort_desc;
+              pane->dl_group_date = pane->group_date;
+          } else if (!in_dl && pane->dl_saved) {
+              pane->dl_saved = 0;
+              pane->sort_col = (SortCol)pane->dl_sort_col; pane->sort_desc = pane->dl_sort_desc;
+              pane->group_date = pane->dl_group_date;
+          }
+          if (in_dl) { pane->sort_col = SORT_DATE; pane->sort_desc = 1; pane->group_date = 1; } }
         // Dossier VERROUILLE : ses reglages figes reprennent la main. Applique APRES le cas
         // Telechargements, qui n'est qu'un defaut -- un choix explicite de l'utilisateur passe
         // avant une convention. Avant reset_view_to_all, qui trie d'apres ces valeurs.
