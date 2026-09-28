@@ -294,6 +294,57 @@ static void downscale_bgra(const unsigned char *src, int sw, unsigned char *dst,
     }
 }
 
+// Agrandit src (sw*sw) -> dst (dw*dw, dw > sw) par interpolation bilineaire, en alpha
+// premultiplie (sinon le noir des pixels transparents deborde en halo sur les bords).
+static void upscale_bgra(const unsigned char *src, int sw, unsigned char *dst, int dw) {
+    for (int dy = 0; dy < dw; dy++) {
+        float fy = ((float)dy + 0.5f) * (float)sw / (float)dw - 0.5f;
+        if (fy < 0.0f) fy = 0.0f;
+        int y0 = (int)fy; int y1 = y0 + 1 < sw ? y0 + 1 : y0; float ty = fy - (float)y0;
+        for (int dx = 0; dx < dw; dx++) {
+            float fx = ((float)dx + 0.5f) * (float)sw / (float)dw - 0.5f;
+            if (fx < 0.0f) fx = 0.0f;
+            int x0 = (int)fx; int x1 = x0 + 1 < sw ? x0 + 1 : x0; float tx = fx - (float)x0;
+            const unsigned char *p[4] = { src + ((size_t)y0 * sw + x0) * 4, src + ((size_t)y0 * sw + x1) * 4,
+                                          src + ((size_t)y1 * sw + x0) * 4, src + ((size_t)y1 * sw + x1) * 4 };
+            float w[4] = { (1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty };
+            float a = 0, r = 0, g = 0, b = 0;
+            for (int k = 0; k < 4; k++) {
+                float pa = (float)p[k][3] * w[k];
+                a += pa; r += (float)p[k][2] * pa; g += (float)p[k][1] * pa; b += (float)p[k][0] * pa;
+            }
+            unsigned char *d = dst + ((size_t)dy * dw + dx) * 4;
+            d[3] = (unsigned char)(a + 0.5f);
+            if (a > 0.0f) { d[2] = (unsigned char)(r / a + 0.5f); d[1] = (unsigned char)(g / a + 0.5f); d[0] = (unsigned char)(b / a + 0.5f); }
+            else          d[0] = d[1] = d[2] = 0;
+        }
+    }
+}
+
+// Image JUMBO qui n'en est pas une : pour un fichier sans image de 256 px (vieux exe, beaucoup
+// d'outils du systeme), la liste jumbo de Windows rend sa plus grande image -- 48 px, souvent --
+// posee dans le COIN haut-gauche d'un cadre de 256 transparent. Reduite telle quelle, elle
+// devenait une icone minuscule collee dans le coin de sa case. Renvoie le cote de cette image
+// native (contenu entierement dans le quart haut-gauche), ou 0 si le cadre est vraiment rempli.
+static int jumbo_corner_size(const unsigned char *px, int sw) {
+    if (sw < 128) return 0;   // pas une source jumbo
+    int x1 = -1, y1 = -1;
+    for (int y = 0; y < sw; y++)
+        for (int x = 0; x < sw; x++)
+            if (px[((size_t)y * sw + x) * 4 + 3]) { if (x > x1) x1 = x; if (y > y1) y1 = y; }
+    if (x1 < 0) return 0;                        // vide : rien a recadrer
+    int n = (x1 > y1 ? x1 : y1) + 1;
+    return (n <= sw / 4) ? n : 0;
+}
+
+// Recopie le carre n*n du coin haut-gauche de src (sw*sw) dans un tampon neuf (a liberer).
+static unsigned char *crop_corner(const unsigned char *src, int sw, int n) {
+    unsigned char *c = (unsigned char *)malloc((size_t)n * n * 4);
+    if (!c) return NULL;
+    for (int y = 0; y < n; y++) memcpy(c + (size_t)y * n * 4, src + (size_t)y * sw * 4, (size_t)n * 4);
+    return c;
+}
+
 // Regenerer la chaine de mips coute une passe complete sur 2048x2048. Le faire a CHAQUE
 // cellule rendait ce cout proportionnel au nombre d'icones posees : au demarrage la barre
 // laterale en pose une dizaine d'un coup, soit autant de passes entieres pour un resultat
@@ -329,7 +380,17 @@ static int store_small_from_icon(HICON hic, int src) {
     if (buf && dst) {
         memset(buf, 0, (size_t)src * src * 4);
         if (icon_to_bgra(hic, buf, src)) {
-            if (dst != buf) downscale_bgra(buf, src, dst, g_sm);
+            // Fausse jumbo (image native dans le coin) : c'est l'image native qui remplit la case.
+            // (Seule une source jumbo peut l'etre : src >= 128 > g_sm, donc dst != buf ici.)
+            int n = (dst != buf) ? jumbo_corner_size(buf, src) : 0;
+            unsigned char *crop = n ? crop_corner(buf, src, n) : NULL;
+            if (crop) {
+                if (n >= g_sm) downscale_bgra(crop, n, dst, g_sm);
+                else           upscale_bgra(crop, n, dst, g_sm);
+                free(crop);
+            } else if (dst != buf) {
+                downscale_bgra(buf, src, dst, g_sm);
+            }
             idx = cell_take_sm();
             if (idx >= 0) {
                 int cx = (idx % g_cols_sm) * g_sm;
@@ -387,7 +448,29 @@ static int store_large_from_icon(HICON hic, int src) {
     if (big && dst) {
         memset(big, 0, (size_t)src * src * 4);
         if (icon_to_bgra(hic, big, src)) {
-            downscale_bgra(big, src, dst, g_lg);
+            // Fausse jumbo (image native dans le coin) : on la RECENTRE, a la moitie du cadre --
+            // la proportion de l'Explorateur, qui montre une telle icone de 48 px dans un
+            // emplacement de 96. Remplir tout le cadre l'agrandirait de 4 fois, en flou.
+            int n = jumbo_corner_size(big, src);
+            unsigned char *crop = n ? crop_corner(big, src, n) : NULL;
+            if (crop) {
+                int m = g_lg / 2;
+                unsigned char *mid = (unsigned char *)malloc((size_t)m * m * 4);
+                if (mid) {
+                    if (n >= m) downscale_bgra(crop, n, mid, m);
+                    else        upscale_bgra(crop, n, mid, m);
+                    memset(dst, 0, (size_t)g_lg * g_lg * 4);
+                    int off = (g_lg - m) / 2;
+                    for (int y = 0; y < m; y++)
+                        memcpy(dst + ((size_t)(y + off) * g_lg + off) * 4, mid + (size_t)y * m * 4, (size_t)m * 4);
+                    free(mid);
+                } else {
+                    downscale_bgra(big, src, dst, g_lg);
+                }
+                free(crop);
+            } else {
+                downscale_bgra(big, src, dst, g_lg);
+            }
             idx = cell_take_lg();
             if (idx >= 0) {
                 int cx = (idx % g_cols_lg) * g_lg;
