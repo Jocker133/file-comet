@@ -43,7 +43,10 @@ static IImageList *g_himl;     // image-list jumbo
 static int    g_mips_dirty;    // des cellules attendent une regeneration des mips
 static float  g_dpi = 1.0f;     // echelle memorisee : icons_reset_gpu doit rebatir a la MEME taille
 
-typedef struct { char key[24]; int sm, lg; } Entry;   // sm/lg = index de cellule (-1 = absent)
+// sm/lg = index de cellule (-1 = absent, lg -2 = pas encore tentee). `lg_use` = dernier tour
+// d'image ou la GRANDE icone a servi : elle seule se recycle (cf. cells_evict_lru) -- la petite
+// d'un type est figee par le menu contextuel, la grande n'est jamais gardee par personne.
+typedef struct { char key[24]; int sm, lg; unsigned lg_use; } Entry;
 #define MAX_TYPES 96
 static Entry g_cache[MAX_TYPES];
 static int   g_cache_n;
@@ -57,10 +60,138 @@ typedef struct {
     int perfile;                  // 1 = icone par-fichier (exe/lnk/ico) : invalidable ;
                                   // 0 = entree d'icons_get_path (lecteurs/dossiers stables)
     int pending;                  // 1 = extraction en vol : afficher l'icone generique du type
+    int pinned;                   // 1 = un appelant a FIGE ses UV (barre laterale, marque-pages) :
+                                  //     ses cases ne seront jamais rendues
+    int want_lg;                  // 1 = demandee au moins une fois en GRAND (grille, inspecteur)
+    int lg_tried;                 // 1 = une extraction a deja tente la grande case
+    unsigned last_use;            // dernier tour d'image ou ses UV ont ete servies
 } FileIcon;
 #define FICACHE_MAX 512
 static FileIcon g_ficache[FICACHE_MAX];
 static int      g_ficache_n;
+
+// ================= Cases d'atlas : allocation AVEC recyclage =================
+// Les cases partaient d'un compteur qui ne faisait que monter : chaque dossier traverse laissait
+// ses icones d'exe, de raccourcis et de chemins tapes dans l'atlas pour toujours. Sur une longue
+// session le cache (512) puis l'atlas se remplissaient, et toute icone nouvelle retombait sur la
+// generique. Les cases rendues sont desormais reutilisees.
+//
+// Qui peut rendre ses cases : seulement les entrees que leurs appelants REDEMANDENT a chaque image
+// (lignes de liste, grille, inspecteur, popups de chemin, recents). Celles dont l'appelant a garde
+// les UV (barre laterale, marque-pages, lecteurs, menus) ne bougent jamais : reutiliser leur case
+// changerait l'icone sous leurs yeux. Les types (g_cache) et les icones de menu restent aussi a
+// demeure -- ce sont des ensembles bornes, et le menu garde leurs UV tant qu'il est ouvert.
+//
+// Quand : jamais une case servie PENDANT l'image en cours. icons_pump tourne apres l'emission et
+// juste avant le dessin ; une case reprise la serait peinte sous une icone deja emise. Le tour
+// d'image avance a la fin d'icons_pump : une entree marquee du tour courant est intouchable.
+static unsigned g_frame = 1;
+static int  g_max_sm;                  // nb max de petites cellules (region basse)
+static int *g_free_sm, g_free_sm_n;    // cases rendues, reutilisables tout de suite
+static int *g_free_lg, g_free_lg_n;
+static int *g_late_sm, g_late_sm_n;    // rendues alors qu'elles avaient servi a l'image en cours :
+static int *g_late_lg, g_late_lg_n;    //   libres seulement a partir de l'image suivante
+static int  g_evicted = 0;             // entrees evincees depuis le lancement (journal)
+
+static int cells_alloc_lists(void) {
+    free(g_free_sm); free(g_free_lg); free(g_late_sm); free(g_late_lg);
+    g_free_sm_n = g_free_lg_n = g_late_sm_n = g_late_lg_n = 0;
+    g_free_sm = (int *)malloc(sizeof(int) * (size_t)(g_max_sm > 0 ? g_max_sm : 1));
+    g_late_sm = (int *)malloc(sizeof(int) * (size_t)(g_max_sm > 0 ? g_max_sm : 1));
+    g_free_lg = (int *)malloc(sizeof(int) * (size_t)(g_max_lg > 0 ? g_max_lg : 1));
+    g_late_lg = (int *)malloc(sizeof(int) * (size_t)(g_max_lg > 0 ? g_max_lg : 1));
+    return g_free_sm && g_late_sm && g_free_lg && g_late_lg;
+}
+
+// Rend les cases d'une entree. `seen` = son dernier tour d'image : servie a l'image en cours,
+// sa case attend la suivante (cf. plus haut).
+static void cells_release(int sm, int lg, unsigned seen) {
+    int late = (seen >= g_frame);
+    if (sm >= 0) {
+        if (late) { if (g_late_sm && g_late_sm_n < g_max_sm) g_late_sm[g_late_sm_n++] = sm; }
+        else      { if (g_free_sm && g_free_sm_n < g_max_sm) g_free_sm[g_free_sm_n++] = sm; }
+    }
+    if (lg >= 0) {
+        if (late) { if (g_late_lg && g_late_lg_n < g_max_lg) g_late_lg[g_late_lg_n++] = lg; }
+        else      { if (g_free_lg && g_free_lg_n < g_max_lg) g_free_lg[g_free_lg_n++] = lg; }
+    }
+}
+
+// Evince l'entree RECYCLABLE la moins recemment servie, hors image en cours. `want` : 1 = elle
+// doit tenir une petite case, 2 = une grande, 0 = n'importe laquelle (on veut sa place dans le
+// cache). 1 si une entree est partie.
+// ATTENTION : retrait par echange avec la derniere -- tout pointeur FileIcon* tenu par l'appelant
+// devient faux. Les appelants retrouvent donc leur entree par son hash APRES avoir alloue.
+static int cells_evict_lru(int want) {
+    int best = -1;
+    for (int i = 0; i < g_ficache_n; i++) {
+        const FileIcon *f = &g_ficache[i];
+        if (f->pinned || f->last_use >= g_frame) continue;
+        if (want == 1 && f->sm < 0) continue;
+        if (want == 2 && f->lg < 0) continue;
+        if (best < 0 || f->last_use < g_ficache[best].last_use) best = i;
+    }
+    // Une GRANDE case peut aussi venir d'un TYPE : la grille d'un dossier comme System32 en
+    // montre des dizaines, et gardees a vie elles finissaient par occuper les 80 cases -- les
+    // icones d'exe retombaient alors sur leur petite version, agrandie.
+    if (want == 2) {
+        int tbest = -1;
+        for (int i = 0; i < g_cache_n; i++) {
+            const Entry *t = &g_cache[i];
+            if (t->lg < 0 || t->lg_use >= g_frame) continue;
+            if (tbest < 0 || t->lg_use < g_cache[tbest].lg_use) tbest = i;
+        }
+        if (tbest >= 0 && (best < 0 || g_cache[tbest].lg_use < g_ficache[best].last_use)) {
+            Entry *t = &g_cache[tbest];
+            cells_release(-1, t->lg, t->lg_use);
+            t->lg = -2;   // retentee a la prochaine demande en grand
+            g_evicted++;
+            return 1;
+        }
+    }
+    if (best < 0) return 0;
+    FileIcon *v = &g_ficache[best];
+    if (want == 2) {
+        // Il ne manque qu'une GRANDE case : on ne reprend que celle-la. L'entree garde sa petite
+        // icone (la vue Details ne la perd pas) et retentera la grande si on la redemande.
+        cells_release(-1, v->lg, v->last_use);
+        v->lg = -1;
+        v->lg_tried = 0;
+    } else {
+        cells_release(v->sm, v->lg, v->last_use);
+        g_ficache[best] = g_ficache[--g_ficache_n];
+    }
+    g_evicted++;
+    return 1;
+}
+
+static int cell_take_sm(void) {
+    for (;;) {
+        if (g_free_sm_n > 0) return g_free_sm[--g_free_sm_n];
+        if (g_next_sm < g_max_sm) return g_next_sm++;
+        if (!cells_evict_lru(1)) return -1;
+    }
+}
+static int cell_take_lg(void) {
+    for (;;) {
+        if (g_free_lg_n > 0) return g_free_lg[--g_free_lg_n];
+        if (g_next_lg < g_max_lg) return g_next_lg++;
+        if (!cells_evict_lru(2)) return -1;
+    }
+}
+static void cell_give_back_sm(int idx) { cells_release(idx, -1, 0); }   // jamais servie
+static void cell_give_back_lg(int idx) { cells_release(-1, idx, 0); }
+
+// Une place dans le cache par chemin : si plein, l'entree recyclable la plus ancienne s'en va.
+static int ficache_room(void) {
+    return g_ficache_n < FICACHE_MAX || cells_evict_lru(0);
+}
+
+// Entree du cache par son hash (NULL si absente).
+static FileIcon *ficache_find(unsigned long long hsh) {
+    for (int i = 0; i < g_ficache_n; i++) if (g_ficache[i].hash == hsh) return &g_ficache[i];
+    return NULL;
+}
 
 void icons_init(float dpi_scale) {
     // GetSystemMetrics repond pour le DPI SYSTEME. Sur une application consciente du DPI par
@@ -97,13 +228,25 @@ void icons_init(float dpi_scale) {
     g_lg_region_h = g_lg * LG_ROWS;                 // region grande en haut
     if (g_lg_region_h > ATLAS_H - g_sm) g_lg_region_h = ATLAS_H - g_sm;
     g_max_lg  = g_cols_lg * (g_lg_region_h / g_lg);
+    g_max_sm  = g_cols_sm * ((ATLAS_H - g_lg_region_h) / g_sm);
     g_next_lg = 0; g_next_sm = 0; g_cache_n = 0;
+    if (!cells_alloc_lists()) {   // sans listes, rien ne se recycle : on retombe sur le compteur seul
+        free(g_free_sm); free(g_free_lg); free(g_late_sm); free(g_late_lg);
+        g_free_sm = g_free_lg = g_late_sm = g_late_lg = NULL;
+    }
 
     g_mips_dirty = 0;   // nouvelle texture : plus rien en attente
     g_tex = renderer_texture_create(ATLAS_W, ATLAS_H, RTEX_BGRA_MIPS);
 }
 
 unsigned int icons_atlas_tex(void) { return g_tex; }
+
+void icons_stats(IconStats *out) {
+    out->sm_top = g_next_sm; out->sm_max = g_max_sm; out->sm_free = g_free_sm_n + g_late_sm_n;
+    out->lg_top = g_next_lg; out->lg_max = g_max_lg; out->lg_free = g_free_lg_n + g_late_lg_n;
+    out->ficache_n = g_ficache_n;
+    out->evicted   = g_evicted;
+}
 int icons_size(void) { return g_disp; }
 
 // Extrait les pixels BGRA (alpha non-premultiplie) d'un HICON de cote `sz` dans `out`.
@@ -164,9 +307,15 @@ static void ico_drain(void);   // defini avec le bloc asynchrone, plus bas
 
 void icons_pump(void) {
     ico_drain();
-    if (!g_mips_dirty) return;
-    g_mips_dirty = 0;
-    renderer_texture_gen_mips(g_tex);   // sans mips a jour, une grande cellule "s'efface" en petit
+    if (g_mips_dirty) {
+        g_mips_dirty = 0;
+        renderer_texture_gen_mips(g_tex);   // sans mips a jour, une grande cellule "s'efface" en petit
+    }
+    // Fin du tour : ce qui a ete emis cette image va etre dessine avec l'atlas tel qu'il est. A
+    // partir d'ici, les cases rendues pendant l'image redeviennent libres.
+    while (g_late_sm_n > 0 && g_free_sm_n < g_max_sm) g_free_sm[g_free_sm_n++] = g_late_sm[--g_late_sm_n];
+    while (g_late_lg_n > 0 && g_free_lg_n < g_max_lg) g_free_lg[g_free_lg_n++] = g_late_lg[--g_late_lg_n];
+    g_frame++;
 }
 
 // Decode un HICON dans une petite cellule de l'atlas -> index, ou -1. Ne DETRUIT PAS l'icone :
@@ -181,10 +330,12 @@ static int store_small_from_icon(HICON hic, int src) {
         memset(buf, 0, (size_t)src * src * 4);
         if (icon_to_bgra(hic, buf, src)) {
             if (dst != buf) downscale_bgra(buf, src, dst, g_sm);
-            idx = g_next_sm++;
-            int cx = (idx % g_cols_sm) * g_sm;
-            int cy = g_lg_region_h + (idx / g_cols_sm) * g_sm;
-            if (cy + g_sm <= ATLAS_H) upload_cell(cx, cy, g_sm, dst); else idx = -1;
+            idx = cell_take_sm();
+            if (idx >= 0) {
+                int cx = (idx % g_cols_sm) * g_sm;
+                int cy = g_lg_region_h + (idx / g_cols_sm) * g_sm;
+                upload_cell(cx, cy, g_sm, dst);
+            }
         }
     }
     if (dst != buf) free(dst);
@@ -230,7 +381,6 @@ static int store_small(const wchar_t *path, DWORD attr, UINT flags) {
 // elle que passe l'extraction differee, qui n'a qu'un HICON en main et jamais de chemin.
 static int store_large_from_icon(HICON hic, int src) {
     if (!hic || src <= 0) return -1;
-    if (g_next_lg >= g_max_lg) return -1;
     int idx = -1;
     unsigned char *big = (unsigned char *)malloc((size_t)src * src * 4);
     unsigned char *dst = (unsigned char *)malloc((size_t)g_lg * g_lg * 4);
@@ -238,10 +388,12 @@ static int store_large_from_icon(HICON hic, int src) {
         memset(big, 0, (size_t)src * src * 4);
         if (icon_to_bgra(hic, big, src)) {
             downscale_bgra(big, src, dst, g_lg);
-            idx = g_next_lg++;
-            int cx = (idx % g_cols_lg) * g_lg;
-            int cy = (idx / g_cols_lg) * g_lg;
-            upload_cell(cx, cy, g_lg, dst);
+            idx = cell_take_lg();
+            if (idx >= 0) {
+                int cx = (idx % g_cols_lg) * g_lg;
+                int cy = (idx / g_cols_lg) * g_lg;
+                upload_cell(cx, cy, g_lg, dst);
+            }
         }
     }
     free(big); free(dst);
@@ -266,14 +418,26 @@ static int store_large(const wchar_t *path, DWORD attr, UINT flags) {
     return idx;
 }
 
-static Entry *lookup_or_fetch(const char *key, const wchar_t *fake, DWORD attr) {
+// La GRANDE case d'un type n'est prise qu'a la premiere demande en grand (grille, inspecteur) :
+// lg = -2 tant qu'on ne l'a pas tentee. Les grandes cases sont rares (80 a 96 ppp) et un dossier
+// comme System32 compte des dizaines de types ; en vue Details, qui n'en montre aucune, elles
+// partaient toutes dans des icones jamais affichees en grand.
+static Entry *lookup_or_fetch(const char *key, const wchar_t *fake, DWORD attr, int want_big) {
+    Entry *e = NULL;
     for (int i = 0; i < g_cache_n; i++)
-        if (strcmp(g_cache[i].key, key) == 0) return &g_cache[i];
-    if (g_cache_n >= MAX_TYPES) return NULL;
-    Entry *e = &g_cache[g_cache_n++];
-    snprintf(e->key, sizeof(e->key), "%s", key);
-    e->sm = store_small(fake, attr, SHGFI_USEFILEATTRIBUTES);
-    e->lg = store_large(fake, attr, SHGFI_USEFILEATTRIBUTES);
+        if (strcmp(g_cache[i].key, key) == 0) { e = &g_cache[i]; break; }
+    if (!e) {
+        if (g_cache_n >= MAX_TYPES) return NULL;
+        e = &g_cache[g_cache_n++];
+        snprintf(e->key, sizeof(e->key), "%s", key);
+        e->sm = store_small(fake, attr, SHGFI_USEFILEATTRIBUTES);
+        e->lg = -2;
+        e->lg_use = 0;
+    }
+    if (want_big) {
+        if (e->lg == -2) e->lg = store_large(fake, attr, SHGFI_USEFILEATTRIBUTES);
+        if (e->lg >= 0) e->lg_use = g_frame;   // servie en grand cette image : pas reprise avant le dessin
+    }
     return e;
 }
 
@@ -302,7 +466,37 @@ typedef struct MenuIcoEntry { char key[64]; float u0, v0, u1, v1; } MenuIcoEntry
 static MenuIcoEntry g_menu_ico[96];
 static int          g_menu_ico_n = 0;
 
-void icons_menu_cache_clear(void) { g_menu_ico_n = 0; }
+// Cases des icones de menu, dedupliquees par CONTENU (hash des pixels decodes). Le cache par verbe
+// ci-dessus ne couvre pas tout : une entree sans verbe n'a pas de cle, et au-dela de sa capacite
+// chaque ouverture de menu prenait de nouvelles cases, a jamais. Or ces icones sont peu
+// nombreuses et se repetent -- l'entree d'un archiveur porte la meme icone quel que soit le
+// fichier nomme dans son libelle. Deux images identiques partagent donc une case, et le nombre de
+// cases de menu est borne par le nombre d'images DIFFERENTES. Cases a demeure : le menu garde leurs
+// UV tant qu'il est ouvert, et elles resservent a l'ouverture suivante.
+#define MENU_CELLS_MAX 256
+static unsigned long long g_mcell_hash[MENU_CELLS_MAX];
+static int                g_mcell_idx[MENU_CELLS_MAX];
+static int                g_mcell_n = 0;
+
+void icons_menu_cache_clear(void) { g_menu_ico_n = 0; g_mcell_n = 0; }
+
+// Pose une petite cellule de menu (g_sm x g_sm BGRA) -> index, ou -1. Reutilise la case d'une
+// image identique deja posee.
+static int menu_cell_store(const unsigned char *px) {
+    unsigned long long h = 1469598103934665603ULL;
+    size_t n = (size_t)g_sm * g_sm * 4;
+    for (size_t i = 0; i < n; i++) { h ^= px[i]; h *= 1099511628211ULL; }
+    for (int i = 0; i < g_mcell_n; i++) if (g_mcell_hash[i] == h) return g_mcell_idx[i];
+    if (g_mcell_n >= MENU_CELLS_MAX) return -1;   // table pleine : pas d'icone plutot qu'une fuite
+    int idx = cell_take_sm();
+    if (idx < 0) return -1;
+    int cx = (idx % g_cols_sm) * g_sm, cy = g_lg_region_h + (idx / g_cols_sm) * g_sm;
+    upload_cell(cx, cy, g_sm, px);
+    g_mcell_hash[g_mcell_n] = h;
+    g_mcell_idx[g_mcell_n]  = idx;
+    g_mcell_n++;
+    return idx;
+}
 
 // Ajoute un HICON (icone d'un verbe shell lue dans le registre) dans l'atlas.
 int icons_add_hicon(void *hicon, float *u0, float *v0, float *u1, float *v1) {
@@ -312,12 +506,9 @@ int icons_add_hicon(void *hicon, float *u0, float *v0, float *u1, float *v1) {
     unsigned char *cell = (unsigned char *)calloc((size_t)g_sm * g_sm, 4);
     if (!cell) return 0;
     if (!icon_to_bgra(hic, cell, g_sm)) { free(cell); return 0; }
-    int idx = g_next_sm;
-    int cx = (idx % g_cols_sm) * g_sm, cy = g_lg_region_h + (idx / g_cols_sm) * g_sm;
-    if (cy + g_sm > ATLAS_H) { free(cell); return 0; }
-    g_next_sm++;
-    upload_cell(cx, cy, g_sm, cell);
+    int idx = menu_cell_store(cell);
     free(cell);
+    if (idx < 0) return 0;
     sm_uv(idx, u0, v0, u1, v1);
     return 1;
 }
@@ -401,12 +592,9 @@ int icons_add_bitmap(void *hbitmap, float *u0, float *v0, float *u1, float *v1) 
     }
     free(src);
 
-    int idx = g_next_sm;
-    int cx = (idx % g_cols_sm) * g_sm, cy = g_lg_region_h + (idx / g_cols_sm) * g_sm;
-    if (cy + g_sm > ATLAS_H) { free(cell); return 0; }   // atlas plein -> pas d'icone
-    g_next_sm++;
-    upload_cell(cx, cy, g_sm, cell);
+    int idx = menu_cell_store(cell);
     free(cell);
+    if (idx < 0) return 0;   // atlas plein, rien de recyclable -> pas d'icone
     sm_uv(idx, u0, v0, u1, v1);
     return 1;
 }
@@ -414,7 +602,7 @@ int icons_add_bitmap(void *hbitmap, float *u0, float *v0, float *u1, float *v1) 
 void icons_get(const char *name, int is_dir, int want_big, float *u0, float *v0, float *u1, float *v1) {
     Entry *e;
     if (is_dir) {
-        e = lookup_or_fetch("\\dir", L"folder", FILE_ATTRIBUTE_DIRECTORY);
+        e = lookup_or_fetch("\\dir", L"folder", FILE_ATTRIBUTE_DIRECTORY, want_big);
     } else {
         const char *dot = strrchr(name, '.');
         if (dot && dot[1]) {
@@ -422,9 +610,9 @@ void icons_get(const char *name, int is_dir, int want_big, float *u0, float *v0,
             for (char *c = key; *c; c++) if (*c >= 'A' && *c <= 'Z') *c += 32;
             wchar_t fake[32]; fake[0] = L'x';
             if (MultiByteToWideChar(CP_UTF8, 0, key, -1, fake + 1, 30) <= 0) fake[1] = 0;
-            e = lookup_or_fetch(key, fake, FILE_ATTRIBUTE_NORMAL);
+            e = lookup_or_fetch(key, fake, FILE_ATTRIBUTE_NORMAL, want_big);
         } else {
-            e = lookup_or_fetch("\\file", L"file", FILE_ATTRIBUTE_NORMAL);
+            e = lookup_or_fetch("\\file", L"file", FILE_ATTRIBUTE_NORMAL, want_big);
         }
     }
     entry_uv(e, want_big, u0, v0, u1, v1);
@@ -588,11 +776,20 @@ static void ico_drain(void) {
         r = g_icor[--g_icor_n];
         LeaveCriticalSection(&g_icoq_lock);
 
-        if (r.gen != (int)g_ico_gen) {   // atlas recree ou dossier oublie entre-temps
+        // Jete si l'atlas a ete recree ou le dossier oublie entre-temps -- et aussi si l'entree
+        // n'attend plus rien : evincee pendant le vol (ses cases seraient prises pour personne),
+        // ou deja remplie par icons_get_path, dont l'appelant a fige les UV sur SA case.
+        const FileIcon *want = ficache_find(r.hash);
+        if (r.gen != (int)g_ico_gen || !want || !want->pending) {
             if (r.hsm) DestroyIcon(r.hsm);
             if (r.hlg) DestroyIcon(r.hlg);
             continue;
         }
+        // Ce qui manque a l'entree, lu MAINTENANT : prendre une case peut la deplacer. Une entree
+        // relancee pour sa grande icone a deja sa petite ; on ne pose que ce qui manque, et la
+        // grande seulement si on l'a demandee en grand.
+        int need_sm = (want->sm < 0);
+        int need_lg = (want->want_lg && want->lg < 0);
 
         // Meme choix de source qu'avant le decoupage : au-dela de 16 px la petite cellule est
         // remplie depuis la source jumbo (reduire coute moins qu'agrandir), et c'est la seule
@@ -605,27 +802,34 @@ static void ico_drain(void) {
         if (big_src <= 0) big_src = 32;
 
         int sm = -1, lg = -1;
-        if (g_sm > 16) {
-            if (jumbo)            sm = store_small_from_icon(jumbo, g_src);
-            if (sm < 0 && r.hlg)  sm = store_small_from_icon(r.hlg, big_src);
-        } else if (r.hsm) {
-            sm = store_small_from_icon(r.hsm, 16);
+        if (need_sm) {
+            if (g_sm > 16) {
+                if (jumbo)            sm = store_small_from_icon(jumbo, g_src);
+                if (sm < 0 && r.hlg)  sm = store_small_from_icon(r.hlg, big_src);
+            } else if (r.hsm) {
+                sm = store_small_from_icon(r.hsm, 16);
+            }
         }
-        if (jumbo)           lg = store_large_from_icon(jumbo, g_src);
-        if (lg < 0 && r.hlg) lg = store_large_from_icon(r.hlg, big_src);
+        if (need_lg) {
+            if (jumbo)           lg = store_large_from_icon(jumbo, g_src);
+            if (lg < 0 && r.hlg) lg = store_large_from_icon(r.hlg, big_src);
+        }
 
         if (jumbo)  DestroyIcon(jumbo);
         if (r.hsm)  DestroyIcon(r.hsm);
         if (r.hlg)  DestroyIcon(r.hlg);
 
-        // L'entree est retrouvee par son HASH, jamais par un indice : le cache se compacte par
-        // echange avec le dernier (icons_invalidate_dir), les indices ne survivent pas au vol.
-        for (int i = 0; i < g_ficache_n; i++) {
-            if (g_ficache[i].hash != r.hash) continue;
-            g_ficache[i].sm = sm;
-            g_ficache[i].lg = lg;
-            g_ficache[i].pending = 0;
-            break;
+        // L'entree est RETROUVEE par son hash, jamais gardee en pointeur : prendre une case a pu
+        // en evincer d'autres -- elle y compris, si elle tenait deja sa petite case -- et le cache
+        // se compacte par echange avec la derniere.
+        FileIcon *fi = ficache_find(r.hash);
+        if (fi) {
+            if (need_sm) fi->sm = sm;
+            if (need_lg) { fi->lg = lg; fi->lg_tried = 1; }
+            fi->pending = 0;
+        } else {
+            if (sm >= 0) cell_give_back_sm(sm);
+            if (lg >= 0) cell_give_back_lg(lg);
         }
     }
 }
@@ -635,9 +839,8 @@ void icons_get_file(const char *path, const char *name, int is_dir, int want_big
     // exe/lnk/ico... : icone EMBARQUEE -> on interroge le VRAI chemin, cache par fichier.
     if (!is_dir && path && path[0] && is_perfile_ext(name)) {
         unsigned long long hsh = hash_path(path);
-        FileIcon *fi = NULL;
-        for (int i = 0; i < g_ficache_n; i++) if (g_ficache[i].hash == hsh) { fi = &g_ficache[i]; break; }
-        if (!fi && g_ficache_n < FICACHE_MAX) {
+        FileIcon *fi = ficache_find(hsh);
+        if (!fi && ficache_room()) {
             wchar_t w[1024];
             if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) > 0) {
                 // .lnk : FLECHE de raccourci en superposition (sinon un raccourci vers un
@@ -651,17 +854,35 @@ void icons_get_file(const char *path, const char *name, int is_dir, int want_big
                     fi = &g_ficache[g_ficache_n++];
                     fi->hash    = hsh;
                     fi->dirhash = hash_dir_of(path);
-                    fi->perfile = 1;
-                    fi->pending = 1;
+                    fi->perfile  = 1;
+                    fi->pending  = 1;
+                    fi->pinned   = 0;
+                    fi->want_lg  = want_big;
+                    fi->lg_tried = 0;
                     fi->sm = -1;
                     fi->lg = -1;
                 }
             }
         }
-        // En attente, ou extraction sans resultat : on tombe sur l'icone generique du TYPE,
-        // juste en dessous. Elle s'obtient sur un chemin FACTICE (SHGFI_USEFILEATTRIBUTES),
-        // donc sans jamais toucher le disque -- c'est ce qui la rend sure ici.
-        if (fi && !fi->pending && (fi->sm >= 0 || fi->lg >= 0)) {
+        if (fi) {
+            fi->last_use = g_frame;   // servie cette image : intouchable jusqu'au dessin
+            // Premiere demande en GRAND d'une entree qui n'a que sa petite icone (on passe de la
+            // vue Details a la grille, ou sa grande case a ete reprise) : une extraction de plus.
+            if (want_big) fi->want_lg = 1;
+            if (fi->want_lg && fi->lg < 0 && !fi->lg_tried && !fi->pending) {
+                wchar_t w[1024];
+                const char *idot = strrchr(name, '.');
+                UINT ovl = (idot && _stricmp(idot, ".lnk") == 0) ? SHGFI_LINKOVERLAY : 0;
+                if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) > 0 &&
+                    ico_request(hsh, fi->dirhash, w, ovl))
+                    fi->pending = 1;
+            }
+        }
+        // Sans aucune case encore (en attente, ou extraction sans resultat) : on tombe sur l'icone
+        // generique du TYPE, juste en dessous. Elle s'obtient sur un chemin FACTICE
+        // (SHGFI_USEFILEATTRIBUTES), donc sans jamais toucher le disque -- c'est ce qui la rend
+        // sure ici. Une entree relancee pour sa grande icone garde sa petite en attendant.
+        if (fi && (fi->sm >= 0 || fi->lg >= 0)) {
             Entry tmp; tmp.key[0] = 0; tmp.sm = fi->sm; tmp.lg = fi->lg;
             entry_uv(&tmp, want_big, u0, v0, u1, v1);
             return;
@@ -750,44 +971,54 @@ void icons_get_drivenet(float *u0, float *v0, float *u1, float *v1) {
 
 void icons_get_folder(float *u0, float *v0, float *u1, float *v1) {
     *u0 = *v0 = *u1 = *v1 = 0.0f;
-    Entry *e = lookup_or_fetch("\x01folder", L"dossier", FILE_ATTRIBUTE_DIRECTORY);
+    Entry *e = lookup_or_fetch("\x01folder", L"dossier", FILE_ATTRIBUTE_DIRECTORY, 0);
     if (e && e->sm >= 0) sm_uv(e->sm, u0, v0, u1, v1);
 }
 
 void icons_get_path(const char *path, float *u0, float *v0, float *u1, float *v1) {
     *u0 = *v0 = *u1 = *v1 = 0.0f;
     if (!path || !path[0]) return;
-    // CACHE par chemin (g_ficache) : store_small() ne deduplique pas (idx = g_next_sm++), donc
+    // CACHE par chemin (g_ficache) : store_small() ne deduplique pas (une case neuve par appel), donc
     // appele a CHAQUE frame (ex: sidebar "Recents") il alloue une nouvelle cellule a chaque fois
     // et sature l'atlas -> les icones finissent par disparaitre. On memorise donc l'index une fois.
     unsigned long long hsh = hash_path(path);
-    FileIcon *hit = NULL;
-    for (int i = 0; i < g_ficache_n; i++)
-        if (g_ficache[i].hash == hsh) { hit = &g_ficache[i]; break; }
-    // Une entree EN ATTENTE (posee par icons_get_path_lazy) ne suffit pas a cet appelant-ci :
-    // il fige ce qu'on lui rend (barre laterale, marque-pages). On extrait donc maintenant, et
-    // l'arrivee de l'extraction de fond ne fera que remplacer la case.
-    if (hit && !hit->pending) {
+    FileIcon *hit = ficache_find(hsh);
+    // Cet appelant FIGE les UV qu'on lui rend : l'entree est epinglee, sa case ne sera plus
+    // jamais reprise (sinon l'icone changerait sous ses yeux, dans la barre laterale).
+    if (hit && (!hit->pending || hit->sm >= 0)) {   // en attente de sa seule GRANDE icone : la petite est la
+        hit->pinned = 1;
         if (hit->sm >= 0) sm_uv(hit->sm, u0, v0, u1, v1);
         return;
     }
-    // Cache plein : ne RIEN extraire. Extraire sans memoriser reprendrait le shell et une
-    // nouvelle case d'atlas a chaque appel -- a chaque image pour les appelants qui redemandent.
-    if (!hit && g_ficache_n >= FICACHE_MAX) return;
+    // Une entree EN ATTENTE (posee par icons_get_path_lazy) ne suffit pas a cet appelant-ci :
+    // on extrait maintenant, et l'extraction de fond, a son arrivee, sera jetee (cf. ico_drain).
+    //
+    // Cache plein sans rien de recyclable : ne RIEN extraire. Extraire sans memoriser reprendrait
+    // le shell et une nouvelle case a chaque appel.
+    if (!hit && !ficache_room()) return;
     int idx = -1;
     wchar_t w[1024];
     if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) > 0)
         idx = store_small(w, 0, 0);   // chemin reel : petite icone native (sidebar)
-    if (hit) { hit->sm = idx; hit->pending = 0; }
-    else {                            // memorise (meme si idx<0 : evite de re-tenter en boucle)
-        FileIcon *fi = &g_ficache[g_ficache_n++];
-        fi->hash    = hsh;
-        fi->dirhash = hash_dir_of(path);
-        fi->perfile = 0;
-        fi->pending = 0;
-        fi->sm      = idx;
-        fi->lg      = -1;
+    // Prendre une case a pu evincer des entrees et deplacer celle-ci : on la retrouve par son hash.
+    hit = ficache_find(hsh);
+    if (!hit && !ficache_room()) {    // plus de place du tout : on rend la case, rien n'est garde
+        if (idx >= 0) cell_give_back_sm(idx);
+        return;
     }
+    if (!hit) {                       // memorise (meme si idx<0 : evite de re-tenter en boucle)
+        hit = &g_ficache[g_ficache_n++];
+        hit->hash     = hsh;
+        hit->dirhash  = hash_dir_of(path);
+        hit->perfile  = 0;
+        hit->want_lg  = 0;
+        hit->lg_tried = 0;
+        hit->lg       = -1;
+    }
+    hit->sm       = idx;
+    hit->pending  = 0;
+    hit->pinned   = 1;
+    hit->last_use = g_frame;
     if (idx >= 0) sm_uv(idx, u0, v0, u1, v1);
 }
 
@@ -797,29 +1028,31 @@ void icons_get_path(const char *path, float *u0, float *v0, float *u1, float *v1
 // reseau entier, fenetre figee. Ici la demande part au thread d'extraction, deja la pour les
 // icones par fichier ; en attendant, l'icone GENERIQUE du dossier ou du type, sans aucune I/O.
 //
-// Elle laisse de la place dans le cache aux appelants qui figent leur icone : les chemins qu'on
-// traverse en tapant sont nombreux et ephemeres, les dossiers de la barre laterale ne le sont
-// pas. Au-dela, l'icone generique -- jamais d'extraction sans memoire.
-#define FICACHE_LAZY_MAX (FICACHE_MAX - FICACHE_MAX / 8)
+// Les chemins qu'on traverse en tapant sont nombreux et ephemeres : leurs entrees sont
+// recyclables, et c'est d'elles que part la place quand le cache est plein. Les appelants qui
+// figent leur icone (barre laterale) evincent ces entrees-ci, jamais l'inverse.
 void icons_get_path_lazy(const char *path, int is_dir, float *u0, float *v0, float *u1, float *v1) {
     *u0 = *v0 = *u1 = *v1 = 0.0f;
     if (!path || !path[0]) return;
     unsigned long long hsh = hash_path(path);
-    FileIcon *fi = NULL;
-    for (int i = 0; i < g_ficache_n; i++) if (g_ficache[i].hash == hsh) { fi = &g_ficache[i]; break; }
-    if (!fi && g_ficache_n < FICACHE_LAZY_MAX) {
+    FileIcon *fi = ficache_find(hsh);
+    if (!fi && ficache_room()) {
         wchar_t w[1024];
         if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) > 0 &&
             ico_request(hsh, hash_dir_of(path), w, 0)) {
             fi = &g_ficache[g_ficache_n++];
             fi->hash    = hsh;
             fi->dirhash = hash_dir_of(path);
-            fi->perfile = 0;
-            fi->pending = 1;
-            fi->sm      = -1;
-            fi->lg      = -1;
+            fi->perfile  = 0;
+            fi->pending  = 1;
+            fi->pinned   = 0;
+            fi->want_lg  = 0;
+            fi->lg_tried = 0;
+            fi->sm       = -1;
+            fi->lg       = -1;
         }
     }
+    if (fi) fi->last_use = g_frame;
     if (fi && !fi->pending && fi->sm >= 0) { sm_uv(fi->sm, u0, v0, u1, v1); return; }
     const char *leaf = strrchr(path, '\\');
     leaf = (leaf && leaf[1]) ? leaf + 1 : path;
@@ -830,8 +1063,9 @@ void icons_get_path_lazy(const char *path, int is_dir, float *u0, float *v0, flo
 // -> la prochaine frame re-interroge le shell (icone a jour apres ecrasement/renommage).
 // Seules les entrees `perfile` sont invalidees : les entrees d'icons_get_path (lecteurs,
 // dossiers de la sidebar) sont redemandees CHAQUE frame, les invalider ferait re-allouer
-// une cellule d'atlas a chaque changement disque (churn). NB : les cellules d'atlas des
-// entrees retirees ne sont pas recuperees (bornees par la taille de l'atlas).
+// une cellule d'atlas a chaque changement disque (churn). Les cases des entrees retirees sont
+// rendues -- sauf si un appelant les a figees (un marque-page vers un exe partage l'entree de
+// sa ligne) : celles-la restent a lui, l'entree seule s'en va et la ligne se re-extrait.
 void icons_invalidate_dir(const char *dir) {
     if (!dir || !dir[0]) return;
     size_t l = strlen(dir);
@@ -842,10 +1076,13 @@ void icons_invalidate_dir(const char *dir) {
         h ^= (unsigned char)c; h *= 1099511628211ULL;
     }
     for (int i = 0; i < g_ficache_n; ) {
-        if (g_ficache[i].perfile && g_ficache[i].dirhash == h)
+        if (g_ficache[i].perfile && g_ficache[i].dirhash == h) {
+            if (!g_ficache[i].pinned)
+                cells_release(g_ficache[i].sm, g_ficache[i].lg, g_ficache[i].last_use);
             g_ficache[i] = g_ficache[--g_ficache_n];   // retrait par echange avec le dernier
-        else
+        } else {
             i++;
+        }
     }
     // Les extractions EN VOL sur ce dossier n'ont plus d'entree ou se poser : on tourne la
     // generation pour qu'elles soient jetees a l'arrivee au lieu de chercher un hash absent.

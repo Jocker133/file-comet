@@ -16,8 +16,19 @@ unsigned int icons_atlas_tex(void);
 // Taille (cote, en pixels) d'une icone dans l'atlas.
 int icons_size(void);
 // Regenere les mips de l atlas SI des cellules ont ete posees. A appeler une fois par frame,
-// avant de dessiner : sans mips a jour, une grande cellule s efface quand on la montre petite.
+// APRES l'emission et avant de dessiner : sans mips a jour, une grande cellule s efface quand on
+// la montre petite. Marque aussi la fin du tour d'image, qui borne le recyclage des cases : une
+// case servie pendant l'image en cours n'est jamais reprise avant la suivante.
 void icons_pump(void);
+// Etat de l'atlas, pour le journal : cases jamais rendues (petites/grandes, compteur de montee,
+// sur leur maximum), cases libres en attente de reutilisation, entrees du cache par chemin, et
+// nombre total d'entrees evincees pour faire de la place.
+typedef struct IconStats {
+    int sm_top, sm_max, sm_free;
+    int lg_top, lg_max, lg_free;
+    int ficache_n, evicted;
+} IconStats;
+void icons_stats(IconStats *out);
 
 // Demarre le thread d'extraction des icones PAR FICHIER (exe/lnk/ico...). `msg` est poste a
 // `hwnd` quand une icone est prete, pour reveiller le rendu. Sans cet appel, ces icones ne
@@ -41,8 +52,9 @@ void icons_get_thispc(float *u0, float *v0, float *u1, float *v1);
 // Meme chose pour la CORBEILLE (pleine ou vide selon son etat au moment de l'appel).
 void icons_get_bin(float *u0, float *v0, float *u1, float *v1);
 
-// Remplit les UV de l'icone REELLE d'un chemin existant (lecteur, dossier connu...).
-// Ne met PAS en cache : a appeler une fois (ex: a la construction de la sidebar).
+// Remplit les UV de l'icone REELLE d'un chemin existant (lecteur, dossier connu...), sur le
+// thread d'interface. Pour les appelants qui GARDENT les UV (barre laterale, marque-pages) : la
+// case est epinglee, jamais recyclee. Les autres appelants doivent redemander a chaque image.
 void icons_get_path(const char *path, float *u0, float *v0, float *u1, float *v1);
 // Meme icone, SANS BLOQUER : pour les appelants qui la redemandent a chaque image. L'extraction
 // part au thread de fond ; en attendant (ou si le cache est plein), l'icone generique du dossier
@@ -59,7 +71,8 @@ void icons_invalidate_dir(const char *dir);
 void icons_reset_gpu(void);
 
 // Ajoute un HBITMAP (ex: icone d'un verbe du menu shell) dans l'atlas et renvoie ses UV.
-// 1 si succes, 0 sinon. Chaque appel consomme une cellule (destine au menu contextuel).
+// 1 si succes, 0 sinon. Deduplique par contenu : une image deja posee reprend sa case, donc
+// rouvrir un menu ne consomme rien (destine au menu contextuel, cases a demeure).
 int icons_add_bitmap(void *hbitmap, float *u0, float *v0, float *u1, float *v1);
 
 // Idem, mais MEMORISE le resultat sous `key` (verbe du shell : "git_shell", ".txt"...). Le

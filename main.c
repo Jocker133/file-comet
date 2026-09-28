@@ -16395,6 +16395,16 @@ int main(int argc, char **argv) {
                 LOG("hb: frames+%d busy=%d P.searching=%d P.done=%d P.files=%d outstanding=%d g_dirty=%d",
                     _fps, any_pane_busy(), P->searching, P->search_done,
                     P->search_files.count, _outstanding, g_dirty);
+                // Atlas d'icones : seulement quand il a bouge (une longue session qui le remplit
+                // doit se lire ici -- cases prises, recyclees, entrees evincees).
+                static IconStats _is_prev;
+                IconStats _is; icons_stats(&_is);
+                if (memcmp(&_is, &_is_prev, sizeof(_is)) != 0) {
+                    _is_prev = _is;
+                    LOG("icones: petites %d/%d (%d libres), grandes %d/%d (%d libres), cache %d, evincees %d",
+                        _is.sm_top, _is.sm_max, _is.sm_free, _is.lg_top, _is.lg_max, _is.lg_free,
+                        _is.ficache_n, _is.evicted);
+                }
             }
         }
 
