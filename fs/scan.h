@@ -22,6 +22,7 @@ typedef struct ScanRequest {
     int    gen, pane;
     char **items;   // membres de la collection (blocs du tas), ou NULL
     int    items_n;
+    unsigned long long t_submit;   // GetTickCount64 a la soumission (temps passe en file)
 } ScanRequest;
 
 // "Boite aux lettres" worker -> UI : UNE par panneau (resultat de scan en attente), protegees

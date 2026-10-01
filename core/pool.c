@@ -8,23 +8,43 @@
 // threads surnumeraires etaient PERDUS en silence (couverture d'index variable d'un
 // run a l'autre sur C:\). Le plafond borne aussi la memoire (arenes par worker) et le
 // thrash disque. 2x les coeurs (I/O bloquante), borne a 4..48 (48 << 64, marge sure).
-static INIT_ONCE           s_once = INIT_ONCE_STATIC_INIT;
-static PTP_POOL            s_pool = NULL;
-static TP_CALLBACK_ENVIRON s_env;
+//
+// DEUX pools, pas un. Une seule file servait tout le monde dans l'ordre d'arrivee : le dossier
+// dans lequel on venait d'entrer attendait derriere les lots d'indexation d'une recherche (jusqu'a
+// 256 en file) ou derriere les taches d'une passe dans le contenu, qui gardent leur thread toute
+// la passe -- 16 taches, soit TOUT le pool d'une machine a 4 coeurs, plus d'une minute sur un
+// disque entier. Mesure ici (20 coeurs, SSD) pendant l'indexation de C:\ : 391 ms en file pour
+// 0 ms de lecture. Les gestes ont donc leurs propres threads (pool_submit_interactive).
+typedef struct PoolSlot {
+    INIT_ONCE           once;
+    PTP_POOL            pool;
+    TP_CALLBACK_ENVIRON env;
+    DWORD               min_t, max_t;   // 0 = calcule d'apres les coeurs (fond)
+} PoolSlot;
+
+static PoolSlot s_bg = { INIT_ONCE_STATIC_INIT, NULL, { 0 }, 2, 0 };
+// Interactif : peu de threads suffisent, chaque geste est court. Assez pour qu'un dossier sur
+// un partage qui ne repond plus (qui tient son thread le temps du delai reseau) n'empeche pas
+// d'ouvrir les suivants.
+static PoolSlot s_ui = { INIT_ONCE_STATIC_INIT, NULL, { 0 }, 1, 8 };
 
 static BOOL CALLBACK pool_init_once(PINIT_ONCE io, void *param, void **ctx) {
-    (void)io; (void)param; (void)ctx;
-    s_pool = CreateThreadpool(NULL);
-    if (s_pool) {
-        SYSTEM_INFO si;
-        GetSystemInfo(&si);
-        DWORD n = si.dwNumberOfProcessors * 2;
-        if (n < 4)  n = 4;
-        if (n > 48) n = 48;
-        SetThreadpoolThreadMaximum(s_pool, n);
-        SetThreadpoolThreadMinimum(s_pool, 2);
-        InitializeThreadpoolEnvironment(&s_env);
-        SetThreadpoolCallbackPool(&s_env, s_pool);
+    (void)io; (void)ctx;
+    PoolSlot *ps = (PoolSlot *)param;
+    ps->pool = CreateThreadpool(NULL);
+    if (ps->pool) {
+        DWORD n = ps->max_t;
+        if (n == 0) {
+            SYSTEM_INFO si;
+            GetSystemInfo(&si);
+            n = si.dwNumberOfProcessors * 2;
+            if (n < 4)  n = 4;
+            if (n > 48) n = 48;
+        }
+        SetThreadpoolThreadMaximum(ps->pool, n);
+        SetThreadpoolThreadMinimum(ps->pool, ps->min_t);
+        InitializeThreadpoolEnvironment(&ps->env);
+        SetThreadpoolCallbackPool(&ps->env, ps->pool);
     }
     return TRUE;
 }
@@ -32,7 +52,8 @@ static BOOL CALLBACK pool_init_once(PINIT_ONCE io, void *param, void **ctx) {
 // --- Comptage des jobs en vol (pour l'attente d'arret) ---
 // Le contrat "le callback ferme lui-meme son PTP_WORK" empeche d'utiliser un cleanup group
 // (il faudrait que le pool garde la propriete des objets). On compte donc a la main, via un
-// TRAMPOLINE : il enrobe l'appel du vrai callback pour decrementer APRES son retour.
+// TRAMPOLINE : il enrobe l'appel du vrai callback pour decrementer APRES son retour. Un seul
+// compte pour les deux pools : l'arret attend tout le monde.
 static volatile LONG s_inflight = 0;
 static volatile LONG s_abort    = 0;
 
@@ -45,8 +66,8 @@ static void CALLBACK pool_trampoline(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_
     InterlockedDecrement(&s_inflight);
 }
 
-void pool_submit(PTP_WORK_CALLBACK fn, void *context) {
-    InitOnceExecuteOnce(&s_once, pool_init_once, NULL, NULL);
+static void submit_to(PoolSlot *ps, PTP_WORK_CALLBACK fn, void *context) {
+    InitOnceExecuteOnce(&ps->once, pool_init_once, ps, NULL);
     PoolJob *job = (PoolJob *)malloc(sizeof(PoolJob));
     // Sans le wrapper on ne peut pas compter le job : plutot que de le lancer NON COMPTE
     // (il echapperait a l'attente d'arret), on le soumet quand meme mais on n'a pas le choix
@@ -56,11 +77,14 @@ void pool_submit(PTP_WORK_CALLBACK fn, void *context) {
     job->fn = fn; job->ctx = context;
     InterlockedIncrement(&s_inflight);   // AVANT la soumission : jamais de trou dans le compte
     // Environnement = notre pool plafonne (repli : pool par defaut si la creation a rate).
-    PTP_WORK work = CreateThreadpoolWork(pool_trampoline, job, s_pool ? &s_env : NULL);
+    PTP_WORK work = CreateThreadpoolWork(pool_trampoline, job, ps->pool ? &ps->env : NULL);
     assert(work != NULL && "CreateThreadpoolWork a echoue");
     if (!work) { InterlockedDecrement(&s_inflight); free(job); return; }
     SubmitThreadpoolWork(work);   // met le travail en file ; un thread du pool le prendra
 }
+
+void pool_submit(PTP_WORK_CALLBACK fn, void *context)             { submit_to(&s_bg, fn, context); }
+void pool_submit_interactive(PTP_WORK_CALLBACK fn, void *context) { submit_to(&s_ui, fn, context); }
 
 void pool_begin_shutdown(void) { InterlockedExchange(&s_abort, 1); }
 int  pool_aborting(void)       { return s_abort != 0; }

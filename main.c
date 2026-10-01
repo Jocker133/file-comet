@@ -6243,7 +6243,7 @@ static void bcpop_scan(const char *dir) {
     s->gen = gen;
     snprintf(s->dir, sizeof(s->dir), "%s", dir);
     g_bcpop_loading = 1;
-    pool_submit(bcpop_scan_work, s);
+    pool_submit_interactive(bcpop_scan_work, s);   // on tape : la liste est attendue tout de suite
 }
 static void bcpop_open_for(const char *dir, float ax, float ay) {
     bcpop_scan(dir);
@@ -7578,16 +7578,18 @@ static const char *sb_label(char *buf, int cap, const char *src, float x, float 
 // refusee, support absent, filtre sans correspondance et contenu entierement masque par ses
 // attributs produisent le MEME ecran vierge. On nomme la cause, et on offre l'action qui en sort.
 typedef enum EmptyKind {
-    EMPTY_NONE = 0, EMPTY_DIR, EMPTY_GONE, EMPTY_DENIED, EMPTY_UNAVAIL, EMPTY_FILTER, EMPTY_HIDDEN
+    EMPTY_NONE = 0, EMPTY_DIR, EMPTY_GONE, EMPTY_DENIED, EMPTY_UNAVAIL, EMPTY_FILTER, EMPTY_HIDDEN,
+    EMPTY_LOADING
 } EmptyKind;
 
 // L'ordre compte : ce que dit le DISQUE passe avant tout. Si le dossier a disparu, mentionner
 // le filtre saisi serait un contresens -- le filtre n'y est pour rien.
 static EmptyKind empty_kind_of(Pane *pane) {
     if (pane->is_thispc || pane->search_mode) return EMPTY_NONE;
-    // Scan en vol : la liste est vide par TRANSITION, pas par etat. Sans ce test, chaque
-    // navigation ferait clignoter "ce dossier est vide" avant l'arrivee du resultat.
-    if (pane->scanning) return EMPTY_NONE;
+    // Scan en vol : la liste est vide par TRANSITION, pas par etat -- jamais "ce dossier est
+    // vide" avant l'arrivee du resultat. Une NAVIGATION en vol (la liste du dossier quitte a ete
+    // retiree, cf. kick_scan) dit ce qu'elle attend ; un rafraichissement garde sa liste.
+    if (pane->scanning) return (pane_disp_count(pane) == 0 && !pane->preserve_next) ? EMPTY_LOADING : EMPTY_NONE;
     switch (pane->files.status) {
         case SCAN_GONE:        return EMPTY_GONE;
         case SCAN_DENIED:      return EMPTY_DENIED;
@@ -7612,6 +7614,43 @@ static EmptyKind empty_kind_of(Pane *pane) {
 static void emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
     EmptyKind k = empty_kind_of(pane);
     if (k == EMPTY_NONE) return;
+
+    // Chargement : un rouet, le dossier vise, et le temps ecoule des la premiere seconde. Un
+    // chronometre qui MONTE dit que l'attente est vivante ; il part de la navigation et ne
+    // repart jamais de zero tant qu'on attend le meme dossier.
+    if (k == EMPTY_LOADING) {
+        Font *f = &g_menu_font;
+        float clx = v->list_x, cly = v->list_y, clw = v->inner_w, clh = v->list_h;
+        const char *leaf = pane->dir;
+        for (const char *p = pane->dir; *p; p++) if ((*p == '\\' || *p == '/') && p[1]) leaf = p + 1;
+        char msg[512], msgs[512], tbuf[32];
+        snprintf(msg, sizeof(msg), "%s « %s »", tr(STR_EMPTY_LOADING), leaf);
+        ellide_menu(msgs, sizeof(msgs), msg, clw - 24.0f * g_dpi_scale);
+        unsigned long long el = GetTickCount64() - pane->nav_t0;
+        tbuf[0] = 0;
+        if (el >= 1000) snprintf(tbuf, sizeof(tbuf), "%llu s", el / 1000);
+        float lh  = f->line_height;
+        float isz = lh * 1.8f;
+        float gap = 10.0f * g_dpi_scale;
+        float total = isz + gap + lh + (tbuf[0] ? 6.0f * g_dpi_scale + lh : 0.0f);
+        int   show_spin = total <= clh;
+        if (!show_spin) total -= isz + gap;
+        float y  = cly + (clh - total) * 0.5f;
+        float cx = clx + clw * 0.5f;
+        if (show_spin) {
+            push_spinner(&g_small_arena, cx, y + isz * 0.5f, isz * 0.5f, th->accent, GetTickCount(),
+                         clx, cly, clw, clh);
+            y += isz + gap;
+        }
+        float mw = font_text_width(f, msgs);
+        font_emit_text(&g_small_arena, f, msgs, cx - mw * 0.5f, y, COL(th->text_faint), clx, cly, clw, clh);
+        if (tbuf[0]) {
+            y += lh + 6.0f * g_dpi_scale;
+            float tw = font_text_width(f, tbuf);
+            font_emit_text(&g_small_arena, f, tbuf, cx - tw * 0.5f, y, COL(th->text_faint), clx, cly, clw, clh);
+        }
+        return;
+    }
 
     char msg[512], act[256];
     unsigned int icon;

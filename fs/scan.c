@@ -180,11 +180,16 @@ static FileList col_scan(Arena *ea, Arena *sa, char **items, int n) {
     return list;
 }
 
+#ifndef SCAN_LOG_MS
+#define SCAN_LOG_MS 250   // seuil du releve ci-dessous (0 = tout journaliser, pour une mesure)
+#endif
+
 // Tourne sur un THREAD DU POOL. Scanne dans SA PROPRE arene (shared-nothing),
 // puis publie le resultat dans la mailbox et reveille l'UI.
 void CALLBACK scan_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
     (void)inst;
     ScanRequest *req = (ScanRequest *)ctx;
+    unsigned long long t_start = GetTickCount64();
 
     // Deux arenes propres a ce job (entrees + noms). Reserve large (gratuit) ; committee a
     // la demande pendant le scan, donc une RAM reelle proportionnelle au dossier.
@@ -204,6 +209,16 @@ void CALLBACK scan_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
             list = files_scan(&arena, &arena_s, req->path);
     }
     // (le tri se fait cote UI, sur les indices d'affichage)
+
+    // Un dossier qui tarde a s'afficher : dire OU est passe le temps. L'attente en file (le
+    // travail est reste derriere d'autres taches du pool) et la lecture elle-meme (disque lent,
+    // partage reseau) ne se soignent pas de la meme facon.
+    {   unsigned long long t_end = GetTickCount64();
+        unsigned long long waited = t_start - req->t_submit, read = t_end - t_start;
+        if (waited + read >= SCAN_LOG_MS)
+            LOG("scan: \"%s\" -- %llu ms en file, %llu ms de lecture (%d entrees)",
+                req->path, waited, read, list.count);
+    }
 
     EnterCriticalSection(&g_mailbox_lock);
     ScanSlot *slot = &g_mailbox[req->pane];
@@ -315,6 +330,21 @@ void kick_scan(Pane *pane, int idx, const char *path) {
     if (!pane->preserve_next) {
         viewstate_save(pane);    // memorise selection+scroll du dossier qu'on quitte
         tree_free_all(pane);     // navigation reelle : on replie tout l'arbre
+        // La liste du dossier QUITTE ne reste pas affichee sous le nom du suivant. Un chargement
+        // lent (partage reseau, disque qui se reveille) la laissait a l'ecran, cliquable, sa
+        // selection active -- et chaque action sur une ligne construit son chemin avec le dossier
+        // COURANT : Suppr sur "notes.txt" de l'ancien dossier visait celui du nouveau. Les entrees
+        // vivent jusqu'a l'arrivee du resultat (apply_scan_result libere leurs arenes) ; on ne
+        // fait que cesser de les montrer. Un dossier local repond avant l'image suivante : cette
+        // liste vide ne se voit que quand l'attente est reelle, et elle dit alors ce qu'on attend.
+        pane->files.count    = 0;
+        pane->filtered_count = 0;
+        pane->disp_count     = 0;
+        pane->selected = -1;
+        pane->anchor   = -1;
+        pane->scroll_y = 0.0f;
+        g_sel_gen++;
+        pane->nav_t0 = GetTickCount64();
     }
     // Re-selection facon Explorateur : si la cible est le PARENT du dossier qu'on quitte, on
     // memorise le sous-dossier quitte pour le re-selectionner dans le listing parent.
@@ -358,7 +388,8 @@ void kick_scan(Pane *pane, int idx, const char *path) {
     snprintf(req->path, sizeof(req->path), "%s", pane->dir);
     req->gen  = pane->scan_gen;
     req->pane = idx;          // ce scan appartient a cet onglet
-    pool_submit(scan_work, req);
+    req->t_submit = GetTickCount64();
+    pool_submit_interactive(scan_work, req);   // un geste : jamais derriere le travail de fond
 }
 
 // Sur le thread UI : change de dossier de l'onglet ACTIF et lance un scan (non bloquant).

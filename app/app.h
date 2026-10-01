@@ -122,6 +122,7 @@ typedef struct Pane {
     // date) : reprise en le quittant, pour que ce defaut reste propre a ce seul dossier.
     int      dl_saved;            // 1 = les trois champs suivants attendent d'etre repris
     int      dl_sort_col, dl_sort_desc, dl_group_date;
+    unsigned long long nav_t0;    // GetTickCount64 au depart d'une navigation (chronometre)
     unsigned tl_collapsed;        // sections repliees de la chronologie (bitmask par bucket)
     int      treemap;             // 1 = vue TREEMAP des tailles (remplace la liste)
     int      scan_gen;            // generation de scan (superseding)

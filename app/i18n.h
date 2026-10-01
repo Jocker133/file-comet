@@ -100,7 +100,7 @@ typedef enum {
     // Etat d'une liste vide : la cause, puis l'action qui en sort. Une liste sans ligne ne dit
     // rien par elle-meme -- cf. ScanStatus.
     STR_EMPTY_DIR, STR_EMPTY_GONE, STR_EMPTY_DENIED, STR_EMPTY_UNAVAIL,
-    STR_EMPTY_FILTER, STR_EMPTY_HIDDEN,
+    STR_EMPTY_FILTER, STR_EMPTY_HIDDEN, STR_EMPTY_LOADING,
     STR_EMPTY_GOUP, STR_EMPTY_RETRY, STR_EMPTY_CLEARFILTER, STR_EMPTY_SHOWHIDDEN,
     // Cadenas : reglages de vue figes pour le dossier courant. Le message n'existe que parce que
     // basculer le cadenas ne changeait RIEN de visible a part sa propre forme -- rien ne

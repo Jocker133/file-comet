@@ -4,9 +4,17 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
-// Soumet un travail au threadpool de Windows. `fn` sera appelee sur un thread
-// du pool, avec `context`. `fn` doit terminer par CloseThreadpoolWork(work).
+// Soumet un travail de FOND au threadpool. `fn` sera appelee sur un thread du pool, avec
+// `context`. `fn` doit terminer par CloseThreadpoolWork(work).
 void pool_submit(PTP_WORK_CALLBACK fn, void *context);
+
+// Meme contrat, pour un travail qu'un utilisateur ATTEND devant l'ecran : lister le dossier dans
+// lequel il vient d'entrer, celui qu'il tape, la region d'image qu'il regarde. Ces travaux ont
+// leurs PROPRES threads : ils ne passent jamais derriere le fond (indexation, passe de recherche
+// dans le contenu, calcul des tailles), dont la file peut compter des centaines de taches et dont
+// certaines tiennent leur thread pendant toute une passe sur un disque entier. A reserver aux
+// travaux courts et declenches par un geste -- un travail long ici volerait la place des gestes.
+void pool_submit_interactive(PTP_WORK_CALLBACK fn, void *context);
 
 // --- Arret propre ---
 // Les jobs du pool touchent de l'etat PARTAGE qui leur survit mal : sections critiques

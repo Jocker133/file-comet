@@ -23,6 +23,7 @@
 #include "labelcolor.h"
 #include "itemorder.h"
 #include "prof.h"
+#include "pool.h"
 #include <stdint.h>
 #include <wchar.h>
 
@@ -2411,6 +2412,40 @@ static void test_sigindex(void) {
     DeleteFileA(path);
 }
 
+// --- Pools : un geste ne passe jamais derriere le travail de fond ---
+static HANDLE        s_pool_gate;      // tient les taches de fond bloquees
+static volatile LONG s_pool_bg_ran, s_pool_ui_ran;
+
+static void CALLBACK pool_t_block(PTP_CALLBACK_INSTANCE i, void *c, PTP_WORK w) {
+    (void)i; (void)c;
+    WaitForSingleObject(s_pool_gate, 10000);
+    CloseThreadpoolWork(w);
+}
+static void CALLBACK pool_t_probe(PTP_CALLBACK_INSTANCE i, void *c, PTP_WORK w) {
+    (void)i;
+    InterlockedExchange((volatile LONG *)c, 1);
+    CloseThreadpoolWork(w);
+}
+
+static void test_pool_interactive(void) {
+    s_pool_gate = CreateEventW(NULL, TRUE, FALSE, NULL);
+    CHECK(s_pool_gate != NULL);
+    if (!s_pool_gate) return;
+    // Le fond est SATURE : plus de taches bloquees qu'il n'a de threads (48 au plus). C'est la
+    // situation d'une passe dans le contenu, dont chaque tache garde son thread toute la passe.
+    for (int k = 0; k < 64; k++) pool_submit(pool_t_block, NULL);
+    Sleep(100);
+    pool_submit(pool_t_probe, (void *)&s_pool_bg_ran);
+    pool_submit_interactive(pool_t_probe, (void *)&s_pool_ui_ran);
+    for (int t = 0; t < 200 && !s_pool_ui_ran; t++) Sleep(10);
+    CHECK(s_pool_ui_ran == 1);   // le geste passe malgre le fond plein
+    CHECK(s_pool_bg_ran == 0);   // ... la ou une tache de fond, elle, attend son tour
+    SetEvent(s_pool_gate);
+    CHECK(pool_wait_idle(15000));
+    CHECK(s_pool_bg_ran == 1);   // et finit par passer une fois le fond libere
+    CloseHandle(s_pool_gate);
+}
+
 int main(void) {
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
@@ -2457,6 +2492,7 @@ int main(void) {
     RUN_TEST(test_officetext);
     RUN_TEST(test_sigindex);
     RUN_TEST(test_binview);
+    RUN_TEST(test_pool_interactive);
 
     RUN_TEST(test_filter_relation);
     RUN_TEST(test_filter_match);
