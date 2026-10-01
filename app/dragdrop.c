@@ -13,6 +13,7 @@
 #include <ole2.h>
 #include <shellapi.h>
 #include <shlobj.h>     // IDropTargetHelper (image FANTOME du drag, rendue par le shell)
+#include <stddef.h>   // offsetof (enveloppe asynchrone du data object)
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -368,12 +369,13 @@ static HRESULT STDMETHODCALLTYPE ds_QueryInterface(IDropSource *self, REFIID rii
 static ULONG STDMETHODCALLTYPE ds_AddRef(IDropSource *self)  { return (ULONG)InterlockedIncrement(&((DropSource *)self)->refs); }
 static ULONG STDMETHODCALLTYPE ds_Release(IDropSource *self) { return (ULONG)InterlockedDecrement(&((DropSource *)self)->refs); }
 static int g_ds_right = 0;   // le drag sortant courant a demarre au bouton DROIT
+static ULONGLONG g_ds_t_drop = 0;   // instant du lacher (mesure du temps rendu par la cible)
 static HRESULT STDMETHODCALLTYPE ds_QueryContinueDrag(IDropSource *self, BOOL esc, DWORD keys) {
     (void)self;
     DWORD btn   = g_ds_right ? MK_RBUTTON : MK_LBUTTON;   // bouton porteur
     DWORD other = g_ds_right ? MK_LBUTTON : MK_RBUTTON;   // l'autre presse = annuler (standard)
     if (esc || (keys & other)) return DRAGDROP_S_CANCEL;
-    if (!(keys & btn)) return DRAGDROP_S_DROP;
+    if (!(keys & btn)) { g_ds_t_drop = GetTickCount64(); return DRAGDROP_S_DROP; }
     return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE ds_GiveFeedback(IDropSource *self, DWORD eff) {
@@ -416,6 +418,128 @@ static IDataObject *ds_make_dataobject(const char *const *paths, int count) {
     for (int i = 0; i < n; i++) CoTaskMemFree(pidls[i]);
     free(pidls);
     return dobj;
+}
+
+// IDataObjectAsyncCapability (ex-IAsyncOperation) : defini localement, comme BHID_DataObject.
+static const GUID s_IID_IDataObjectAsyncCapability =
+    { 0x3d8b0590, 0xf691, 0x11d2, { 0x8e, 0xa9, 0x00, 0x60, 0x97, 0xdf, 0x5b, 0xd4 } };
+
+// Depot ASYNCHRONE. DoDragDrop ne rend la main qu'au retour du Drop de la cible ; or la cible
+// shell (l'Explorateur, le bureau) fait la copie DANS son Drop, sauf si le data object se declare
+// asynchrone. Sans ca, deposer une image disque de quelques Go sur une cle USB nous figeait le
+// temps de toute la copie -- des minutes -- et avec nous le bureau, et le glisser-deposer de tout
+// le systeme (il n'y en a qu'un a la fois). Mesure ici : 4 Go deposes dans l'Explorateur, notre
+// fenetre bloquee 2,2 a 2,9 s sur un SSD rapide.
+//
+// Le data object du shell expose bien IDataObjectAsyncCapability, mais IGNORE SetAsyncMode :
+// S_OK, puis GetAsyncMode relit FAUX (mesure, avec TRUE comme avec VARIANT_TRUE). On l'ENVELOPPE
+// donc dans un objet a nous, qui delegue tout le transfert (formats, image du fantome) et repond
+// lui-meme au protocole asynchrone. La cible le voit asynchrone, appelle StartOperation, copie sur
+// son propre thread avec sa propre fenetre de progression, et nous rend la main.
+typedef struct AsyncDataObject {
+    IDataObject                ido;     // en tete : un pointeur sur l'objet EST son IDataObject
+    IDataObjectAsyncCapability iac;
+    volatile LONG refs;
+    IDataObject  *inner;                // le data object du shell, qui porte les donnees
+    BOOL          async_on, in_op;
+} AsyncDataObject;
+
+#define ADO_FROM_IAC(p) ((AsyncDataObject *)((char *)(p) - offsetof(AsyncDataObject, iac)))
+
+static HRESULT STDMETHODCALLTYPE ado_QueryInterface(IDataObject *self, REFIID riid, void **out) {
+    AsyncDataObject *o = (AsyncDataObject *)self;
+    if (!out) return E_POINTER;
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IDataObject)) *out = &o->ido;
+    else if (IsEqualIID(riid, &s_IID_IDataObjectAsyncCapability))         *out = &o->iac;
+    // Le reste (interfaces annexes du shell) : celles de l'objet enveloppe.
+    else return o->inner->lpVtbl->QueryInterface(o->inner, riid, out);
+    InterlockedIncrement(&o->refs);
+    return S_OK;
+}
+static ULONG STDMETHODCALLTYPE ado_AddRef(IDataObject *self) {
+    return (ULONG)InterlockedIncrement(&((AsyncDataObject *)self)->refs);
+}
+static ULONG STDMETHODCALLTYPE ado_Release(IDataObject *self) {
+    AsyncDataObject *o = (AsyncDataObject *)self;
+    LONG r = InterlockedDecrement(&o->refs);
+    if (r == 0) { o->inner->lpVtbl->Release(o->inner); free(o); }
+    return (ULONG)r;
+}
+// Le transfert lui-meme : entierement celui du shell.
+static HRESULT STDMETHODCALLTYPE ado_GetData(IDataObject *self, FORMATETC *f, STGMEDIUM *m) {
+    IDataObject *in = ((AsyncDataObject *)self)->inner; return in->lpVtbl->GetData(in, f, m);
+}
+static HRESULT STDMETHODCALLTYPE ado_GetDataHere(IDataObject *self, FORMATETC *f, STGMEDIUM *m) {
+    IDataObject *in = ((AsyncDataObject *)self)->inner; return in->lpVtbl->GetDataHere(in, f, m);
+}
+static HRESULT STDMETHODCALLTYPE ado_QueryGetData(IDataObject *self, FORMATETC *f) {
+    IDataObject *in = ((AsyncDataObject *)self)->inner; return in->lpVtbl->QueryGetData(in, f);
+}
+static HRESULT STDMETHODCALLTYPE ado_GetCanonicalFormatEtc(IDataObject *self, FORMATETC *fi, FORMATETC *fo) {
+    IDataObject *in = ((AsyncDataObject *)self)->inner; return in->lpVtbl->GetCanonicalFormatEtc(in, fi, fo);
+}
+static HRESULT STDMETHODCALLTYPE ado_SetData(IDataObject *self, FORMATETC *f, STGMEDIUM *m, BOOL rel) {
+    IDataObject *in = ((AsyncDataObject *)self)->inner; return in->lpVtbl->SetData(in, f, m, rel);
+}
+static HRESULT STDMETHODCALLTYPE ado_EnumFormatEtc(IDataObject *self, DWORD dir, IEnumFORMATETC **e) {
+    IDataObject *in = ((AsyncDataObject *)self)->inner; return in->lpVtbl->EnumFormatEtc(in, dir, e);
+}
+static HRESULT STDMETHODCALLTYPE ado_DAdvise(IDataObject *self, FORMATETC *f, DWORD a, IAdviseSink *s, DWORD *c) {
+    IDataObject *in = ((AsyncDataObject *)self)->inner; return in->lpVtbl->DAdvise(in, f, a, s, c);
+}
+static HRESULT STDMETHODCALLTYPE ado_DUnadvise(IDataObject *self, DWORD c) {
+    IDataObject *in = ((AsyncDataObject *)self)->inner; return in->lpVtbl->DUnadvise(in, c);
+}
+static HRESULT STDMETHODCALLTYPE ado_EnumDAdvise(IDataObject *self, IEnumSTATDATA **e) {
+    IDataObject *in = ((AsyncDataObject *)self)->inner; return in->lpVtbl->EnumDAdvise(in, e);
+}
+static IDataObjectVtbl g_ado_vtbl = {
+    ado_QueryInterface, ado_AddRef, ado_Release, ado_GetData, ado_GetDataHere, ado_QueryGetData,
+    ado_GetCanonicalFormatEtc, ado_SetData, ado_EnumFormatEtc, ado_DAdvise, ado_DUnadvise, ado_EnumDAdvise,
+};
+
+// Le protocole asynchrone. La cible demande le mode, annonce le debut de son operation, et sa fin.
+static HRESULT STDMETHODCALLTYPE aac_QueryInterface(IDataObjectAsyncCapability *self, REFIID riid, void **out) {
+    return ado_QueryInterface(&ADO_FROM_IAC(self)->ido, riid, out);
+}
+static ULONG STDMETHODCALLTYPE aac_AddRef(IDataObjectAsyncCapability *self)  { return ado_AddRef(&ADO_FROM_IAC(self)->ido); }
+static ULONG STDMETHODCALLTYPE aac_Release(IDataObjectAsyncCapability *self) { return ado_Release(&ADO_FROM_IAC(self)->ido); }
+static HRESULT STDMETHODCALLTYPE aac_SetAsyncMode(IDataObjectAsyncCapability *self, BOOL on) {
+    ADO_FROM_IAC(self)->async_on = on ? TRUE : FALSE; return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE aac_GetAsyncMode(IDataObjectAsyncCapability *self, BOOL *on) {
+    if (!on) return E_POINTER;
+    *on = ADO_FROM_IAC(self)->async_on ? VARIANT_TRUE : VARIANT_FALSE; return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE aac_StartOperation(IDataObjectAsyncCapability *self, IBindCtx *bc) {
+    (void)bc; ADO_FROM_IAC(self)->in_op = TRUE; return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE aac_InOperation(IDataObjectAsyncCapability *self, BOOL *in) {
+    if (!in) return E_POINTER;
+    *in = ADO_FROM_IAC(self)->in_op ? VARIANT_TRUE : VARIANT_FALSE; return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE aac_EndOperation(IDataObjectAsyncCapability *self, HRESULT hr, IBindCtx *bc, DWORD eff) {
+    (void)bc;
+    ADO_FROM_IAC(self)->in_op = FALSE;
+    LOG("dnd: la cible a termine son operation asynchrone (hr=0x%08lX, effet %lu)", (unsigned long)hr, (unsigned long)eff);
+    return S_OK;
+}
+static IDataObjectAsyncCapabilityVtbl g_aac_vtbl = {
+    aac_QueryInterface, aac_AddRef, aac_Release, aac_SetAsyncMode, aac_GetAsyncMode,
+    aac_StartOperation, aac_InOperation, aac_EndOperation,
+};
+
+// Enveloppe `inner` (dont elle prend la reference) dans un data object asynchrone. NULL si
+// l'allocation rate -- l'appelant garde alors `inner` tel quel (depot synchrone, comme avant).
+static IDataObject *ds_wrap_async(IDataObject *inner) {
+    AsyncDataObject *o = (AsyncDataObject *)calloc(1, sizeof(AsyncDataObject));
+    if (!o) return NULL;
+    o->ido.lpVtbl = &g_ado_vtbl;
+    o->iac.lpVtbl = &g_aac_vtbl;
+    o->refs     = 1;
+    o->inner    = inner;
+    o->async_on = TRUE;
+    return &o->ido;
 }
 
 // Image fantome du drag SORTANT : icone 32px du 1er fichier sur bitmap 32 bits, confiee au
@@ -470,6 +594,7 @@ static int dd_begin(const char *const *paths, int count, HWND hwnd, int right) {
     g_ds_right = right;
     IDataObject *dobj = ds_make_dataobject(paths, count);
     if (!dobj) { g_dd_inside = 0; return 0; }
+    { IDataObject *w = ds_wrap_async(dobj); if (w) dobj = w; }   // prend la reference du shell
     ds_set_drag_image(dobj, paths[0]);
 
     DropSource src2 = {0};
@@ -478,7 +603,20 @@ static int dd_begin(const char *const *paths, int count, HWND hwnd, int right) {
 
     DWORD eff = DROPEFFECT_NONE;
     g_src_paths = paths; g_src_n = count;   // publies pour la garde "dans soi-meme" (drag interne)
+    g_ds_t_drop = 0;
     HRESULT hr = DoDragDrop(dobj, &src2.is, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &eff);
+    // Le temps que la CIBLE a garde la main apres le lacher : tout ce temps-la, notre fenetre est
+    // bloquee ici (et le glisser-deposer de tout le systeme attend avec elle).
+    if (hr == DRAGDROP_S_DROP && g_ds_t_drop) {
+        BOOL inop = FALSE;
+        IDataObjectAsyncCapability *ac = NULL;
+        if (SUCCEEDED(dobj->lpVtbl->QueryInterface(dobj, &s_IID_IDataObjectAsyncCapability, (void **)&ac)) && ac) {
+            ac->lpVtbl->InOperation(ac, &inop);
+            ac->lpVtbl->Release(ac);
+        }
+        LOG("dnd: glisser sortant depose (effet %lu), la cible a rendu la main en %llu ms%s",
+            (unsigned long)eff, GetTickCount64() - g_ds_t_drop, inop ? " (copie asynchrone en cours)" : "");
+    }
     g_src_paths = NULL; g_src_n = 0;
     dobj->lpVtbl->Release(dobj);
     g_ds_right = 0;
