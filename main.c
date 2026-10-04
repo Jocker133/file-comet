@@ -1284,6 +1284,35 @@ void recents_load_append(const char *path) {   // restauration : conserve l'ordr
     snprintf(g_recents[g_recents_n++], sizeof(g_recents[0]), "%s", path);
 }
 
+// Libelle d'un recent : "Ce PC" traduit, nom d'un dossier connu dans la langue, sinon le dernier
+// segment du chemin (le chemin entier pour une racine). Rend `buf` ou une chaine constante.
+static const char *recent_label(int i, char *buf, int cap) {
+    const char *p = g_recents[i];
+    if (_stricmp(p, THISPC_PATH) == 0) return tr(STR_SIDEBAR_DRIVES);
+    if (places_known_label(p, buf, cap)) return buf;
+    const char *bs = strrchr(p, '\\');
+    return (bs && bs[1]) ? bs + 1 : p;
+}
+
+// Precision d'un recent HOMONYME d'un autre recent (meme libelle, dossier different -- la liste
+// n'a jamais deux fois le meme chemin) : le plus proche dossier parent qui le distingue de tous,
+// comme pour les onglets (cf. tab_label_hint). Sans elle, quatre "output" se suivaient dans la
+// barre laterale sans qu'on sache lequel ouvrir. 1 si une precision existe.
+static int recent_hint(int i, char *hint, int cap) {
+    hint[0] = 0;
+    const char *p = g_recents[i];
+    if (p[0] == ':' && p[1] == ':') return 0;   // "Ce PC" : un nom choisi, pas un chemin
+    char lb[80], lbj[80];
+    const char *li = recent_label(i, lb, sizeof(lb));
+    const char *others[RECENTS_MAX];
+    int n = 0;
+    for (int j = 0; j < g_recents_n; j++) {
+        if (j == i || (g_recents[j][0] == ':' && g_recents[j][1] == ':')) continue;
+        if (_stricmp(recent_label(j, lbj, sizeof(lbj)), li) == 0) others[n++] = g_recents[j];
+    }
+    return n > 0 && files_path_hint(p, others, n, hint, cap);
+}
+
 // --- Validite des entrees de la SIDEBAR (recents / marque-pages), en ARRIERE-PLAN ---
 // Un job threadpool verifie periodiquement que chaque chemin existe encore (jamais sur
 // le thread UI : un chemin reseau mort peut bloquer GetFileAttributes des secondes).
@@ -10732,14 +10761,17 @@ static int goto_build(GotoRow *out, int cap) {
         int hdr = -1, coll = g_goto_collapsed[GS_RECENTS];
         if (!filtering && n < cap) { hdr = n; out[n++] = (GotoRow){ tr(STR_SIDEBAR_RECENTS), "", 0,0,0,0, 0, 1, GS_RECENTS, ICON_CLOCK }; }
         if (filtering || !coll)
-        static char known_lbl[RECENTS_MAX][80];   // libelles localises des dossiers connus (les lignes n'en gardent qu'un pointeur)
+        // Libelles des recents (les lignes n'en gardent qu'un pointeur) : nom localise d'un dossier
+        // connu, et precision d'un homonyme -- "output · disney", comme dans la barre laterale.
+        static char rec_lbl[RECENTS_MAX][200];
         for (int i = 0; i < g_recents_n && n < cap; i++) {
             const char *p = g_recents[i];
-            const char *bs = strrchr(p, '\\');
-            const char *label = (bs && bs[1]) ? bs + 1 : p;     // nom du dossier (ou chemin si racine)
             int tp = (_stricmp(p, THISPC_PATH) == 0);           // recent "Ce PC" : libelle traduit + glyphe
-            if (tp) label = tr(STR_SIDEBAR_DRIVES);
-            else if (i < RECENTS_MAX && places_known_label(p, known_lbl[i], sizeof(known_lbl[i]))) label = known_lbl[i];
+            char lb[80], hint[80];
+            const char *base = recent_label(i, lb, sizeof(lb));
+            if (recent_hint(i, hint, sizeof(hint))) snprintf(rec_lbl[i], sizeof(rec_lbl[i]), "%s \xC2\xB7 %s", base, hint);
+            else                                    snprintf(rec_lbl[i], sizeof(rec_lbl[i]), "%s", base);
+            const char *label = rec_lbl[i];
             if (filtering && !goto_q_keep(&gq, label, p)) continue;
             float u0 = 0, v0 = 0, u1 = 0, v1 = 0;
             if (!tp) icons_get_path_lazy(p, 1, &u0, &v0, &u1, &v1);   // un recent peut etre sur un NAS endormi
@@ -13735,12 +13767,9 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             if (!g_recents_collapsed) {
                 for (int ri = 0; ri < g_recents_n; ri++) {
                     const char *p = g_recents[ri];
-                    const char *bs = strrchr(p, '\\');
-                    const char *label = (bs && bs[1]) ? bs + 1 : p;
-                    int rtp = (_stricmp(p, THISPC_PATH) == 0);          // recent "Ce PC" : libelle
-                    if (rtp) label = tr(STR_SIDEBAR_DRIVES);            // traduit + glyphe dedie
-                    char klb[80];                                       // dossier connu : son nom dans la langue
-                    if (!rtp && places_known_label(p, klb, sizeof(klb))) label = klb;
+                    int rtp = (_stricmp(p, THISPC_PATH) == 0);          // recent "Ce PC" : glyphe dedie
+                    char klb[80];
+                    const char *label = recent_label(ri, klb, sizeof(klb));
                     int rhov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
                                g_mouse_y >= sy && g_mouse_y < sy + row_h &&
                                !mouse_over_hampop() && !g_bcpop_open && !mouse_over_goto();
@@ -13760,9 +13789,25 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     }
                     float rly = sy + (row_h - g_menu_font.line_height) * 0.5f;
                     char rlb[256];
-                    font_emit_text(&g_small_arena, &g_menu_font,
-                                   sb_label(rlb, sizeof(rlb), label, rtx + ic + 6, sx + sw, SB_RES_NONE),
-                                   rtx + ic + 6, rly, COL(rhov ? white_t : th->text), scx, scy, scw, sch);
+                    // Recent homonyme d'un autre : "output · disney", comme les onglets. Si tout ne
+                    // tient pas, c'est le NOM qui se raccourcit : la precision est ce qui distingue.
+                    char rhint[80], rhpart[96];
+                    float rhw = 0.0f, rlx = rtx + ic + 6;
+                    if (recent_hint(ri, rhint, sizeof(rhint))) {
+                        snprintf(rhpart, sizeof(rhpart), " \xC2\xB7 %s", rhint);
+                        rhw = font_text_width(&g_menu_font, rhpart);
+                        float rmax = sx + sw - rlx;
+                        if (rhw > rmax * 0.6f) rhw = rmax * 0.6f;
+                    }
+                    sb_label(rlb, sizeof(rlb), label, rlx, sx + sw - rhw, SB_RES_NONE);
+                    font_emit_text(&g_small_arena, &g_menu_font, rlb, rlx, rly,
+                                   COL(rhov ? white_t : th->text), scx, scy, scw, sch);
+                    if (rhw > 0.0f) {
+                        Color hc = rhov ? white_t : th->text_faint;
+                        if (rhov) hc.a *= 0.75f;
+                        font_emit_text(&g_small_arena, &g_menu_font, rhpart,
+                                       rlx + font_text_width(&g_menu_font, rlb), rly, COL(hc), scx, scy, scw, sch);
+                    }
                     if (rhov && !rtp && tooltip_hover(p, sx + sw + 8.0f, sy, TT_BELOW))
                         tooltip_row("", p);   // un recent : son chemin complet, que la ligne abrege
                     if (!rtp) dnd_reg_rect(sx, sy, sw, row_h, 1, p);   // recent = cible du drag
