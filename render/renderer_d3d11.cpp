@@ -125,6 +125,7 @@ static const char *HLSL_SRC =
 "    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rr;\n"
 "}\n"
 "float4 ps_main(PSIn i) : SV_Target {\n"
+"    float2 duvx = ddx(i.uv), duvy = ddy(i.uv);\n"   // AVANT tout discard ou branche (cf. PREVIEW)
 "    if (i.pixel.x < i.clip.x || i.pixel.x > i.clip.x + i.clip.z ||\n"
 "        i.pixel.y < i.clip.y || i.pixel.y > i.clip.y + i.clip.w)\n"
 "        discard;\n"
@@ -156,7 +157,17 @@ static const char *HLSL_SRC =
 "        return float4(to_lin(c), i.color.a);\n"
 "    }\n"
 "    if (i.use_tex > 3.5) {\n"   // image de PREVIEW (l'alpha de la shape module la transparence)
-"        float4 t = u_preview.Sample(samp0, i.uv);\n"
+// Agrandie, l'image passe du lisse aux pixels nets : entre deux texels, le fondu bilineaire est
+// ramene a la largeur d'UN pixel d'ecran (w = texels par pixel d'ecran). A 1:1 et en dessous
+// (w >= 1), la formule rend f tel quel : filtrage inchange. Les gradients d'origine gardent le
+// choix du niveau de mip, que la coordonnee retouchee fausserait a chaque frontiere de texel.
+"        uint tw, tht; u_preview.GetDimensions(tw, tht);\n"
+"        float2 sz = float2(tw, tht);\n"
+"        float2 q  = i.uv * sz - 0.5;\n"                                 // 0 = centre du 1er texel
+"        float2 w  = max(min(abs(duvx * sz) + abs(duvy * sz), 1.0), 1e-4);\n"
+"        float2 f  = frac(q);\n"
+"        q = (q - f) + saturate((f - 0.5) / w + 0.5);\n"
+"        float4 t = u_preview.SampleGrad(samp0, (q + 0.5) / sz, duvx, duvy);\n"
 "        float a = i.color.a * t.a;\n"
 "        if (a <= 0.0) discard;\n"
 "        return float4(t.rgb, a);\n"

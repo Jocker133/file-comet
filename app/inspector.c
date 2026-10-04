@@ -94,9 +94,24 @@ static void pan_reset(void) { g_pan_x = g_pan_y = 0.0f; g_pan_drag = 0; }
 static void tile_drop(void);
 static void tile_pump(void);
 static void tile_request(float fx, float fy, float fw, float fh);
-static int   g_zoom_mode = 0;    // 0 = ajuste (jamais agrandi), 1 = 1:1, 2 = etendre (taille figee)
+static int   g_zoom_mode = 0;    // 0 = ajuste (jamais agrandi), 1 = 1:1, 2 = etendre (taille figee),
+                                 // 3 = libre (molette)
 static float g_ext_scale = 0.0f; // mode "etendre" : echelle FIGEE (= "ajuste" au moment du clic)
 static int   g_ext_capture = 0;  // 1 = re-capturer g_ext_scale a la prochaine frame
+// Zoom LIBRE, pose par la molette. L'echelle est tenue en pixels d'ecran par pixel du FICHIER,
+// pas de texture : elle survit ainsi a un rechargement (rotation, sauvegarde par un editeur)
+// qui reduirait la texture autrement. C'est un zoom de passage : changer de fichier rend le
+// mode d'ou l'on etait parti.
+static float g_free_spf  = 1.0f;
+static int   g_zoom_prev = 0;
+// Grille des pixels du fichier, dessinee seulement quand un pixel est assez grand pour qu'elle
+// ne mange pas l'image : a 8 px d'ecran par pixel, le trait d'un pixel en couvre 1/8.
+#define GRID_MIN_PX 8.0f
+static int   g_grid = 0;
+// Mise en page de la derniere frame, pour la molette : elle ancre le zoom sous le curseur et
+// doit donc savoir ou l'image etait posee et a quelle echelle.
+static float g_lay_ix, g_lay_iy, g_lay_dw, g_lay_dh;
+static float g_lay_scale = 0.0f, g_lay_fit = 0.0f;   // pixels d'ecran par pixel de TEXTURE
 // Rotation de la VUE, en quarts de tour horaires (0..3). Elle ne touche PAS le fichier :
 // c'est un etat d'affichage, au meme titre que le zoom, et il se remet a zero en changeant
 // d'image -- sinon on retrouverait la photo suivante de travers sans comprendre pourquoi.
@@ -174,6 +189,7 @@ static void drop_image(void) {
     if (g_tex) { renderer_texture_destroy(g_tex); renderer_set_preview(0); g_tex = 0; }
     g_img_w = g_img_h = 0;
     g_img_scale = 1.0f;
+    g_lay_scale = 0.0f;
     pan_reset();
     tile_drop();   // la tuile decrivait l'image precedente
 }
@@ -965,6 +981,7 @@ void inspector_set_file(const char *abs_path, const char *name,
     g_meta_n = 0;
     g_ext_capture = 1;    // nouvelle image : la taille figee du mode "etendre" se recalcule
     g_view_rot = 0;       // la rotation de vue ne suit pas d'une image a l'autre
+    if (g_zoom_mode == 3) g_zoom_mode = g_zoom_prev;   // le zoom libre non plus
 
     wchar_t wpath[1024];
     {
@@ -1689,6 +1706,13 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         x += bsz + 6.0f;
         if (toggle_button(th, x, bar_y, bsz, bsz, 1, g_dark_bg, clx, cly, clw, clh, &cnt))
             { g_dark_bg = !g_dark_bg; g_dirty = 1; }
+        x += bsz + 6.0f;
+        // Grille : le bouton n'apparait qu'au zoom ou elle se dessinerait. Ailleurs, le cliquer
+        // ne changerait rien a l'ecran. L'echelle est celle de la frame d'avant -- la mise en
+        // page de celle-ci vient apres la barre.
+        if (g_lay_scale * g_img_scale >= GRID_MIN_PX &&
+            icon_button(th, x, bar_y, bcw, bsz, ICON_I_GRID, g_grid, clx, cly, clw, clh, &cnt))
+            { g_grid = !g_grid; g_dirty = 1; }
     }
 
     // --- Zone d'affichage (sous la barre) ---
@@ -1751,6 +1775,7 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         float one_to_one = (g_img_scale > 0.0f) ? 1.0f / g_img_scale : 1.0f;
         float scale = (g_zoom_mode == 1) ? one_to_one
                     : (g_zoom_mode == 2) ? g_ext_scale
+                    : (g_zoom_mode == 3) ? g_free_spf * one_to_one
                     : fit;
         zoom_pct = scale * g_img_scale * 100.0f;
 
@@ -1775,6 +1800,14 @@ int inspector_build_emit(const Theme *th, int w, int h) {
             iy2 = ay;                        // poussee vers le bas, dechiquetee en bas
         else
             iy2 = ay + (ah - dh2) * 0.5f + g_pan_y;
+        // Un pour un (texture, ou fichier via la tuile) : l'image doit tomber sur des pixels
+        // entiers. A un demi-pixel pres, le filtrage etale chaque pixel sur deux : un trait d'un
+        // pixel sortait en deux pixels gris. Le centrage (zone impaire) et l'ancrage de la molette
+        // sous le curseur donnent tous deux des positions fractionnaires.
+        if (fabsf(scale - 1.0f) < 1e-3f || fabsf(scale * g_img_scale - 1.0f) < 1e-3f) {
+            ix2 = floorf(ix2 + 0.5f);
+            iy2 = floorf(iy2 + 0.5f);
+        }
 
         {   // Zoomee, l'image deborde de sa zone : on intersecte pour ne garder que ce qui
             // se voit reellement -- une barre centree sur la partie hors ecran serait absurde.
@@ -1786,14 +1819,18 @@ int inspector_build_emit(const Theme *th, int w, int h) {
             g_shown_w = (sx1 > sx0) ? (sx1 - sx0) : 0.0f;
             g_shown_h = (sy1 > sy0) ? (sy1 - sy0) : 0.0f;
         }
+        g_lay_ix = ix2; g_lay_iy = iy2; g_lay_dw = dw2; g_lay_dh = dh2;
+        g_lay_scale = scale; g_lay_fit = fit;
 
         // --- Tuile de detail ---------------------------------------------------------------
         // On ne la demande QUE si l'on agrandirait la texture reduite (scale > 1) : en dessous,
         // celle-ci a plus de pixels que l'ecran n'en montre, decoder plus serait du gaspillage.
         // spf = pixels d'ecran par pixel de FICHIER ; a 1:1 il vaut 1, et la tuile fait donc
         // exactement la taille de la zone visible.
+        // Une texture qui porte deja tous les pixels du fichier (g_img_scale == 1) n'a rien a
+        // gagner d'une tuile : la decoder a chaque cran de molette ne montrerait rien de plus.
         float spf = scale * g_img_scale;
-        int   want_tile = (g_tex && scale > 1.001f && spf > 0.0f &&
+        int   want_tile = (g_tex && scale > 1.001f && spf > 0.0f && g_img_scale < 0.999f &&
                            g_shown_w > 1.0f && g_shown_h > 1.0f);
         float tfx = 0, tfy = 0, tfw = 0, tfh = 0;
         if (want_tile) {
@@ -1832,6 +1869,31 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         // (shape_clip_clamp rogne le rect ET les UV : en mode "recouvrir", le debordement
         //  devient un vrai crop de la texture, pas un etirement.)
         if (shape_clip_clamp(s)) cnt++; else arena_pop_to(&g_frame_arena, save);
+
+        // --- Grille des pixels du FICHIER (zoom fort, sur demande). Un trait par frontiere
+        //     visible, cale sur le pixel d'ecran le plus proche : un trait a cheval sur deux
+        //     pixels sortirait a demi-teinte et flou. Le nombre de traits est borne par la
+        //     zone (au plus une colonne tous les GRID_MIN_PX pixels). ---
+        if (g_grid && spf >= GRID_MIN_PX && g_shown_w > 0.0f && g_shown_h > 0.0f) {
+            // Trait sombre sur une image claire, clair sur une image sombre : la grille doit
+            // se lire sans devenir le sujet.
+            Color gc = (g_img_luma > 0.5f) ? (Color){ 0.0f, 0.0f, 0.0f, 0.22f }
+                                           : (Color){ 1.0f, 1.0f, 1.0f, 0.22f };
+            int c0 = (int)ceilf((g_shown_x - ix2) / spf);
+            int c1 = (int)floorf((g_shown_x + g_shown_w - ix2) / spf);
+            for (int c = c0; c <= c1; c++) {
+                float lx = floorf(ix2 + (float)c * spf + 0.5f);
+                cnt += push_rect(&g_frame_arena, lx, g_shown_y, 1.0f, g_shown_h, COL(gc), 0,
+                                 ax, ay, aw, ah);
+            }
+            int r0 = (int)ceilf((g_shown_y - iy2) / spf);
+            int r1 = (int)floorf((g_shown_y + g_shown_h - iy2) / spf);
+            for (int r = r0; r <= r1; r++) {
+                float ly = floorf(iy2 + (float)r * spf + 0.5f);
+                cnt += push_rect(&g_frame_arena, g_shown_x, ly, g_shown_w, 1.0f, COL(gc), 0,
+                                 ax, ay, aw, ah);
+            }
+        }
 
         // --- Minimap (mode "recouvrir", seulement si une partie est reellement coupee) :
         //     l'image entiere en petit, la partie HORS CHAMP voilee, la partie visible
@@ -2206,6 +2268,52 @@ void inspector_copy_selection(void *hwnd) {
     free(buf);
 }
 
+// Zoom libre a la molette, ancre sous le curseur : le point de l'image qu'on vise reste sous
+// la souris, c'est ce qui permet d'aller chercher un detail en quelques crans.
+//   - trois crans doublent l'echelle (une souris a crans comme un pave tactile, qui envoie des
+//     fractions de cran, avancent ainsi au meme rythme) ;
+//   - franchir 1:1 s'y arrete : c'est l'echelle ou l'on juge une image, on ne doit pas la
+//     sauter ;
+//   - en reculant jusqu'a la taille ajustee, on retombe sur le mode "ajuster", qui suit de
+//     nouveau la zone ;
+//   - on borne a l'echelle ou il reste 8 pixels du fichier sur le petit cote de la zone :
+//     au-dela, on ne regarde plus une image mais un aplat.
+static void zoom_wheel(float mx, float my, int delta) {
+    if (g_lay_scale <= 0.0f || g_img_scale <= 0.0f || g_lay_dw <= 0.0f || g_lay_dh <= 0.0f)
+        return;
+    float s0 = g_lay_scale * g_img_scale;                  // ecran par pixel de FICHIER
+    float s1 = s0 * powf(2.0f, (float)delta / (120.0f * 3.0f));
+    if ((s0 < 0.999f && s1 > 1.001f) || (s0 > 1.001f && s1 < 0.999f)) s1 = 1.0f;
+    float side = (g_img_aw < g_img_ah) ? g_img_aw : g_img_ah;
+    float smax = side / 8.0f;
+    if (smax < 1.0f) smax = 1.0f;
+    if (s1 > smax) s1 = (s0 > smax) ? s0 : smax;
+    if (s1 <= g_lay_fit * g_img_scale * 1.001f) {
+        if (g_zoom_mode != 0) { g_zoom_mode = 0; pan_reset(); }
+        return;
+    }
+    if (g_zoom_mode != 3) g_zoom_prev = g_zoom_mode;
+
+    // Fraction de l'image sous le curseur (bornee : hors de l'image, on ancre sur son bord).
+    float u = (mx - g_lay_ix) / g_lay_dw, v = (my - g_lay_iy) / g_lay_dh;
+    if (u < 0.0f) u = 0.0f;
+    if (u > 1.0f) u = 1.0f;
+    if (v < 0.0f) v = 0.0f;
+    if (v > 1.0f) v = 1.0f;
+    float k  = s1 / s0;
+    float dw = g_lay_dw * k, dh = g_lay_dh * k;
+    // Position voulue -> deplacement, dans la formule de la mise en page (image centree + pan).
+    // Le bornage se fait la-bas : une image qui tient dans sa zone y est recentree.
+    g_pan_x = (mx - u * dw) - g_img_ax - (g_img_aw - dw) * 0.5f;
+    g_pan_y = (my - v * dh) - g_img_ay - (g_img_ah - dh) * 0.5f;
+    // Molette pendant une prise : la prise repart d'ici, sinon le prochain mouvement de souris
+    // ramenerait l'image a l'ancien deplacement.
+    g_pan_grab_x = mx; g_pan_grab_y = my;
+    g_pan_from_x = g_pan_x; g_pan_from_y = g_pan_y;
+    g_free_spf  = s1;
+    g_zoom_mode = 3;
+}
+
 int inspector_wheel(int mx, int my, int delta) {
     if (!g_open) return 0;
     if ((float)mx < g_ix || (float)mx >= g_ix + g_iw ||
@@ -2224,5 +2332,9 @@ int inspector_wheel(int mx, int my, int delta) {
         }
         return 1;
     }
+    if (g_tex && g_img_aw > 0.0f &&
+        (float)mx >= g_img_ax && (float)mx < g_img_ax + g_img_aw &&
+        (float)my >= g_img_ay && (float)my < g_img_ay + g_img_ah)
+        zoom_wheel((float)mx, (float)my, delta);
     return g_tex != 0;   // image : consommee (sinon la liste defilerait derriere)
 }

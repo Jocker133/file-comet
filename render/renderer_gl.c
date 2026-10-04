@@ -172,6 +172,7 @@ static void renderer_init_pipeline(void) {
         "    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rr;\n"
         "}\n"
         "void main() {\n"
+        "    vec2 duvx = dFdx(v_uv), duvy = dFdy(v_uv);\n"   // AVANT tout discard ou branche
         "    if (v_pixel.x < v_clip.x || v_pixel.x > v_clip.x + v_clip.z ||\n"
         "        v_pixel.y < v_clip.y || v_pixel.y > v_clip.y + v_clip.w)\n"
         "        discard;\n"
@@ -207,7 +208,13 @@ static void renderer_init_pipeline(void) {
         "        return;\n"
         "    }\n"
         "    if (v_use_tex > 3.5) {\n"   // image de PREVIEW
-        "        vec4 t = texture(u_preview, v_uv);\n"
+        // Lisse -> pixels nets en agrandissant : meme formule que le backend D3D11.
+        "        vec2 sz = vec2(textureSize(u_preview, 0));\n"
+        "        vec2 q  = v_uv * sz - 0.5;\n"
+        "        vec2 w  = max(min(abs(duvx * sz) + abs(duvy * sz), vec2(1.0)), vec2(1e-4));\n"
+        "        vec2 f  = fract(q);\n"
+        "        q = (q - f) + clamp((f - 0.5) / w + 0.5, 0.0, 1.0);\n"
+        "        vec4 t = textureGrad(u_preview, (q + 0.5) / sz, duvx, duvy);\n"
         "        float a = v_color.a * t.a;\n"
         "        if (a <= 0.0) discard;\n"
         "        frag_color = vec4(t.rgb, a);\n"

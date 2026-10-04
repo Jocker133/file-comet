@@ -33,6 +33,7 @@
 #define ICON_I_FIT    0xE9A6   // zoom : ajuster a la fenetre (sans agrandir)
 #define ICON_I_FILL   0xE740   // zoom : remplir la fenetre (agrandissement permis)
 #define ICON_I_INFO   0xE946   // bascule carte d'infos basique <-> complete
+#define ICON_I_GRID   0xF0E2   // grille des pixels du fichier (zoom fort)
 // --- Boutons de fenetre (frame custom, glyphes Segoe MDL2 "Chrome*") ---
 #define ICON_WIN_MIN     0xE921   // reduire
 #define ICON_WIN_MAX     0xE922   // agrandir (carre)
