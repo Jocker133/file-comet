@@ -157,7 +157,12 @@ extern int   g_menu_is_dir;
 extern int   g_menu_rename_idx;
 extern MenuItem g_menu_items[MENU_MAX];
 extern Arena g_menu_arena;
-extern MNode *g_menu_roots[64];
+// Entrees RACINE du menu courant. La borne doit couvrir le pire cas : nos actions (une quinzaine)
+// PLUS tous les verbes que le shell peut rendre (g_shellitems, 48). A 64, une machine chargee
+// d'extensions la depassait, et les dernieres entrees ajoutees -- dont "Proprietes" -- quittaient
+// le menu en silence.
+#define MENU_ROOTS_MAX 128
+extern MNode *g_menu_roots[MENU_ROOTS_MAX];
 extern int   g_menu_nroots;
 extern float g_menu_w;
 extern float g_menu_scroll;

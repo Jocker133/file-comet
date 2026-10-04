@@ -1425,7 +1425,7 @@ MenuItem g_menu_items[MENU_MAX];   // liste D'AFFICHAGE aplatie
 // (MNode -> menu.h)
 
 Arena   g_menu_arena;          // (re)mise a zero a chaque ouverture de menu
-MNode  *g_menu_roots[64];      // entrees racine du menu courant
+MNode  *g_menu_roots[MENU_ROOTS_MAX];   // entrees racine du menu courant (cf. menu.h)
 int     g_menu_nroots = 0;
 float   g_menu_w = 236.0f;     // largeur DYNAMIQUE (ajustee au texte le plus long)
 float   g_menu_scroll = 0.0f;  // defilement vertical (si le menu deborde en hauteur)

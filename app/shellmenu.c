@@ -494,7 +494,16 @@ static int shellmenu_build_impl(const char *path, ShellMenuItem *items, int cap)
         // s'ouvrira quand meme, mais ampute de tous ses verbes. Degradation visible et
         // inexplicable sans cette trace -- on ne toaste pas ici, un message a chaque clic droit
         // couterait plus qu'il ne rapporte.
-        LOG("shellmenu: nom indesignable, menu sans les verbes du shell -- \"%s\"", path);
+        // Autre cause, plus frequente : l'element a DISPARU depuis qu'on l'affiche -- un resultat
+        // de recherche est une photo, et un dossier comme %TEMP% se vide sous nos yeux. La trace
+        // doit le dire, sans quoi on chercherait un probleme de nom. (Ce test d'existence tourne
+        // sur le thread du shell, jamais sur celui de l'interface.)
+        DWORD at = GetFileAttributesW(wpath);
+        DWORD er = (at == INVALID_FILE_ATTRIBUTES) ? GetLastError() : 0;
+        if (er == ERROR_FILE_NOT_FOUND || er == ERROR_PATH_NOT_FOUND)
+            LOG("shellmenu: element introuvable (disparu depuis son affichage ?), menu sans les verbes du shell -- \"%s\"", path);
+        else
+            LOG("shellmenu: nom indesignable, menu sans les verbes du shell -- \"%s\"", path);
         return 0;
     }
 

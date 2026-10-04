@@ -478,7 +478,8 @@ static MNode *mroot_add(const char *label, int action, unsigned int icon, const 
     MNode *n = mnode_new();
     snprintf(n->label, sizeof(n->label), "%s", label);
     n->action = action; n->icon = icon; n->shortcut = shortcut;
-    if (g_menu_nroots < 64) g_menu_roots[g_menu_nroots++] = n;
+    if (g_menu_nroots < MENU_ROOTS_MAX) g_menu_roots[g_menu_nroots++] = n;
+    else LOG("menu: plus de %d entrees racine, \"%s\" n'est pas affichee", MENU_ROOTS_MAX, label);
     return n;
 }
 // Aplati un noeud (et ses enfants s'il est deplie) dans la liste d'affichage.
