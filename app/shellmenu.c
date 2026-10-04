@@ -85,6 +85,9 @@ static ShellReq  g_pending;           // requete en cours de composition (facade
 // thread est occupe : un appel synchrone commence par attendre sa fin (shell_async_settle).
 static int       g_sh_async    = 0;
 static ULONGLONG g_sh_async_t0 = 0;
+// L'element du dernier shellmenu_build est-il INTROUVABLE (disparu depuis son affichage) ? Ecrit
+// par le thread du shell, lu par l'interface APRES le retour de l'appel synchrone.
+static volatile LONG s_last_missing = 0;
 
 // Implementations REELLES (executees sur le thread dedie uniquement).
 static int  shellmenu_build_impl(const char *path, ShellMenuItem *items, int cap);
@@ -297,6 +300,7 @@ static int shell_call(void) {
 
 // --- Facades appelees par le reste de l'app (thread UI) ---
 int shellmenu_build(const char *path, ShellMenuItem *items, int cap) {
+    InterlockedExchange(&s_last_missing, 0);   // un appel abandonne ne doit pas rendre l'ancien verdict
     memset(&g_pending, 0, sizeof(g_pending));
     g_pending.op = SHOP_BUILD; g_pending.path = path; g_pending.items = items; g_pending.cap = cap;
     return shell_call();
@@ -479,9 +483,12 @@ static void log_items(const char *kind, const char *path, HRESULT qhr, const She
     LOG("shellmenu: %s \"%s\" : QueryContextMenu=0x%08lX, %d entrees : %s", kind, path, (unsigned long)qhr, n, line);
 }
 
+int shellmenu_last_missing(void) { return (int)s_last_missing; }
+
 static int shellmenu_build_impl(const char *path, ShellMenuItem *items, int cap) {
     shellmenu_free_impl();   // libere un eventuel menu precedent
     g_shell_ctx_bg = 0;   // les commandes du menu qui s'ouvre visent le contexte de l'ITEM
+    InterlockedExchange(&s_last_missing, 0);
     if (!path || !path[0] || cap <= 0) return 0;
 
     wchar_t wpath[1024];
@@ -500,9 +507,10 @@ static int shellmenu_build_impl(const char *path, ShellMenuItem *items, int cap)
         // sur le thread du shell, jamais sur celui de l'interface.)
         DWORD at = GetFileAttributesW(wpath);
         DWORD er = (at == INVALID_FILE_ATTRIBUTES) ? GetLastError() : 0;
-        if (er == ERROR_FILE_NOT_FOUND || er == ERROR_PATH_NOT_FOUND)
+        if (er == ERROR_FILE_NOT_FOUND || er == ERROR_PATH_NOT_FOUND) {
+            InterlockedExchange(&s_last_missing, 1);
             LOG("shellmenu: element introuvable (disparu depuis son affichage ?), menu sans les verbes du shell -- \"%s\"", path);
-        else
+        } else
             LOG("shellmenu: nom indesignable, menu sans les verbes du shell -- \"%s\"", path);
         return 0;
     }

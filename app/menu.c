@@ -828,6 +828,26 @@ void menu_open_for_item(int ei, int w, int h) {
     if (g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 1;
     mroot_add(tr(STR_MENU_PROPERTIES), ACT_PROPERTIES, ICON_M_PROPS, sc_props);
 
+    // Element DISPARU depuis son affichage : un resultat de recherche est une photo, et un dossier
+    // comme %TEMP% se vide sous nos yeux. Le menu proposait Ouvrir, Copier, Supprimer, Proprietes
+    // comme si de rien n'etait, et chacune echouait ensuite. On le DIT en tete, et on grise ce qui
+    // a besoin de l'element. Restent : Copier le chemin (le chemin reste une information juste) et
+    // Coller (il vise le dossier, pas l'element). Seulement quand le menu ne porte QUE sur lui : avec
+    // une selection de plusieurs, griser Copier a cause d'un seul punirait tous les autres.
+    if (g_menu_path[0] && shellmenu_last_missing() && pane_sel_count(P, 2) <= 1) {
+        for (int i = 0; i < g_menu_nroots; i++) {
+            int a = g_menu_roots[i]->action;
+            if (a != ACT_COPYPATH && a != ACT_PASTE) g_menu_roots[i]->dis = 1;
+        }
+        MNode *hd = mroot_add(tr(STR_MENU_MISSING), ACT_INFO, ICON_M_WARN, NULL);
+        hd->dis = 1;
+        hd->sep_after = 1;
+        if (g_menu_nroots > 1 && g_menu_roots[g_menu_nroots - 1] == hd) {   // en TETE du menu
+            memmove(&g_menu_roots[1], &g_menu_roots[0], (size_t)(g_menu_nroots - 1) * sizeof(g_menu_roots[0]));
+            g_menu_roots[0] = hd;
+        }
+    }
+
     menu_reflatten();
     menu_compute_width(w);
     g_menu_target = ei;

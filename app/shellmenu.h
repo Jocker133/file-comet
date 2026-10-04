@@ -27,6 +27,9 @@ typedef struct ShellMenuItem {
 // interne pour une invocation ulterieure -> appeler shellmenu_free() a la fermeture du menu.
 // Renvoie 0 si indisponible (chemin invalide, echec COM...).
 int  shellmenu_build(const char *path, ShellMenuItem *items, int cap);
+// 1 si l'element du DERNIER shellmenu_build est introuvable (supprime ou deplace depuis qu'on
+// l'affiche). Le test d'existence a tourne sur le thread du shell, jamais sur celui de l'UI.
+int  shellmenu_last_missing(void);
 
 // Idem mais pour le menu du FOND du dossier `folder` (clic droit dans le vide) : verbes
 // "Ouvrir dans le Terminal", "Git Bash here", "Coller", etc. (via IShellFolder::CreateViewObject).
