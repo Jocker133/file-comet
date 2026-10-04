@@ -83,6 +83,13 @@ int files_path_gone(const char *dir_path);
 // elle, "C:\testX" passerait pour un descendant de "C:\test". Casse ignoree. Pur.
 int files_path_within(const char *sub, const char *path);
 
+// Plusieurs chemins portent le MEME dernier segment ("...\disney\app\output" et
+// "...\ups\app\output") : renvoie dans `out` le segment parent le plus PROCHE qui distingue `dir`
+// de chacun des `others` -- ici "disney", "app" etant commun. 1 si trouve, 0 sinon (aucun autre
+// chemin, ou `dir` identique a l'un d'eux). Casse ignoree, '\' ou '/' indifferents, '\' final
+// ignore. Pur.
+int files_path_hint(const char *dir, const char *const *others, int nothers, char *out, int cap);
+
 // Longueur a CONSERVER du fil d'Ariane `crumb` quand le dossier `dead` a disparu, le dossier
 // courant etant `dir` ; -1 si rien n'est a couper. Pur (aucun acces disque).
 // Deux refus qui ne sont pas des cas limites mais la regle :

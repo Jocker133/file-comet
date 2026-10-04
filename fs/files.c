@@ -415,6 +415,54 @@ int files_path_within(const char *sub, const char *path) {
     return nxt == 0 || nxt == '\\' || path[pl - 1] == '\\';
 }
 
+// Segments d'un chemin, du DERNIER au premier : seg[0] = feuille, seg[1] = son parent... Chaque
+// segment est un (debut, longueur) dans `p` ; les separateurs repetes et le final sont ignores.
+#define HINT_SEGS 64
+static int path_segments_rev(const char *p, const char **seg, int *len, int cap) {
+    int n = 0;
+    size_t i = strlen(p);
+    while (i > 0 && n < cap) {
+        while (i > 0 && (p[i - 1] == '\\' || p[i - 1] == '/')) i--;
+        size_t end = i;
+        while (i > 0 && p[i - 1] != '\\' && p[i - 1] != '/') i--;
+        if (end > i) { seg[n] = p + i; len[n] = (int)(end - i); n++; }
+    }
+    return n;
+}
+
+static int seg_eq(const char *a, int al, const char *b, int bl) {
+    return al == bl && _strnicmp(a, b, (size_t)al) == 0;
+}
+
+int files_path_hint(const char *dir, const char *const *others, int nothers, char *out, int cap) {
+    if (out && cap > 0) out[0] = 0;
+    if (!dir || !out || cap <= 0 || nothers <= 0) return 0;
+    const char *si[HINT_SEGS]; int li[HINT_SEGS];
+    int ni = path_segments_rev(dir, si, li, HINT_SEGS);
+    // On remonte d'un cran a la fois. Au cran k, `dir` est distingue d'un autre chemin des qu'UN
+    // des segments 1..k differe (ou que l'autre n'a plus de segment) ; il faut l'etre de TOUS.
+    // Le premier cran qui y parvient donne le segment le plus proche de la feuille qui suffise.
+    for (int k = 1; k < ni; k++) {
+        int all = 1;
+        for (int j = 0; j < nothers && all; j++) {
+            if (!others[j]) continue;
+            const char *sj[HINT_SEGS]; int lj[HINT_SEGS];
+            int nj = path_segments_rev(others[j], sj, lj, HINT_SEGS);
+            int differs = 0;
+            for (int m = 1; m <= k && !differs; m++)
+                if (m >= nj || !seg_eq(si[m], li[m], sj[m], lj[m])) differs = 1;
+            if (!differs) all = 0;
+        }
+        if (all) {
+            int n = li[k] < cap - 1 ? li[k] : cap - 1;
+            memcpy(out, si[k], (size_t)n);
+            out[n] = 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int files_crumb_cut(const char *crumb, const char *dead, const char *dir) {
     if (!crumb || !crumb[0] || !dead || !dead[0]) return -1;
     if (!files_path_within(crumb, dead)) return -1;   // ce fil ne passe pas par le mort

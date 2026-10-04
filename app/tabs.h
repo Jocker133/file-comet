@@ -12,6 +12,11 @@
 #include "app.h"   // Pane, PaneNode, SplitDir
 
 void  tab_label(const char *dir, char *out, int cap);   // libelle d'onglet (dernier segment)
+// Onglet HOMONYME d'un autre onglet ouvert (meme nom, dossier different) : le plus proche dossier
+// parent qui le distingue de tous ("disney" pour ...\disney\app\output face a ...\ups\app\output).
+// 1 si une precision existe. tab_label_full = "nom · precision", ou le nom seul.
+int   tab_label_hint(int idx, char *hint, int cap);
+void  tab_label_full(int idx, char *out, int cap);
 void  tab_free(int idx);                                 // libere un onglet du pool (+ scan/recherche)
 
 PaneNode *leaf_with_tab(PaneNode *n, int tab);           // feuille contenant l'onglet `tab`

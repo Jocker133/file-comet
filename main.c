@@ -9733,14 +9733,32 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
 
         char lbl[80]; tab_label(g_tabs[n->tabs[i]].dir, lbl, sizeof(lbl));
         float lx = tx + 11.0f + ic + 6.0f;
+        float lmax = tx + tw - 35.0f - lx;   // largeur du titre (la croix garde sa place)
         // Titre MOINS epais que le quasi-noir : melange text/text_dim pour l'actif.
         Color tcol;
         if (active) { tcol.r = th->text.r * 0.6f + th->text_dim.r * 0.4f;
                       tcol.g = th->text.g * 0.6f + th->text_dim.g * 0.4f;
                       tcol.b = th->text.b * 0.6f + th->text_dim.b * 0.4f; tcol.a = 1.0f; }
         else tcol = th->text_dim;
-        count += font_emit_text(&g_frame_arena, &g_font, lbl, lx, sy + (LEAF_TAB_H - lh) * 0.5f,
-                                COL(tcol), lx, sy, tx + tw - 35.0f - lx, LEAF_TAB_H);
+        // Onglet homonyme d'un autre : "output · disney", la precision plus discrete. C'est elle
+        // qui distingue -- si tout ne tient pas, c'est le NOM qui se raccourcit, pas elle.
+        char hint[80], hpart[96];
+        float hw = 0.0f;
+        if (tab_label_hint(n->tabs[i], hint, sizeof(hint))) {
+            snprintf(hpart, sizeof(hpart), " \xC2\xB7 %s", hint);
+            hw = font_text_width(&g_font, hpart);
+            if (hw > lmax * 0.6f) hw = lmax * 0.6f;   // une precision demesuree laisse voir le nom
+            char lshort[80];
+            name_ellide(lshort, sizeof(lshort), lbl, lmax - hw);
+            snprintf(lbl, sizeof(lbl), "%s", lshort);
+        }
+        float lty = sy + (LEAF_TAB_H - lh) * 0.5f;
+        count += font_emit_text(&g_frame_arena, &g_font, lbl, lx, lty, COL(tcol), lx, sy, lmax, LEAF_TAB_H);
+        if (hw > 0.0f) {
+            float hx = lx + font_text_width(&g_font, lbl);
+            count += font_emit_text(&g_frame_arena, &g_font, hpart, hx, lty, COL(th->text_faint),
+                                    lx, sy, lmax, LEAF_TAB_H);
+        }
 
         // Croix : sur l'onglet ACTIF toujours visible ; sur un inactif, SEULEMENT au survol de l'onglet.
         if (active || thov) {
@@ -14807,7 +14825,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         }
         // Fantome : libelle pres de la souris (onglet glisse, ou onglet actif du panneau).
         int gtab = src ? src->tabs[src->active] : g_drag_tab;
-        char glbl[80]; tab_label(g_tabs[gtab].dir, glbl, sizeof(glbl));
+        char glbl[200]; tab_label_full(gtab, glbl, sizeof(glbl));
         float gw  = font_text_width(&g_font, glbl) + 16.0f;
         float gxx = (float)g_mouse_x + 12.0f, gyy = (float)g_mouse_y + 12.0f;
         float gh  = g_font.line_height + 8.0f;

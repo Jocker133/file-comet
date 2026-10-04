@@ -17,6 +17,7 @@
 #include "places.h"     // THISPC_PATH
 #include "binview.h"    // BIN_PATH : la corbeille aussi
 #include "collections.h" // une collection porte son nom sur son onglet
+#include "files.h"      // files_path_hint : ce qui distingue deux onglets homonymes
 #include "arena.h"
 
 // Libelle d'un onglet = dernier segment du chemin ("C:\Projets" -> "Projets", "C:\" -> "C:").
@@ -39,6 +40,55 @@ void tab_label(const char *dir, char *out, int cap) {
     if (n > cap - 1) n = cap - 1;
     memcpy(out, dir + start, (size_t)n);
     out[n] = 0;
+}
+
+// Deux chemins designent-ils le meme dossier ? Casse ignoree, '\' final ignore.
+static int same_dir(const char *a, const char *b) {
+    size_t la = strlen(a), lb = strlen(b);
+    while (la > 3 && (a[la - 1] == '\\' || a[la - 1] == '/')) la--;
+    while (lb > 3 && (b[lb - 1] == '\\' || b[lb - 1] == '/')) lb--;
+    return la == lb && _strnicmp(a, b, la) == 0;
+}
+
+// Precision d'un onglet HOMONYME. Plusieurs onglets ouverts sur des dossiers differents qui
+// portent le meme nom -- "output" dans quatre projets -- sont indiscernables : le nom ne montre
+// que la feuille, et ce qui les distingue est plus haut dans le chemin. On cherche parmi TOUS les
+// onglets ouverts, tous panneaux confondus (la confusion ne s'arrete pas a une barre d'onglets),
+// et on rend le plus proche dossier parent qui distingue celui-ci des autres. Un onglet sans
+// homonyme n'a pas de precision : son nom reste court.
+//
+// Seuls les vrais chemins sont concernes : une adresse "::" (Ce PC, collection, corbeille) porte
+// un nom choisi, pas une feuille de chemin. Deux onglets sur le MEME dossier n'ont rien a
+// distinguer et ne s'en precisent pas l'un l'autre.
+int tab_label_hint(int idx, char *hint, int cap) {
+    if (!hint || cap <= 0) return 0;
+    hint[0] = 0;
+    if (idx < 0 || idx >= MAX_TABS || !g_tab_used[idx]) return 0;
+    const char *dir = g_tabs[idx].dir;
+    if (!dir[0] || (dir[0] == ':' && dir[1] == ':')) return 0;
+    char lbl[80];
+    tab_label(dir, lbl, sizeof(lbl));
+    const char *others[MAX_TABS];
+    int n = 0;
+    for (int j = 0; j < MAX_TABS; j++) {
+        if (j == idx || !g_tab_used[j]) continue;
+        const char *dj = g_tabs[j].dir;
+        if (!dj[0] || (dj[0] == ':' && dj[1] == ':') || same_dir(dir, dj)) continue;
+        char lj[80];
+        tab_label(dj, lj, sizeof(lj));
+        if (_stricmp(lj, lbl) == 0) others[n++] = dj;
+    }
+    return n > 0 && files_path_hint(dir, others, n, hint, cap);
+}
+
+void tab_label_full(int idx, char *out, int cap) {
+    if (!out || cap <= 0) return;
+    out[0] = 0;
+    if (idx < 0 || idx >= MAX_TABS || !g_tab_used[idx]) return;
+    char lbl[80], hint[80];
+    tab_label(g_tabs[idx].dir, lbl, sizeof(lbl));
+    if (tab_label_hint(idx, hint, sizeof(hint))) snprintf(out, (size_t)cap, "%s \xC2\xB7 %s", lbl, hint);
+    else                                         snprintf(out, (size_t)cap, "%s", lbl);
 }
 
 // === Onglets : pool a indices stables ===

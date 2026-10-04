@@ -325,6 +325,37 @@ static void test_path_join(void) {
     CHECK_STR(out, "C:\\Users");
 }
 
+static void test_path_hint(void) {
+    char h[64];
+    // Le cas qui motive : meme debut, meme fin, la difference est au milieu.
+    const char *ups[] = { "C:\\dev\\ups\\app\\output" };
+    CHECK(files_path_hint("C:\\dev\\disney\\app\\output", ups, 1, h, sizeof(h)) == 1);
+    CHECK(strcmp(h, "disney") == 0);
+    const char *dis[] = { "C:\\dev\\disney\\app\\output" };
+    CHECK(files_path_hint("C:\\dev\\ups\\app\\output", dis, 1, h, sizeof(h)) == 1);
+    CHECK(strcmp(h, "ups") == 0);
+    // Le parent direct suffit : c'est lui qu'on montre, pas un plus lointain.
+    const char *b[] = { "C:\\x\\b\\out" };
+    CHECK(files_path_hint("C:\\x\\a\\out", b, 1, h, sizeof(h)) == 1 && strcmp(h, "a") == 0);
+    // Profondeurs differentes : l'autre s'arrete avant -> on se distingue des qu'il n'a plus rien.
+    const char *deep[] = { "D:\\dev\\app\\output" };
+    CHECK(files_path_hint("C:\\app\\output", deep, 1, h, sizeof(h)) == 1 && strcmp(h, "C:") == 0);
+    // Trois homonymes : distinguer de TOUS. "client1" et "client2" partagent "app" ; "tools" se
+    // distingue des le parent.
+    const char *g1[] = { "C:\\client2\\app\\output", "C:\\client1\\tools\\output" };
+    CHECK(files_path_hint("C:\\client1\\app\\output", g1, 2, h, sizeof(h)) == 1 && strcmp(h, "client1") == 0);
+    const char *g2[] = { "C:\\client1\\app\\output", "C:\\client2\\app\\output" };
+    CHECK(files_path_hint("C:\\client1\\tools\\output", g2, 2, h, sizeof(h)) == 1 && strcmp(h, "tools") == 0);
+    // Casse ignoree, separateurs mixtes et '\' final : MEME chemin -> rien a distinguer.
+    const char *same[] = { "c:/DEV/app/output/" };
+    CHECK(files_path_hint("C:\\dev\\app\\output", same, 1, h, sizeof(h)) == 0 && h[0] == 0);
+    // Personne d'autre : pas de precision.
+    CHECK(files_path_hint("C:\\dev\\app\\output", NULL, 0, h, sizeof(h)) == 0);
+    // Tampon minuscule : tronque proprement.
+    char t[4];
+    CHECK(files_path_hint("C:\\dev\\disney\\app\\output", ups, 1, t, sizeof(t)) == 1 && strcmp(t, "dis") == 0);
+}
+
 static void test_path_up(void) {
     char p1[300]; snprintf(p1, sizeof(p1), "%s", "C:\\Windows\\System32");
     files_path_up(p1); CHECK_STR(p1, "C:\\Windows");
@@ -2478,6 +2509,7 @@ int main(void) {
 
     RUN_TEST(test_path_join);
     RUN_TEST(test_path_up);
+    RUN_TEST(test_path_hint);
     RUN_TEST(test_long_wpath);
     RUN_TEST(test_shell_hostile);
     RUN_TEST(test_query);

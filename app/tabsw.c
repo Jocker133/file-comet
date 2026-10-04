@@ -63,7 +63,7 @@ void tabsw_draw(const Theme *th, int w, int h, float right_x) {
     int n = 0;
     for (int i = 0; i < MAX_TABS; i++) {
         if (!g_tab_used[i]) continue;
-        char lbl[80]; tab_label(g_tabs[i].dir, lbl, sizeof(lbl));
+        char lbl[200]; tab_label_full(i, lbl, sizeof(lbl));
         if (tabsw_icontains(lbl, g_tabsw_query) || tabsw_icontains(g_tabs[i].dir, g_tabsw_query))
             g_tabsw_idx[n++] = i;
     }
@@ -156,7 +156,7 @@ void tabsw_draw(const Theme *th, int w, int h, float right_x) {
             !places_known_icon(g_tabs[i].dir, &u0, &v0, &u1, &v1)) icons_get(g_tabs[i].dir, 1, 0, &u0, &v0, &u1, &v1);
         push_icon(&g_small_arena, ix, iy, isz, u0, v0, u1, v1, px, py, pw, ph);
         float lx = ix + isz + 10.0f * dpi, ny = y + (rowh - 2.0f * lh) * 0.5f;
-        char nm[80]; tab_label(g_tabs[i].dir, nm, sizeof(nm));
+        char nm[200]; tab_label_full(i, nm, sizeof(nm));
         font_emit_text(&g_small_arena, f, nm, lx, ny, COL(nmc), px, py, pw, ph);
         font_emit_text(&g_small_arena, f, g_tabs[i].dir, lx, ny + lh, COL(pcc), px, py, pw, ph);
         y += rowh;
