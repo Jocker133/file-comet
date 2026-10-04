@@ -36,7 +36,8 @@ typedef struct {
     IDropTarget it;      // DOIT etre le 1er membre (le this des methodes)
     LONG refs;
     HWND hwnd;
-    int  has_files;      // l'objet traine bien du CF_HDROP ?
+    int  has_files;      // l'objet traine des fichiers (CF_HDROP, ou virtuels) ?
+    int  virt;           // ... seulement VIRTUELS (navigateur) : a ecrire nous-memes, dans un dossier
     int  src_drive;      // lettre (maj) du lecteur du 1er fichier source ; 0 = inconnu
     int  right_drag;     // le drag porte le BOUTON DROIT (menu Copier/Deplacer ici au lacher)
 } DropTarget;
@@ -136,6 +137,144 @@ static int dt_query_files(IDataObject *dobj) {
     return dobj->lpVtbl->QueryGetData(dobj, &fmt) == S_OK;
 }
 
+// --- Fichiers VIRTUELS : ce qu'un navigateur depose -----------------------------------------
+// Une image glissee depuis une page web n'existe pas encore sur le disque : le navigateur la
+// propose comme un DESCRIPTEUR (nom, taille, date -- FileGroupDescriptorW) et un CONTENU par
+// fichier (FileContents, flux ou bloc memoire), et c'est la cible qui ecrit le fichier. On
+// n'acceptait que CF_HDROP (des fichiers deja sur disque) : ces depots echouaient en silence,
+// la ou l'Explorateur les ecrit.
+// (Noms ecrits en clair : sans UNICODE, les macros CFSTR_* sont des chaines etroites.)
+static UINT cf_fgd_w(void) { static UINT f; if (!f) f = RegisterClipboardFormatW(L"FileGroupDescriptorW"); return f; }
+static UINT cf_contents(void) { static UINT f; if (!f) f = RegisterClipboardFormatW(L"FileContents"); return f; }
+
+static int dt_query_virtual(IDataObject *dobj) {
+    FORMATETC fmt = { (CLIPFORMAT)cf_fgd_w(), NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    return dobj->lpVtbl->QueryGetData(dobj, &fmt) == S_OK;
+}
+
+// Nom relatif venu d'une source EXTERIEURE : sur, ou non. Le descripteur peut porter des
+// sous-dossiers ("album\photo.jpg") ; il ne doit jamais pouvoir ecrire hors du dossier vise --
+// ni chemin absolu, ni lecteur, ni "..", ni caractere interdit, ni composant vide.
+static int virt_name_safe(const wchar_t *n) {
+    if (!n || !n[0] || n[0] == L'\\' || n[0] == L'/' || wcschr(n, L':')) return 0;
+    const wchar_t *seg = n;
+    for (const wchar_t *p = n; ; p++) {
+        if (*p == L'\\' || *p == L'/' || *p == 0) {
+            size_t sl = (size_t)(p - seg);
+            if (sl == 0) return 0;
+            if ((sl == 1 && seg[0] == L'.') || (sl == 2 && seg[0] == L'.' && seg[1] == L'.')) return 0;
+            if (*p == 0) break;
+            seg = p + 1;
+        } else if (*p < 32 || wcschr(L"<>\"|?*", *p)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+// Cree `path` sans jamais rien ecraser : s'il existe, "nom (2).ext", "nom (3).ext"... comme
+// l'Explorateur. CREATE_NEW rend l'essai atomique. Poignee ouverte en ecriture, ou INVALID.
+static HANDLE virt_create_unique(const wchar_t *path, wchar_t *got, size_t gotcap) {
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h != INVALID_HANDLE_VALUE || GetLastError() != ERROR_FILE_EXISTS) {
+        if (h != INVALID_HANDLE_VALUE) wcsncpy_s(got, gotcap, path, _TRUNCATE);
+        return h;
+    }
+    const wchar_t *bs  = wcsrchr(path, L'\\');
+    const wchar_t *dot = wcsrchr(path, L'.');
+    if (!dot || (bs && dot < bs)) dot = path + wcslen(path);   // pas d'extension
+    for (int k = 2; k < 1000; k++) {
+        wchar_t cand[1100];
+        _snwprintf_s(cand, 1100, _TRUNCATE, L"%.*ls (%d)%ls", (int)(dot - path), path, k, dot);
+        h = CreateFileW(cand, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE) { wcsncpy_s(got, gotcap, cand, _TRUNCATE); return h; }
+        if (GetLastError() != ERROR_FILE_EXISTS) return INVALID_HANDLE_VALUE;
+    }
+    return INVALID_HANDLE_VALUE;
+}
+
+// Cree les dossiers intermediaires de `full` (chemin de fichier ou de dossier) sous `base`.
+static void virt_make_dirs(const wchar_t *full, size_t base_len, int include_last) {
+    wchar_t tmp[1100];
+    wcsncpy_s(tmp, 1100, full, _TRUNCATE);
+    for (wchar_t *p = tmp + base_len + 1; *p; p++) {
+        if (*p == L'\\') { *p = 0; CreateDirectoryW(tmp, NULL); *p = L'\\'; }
+    }
+    if (include_last) CreateDirectoryW(tmp, NULL);
+}
+
+// Ecrit les fichiers virtuels de `dobj` dans `dest` (UTF-8). Renvoie le nombre de fichiers
+// ecrits. Synchrone : appele pendant le Drop, ou le data object est encore valide.
+static int dnd_drop_virtual(IDataObject *dobj, const char *dest) {
+    FORMATETC fd = { (CLIPFORMAT)cf_fgd_w(), NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
+    STGMEDIUM md = {0};
+    if (FAILED(dobj->lpVtbl->GetData(dobj, &fd, &md))) return 0;
+    FILEGROUPDESCRIPTORW *g = (FILEGROUPDESCRIPTORW *)GlobalLock(md.hGlobal);
+    if (!g) { ReleaseStgMedium(&md); return 0; }
+    wchar_t wdest[1024];
+    if (MultiByteToWideChar(CP_UTF8, 0, dest, -1, wdest, 1024) <= 0) { GlobalUnlock(md.hGlobal); ReleaseStgMedium(&md); return 0; }
+    size_t dl = wcslen(wdest);
+    while (dl > 3 && wdest[dl - 1] == L'\\') wdest[--dl] = 0;
+    ULONGLONG t0 = GetTickCount64();
+    int written = 0, refused = 0, failed = 0;
+    UINT n = g->cItems;
+    for (UINT i = 0; i < n; i++) {
+        const FILEDESCRIPTORW *f = &g->fgd[i];
+        if (!virt_name_safe(f->cFileName)) { refused++; continue; }
+        wchar_t full[1100];
+        _snwprintf_s(full, 1100, _TRUNCATE, L"%ls\\%ls", wdest, f->cFileName);
+        for (wchar_t *p = full; *p; p++) if (*p == L'/') *p = L'\\';
+        if ((f->dwFlags & FD_ATTRIBUTES) && (f->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            virt_make_dirs(full, dl, 1);
+            continue;
+        }
+        virt_make_dirs(full, dl, 0);
+        FORMATETC fc = { (CLIPFORMAT)cf_contents(), NULL, DVASPECT_CONTENT, (LONG)i, TYMED_ISTREAM | TYMED_HGLOBAL };
+        STGMEDIUM mc = {0};
+        if (FAILED(dobj->lpVtbl->GetData(dobj, &fc, &mc))) { failed++; continue; }
+        wchar_t got[1100] = L"";
+        HANDLE h = virt_create_unique(full, got, 1100);
+        int ok = 0;
+        if (h != INVALID_HANDLE_VALUE) {
+            ok = 1;
+            if (mc.tymed == TYMED_ISTREAM && mc.pstm) {
+                char buf[65536];
+                for (;;) {
+                    ULONG rd = 0;
+                    HRESULT hr = mc.pstm->lpVtbl->Read(mc.pstm, buf, sizeof(buf), &rd);
+                    DWORD wr = 0;
+                    if (rd > 0 && (!WriteFile(h, buf, rd, &wr, NULL) || wr != rd)) { ok = 0; break; }
+                    if (FAILED(hr)) { ok = 0; break; }
+                    if (rd < sizeof(buf)) break;   // S_FALSE ou fin du flux
+                }
+            } else if (mc.tymed == TYMED_HGLOBAL && mc.hGlobal) {
+                SIZE_T sz = GlobalSize(mc.hGlobal);
+                // Un bloc memoire peut etre plus grand que le fichier : la taille du descripteur fait foi.
+                if (f->dwFlags & FD_FILESIZE) {
+                    ULONGLONG fs = ((ULONGLONG)f->nFileSizeHigh << 32) | f->nFileSizeLow;
+                    if (fs < sz) sz = (SIZE_T)fs;
+                }
+                void *pv = GlobalLock(mc.hGlobal);
+                DWORD wr = 0;
+                if (pv && sz > 0 && (!WriteFile(h, pv, (DWORD)sz, &wr, NULL) || wr != sz)) ok = 0;
+                if (pv) GlobalUnlock(mc.hGlobal);
+            } else {
+                ok = 0;
+            }
+            if (ok && (f->dwFlags & FD_WRITESTIME)) SetFileTime(h, NULL, NULL, &f->ftLastWriteTime);
+            CloseHandle(h);
+            if (!ok) DeleteFileW(got);   // un fichier a moitie ecrit n'est pas un fichier
+        }
+        ReleaseStgMedium(&mc);
+        if (ok) written++; else failed++;
+    }
+    GlobalUnlock(md.hGlobal);
+    ReleaseStgMedium(&md);
+    LOG("dnd: %u fichier(s) virtuel(s) depose(s) dans \"%s\" : %d ecrit(s), %d refuse(s) (nom dangereux), %d echec(s), %llu ms",
+        n, dest, written, refused, failed, GetTickCount64() - t0);
+    return written;
+}
+
 // Lecteur (lettre maj) du 1er fichier de l'objet ; 0 si inconnu.
 static int dt_src_drive(IDataObject *dobj) {
     FORMATETC fmt = { CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
@@ -183,7 +322,14 @@ static void dt_update(DropTarget *dt, POINTL pt, DWORD keys, DWORD *eff) {
     int droppable = ok && (dest[0] != ':' || is_col || is_bin);
     if (ok) snprintf(g_dnd_target, sizeof(g_dnd_target), "%s", dest);
     else    g_dnd_target[0] = 0;
-    if (is_bin) {
+    if (dt->virt) {
+        // Fichiers VIRTUELS : ils n'existent nulle part avant qu'on les ecrive. Seul un vrai
+        // dossier peut les recevoir (pas une collection, qui range des fichiers existants, ni la
+        // corbeille), et l'effet est toujours COPIER -- "deplacer" un fichier qui n'est sur aucun
+        // disque n'a pas de sens, et la source ne doit rien supprimer.
+        int folder = ok && dest[0] != ':';
+        *eff = (folder && (*eff & DROPEFFECT_COPY)) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+    } else if (is_bin) {
         *eff = (*eff & DROPEFFECT_MOVE) ? DROPEFFECT_MOVE : DROPEFFECT_NONE;
     } else if (is_col) {
         // Ranger n'est ni copier ni deplacer : l'effet annonce a la source est LIEN, pour qu'elle
@@ -217,8 +363,10 @@ static ULONG STDMETHODCALLTYPE dt_Release(IDropTarget *self) { return (ULONG)Int
 
 static HRESULT STDMETHODCALLTYPE dt_DragEnter(IDropTarget *self, IDataObject *dobj, DWORD keys, POINTL pt, DWORD *eff) {
     DropTarget *dt = (DropTarget *)self;
-    dt->has_files = dobj && dt_query_files(dobj);
-    dt->src_drive = dt->has_files ? dt_src_drive(dobj) : 0;
+    int hdrop = dobj && dt_query_files(dobj);
+    dt->virt = !hdrop && dobj && dt_query_virtual(dobj);   // CF_HDROP present : on le prefere
+    dt->has_files = hdrop || dt->virt;
+    dt->src_drive = hdrop ? dt_src_drive(dobj) : 0;
     dt->right_drag = (keys & MK_RBUTTON) != 0;
     g_dnd_active = dt->has_files;
     dd_wheel_hook_set(dt->has_files);
@@ -264,6 +412,15 @@ static HRESULT STDMETHODCALLTYPE dt_Drop(IDropTarget *self, IDataObject *dobj, D
     dd_wheel_hook_set(0);
 
     if (!dobj || !dest[0] || *eff == DROPEFFECT_NONE) { dnd_drag_end(0); dnd_repaint(); return S_OK; }
+
+    // Fichiers VIRTUELS (navigateur) : on les ecrit ici, dans le dossier vise -- le data object
+    // n'est valide que pendant ce Drop. Pas de menu "Copier / Deplacer ici" : il n'y a que copier.
+    if (dt->virt) {
+        if (dnd_drop_virtual(dobj, dest) == 0) *eff = DROPEFFECT_NONE;
+        dnd_drag_end(1);
+        dnd_after_drop(dest);
+        return S_OK;
+    }
 
     FORMATETC fmt = { CF_HDROP, NULL, DVASPECT_CONTENT, -1, TYMED_HGLOBAL };
     STGMEDIUM med = {0};
