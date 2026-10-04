@@ -399,7 +399,9 @@ int mouse_over_menu(void) {
 // Positionne le menu en (mx,my). Horizontalement on garde tout a l'ecran. Verticalement on
 // ne remonte QUE si le menu (collapse) deborde vers le bas a l'ouverture ; ensuite il reste
 // en place et un depassement (depliage) est gere par le defilement (cf. menu_viewport).
+static float g_menu_anchor_x = 0.0f, g_menu_anchor_y = 0.0f;   // dernier point d'ancrage demande
 void menu_place(float mx, float my, int w, int h) {
+    g_menu_anchor_x = mx; g_menu_anchor_y = my;   // un menu qui grandit apres coup s'y replace
     float mh = menu_height();
     g_menu_open = 1;
     g_menu_scroll = 0.0f;
@@ -683,6 +685,154 @@ static void menu_fill_shortcuts(void) {
     for (int i = 0; i < 6; i++) command_shortcut_id(vid[i], sc_view[i], sizeof(sc_view[0]));
 }
 
+// --- Verbes du shell du menu d'ELEMENT : construits en FOND, pour TOUTE la selection ----------
+// Le shell ne recevait que l'element clique : les verbes des extensions (archiver, envoyer vers,
+// partager...) ne visaient donc qu'UN fichier quand cent etaient selectionnes, alors que nos
+// propres actions les visaient tous. Leur donner la selection entiere est juste -- mais des
+// extensions examinent chaque element, et une grosse selection y passe du temps. Le menu s'ouvre
+// donc tout de suite avec nos actions et une ligne "Chargement des actions..." ; les verbes
+// prennent sa place quand ils arrivent (menu_shell_pump, appele a chaque image).
+static MNode        *g_mshell_node   = NULL;   // la ligne d'attente du menu courant
+static int           g_mshell_marker = 0;      // son numero unique (porte dans node->shell_cmd)
+static int           g_mshell_seq    = 0;
+static int           g_mshell_ticket = 0;      // construction en vol (0 = pas encore postee)
+static char         *g_mshell_blob   = NULL;   // chemins a poster tant que le thread est pris
+static const char  **g_mshell_paths  = NULL;
+static int           g_mshell_n      = 0;
+
+static void mshell_drop_pending(void) {
+    free(g_mshell_blob);  g_mshell_blob  = NULL;
+    free((void *)g_mshell_paths); g_mshell_paths = NULL;
+    g_mshell_n = 0;
+}
+
+// Chemins de la selection du panneau courant, l'element CLIQUE (g_menu_path) en premier : c'est
+// lui que vise le verdict "introuvable", et c'est son dossier qui sert de base au shell.
+static int menu_collect_selection(void) {
+    mshell_drop_pending();
+    size_t cap = 4096, len = 0;
+    char *b = (char *)malloc(cap);
+    if (!b) return 0;
+    int n = 0;
+#define MSHELL_APPEND(s) do { size_t l_ = strlen(s) + 1;                                   \
+        if (len + l_ > cap) { size_t nc_ = cap * 2 + l_; char *nb_ = (char *)realloc(b, nc_); \
+                              if (!nb_) goto done; b = nb_; cap = nc_; }                  \
+        memcpy(b + len, (s), l_); len += l_; n++; } while (0)
+    MSHELL_APPEND(g_menu_path);
+    {
+        int dc = pane_disp_count(P);
+        for (int i = 0; i < dc; i++) {
+            FileEntry *e = pane_disp_entry(P, i);
+            if (!e || !e->selected) continue;
+            char ap[1024]; ap[0] = 0;
+            if (P->disp_active) snprintf(ap, sizeof(ap), "%s", P->disp[i].path);
+            else                entry_abs_path(P, pane_filt(P)[i], ap, sizeof(ap));
+            if (!ap[0] || _stricmp(ap, g_menu_path) == 0) continue;
+            MSHELL_APPEND(ap);
+        }
+    }
+done:;
+#undef MSHELL_APPEND
+    const char **arr = (const char **)malloc(sizeof(char *) * (size_t)(n > 0 ? n : 1));
+    if (!arr) { free(b); return 0; }
+    const char *p = b;
+    for (int i = 0; i < n; i++) { arr[i] = p; p += strlen(p) + 1; }
+    g_mshell_blob = b; g_mshell_paths = arr; g_mshell_n = n;
+    return n;
+}
+
+// Poste la construction si le thread du shell est libre. -1 = impossible (le menu restera sans
+// les verbes du shell), 0 = a retenter, 1 = postee.
+static int mshell_try_post(void) {
+    if (!g_mshell_blob) return g_mshell_ticket ? 1 : -1;
+    int t = shellmenu_build_multi_post(g_mshell_paths, g_mshell_n, g_hwnd);
+    if (t == 0) return 0;
+    mshell_drop_pending();   // le shell a sa copie (ou ne viendra jamais)
+    if (t < 0) return -1;
+    g_mshell_ticket = t;
+    return 1;
+}
+
+// Rang de la ligne d'attente dans la racine si le menu AFFICHE est bien celui qui l'attend ; -1
+// sinon (menu ferme, ou remplace -- un autre menu d'element, ou l'historique, qui remplit sa
+// liste sans noeuds).
+static int mshell_current_at(void) {
+    if (!g_mshell_node || !g_menu_open) return -1;
+    if (g_menu_count > 0 && !g_menu_items[0].node) return -1;
+    for (int i = 0; i < g_menu_nroots; i++)
+        if (g_menu_roots[i] == g_mshell_node && g_mshell_node->action == ACT_INFO &&
+            g_mshell_node->shell_cmd == g_mshell_marker) return i;
+    return -1;
+}
+
+static void mshell_forget(void) {
+    mshell_drop_pending();
+    g_mshell_node = NULL; g_mshell_ticket = 0;
+}
+
+static void menu_add_shell_nodes(int n);   // defini plus bas (meme boucle que le menu d'un lecteur)
+
+// Les verbes sont arrives (n, eventuellement 0) : ils remplacent la ligne d'attente, a SA place
+// -- entre "Copier le chemin" et "Proprietes".
+static void mshell_splice(int at, int n, int missing) {
+    memmove(&g_menu_roots[at], &g_menu_roots[at + 1], (size_t)(g_menu_nroots - at - 1) * sizeof(g_menu_roots[0]));
+    g_menu_nroots--;
+    int before = g_menu_nroots;
+    g_shellitem_n = n;
+    menu_add_shell_nodes(n);
+    int added = g_menu_nroots - before;
+    if (added > 0) {
+        g_menu_roots[g_menu_nroots - 1]->sep_after = 1;   // separateur avant "Proprietes"
+        MNode *tmp[MENU_ROOTS_MAX];
+        memcpy(tmp, &g_menu_roots[before], (size_t)added * sizeof(tmp[0]));
+        memmove(&g_menu_roots[at + added], &g_menu_roots[at], (size_t)(before - at) * sizeof(tmp[0]));
+        memcpy(&g_menu_roots[at], tmp, (size_t)added * sizeof(tmp[0]));
+    }
+    // Element DISPARU depuis son affichage : un resultat de recherche est une photo, et un dossier
+    // comme %TEMP% se vide sous nos yeux. On le DIT en tete, et on grise ce qui a besoin de
+    // l'element. Restent : Copier le chemin (le chemin reste une information juste) et Coller
+    // (il vise le dossier, pas l'element). Seulement quand le menu ne porte QUE sur lui : avec une
+    // selection de plusieurs, griser Copier a cause d'un seul punirait tous les autres.
+    if (missing && pane_sel_count(P, 2) <= 1) {
+        for (int i = 0; i < g_menu_nroots; i++) {
+            int a = g_menu_roots[i]->action;
+            if (a != ACT_COPYPATH && a != ACT_PASTE) g_menu_roots[i]->dis = 1;
+        }
+        MNode *hd = mroot_add(tr(STR_MENU_MISSING), ACT_INFO, ICON_M_WARN, NULL);
+        hd->dis = 1;
+        hd->sep_after = 1;
+        if (g_menu_nroots > 1 && g_menu_roots[g_menu_nroots - 1] == hd) {   // en TETE du menu
+            memmove(&g_menu_roots[1], &g_menu_roots[0], (size_t)(g_menu_nroots - 1) * sizeof(g_menu_roots[0]));
+            g_menu_roots[0] = hd;
+        }
+    }
+}
+
+void menu_shell_pump(int w, int h) {
+    if (!g_mshell_node) return;
+    int at = mshell_current_at();
+    if (at < 0) { mshell_forget(); return; }   // son menu n'est plus la : on laisse tomber
+    int n = 0, missing = 0, r;
+    if (!g_mshell_ticket) {
+        r = mshell_try_post();
+        if (r == 0) return;              // thread toujours pris : a la prochaine image
+        if (r < 0) n = 0;                // pas de verbes du shell pour ce menu
+    }
+    if (g_mshell_ticket) {
+        r = shellmenu_build_multi_poll(g_mshell_ticket, g_shellitems,
+                                       (int)(sizeof(g_shellitems) / sizeof(g_shellitems[0])), &n, &missing);
+        if (r == 0) return;              // encore en route
+        if (r < 0) n = 0;
+    }
+    mshell_splice(at, n, missing);
+    mshell_forget();
+    menu_reflatten();
+    menu_compute_width(w);
+    menu_place(g_menu_anchor_x, g_menu_anchor_y, w, h);
+    restore_arrow_cursor();   // efface le curseur d'attente laisse par les extensions shell
+    g_dirty = 1;
+}
+
 // Constructeurs de sous-menu STATIQUE (definis plus bas avec le menu de fond, qui en fait le
 // gros usage ; le menu d'element s'en sert pour son sous-menu "Couleur").
 static MNode *mroot_sub(const char *label);
@@ -796,60 +946,26 @@ void menu_open_for_item(int ei, int w, int h) {
     }
 
     // --- Verbes du SHELL Windows (apps tierces, sous-menus, "Restaurer les versions"...) ---
+    // Construits en FOND pour toute la selection (cf. menu_shell_pump) : a leur place, une ligne
+    // d'attente grisee ; le verdict "introuvable" arrive avec eux.
     g_shellitem_n = 0;
-    if (g_menu_path[0]) {
+    mshell_forget();
+    if (g_menu_path[0] && menu_collect_selection() > 0) {
+        if (g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 1;
+        g_mshell_node = mroot_add(tr(STR_MENU_LOADING), ACT_INFO, 0, NULL);
+        g_mshell_node->dis = 1;
+        g_mshell_node->shell_cmd = g_mshell_marker = ++g_mshell_seq;
         ULONGLONG t_s0 = GetTickCount64();
-        g_shellitem_n = shellmenu_build(g_menu_path, g_shellitems,
-                                        (int)(sizeof(g_shellitems) / sizeof(g_shellitems[0])));
-        t_shell = GetTickCount64() - t_s0;
-        int started = 0;
-        for (int i = 0; i < g_shellitem_n; i++) {
-            ShellMenuItem *si = &g_shellitems[i];
-            if (si->cmd == -1) {                  // separateur shell -> marque le noeud precedent
-                if (started && g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 1;
-                continue;
-            }
-            if (!si->label[0]) continue;
-            if (!si->submenu && is_core_verb(si->verb)) continue;  // doublon de nos actions
-            if (!started) { if (g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 1; started = 1; }
-            MNode *node = mroot_add(si->label, ACT_SHELL, 0, NULL);
-            if (si->submenu) { node->is_submenu = 1; node->hsub = si->hsub; node->pos = si->pos; }
-            else             node->shell_cmd = si->cmd;
-            if (icons_add_bitmap_keyed(si->verb, si->hbmp, &node->u0, &node->v0, &node->u1, &node->v1)) node->img = 1;
-            else if (si->verb[0]) {   // pas de bitmap fourni : icone du verbe lue au registre
-                HICON hv = (HICON)shellmenu_verb_icon(si->verb);
-                if (hv) {
-                    if (icons_add_hicon_keyed(si->verb, hv, &node->u0, &node->v0, &node->u1, &node->v1)) node->img = 1;
-                    DestroyIcon(hv);
-                }
-            }
+        if (mshell_try_post() < 0) {   // pas de thread shell : pas de ligne d'attente qui ne finirait jamais
+            g_menu_nroots--;
+            mshell_forget();
         }
-        if (started && g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 0;
+        t_shell = GetTickCount64() - t_s0;
     }
 
     // Proprietes en DERNIERE position (separateur juste au-dessus).
     if (g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 1;
     mroot_add(tr(STR_MENU_PROPERTIES), ACT_PROPERTIES, ICON_M_PROPS, sc_props);
-
-    // Element DISPARU depuis son affichage : un resultat de recherche est une photo, et un dossier
-    // comme %TEMP% se vide sous nos yeux. Le menu proposait Ouvrir, Copier, Supprimer, Proprietes
-    // comme si de rien n'etait, et chacune echouait ensuite. On le DIT en tete, et on grise ce qui
-    // a besoin de l'element. Restent : Copier le chemin (le chemin reste une information juste) et
-    // Coller (il vise le dossier, pas l'element). Seulement quand le menu ne porte QUE sur lui : avec
-    // une selection de plusieurs, griser Copier a cause d'un seul punirait tous les autres.
-    if (g_menu_path[0] && shellmenu_last_missing() && pane_sel_count(P, 2) <= 1) {
-        for (int i = 0; i < g_menu_nroots; i++) {
-            int a = g_menu_roots[i]->action;
-            if (a != ACT_COPYPATH && a != ACT_PASTE) g_menu_roots[i]->dis = 1;
-        }
-        MNode *hd = mroot_add(tr(STR_MENU_MISSING), ACT_INFO, ICON_M_WARN, NULL);
-        hd->dis = 1;
-        hd->sep_after = 1;
-        if (g_menu_nroots > 1 && g_menu_roots[g_menu_nroots - 1] == hd) {   // en TETE du menu
-            memmove(&g_menu_roots[1], &g_menu_roots[0], (size_t)(g_menu_nroots - 1) * sizeof(g_menu_roots[0]));
-            g_menu_roots[0] = hd;
-        }
-    }
 
     menu_reflatten();
     menu_compute_width(w);
@@ -858,8 +974,35 @@ void menu_open_for_item(int ei, int w, int h) {
     restore_arrow_cursor();   // efface le curseur d'attente laisse par les extensions shell
     {   ULONGLONG tot = GetTickCount64() - t_open;
         if (tot >= 100)
-            LOG("menu: ouvert en %llu ms (dont extensions du shell %llu ms), selection %d", tot, t_shell,
+            LOG("menu: ouvert en %llu ms (dont envoi au shell %llu ms), selection %d", tot, t_shell,
                 pane_sel_count(P, 1 << 30));
+    }
+}
+
+// Ajoute a la racine les verbes du shell recus (g_shellitems[0..n)), dans leur ordre, separateurs
+// du shell compris, sans les doublons de nos propres actions.
+static void menu_add_shell_nodes(int n) {
+    int started = 0;
+    for (int i = 0; i < n; i++) {
+        ShellMenuItem *si = &g_shellitems[i];
+        if (si->cmd == -1) {                  // separateur shell -> marque le noeud precedent
+            if (started && g_menu_nroots > 0) g_menu_roots[g_menu_nroots - 1]->sep_after = 1;
+            continue;
+        }
+        if (!si->label[0]) continue;
+        if (!si->submenu && is_core_verb(si->verb)) continue;  // doublon de nos actions
+        started = 1;
+        MNode *node = mroot_add(si->label, ACT_SHELL, 0, NULL);
+        if (si->submenu) { node->is_submenu = 1; node->hsub = si->hsub; node->pos = si->pos; }
+        else             node->shell_cmd = si->cmd;
+        if (icons_add_bitmap_keyed(si->verb, si->hbmp, &node->u0, &node->v0, &node->u1, &node->v1)) node->img = 1;
+        else if (si->verb[0]) {   // pas de bitmap fourni : icone du verbe lue au registre
+            HICON hv = (HICON)shellmenu_verb_icon(si->verb);
+            if (hv) {
+                if (icons_add_hicon_keyed(si->verb, hv, &node->u0, &node->v0, &node->u1, &node->v1)) node->img = 1;
+                DestroyIcon(hv);
+            }
+        }
     }
 }
 

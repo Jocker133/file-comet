@@ -15575,6 +15575,7 @@ static void render_frame(HWND hwnd) {
     double _t_a = now_ms();
     prof_add(PROF_PRE, _t_a - _t_frame);
     consume_scan_result();
+    menu_shell_pump(w, h);   // verbes du shell arrives pour le menu d'element ouvert
     // Des tailles de dossiers sont-elles arrivees ? On les applique, et on RE-TRIE les panneaux
     // tries par taille : sans ca, une taille arrivant apres coup laissait la ligne a sa place
     // (liste mal triee tant qu'on ne recliquait pas l'en-tete). SORT_SIZE couvre Taille, Total
@@ -16560,7 +16561,9 @@ int main(int argc, char **argv) {
             // aucun clic -- chaque entree dans un sous-dossier rendait la fenetre sourde le temps
             // qu'elles finissent. Le travail part au thread du shell ; un clic droit arrive avant
             // sa fin l'attend, lui seul.
-            if (g_shell_prewarm_done && P && P->dir[0] && !P->search_mode) {
+            // (Jamais pendant qu'un menu est ouvert : le thread du shell sert alors ce menu -- sa
+            // construction en fond, puis ses sous-menus et ses commandes.)
+            if (g_shell_prewarm_done && P && P->dir[0] && !P->search_mode && !g_menu_open) {
                 static char   warmed[1024] = "";
                 static double warm_t0 = 0.0;
                 if (warm_t0 != 0.0 && !shellmenu_async_busy()) {

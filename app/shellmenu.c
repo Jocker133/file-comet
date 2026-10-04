@@ -48,9 +48,15 @@
 // Pendant ce temps le clic droit perd les verbes du shell, mais garde les notres. Degradation
 // visible, et de loin preferable a une fenetre qui ne repond plus.
 enum { SHOP_NONE = 0, SHOP_BUILD, SHOP_BUILD_BG, SHOP_EXPAND, SHOP_INVOKE, SHOP_FREE,
-       SHOP_PREWARM, SHOP_NEW_BUILD, SHOP_NEW_INVOKE, SHOP_NEW_PREWARM, SHOP_WARM_DIR, SHOP_QUIT };
+       SHOP_PREWARM, SHOP_NEW_BUILD, SHOP_NEW_INVOKE, SHOP_NEW_PREWARM, SHOP_WARM_DIR,
+       SHOP_BUILD_MULTI, SHOP_QUIT };
 
 #define SH_TIMEOUT_MS   5000   // large : un premier chargement d'extensions sur disque lent tient dedans
+// Delai de garde d'une requete ASYNCHRONE. Personne ne l'attend : depasser 5 s ne fige rien, cela
+// retarde seulement l'arrivee des verbes. Or des extensions examinent chaque element de la
+// selection, et une selection de plusieurs milliers peut legitimement y passer davantage. On
+// n'abandonne donc le thread que lorsqu'il est vraisemblablement BLOQUE, pas simplement occupe.
+#define SH_ASYNC_TIMEOUT_MS 30000
 #define SH_ABANDON_MAX  3      // au-dela, la chaine d'extensions de la machine est malade
 #define SH_ITEMS_CAP    64     // >= la plus grande capacite demandee par les appelants
 
@@ -62,8 +68,10 @@ typedef struct ShellReq {
     void          *hsub;      // EXPAND
     int            pos;       // EXPAND
     int            cmd;       // INVOKE
-    HWND           owner;     // INVOKE ; WARM_DIR : fenetre a reveiller (WM_APP) une fois fini
+    HWND           owner;     // INVOKE ; WARM_DIR / BUILD_MULTI : fenetre a reveiller (WM_APP)
     int            result;
+    char          *multi;     // BUILD_MULTI : chemins UTF-8 bout a bout (separes par '\0'),
+    int            multi_n;   //   sur le tas -- POSSEDES PAR LE THREAD, qui les libere (cf. regle 1)
 } ShellReq;
 
 typedef struct ShellCtx {
@@ -85,12 +93,25 @@ static ShellReq  g_pending;           // requete en cours de composition (facade
 // thread est occupe : un appel synchrone commence par attendre sa fin (shell_async_settle).
 static int       g_sh_async    = 0;
 static ULONGLONG g_sh_async_t0 = 0;
+static int       g_sh_async_op = 0;       // l'operation en vol (WARM_DIR / BUILD_MULTI)
+static int       g_sh_async_ticket = 0;   // son numero (BUILD_MULTI)
+// Resultat d'un BUILD_MULTI, RECOPIE cote interface des que sa fin est constatee -- par n'importe
+// quel appel, pas seulement par celui qui l'attend : un appel synchrone qui passerait avant
+// reutiliserait le tampon du thread et effacerait ces verbes.
+static int           s_multi_seq = 0;
+static int           s_multi_done_ticket = 0;      // ticket dont le resultat est ci-dessous
+static int           s_multi_failed_ticket = 0;    // ticket abandonne (thread bloque)
+static int           s_multi_n = 0;
+static int           s_multi_missing = 0;
+static ShellMenuItem s_multi_items[SH_ITEMS_CAP];
 // L'element du dernier shellmenu_build est-il INTROUVABLE (disparu depuis son affichage) ? Ecrit
 // par le thread du shell, lu par l'interface APRES le retour de l'appel synchrone.
 static volatile LONG s_last_missing = 0;
 
 // Implementations REELLES (executees sur le thread dedie uniquement).
 static int  shellmenu_build_impl(const char *path, ShellMenuItem *items, int cap);
+static int  shellmenu_build_multi_impl(const char *multi, int n, ShellMenuItem *items, int cap);
+static int  shellmenu_fill_from_cm(const char *what, const char *label, ShellMenuItem *items, int cap);
 static int  shellmenu_build_bg_impl(const char *folder, ShellMenuItem *items, int cap);
 static int  shellmenu_expand_impl(void *hsub, int pos, ShellMenuItem *out, int cap);
 static void shellmenu_invoke_impl(int cmd, HWND owner);
@@ -156,12 +177,14 @@ static DWORD WINAPI shell_thread_run(void *arg) {
                     shellnew_build_impl(c->path, c->items, r->cap);
                     r->result = 0;
                     break;
+                case SHOP_BUILD_MULTI: r->result = shellmenu_build_multi_impl(r->multi, r->multi_n, c->items, r->cap); break;
                 default: break;
             }
         } __except (shell_guard_filter(GetExceptionInformation())) {
             r->result = 0;
             shell_forget_state();
         }
+        if (r->multi) { free(r->multi); r->multi = NULL; }   // a nous, quoi qu'il soit arrive
         // Bascule ATOMIQUE : elle designe lequel des deux threads possede le resultat. Si l'UI
         // a deja renonce (state == 2), plus personne ne viendra le lire -- on se declare
         // inerte et on quitte la boucle. Notre evenement `go` n'est plus signale par personne,
@@ -172,7 +195,8 @@ static DWORD WINAPI shell_thread_run(void *arg) {
         }
         SetEvent(c->done);
         // Personne n'attend une requete asynchrone : on reveille la boucle, qui dort peut-etre.
-        if (r->op == SHOP_WARM_DIR && r->owner) PostMessageW(r->owner, WM_APP, 0, 0);
+        if ((r->op == SHOP_WARM_DIR || r->op == SHOP_BUILD_MULTI) && r->owner)
+            PostMessageW(r->owner, WM_APP, 0, 0);
     }
     CoUninitialize();
     return 0;
@@ -233,12 +257,27 @@ static int shell_abandon(ShellCtx *c) {
 
 // Attend au plus `wait_ms` la fin de la requete asynchrone en vol, sans jamais depasser le delai
 // de garde compte depuis son depart. 1 = plus rien en vol (finie ou abandonnee) ; 0 = elle court.
+// Fin d'une requete asynchrone constatee (thread revenu) : le resultat d'un BUILD_MULTI est
+// recopie TOUT DE SUITE, avant que le tampon du thread ne serve a autre chose.
+static void shell_async_finished(ShellCtx *c) {
+    if (g_sh_async_op == SHOP_BUILD_MULTI) {
+        int n = c->req.result;
+        if (n < 0) n = 0;
+        if (n > SH_ITEMS_CAP) n = SH_ITEMS_CAP;
+        if (n > 0) memcpy(s_multi_items, c->items, (size_t)n * sizeof(ShellMenuItem));
+        s_multi_n = n;
+        s_multi_missing = (int)s_last_missing;
+        s_multi_done_ticket = g_sh_async_ticket;
+    }
+    g_sh_async = 0;
+}
+
 static int shell_async_settle(DWORD wait_ms) {
     if (!g_sh_async) return 1;
     ShellCtx *c = g_sh;
-    if (!c) { g_sh_async = 0; return 1; }
+    if (!c) { if (g_sh_async_op == SHOP_BUILD_MULTI) s_multi_failed_ticket = g_sh_async_ticket; g_sh_async = 0; return 1; }
     ULONGLONG el = GetTickCount64() - g_sh_async_t0;
-    DWORD left = el >= SH_TIMEOUT_MS ? 0 : (DWORD)(SH_TIMEOUT_MS - el);
+    DWORD left = el >= SH_ASYNC_TIMEOUT_MS ? 0 : (DWORD)(SH_ASYNC_TIMEOUT_MS - el);
     if (wait_ms > left) wait_ms = left;
     int ok;
     if (wait_ms == 0) {
@@ -250,19 +289,20 @@ static int shell_async_settle(DWORD wait_ms) {
         else if (SUCCEEDED(hr))           ok = 1;
         else ok = (WaitForSingleObject(c->done, wait_ms) == WAIT_OBJECT_0);
     }
-    if (ok) { g_sh_async = 0; return 1; }
+    if (ok) { shell_async_finished(c); return 1; }
     if (wait_ms < left) return 0;   // encore dans les temps
-    shell_abandon(c);
+    if (!shell_abandon(c)) { shell_async_finished(c); return 1; }   // revenu de justesse
+    if (g_sh_async_op == SHOP_BUILD_MULTI) s_multi_failed_ticket = g_sh_async_ticket;
     g_sh_async = 0;
     return 1;
 }
 
 // Poste la requete composee dans g_pending et attend sa fin, DELAI BORNE.
 static int shell_call(void) {
-    // Un prechauffage court encore : le thread ne prend qu'une requete a la fois. On attend sa
-    // fin (c'est le seul cas ou il fait attendre l'UI -- un clic droit juste apres l'arrivee
-    // dans un dossier), et le menu qu'on vient chercher est alors deja en cache.
-    shell_async_settle(SH_TIMEOUT_MS);
+    // Une requete asynchrone court encore : le thread ne prend qu'une requete a la fois. On attend
+    // sa fin (au plus le delai synchrone) -- et si elle court TOUJOURS, on renonce : poster par-
+    // dessus ecraserait la requete que le thread est en train de traiter.
+    if (!shell_async_settle(SH_TIMEOUT_MS)) return 0;
     if (!shell_thread_ready()) return 0;
     ShellCtx *c = g_sh;
 
@@ -323,6 +363,10 @@ void shellmenu_invoke(int cmd, HWND owner) {
 }
 void shellmenu_free(void) {
     if (!g_sh_ever) return;   // rien n'a jamais ete construit
+    // Une construction court encore (menu ferme avant l'arrivee de ses verbes) : on n'attend
+    // PAS -- fermer un menu ne doit jamais figer. La prochaine construction commence de toute
+    // facon par liberer le menu precedent.
+    if (!shell_async_settle(0)) return;
     memset(&g_pending, 0, sizeof(g_pending));
     g_pending.op = SHOP_FREE;
     shell_call();
@@ -358,11 +402,55 @@ int shellmenu_warm_dir_async(const char *folder, HWND notify) {
     snprintf(c->path, sizeof(c->path), "%s", folder);
     InterlockedExchange(&c->state, 0);
     g_sh_async    = 1;
+    g_sh_async_op = SHOP_WARM_DIR;
     g_sh_async_t0 = GetTickCount64();
     SetEvent(c->go);
     return 1;
 }
 int shellmenu_async_busy(void) { return !shell_async_settle(0); }
+
+int shellmenu_build_multi_post(const char *const *paths, int n, HWND notify) {
+    if (!paths || n <= 0) return -1;
+    if (!shell_async_settle(0)) return 0;   // le thread est pris : a retenter a l'image suivante
+    if (!shell_thread_ready()) return -1;   // plus de thread shell : le menu restera sans ses verbes
+    size_t total = 0;
+    for (int i = 0; i < n; i++) total += strlen(paths[i]) + 1;
+    char *blob = (char *)malloc(total ? total : 1);
+    if (!blob) return -1;
+    char *w = blob;
+    for (int i = 0; i < n; i++) { size_t l = strlen(paths[i]) + 1; memcpy(w, paths[i], l); w += l; }
+    ShellCtx *c = g_sh;
+    memset(&c->req, 0, sizeof(c->req));
+    c->req.op      = SHOP_BUILD_MULTI;
+    c->req.cap     = SH_ITEMS_CAP;
+    c->req.owner   = notify;
+    c->req.multi   = blob;     // desormais au thread
+    c->req.multi_n = n;
+    c->path[0] = 0;
+    InterlockedExchange(&s_last_missing, 0);
+    InterlockedExchange(&c->state, 0);
+    g_sh_async        = 1;
+    g_sh_async_op     = SHOP_BUILD_MULTI;
+    g_sh_async_ticket = ++s_multi_seq;
+    g_sh_async_t0     = GetTickCount64();
+    SetEvent(c->go);
+    return g_sh_async_ticket;
+}
+
+int shellmenu_build_multi_poll(int ticket, ShellMenuItem *items, int cap, int *n, int *missing) {
+    shell_async_settle(0);   // constate une fin eventuelle (et recopie son resultat)
+    if (ticket == s_multi_done_ticket) {
+        int k = s_multi_n < cap ? s_multi_n : cap;
+        if (k > 0) memcpy(items, s_multi_items, (size_t)k * sizeof(ShellMenuItem));
+        if (n) *n = k;
+        if (missing) *missing = s_multi_missing;
+        s_multi_done_ticket = 0;   // consomme
+        return 1;
+    }
+    if (ticket == s_multi_failed_ticket) return -1;
+    if (g_sh_async && g_sh_async_op == SHOP_BUILD_MULTI && g_sh_async_ticket == ticket) return 0;
+    return -1;   // ni en vol ni rendu : perime (un autre build l'a remplace)
+}
 
 // Etat du menu d'ITEM (clic droit sur un fichier), conserve entre build / expand / invoke.
 // Libere a la fermeture du menu.
@@ -527,18 +615,145 @@ static int shellmenu_build_impl(const char *path, ShellMenuItem *items, int cap)
     psf->lpVtbl->Release(psf);
     CoTaskMemFree(pidl);
     if (FAILED(hr) || !g_cm) { g_cm = NULL; return 0; }
+    return shellmenu_fill_from_cm("item", path, items, cap);
+}
 
+// Seconde moitie commune aux constructions de menu d'ELEMENT : g_cm est pose ; on le complete
+// (IContextMenu2), on peuple un HMENU temporaire avec les verbes et on enumere son niveau racine.
+// Thread du shell uniquement -- d'ou shellmenu_free_impl, jamais la facade (qui repasserait par
+// shell_call depuis le thread meme qu'elle attend).
+static int shellmenu_fill_from_cm(const char *what, const char *label, ShellMenuItem *items, int cap) {
     // IContextMenu2 (facultatif) : permet de PEUPLER les sous-menus a la demande.
     if (FAILED(g_cm->lpVtbl->QueryInterface(g_cm, &IID_IContextMenu2, (void **)&g_cm2))) g_cm2 = NULL;
-
-    // 3) Peuple un HMENU temporaire avec les verbes, puis enumere le niveau racine.
     g_hmenu = CreatePopupMenu();
-    if (!g_hmenu) { shellmenu_free(); return 0; }
+    if (!g_hmenu) { shellmenu_free_impl(); return 0; }
     HRESULT qhr = g_cm->lpVtbl->QueryContextMenu(g_cm, g_hmenu, 0, ID_FIRST, ID_LAST, CMF_NORMAL);
     if (g_cm2) g_cm2->lpVtbl->HandleMenuMsg(g_cm2, WM_INITMENUPOPUP, (WPARAM)g_hmenu, 0);
     int n = enum_hmenu(g_hmenu, items, cap, g_cm);
-    log_items("item", path, qhr, items, n);
+    log_items(what, label, qhr, items, n);
     return n;
+}
+
+// BHID_SFUIObject : defini localement (comme les autres GUID du module).
+static const GUID s_BHID_SFUIObject =
+    { 0x3981e225, 0xf559, 0x11d3, { 0x8e, 0x3a, 0x00, 0xc0, 0x4f, 0x68, 0x37, 0xd5 } };
+
+// Longueur du dossier parent d'un chemin UTF-8 ("C:\a\b.txt" -> 4, "C:\b.txt" -> 3 : la racine
+// garde sa barre). 0 si pas de separateur.
+static size_t parent_len(const char *p) {
+    const char *bs = strrchr(p, '\\');
+    if (!bs) return 0;
+    size_t l = (size_t)(bs - p);
+    if (l == 2 && p[1] == ':') l = 3;
+    return l;
+}
+
+// Menu d'element pour TOUTE la selection. `multi` = n chemins UTF-8 bout a bout ; le premier est
+// l'element CLIQUE. Le shell veut des elements d'un meme dossier pour GetUIObjectOf : ceux du
+// dossier du clique (le cas courant -- une selection dans un listing) y passent, resolus par ce
+// dossier (nom seul, moins couteux qu'un chemin complet a chaque fois). S'il y en a d'ailleurs
+// (resultats de recherche), un tableau d'elements du shell les reunit ; s'il ne sait pas en faire
+// un menu, on se replie sur ceux du dossier du clique. Les elements introuvables sont ignores.
+static int shellmenu_build_multi_impl(const char *multi, int n, ShellMenuItem *items, int cap) {
+    shellmenu_free_impl();
+    g_shell_ctx_bg = 0;
+    InterlockedExchange(&s_last_missing, 0);
+    if (!multi || n <= 0 || cap <= 0) return 0;
+    if (n == 1) return shellmenu_build_impl(multi, items, cap);   // un seul : le chemin habituel
+    ULONGLONG t0 = GetTickCount64();
+    LOG("shellmenu: menu de selection, %d elements a resoudre", n);
+
+    wchar_t w[1024];
+    PIDLIST_ABSOLUTE p0 = NULL;
+    if (MultiByteToWideChar(CP_UTF8, 0, multi, -1, w, 1024) <= 0 ||
+        FAILED(SHParseDisplayName(w, NULL, &p0, 0, NULL)) || !p0)
+        return shellmenu_build_impl(multi, items, cap);   // clique introuvable : meme verdict qu'a l'unite
+    IShellFolder *psf = NULL; PCUITEMID_CHILD c0 = NULL;
+    if (FAILED(SHBindToParent(p0, &IID_IShellFolder, (void **)&psf, &c0)) || !psf) { CoTaskMemFree(p0); return 0; }
+    PIDLIST_ABSOLUTE parent = ILClone(p0);
+    if (parent) ILRemoveLastID((PUIDLIST_RELATIVE)parent);
+
+    PIDLIST_RELATIVE *kids  = (PIDLIST_RELATIVE *)calloc((size_t)n, sizeof(PIDLIST_RELATIVE));
+    PIDLIST_ABSOLUTE *other = (PIDLIST_ABSOLUTE *)calloc((size_t)n, sizeof(PIDLIST_ABSOLUTE));
+    int nk = 0, no = 0, skipped = 0, nused = 0;
+    if (kids && other) {
+        kids[nk++] = ILClone((PCUIDLIST_RELATIVE)c0);
+        size_t pl0 = parent_len(multi);
+        const char *p = multi + strlen(multi) + 1;
+        for (int i = 1; i < n; i++, p += strlen(p) + 1) {
+            if (MultiByteToWideChar(CP_UTF8, 0, p, -1, w, 1024) <= 0) { skipped++; continue; }
+            size_t pl = parent_len(p);
+            if (pl == pl0 && _strnicmp(p, multi, pl) == 0) {   // meme dossier que le clique
+                PIDLIST_RELATIVE k = NULL;
+                const wchar_t *leaf = wcsrchr(w, L'\\');
+                if (leaf && SUCCEEDED(psf->lpVtbl->ParseDisplayName(psf, NULL, NULL, (LPWSTR)(leaf + 1), NULL, &k, NULL)) && k)
+                    kids[nk++] = k;
+                else skipped++;
+            } else {
+                PIDLIST_ABSOLUTE a = NULL;
+                if (SUCCEEDED(SHParseDisplayName(w, NULL, &a, 0, NULL)) && a) other[no++] = a;
+                else skipped++;
+            }
+        }
+        LOG("shellmenu: %d elements resolus en %llu ms (%d d'autres dossiers, %d introuvables)",
+            nk + no, GetTickCount64() - t0, no, skipped);
+        HRESULT hr = E_FAIL;
+        if (no > 0 && parent) {
+            // Plusieurs dossiers : un tableau d'elements du shell, qui sait reunir des parents
+            // differents. Les enfants du dossier du clique y entrent en chemins absolus (combines
+            // ici, liberes ici ; les autres le sont plus bas avec `other`).
+            PIDLIST_ABSOLUTE *comb = (PIDLIST_ABSOLUTE *)calloc((size_t)nk, sizeof(PIDLIST_ABSOLUTE));
+            PIDLIST_ABSOLUTE *all  = (PIDLIST_ABSOLUTE *)calloc((size_t)(nk + no), sizeof(PIDLIST_ABSOLUTE));
+            if (comb && all) {
+                int nc = 0, na = 0;
+                for (int i = 0; i < nk; i++) { PIDLIST_ABSOLUTE a = ILCombine(parent, kids[i]); if (a) { comb[nc++] = a; all[na++] = a; } }
+                for (int i = 0; i < no; i++) all[na++] = other[i];
+                IShellItemArray *sia = NULL;
+                if (SUCCEEDED(SHCreateShellItemArrayFromIDLists((UINT)na, (PCIDLIST_ABSOLUTE_ARRAY)all, &sia)) && sia) {
+                    hr = sia->lpVtbl->BindToHandler(sia, NULL, &s_BHID_SFUIObject, &IID_IContextMenu, (void **)&g_cm);
+                    sia->lpVtbl->Release(sia);
+                }
+                // Le tableau ne sait souvent faire qu'un menu a parent unique. Seconde voie : le
+                // dossier RACINE du shell (le Bureau), dont tout element est descendant -- ses
+                // chemins absolus sont, pour lui, des chemins relatifs, et ils peuvent venir de
+                // dossiers differents.
+                if (FAILED(hr) || !g_cm) {
+                    LOG("shellmenu: tableau d'elements refuse (0x%08lX), essai par le dossier racine", (unsigned long)hr);
+                    g_cm = NULL;
+                    IShellFolder *desk = NULL;
+                    if (SUCCEEDED(SHGetDesktopFolder(&desk)) && desk) {
+                        hr = desk->lpVtbl->GetUIObjectOf(desk, NULL, (UINT)na, (PCUITEMID_CHILD_ARRAY)all,
+                                                         &IID_IContextMenu, NULL, (void **)&g_cm);
+                        desk->lpVtbl->Release(desk);
+                    }
+                }
+                if (SUCCEEDED(hr) && g_cm) nused = na;
+                for (int i = 0; i < nc; i++) CoTaskMemFree(comb[i]);
+            }
+            free(comb); free(all);
+            if (FAILED(hr) || !g_cm) {
+                g_cm = NULL;
+                LOG("shellmenu: selection sur plusieurs dossiers refusee par le shell, repli sur le dossier de l'element clique");
+            }
+        }
+        if (!g_cm) {
+            hr = psf->lpVtbl->GetUIObjectOf(psf, NULL, (UINT)nk, (PCUITEMID_CHILD_ARRAY)kids, &IID_IContextMenu, NULL, (void **)&g_cm);
+            if (FAILED(hr)) g_cm = NULL; else nused = nk;
+        }
+    }
+    for (int i = 0; kids && i < n; i++) if (kids[i]) CoTaskMemFree(kids[i]);
+    for (int i = 0; other && i < no; i++) CoTaskMemFree(other[i]);
+    free(kids); free(other);
+    if (parent) CoTaskMemFree(parent);
+    psf->lpVtbl->Release(psf);
+    CoTaskMemFree(p0);
+    if (!g_cm) return 0;
+
+    char label[1200];
+    snprintf(label, sizeof(label), "%s (+%d autres, %d ignores)", multi, nused - 1, skipped);
+    int r = shellmenu_fill_from_cm("selection", label, items, cap);
+    LOG("shellmenu: menu de %d elements construit en %llu ms", nused, GetTickCount64() - t0);
+    return r;
 }
 
 static int shellmenu_build_bg_impl(const char *folder, ShellMenuItem *items, int cap) {

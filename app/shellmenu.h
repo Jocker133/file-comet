@@ -31,6 +31,17 @@ int  shellmenu_build(const char *path, ShellMenuItem *items, int cap);
 // l'affiche). Le test d'existence a tourne sur le thread du shell, jamais sur celui de l'UI.
 int  shellmenu_last_missing(void);
 
+// Menu shell pour PLUSIEURS elements (la selection), construit SANS que l'interface attende :
+// des extensions examinent chaque element, et une selection de milliers de fichiers y passe du
+// temps -- le menu s'ouvre avec nos actions et les verbes du shell s'y ajoutent a leur arrivee.
+// paths[0] = l'element CLIQUE (c'est lui que vise le verdict "introuvable"). `notify` recoit
+// WM_APP a la fin. Renvoie un ticket > 0, 0 si le thread est pris (a retenter), -1 si impossible.
+// Le menu construit devient le menu COURANT : expand / invoke / free s'y appliquent ensuite.
+int  shellmenu_build_multi_post(const char *const *paths, int n, HWND notify);
+// 1 = pret (items recopies, *n, *missing = l'element clique est introuvable), 0 = encore en
+// cours, -1 = abandonne ou perime.
+int  shellmenu_build_multi_poll(int ticket, ShellMenuItem *items, int cap, int *n, int *missing);
+
 // Idem mais pour le menu du FOND du dossier `folder` (clic droit dans le vide) : verbes
 // "Ouvrir dans le Terminal", "Git Bash here", "Coller", etc. (via IShellFolder::CreateViewObject).
 int  shellmenu_build_bg(const char *folder, ShellMenuItem *items, int cap);

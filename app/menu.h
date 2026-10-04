@@ -205,6 +205,9 @@ void menu_move_cur(int dir);   // navigation clavier : deplace l'item courant (d
 int  menu_x_hit(void);         // 1 si la souris est sur la croix de fermeture du champ
 void entry_abs_path(Pane *pane, int ei, char *out, int cap);  // chemin absolu d'une entree
 void menu_place(float mx, float my, int w, int h);            // (re)positionne le menu ouvert
+// A chaque image : les verbes du shell du menu d'element, construits en fond pour toute la
+// selection, prennent la place de la ligne "Chargement des actions..." quand ils arrivent.
+void menu_shell_pump(int w, int h);
 
 // Defini dans main.c : dispatch d'une action (copier/coller/supprimer/renommer/ouvrir/...).
 void menu_action(int action);
