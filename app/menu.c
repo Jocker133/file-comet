@@ -693,6 +693,7 @@ void menu_open_for_item(int ei, int w, int h) {
     // En mode recherche : Ouvrir/Copier/Couper/Coller/Supprimer (Coller colle dans le dossier
     // de depart de la recherche). SEUL Renommer est exclu (UI inline qui suppose le listing
     // normal -- a faire en suivi).
+    ULONGLONG t_open = GetTickCount64(), t_shell = 0;
     if (!g_menu_arena.base) g_menu_arena = arena_create(2 * 1024 * 1024);
     else                    arena_reset(&g_menu_arena);
     g_menu_nroots = 0;
@@ -797,8 +798,10 @@ void menu_open_for_item(int ei, int w, int h) {
     // --- Verbes du SHELL Windows (apps tierces, sous-menus, "Restaurer les versions"...) ---
     g_shellitem_n = 0;
     if (g_menu_path[0]) {
+        ULONGLONG t_s0 = GetTickCount64();
         g_shellitem_n = shellmenu_build(g_menu_path, g_shellitems,
                                         (int)(sizeof(g_shellitems) / sizeof(g_shellitems[0])));
+        t_shell = GetTickCount64() - t_s0;
         int started = 0;
         for (int i = 0; i < g_shellitem_n; i++) {
             ShellMenuItem *si = &g_shellitems[i];
@@ -853,6 +856,11 @@ void menu_open_for_item(int ei, int w, int h) {
     g_menu_target = ei;
     menu_place((float)g_mouse_x, (float)g_mouse_y, w, h);
     restore_arrow_cursor();   // efface le curseur d'attente laisse par les extensions shell
+    {   ULONGLONG tot = GetTickCount64() - t_open;
+        if (tot >= 100)
+            LOG("menu: ouvert en %llu ms (dont extensions du shell %llu ms), selection %d", tot, t_shell,
+                pane_sel_count(P, 1 << 30));
+    }
 }
 
 // Verbe de FOND a ne pas reprendre (deja fourni, ou bruit type "Affichage/Trier/Actualiser").
