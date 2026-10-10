@@ -39,6 +39,7 @@
 #include "undo.h"        // journal d'annulation des operations sur fichiers // couleur de reperage posee sur un element (menu contextuel)
 #include "itemorder.h"  // ordre manuel d'un dossier (Ctrl+fleches)
 #include "tooltip.h"    // infobulles de survol : service commun (app/tooltip.c)
+#include "ime.h"        // fenetres de l'IME placees au curseur du champ actif
 #include "app.h"        // types & etat partages : Pane, DispRow, ViewState, TreeDir, pool d'onglets
 #include "ui_state.h"   // etat de frame UI partage : souris/clic, arenes, fonts, bande overlay
 #include "menu.h"       // menu contextuel : types/etat/API (rendu extrait dans app/menu.c)
@@ -1912,12 +1913,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 return MA_NOACTIVATE;
             }
             g_activate_pending = 0;
-            return DefWindowProc(hwnd, msg, wparam, lparam);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
         case WM_ACTIVATE:   // focus fenetre : la bande titre change de gris
             g_win_active = (LOWORD(wparam) != WA_INACTIVE);
             g_dirty = 1; if (g_ready) render_frame(hwnd);
-            return DefWindowProc(hwnd, msg, wparam, lparam);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
 
         case WM_MOUSEWHEEL: {
             int delta = GET_WHEEL_DELTA_WPARAM(wparam);          // multiple de 120
@@ -2881,7 +2882,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 // tomber sur le curseur par defaut de la fenetre (pas de SIZEALL ; le glissement
                 // de panneau reste possible au clic, sans indice de curseur particulier).
             }
-            return DefWindowProc(hwnd, msg, wparam, lparam);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
 
         case WM_ERASEBKGND:
             return 1;   // on efface nous-memes (GL) : evite le clignotement au resize
@@ -2911,7 +2912,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         // (sinon l'ancienne grande image est etiree dans la petite fenetre = texte minuscule).
         case WM_SIZING:
             g_in_sizemove = 1;
-            return DefWindowProc(hwnd, msg, wparam, lparam);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
 
         // Drag interactif (resize OU deplacement) : vsync coupe (un present bloquant prendrait
         // du retard sur la souris). Au relachement : vsync retabli + vrai resize + rendu net.
@@ -3628,6 +3629,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             return 0;
         }
 
+        case WM_IME_STARTCOMPOSITION:
+            // Placer composition et candidats AVANT que Windows ne les affiche, sans attendre la
+            // frame suivante ; l'affichage lui-meme reste celui de l'IME (DefWindowProcW).
+            ime_on_start(hwnd);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+
         case WM_CHAR: {
             unsigned int c = (unsigned int)wparam;
 
@@ -3872,7 +3879,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             return 0;
         }
     }
-    return DefWindowProc(hwnd, msg, wparam, lparam);
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
 // (creation du device GPU + presentation + vsync : dans le renderer, cf. renderer_create)
@@ -6579,6 +6586,7 @@ static int draw_colpanel(const Theme *th, int w, int h) {
             }
             count += font_emit_text(&g_frame_arena, &g_font, g_colname_buf, tx, ty,
                                     COL(th->text), px, ry, name_w, rowh);
+            ime_caret(tx + prefix_width(g_colname_buf, g_colname_ef.caret), ty, lh);
             count += push_rect(&g_frame_arena, tx + prefix_width(g_colname_buf, g_colname_ef.caret),
                                ty, 1.5f, lh, COL(th->text), 0, px, ry, pw, rowh);
             continue;
@@ -6637,6 +6645,7 @@ static int grepop_field(const Theme *th, EditField *ef, char *buf, const char *h
     }
     if (buf[0])    count += font_emit_text(&g_frame_arena, &g_font, buf, tx, ty, COL(th->text), fx, fy, tw, fh);
     else if (hint) count += font_emit_text(&g_frame_arena, &g_font, hint, tx, ty, COL(th->text_faint), fx, fy, tw, fh);
+    if (focused) ime_caret(tx + prefix_width(buf, ef->caret), ty, lh);
     if (focused)
         count += push_rect(&g_frame_arena, tx + prefix_width(buf, ef->caret), ty, 1.5f, lh, COL(th->text),
                            0, fx, fy, tw + 8.0f * dpi, fh);
@@ -8398,6 +8407,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         }
         if (fediting) {                    // curseur : FIN (1px), un peu plus haut que le texte
             float caretx = ftx + tx_prefix_width(&g_menu_font, pane->filter_input, g_filter_ef.caret);
+            ime_caret(caretx + 1.0f, fb_y + 3.0f, fb_h - 6.0f);
             count += push_rect(&g_frame_arena, caretx + 1.0f, fb_y + 3.0f, 1.0f, fb_h - 6.0f,
                                COL(th->text), 0, ftx, fb_y, fcw, fb_h);
         }
@@ -9301,6 +9311,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 count += font_emit_text(&g_frame_arena, &g_font, g_rename_buf, x_text_r, ty,
                                         COL(th->text), fx, cy, fw, ch);
                 float caret_x = x_text_r + prefix_width(g_rename_buf, g_rename_caret);
+                ime_caret(caret_x, ty, g_font.line_height);
                 count += push_rect(&g_frame_arena, caret_x, ty, 1.5f, g_font.line_height,
                                    COL(th->text), 0.0f, fx, cy, fw, ch);
             }
@@ -10394,6 +10405,7 @@ static void draw_bcpop(const Theme *th, int w, int h) {
         font_emit_text(&g_small_arena, f, ph2, qx, fcy - lh * 0.5f, COL(th->text_faint), qx, fy, ftw, fieldh);
     }
     { float caretx = qx + tx_prefix_width(f, g_bcpop_query, g_bcpop_ef.caret);
+      ime_caret(caretx + 1.0f, fcy - lh * 0.5f, lh + 4.0f * dpi);
       push_rect(&g_small_arena, caretx + 1.0f, fcy - lh * 0.5f, 1.0f, lh + 4.0f * dpi, COL(th->text), 0, qx, fy, ftw + 4.0f, fieldh); }
     { Color sep = th->text_faint; sep.a = 0.30f;
       push_rect(&g_small_arena, px + 1.0f, fy + fieldh, pw - 2.0f, 1.0f, COL(sep), 0, px, py, pw, ph); }
@@ -11037,6 +11049,7 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
     }
     { float cw = font_text_width(&g_menu_font, g_goto_query);   // curseur FIN et HAUT (1 px x ~23 px)
       float ch2 = 23.0f * dpi;
+      ime_caret(tx + cw + 1.0f, sy + (searchh - ch2) * 0.5f, ch2);
       cnt += push_rect(&g_small_arena, tx + cw + 1.0f, sy + (searchh - ch2) * 0.5f, 1.0f, ch2, COL(goa(th->text, ao)), 0, sx, sy, fldw, searchh); }
     { Color sl = th->text_faint; sl.a = 0.25f;   // separateur sous le champ
       cnt += push_rect(&g_small_arena, sx, sy + searchh, sw, 1.0f, COL(goa(sl, ao)), 0, px, py, pw, ph); }
@@ -11526,6 +11539,7 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     if (g_cmd_query[0]) cnt += font_emit_text(&g_small_arena, &g_menu_font, g_cmd_query, tx, tcy, COL(goa(th->text, ao)), sx, sy, fldw, searchh);
     else                cnt += font_emit_text(&g_small_arena, &g_menu_font, tr(STR_CMD_PROMPT), tx, tcy, COL(goa(th->text_faint, ao)), sx, sy, fldw, searchh);
     { float cw = font_text_width(&g_menu_font, g_cmd_query);
+      ime_caret(tx + cw + 1.0f, tcy, lh);
       cnt += push_rect(&g_small_arena, tx + cw + 1.0f, tcy, 1.5f, lh, COL(goa(th->text, ao)), 0, sx, sy, fldw, searchh); }
     { Color sl = th->text_faint; sl.a = 0.25f;
       cnt += push_rect(&g_small_arena, sx, sy + searchh, sw, 1.0f, COL(goa(sl, ao)), 0, px, py, pw, ph); }
@@ -12199,6 +12213,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         // Curseur : le champ ne se navigue pas (les fleches pilotent la liste), il reste donc
         // toujours en fin de saisie.
         { float cw2 = font_text_width(f, g_opt_search);
+          ime_caret(tx2 + cw2 + 1.0f, tcy, lh);
           push_rect(&g_small_arena, tx2 + cw2 + 1.0f, tcy, 1.5f, lh, COL(goa(th->text, ao)), 0,
                     sx2, sy2, fldw, fieldh); }
         { Color sl = th->text_faint; sl.a = 0.25f;
@@ -14505,6 +14520,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         }
         count += font_emit_text(&g_frame_arena, nf, g_netadd_buf, qx, qy, COL(th->text), px, py, pw, ph);
         { float cx2 = qx + tx_prefix_width(nf, g_netadd_buf, g_netadd_ef.caret);
+          ime_caret(cx2 + 1.0f, qy, nlh);
           count += push_rect(&g_frame_arena, cx2 + 1.0f, qy, 1.5f * g_dpi_scale, nlh,
                              COL(th->text), 0, px, py, pw, ph); }
         ty += fh + 9.0f * g_dpi_scale;
@@ -14606,6 +14622,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             }
             // Caret a sa position (le champ est toujours actif tant que le popup est ouvert).
             float caretx = tx + prefix_width(g_tfpop_search, g_tfpop_ef.caret);
+            ime_caret(caretx + 1.0f, ty, g_font.line_height);
             count += push_rect(&g_frame_arena, caretx + 1.0f, ty, 1.5f, g_font.line_height,
                                COL(th->accent), 0, tx, py, tw, TFPOP_HDR_H);
         }
@@ -15695,7 +15712,9 @@ static void render_frame(HWND hwnd) {
     }
 
     int count = 0;
+    ime_frame_begin();
     Shape *shapes = build_frame_ui(w, h, &count);
+    ime_frame_end(hwnd);   // le champ actif a signale son curseur pendant le dessin
     double _t_e = now_ms();
     prof_add(PROF_BUILD, _t_e - _t_d);
     if (_t_e - _t_d > 30.0) LOG("rf #%d: build_frame_ui %.1f ms (shapes=%d)", g_frame_count, _t_e - _t_d, count);
@@ -16202,7 +16221,7 @@ int main(int argc, char **argv) {
     assert(pNtQueryDirectoryFile && "NtQueryDirectoryFile introuvable dans ntdll");
 
     HINSTANCE inst = GetModuleHandle(NULL);
-    const char *CLASS_NAME = "FileCometWindow";
+    const wchar_t *CLASS_NAME = L"FileCometWindow";
 
     // Echelle DPI initiale (per-monitor v2 declare dans le manifeste -> on recoit de vrais
     // pixels physiques). GetDpiForSystem/GetDpiForWindow charges dynamiquement (Win10 1607+,
@@ -16214,17 +16233,21 @@ int main(int argc, char **argv) {
     GetDpiForWindow_t pGetDpiForWindow = (GetDpiForWindow_t)GetProcAddress(user32, "GetDpiForWindow");
     if (pGetDpiForSystem) g_dpi_scale = (float)pGetDpiForSystem() / 96.0f;
 
-    WNDCLASSA wc = {0};
+    // Fenetre UNICODE : en ANSI, WM_CHAR livrait la page de code du systeme (cp1252) que le code
+    // lisait comme de l'Unicode -- l'euro (AltGr+E) arrivait en 0x80, un caractere de controle,
+    // et tout ce qui sort de cp1252 (grec, cyrillique, une saisie IME chinoise ou japonaise)
+    // en "?". Les versions W de la classe, de DefWindowProc et de la boucle vont ensemble.
+    WNDCLASSW wc = {0};
     wc.style         = CS_OWNDC;   // PAS de CS_DBLCLKS : on detecte le double-clic nous-memes dans
                                    // WM_LBUTTONDOWN (chemin unique) -> "2 clics = 2 actions" partout.
     wc.lpfnWndProc   = window_proc;
     wc.hInstance     = inst;
     wc.lpszClassName = CLASS_NAME;
     wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
-    RegisterClassA(&wc);
+    RegisterClassW(&wc);
 
-    HWND hwnd = CreateWindowExA(
-        0, CLASS_NAME, "File Comet",
+    HWND hwnd = CreateWindowExW(
+        0, CLASS_NAME, L"File Comet",
         WS_OVERLAPPEDWINDOW,
         CW_USEDEFAULT, CW_USEDEFAULT,
         (int)(1600.0f * g_dpi_scale), (int)(950.0f * g_dpi_scale),   // taille de design scalee
@@ -16401,11 +16424,11 @@ int main(int argc, char **argv) {
     while (g_running) {
         MSG msg;
         int _drained = 0;
-        while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
+        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
             _drained++;
             if (msg.message == WM_QUIT) { g_running = 0; break; }
             TranslateMessage(&msg);
-            DispatchMessage(&msg);
+            DispatchMessageW(&msg);
         }
         settings_flush_if_due(hwnd);   // sauvegarde JSON differee (debounce ~1 s apres un changement)
         if (_drained > 1000) LOG("peek drained %d msgs (real storm?)", _drained);

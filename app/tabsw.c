@@ -1,4 +1,5 @@
 #include "tabsw.h"
+#include "ime.h"        // curseur du champ -> fenetres de l'IME
 #include "ui_state.h"   // g_mouse_x/y, g_dirty, g_small_arena, g_menu_font, g_dpi_scale, g_hover_link/text
 #include "tabs.h"       // leaf_with_tab, focus_leaf_set, tab_label, g_root
 #include "places.h"     // places_drive_icon
@@ -124,6 +125,7 @@ void tabsw_draw(const Theme *th, int w, int h, float right_x) {
     }
     // Curseur (toujours visible : on saisit dans ce champ).
     { float caretx = qx + tx_prefix_width(f, g_tabsw_query, g_tabsw_ef.caret);
+      ime_caret(caretx + 1.0f, fcy - lh * 0.5f, lh);
       push_rect(&g_small_arena, caretx + 1.0f, fcy - lh * 0.5f, 1.5f * dpi, lh, COL(th->text), 0, px, py, pw, ph); }
     // Trait separateur sous le champ (#D8).
     // Etait un gris clair opaque (#D8D8D9), donc lumineux sur un fond sombre.
