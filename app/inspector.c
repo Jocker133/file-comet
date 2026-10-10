@@ -1340,7 +1340,7 @@ static int text_button(const Theme *th, float x, float y, float bw, float bh,
                        float clx, float cly, float clw, float clh, int *cnt) {
     Color c;
     int st = button_frame(&g_frame_arena, th, &BTN_SEGMENT, x, y, bw, bh, active ? BTN_ACTIVE : 0,
-                          1.0f, clx, cly, clw, clh, cnt, &c);
+                          1.0f, clx, cly, clw, clh, cnt, &c, 0);
     float tw = font_text_width(f, txt);
     float tx = x + (bw - tw) * 0.5f, ty = y + (bh - f->line_height) * 0.5f;
     if (f == &g_font) *cnt += font_emit_text(&g_frame_arena, f, txt, tx, ty, COL(c), clx, cly, clw, clh);
@@ -1525,7 +1525,7 @@ static void toggle_glyph(float cx, float cy, float r, int kind, int on, Color c,
 static int toggle_button(const Theme *th, float x, float y, float bw, float bh, int kind, int on,
                          float clx, float cly, float clw, float clh, int *cnt) {
     int st = button_frame(&g_frame_arena, th, &BTN_SEGMENT, x, y, bw, bh, 0, 1.0f,
-                          clx, cly, clw, clh, cnt, NULL);
+                          clx, cly, clw, clh, cnt, NULL, 0);
     // Meme POIDS VISUEL que les icones voisines. Elles recoivent th->text et sortent a
     // #878787 : leur trait, dessine par la police, est plus FIN qu'un pixel et s'eclaircit
     // donc tout seul par couverture partielle. Notre capsule SDF, elle, couvre le pixel
@@ -1551,7 +1551,7 @@ static void group_frame(const Theme *th, float x, float y, float w, float h,
 static int icon_button(const Theme *th, float x, float y, float w, float h, unsigned int cp,
                        int active, float clx, float cly, float clw, float clh, int *cnt) {
     return (button_icon(&g_frame_arena, &g_font, th, &BTN_SEGMENT, x, y, w, h, cp, 0.0f,
-                        active ? BTN_ACTIVE : 0, 1.0f, clx, cly, clw, clh, cnt) & BTN_CLICKED) != 0;
+                        active ? BTN_ACTIVE : 0, 1.0f, clx, cly, clw, clh, cnt, 0) & BTN_CLICKED) != 0;
 }
 
 // Bouton ICONE dessine ENTIEREMENT dans la bande "petite police" (g_small_arena). La carte
@@ -1562,7 +1562,7 @@ static int icon_button(const Theme *th, float x, float y, float w, float h, unsi
 static int sm_icon_button(const Theme *th, const ButtonStyle *st, float x, float y, float sz,
                           unsigned int cp, int active, float clx, float cly, float clw, float clh) {
     return (button_icon(&g_small_arena, &g_menu_font, th, st, x, y, sz, sz, cp, sz * 0.6f,
-                        active ? BTN_ACTIVE : 0, 1.0f, clx, cly, clw, clh, NULL) & BTN_CLICKED) != 0;
+                        active ? BTN_ACTIVE : 0, 1.0f, clx, cly, clw, clh, NULL, 0) & BTN_CLICKED) != 0;
 }
 
 // Une ligne "libelle a gauche (gris), valeur a droite (noir)" de la carte d'infos.

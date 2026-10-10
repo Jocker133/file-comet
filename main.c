@@ -1437,6 +1437,9 @@ float   g_menu_view_h = 0.0f;  // hauteur VISIBLE du menu (= contenu, ou borne s
 int     g_menu_shape_start = -1;   // 1er index de shape du menu (pour la passe de rendu dediee)
 int     g_menu_shape_n = 0;        // nb de shapes du menu
 int            g_overlay_start = 0;       // 1er index des OVERLAYS (menu + popups) -- extern dans ui_state.h
+
+// Identifiants de FOCUS clavier (cf. focus_item) : stables d'une frame a l'autre, 0 = aucun.
+enum { FOC_BM_YES = 1, FOC_BM_NO };   // dialogue "retirer ce marque-page ?"
 // (forward decls menu -> menu.h)
 
 // Verbes shell de 1er niveau extraits a l'ouverture (temporaire ; les libelles sont ensuite
@@ -2970,6 +2973,15 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             break;
 
         case WM_KEYDOWN: {
+            // Dialogue "retirer ce marque-page ?" : MODAL, il prend TOUT le clavier. Avant, il ne
+            // repondait qu'a la souris -- ni Echap, ni Entree : on ne pouvait pas en sortir au clavier.
+            if (g_bm_confirm) {
+                if (wparam == VK_ESCAPE) { g_bm_confirm = 0; g_bm_confirm_idx = -1; focus_set(0); }
+                else if (wparam == VK_TAB) focus_key_tab((GetKeyState(VK_SHIFT) & 0x8000) != 0);
+                else if (wparam == VK_RETURN || wparam == VK_SPACE) focus_key_activate();
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             // DEBUG : F10 bascule la grille d'icones ; PgUp/PgDn defile la plage de codepoints.
             if (wparam == VK_F10) {
                 g_icongrid = !g_icongrid; if (g_icongrid) g_icongrid_base = 0xE700;
@@ -3636,6 +3648,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             return DefWindowProcW(hwnd, msg, wparam, lparam);
 
         case WM_CHAR: {
+            if (g_bm_confirm) return 0;   // dialogue modal : ses touches sont deja traitees (WM_KEYDOWN)
             unsigned int c = (unsigned int)wparam;
 
             // Assemblage des paires de surrogates : un caractere hors BMP (emoji, CJK
@@ -10359,7 +10372,7 @@ static void draw_bcpop(const Theme *th, int w, int h) {
                       (b == 2) ? (!P->is_thispc && (int)strlen(P->dir) > 3) : 1;
             Color gc;
             button_frame(&g_small_arena, th, b == 3 ? &BTN_CARD_CLOSE : &BTN_CARD, bx2, fy, btnw, fieldh,
-                         ben ? 0 : BTN_DISABLED, 1.0f, px, py, pw, ph, NULL, &gc);
+                         ben ? 0 : BTN_DISABLED, 1.0f, px, py, pw, ph, NULL, &gc, 0);
             if (b == 3) draw_cross_icon(&g_small_arena, bx2 + btnw * 0.5f, fy + fieldh * 0.5f, gc, px, py, pw, ph);
             else        draw_nav_arrow (&g_small_arena, bx2 + btnw * 0.5f, fy + fieldh * 0.5f, b, gc, px, py, pw, ph);
         }
@@ -11010,7 +11023,7 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
                       (b == 2) ? (!P->is_thispc && (int)strlen(P->dir) > 3) : 1;
             Color gc;
             int bst = button_frame(&g_small_arena, th, b == 3 ? &BTN_CARD_CLOSE : &BTN_CARD, bx, sy, btnw, searchh,
-                                   ben ? 0 : BTN_DISABLED, ao, sx, sy, sw, searchh, &cnt, &gc);
+                                   ben ? 0 : BTN_DISABLED, ao, sx, sy, sw, searchh, &cnt, &gc, 0);
             if (b == 3) cnt += draw_cross_icon(&g_small_arena, bx + btnw * 0.5f, sy + searchh * 0.5f, gc, sx, sy, sw, searchh);
             else        cnt += draw_nav_arrow (&g_small_arena, bx + btnw * 0.5f, sy + searchh * 0.5f, b, gc, sx, sy, sw, searchh);
             if (bst & BTN_CLICKED) {
@@ -11524,12 +11537,12 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
         // Densite : compresse/agrandit la hauteur des lignes.
         if (button_icon(&g_small_arena, &g_menu_font, th, &BTN_CARD, clusterx, sy, btnw, searchh,
                         g_cmd_dense ? ICON_VIEWDET : ICON_VIEWLIST, 14.0f * dpi, 0, ao,
-                        sx, sy, sw, searchh, &cnt) & BTN_CLICKED) { g_cmd_dense = !g_cmd_dense; g_dirty = 1; }
+                        sx, sy, sw, searchh, &cnt, 0) & BTN_CLICKED) { g_cmd_dense = !g_cmd_dense; g_dirty = 1; }
     }
     {
         // Fermer (X).
         if (button_icon(&g_small_arena, &g_menu_font, th, &BTN_CARD_CLOSE, clusterx + btnw, sy, btnw, searchh,
-                        ICON_WIN_CLOSE, 13.0f * dpi, 0, ao, sx, sy, sw, searchh, &cnt) & BTN_CLICKED)
+                        ICON_WIN_CLOSE, 13.0f * dpi, 0, ao, sx, sy, sw, searchh, &cnt, 0) & BTN_CLICKED)
             { g_cmd_open = 0; g_dirty = 1; }
     }
     float fldw = clusterx - sx - 6.0f * dpi;
@@ -12191,11 +12204,11 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         // reglages -- la description aide a les decouvrir, pas a les retrouver.
         if (button_icon(&g_small_arena, f, th, &BTN_CARD, clusterx, sy2, btnw, fieldh,
                         g_opt_dense ? ICON_VIEWDET : ICON_VIEWLIST, 14.0f * dpi, 0, ao,
-                        sx2, sy2, sw2, fieldh, NULL) & BTN_CLICKED)
+                        sx2, sy2, sw2, fieldh, NULL, 0) & BTN_CLICKED)
             { g_opt_dense = !g_opt_dense; g_click = 0; g_dirty = 1; }
         // FERMER.
         if (button_icon(&g_small_arena, f, th, &BTN_CARD_CLOSE, clusterx + btnw, sy2, btnw, fieldh,
-                        ICON_WIN_CLOSE, 13.0f * dpi, 0, ao, sx2, sy2, sw2, fieldh, NULL) & BTN_CLICKED)
+                        ICON_WIN_CLOSE, 13.0f * dpi, 0, ao, sx2, sy2, sw2, fieldh, NULL, 0) & BTN_CLICKED)
             { g_opt_open = 0; g_click = 0; g_dirty = 1; }
 
         float fldw = clusterx - sx2 - 6.0f * dpi;
@@ -13467,13 +13480,13 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // Popup "retirer ce marque-page ?" : MODAL. Tout clic le ferme ; "Oui" supprime,
     // "Annuler"/ailleurs annule. On consomme le clic (la liste/sidebar ne reagit pas derriere).
     if (g_bm_confirm) {
-        if (g_bm_confirm_idx < 0 || g_bm_confirm_idx >= g_bm_n) { g_bm_confirm = 0; g_bm_confirm_idx = -1; }
+        if (g_bm_confirm_idx < 0 || g_bm_confirm_idx >= g_bm_n) { g_bm_confirm = 0; g_bm_confirm_idx = -1; focus_set(0); }
         else if (g_click || g_dblclick) {
             float px, py, pw, ph, ox, oy, ow, oh, ax, ay, aw, ah;
             bm_confirm_geom(w, h, &px, &py, &pw, &ph, &ox, &oy, &ow, &oh, &ax, &ay, &aw, &ah);
             int inOui = g_mouse_x >= ox && g_mouse_x < ox + ow && g_mouse_y >= oy && g_mouse_y < oy + oh;
             if (inOui) { bookmark_remove(g_bm_confirm_idx); settings_mark_dirty(); }
-            g_bm_confirm = 0; g_bm_confirm_idx = -1;
+            g_bm_confirm = 0; g_bm_confirm_idx = -1; focus_set(0);
             g_click = 0; g_dblclick = 0;
         }
     }
@@ -13846,7 +13859,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     }
                     if (!b->is_thispc && !g_bm_dead[bi]) dnd_reg_rect(sx, sy, sw, row_h, 1, b->path);   // marque-page = cible du drag
                     if (rhov && g_click) {
-                        if (on_trash) { g_bm_confirm = 1; g_bm_confirm_idx = bi; g_bm_confirm_x = trx; g_bm_confirm_y = sy + row_h; }
+                        if (on_trash) { g_bm_confirm = 1; g_bm_confirm_idx = bi; g_bm_confirm_x = trx; g_bm_confirm_y = sy + row_h;
+                                       focus_set(FOC_BM_YES); }   // Entree confirme, comme un clic sur "Oui"
                         else if (g_bm_dead[bi])   // mort : pas de navigation (la poubelle reste active)
                             toast((i18n_get_lang() == LANG_FR) ? "Emplacement introuvable" : "Location not found");
                         else          snprintf(g_nav_path, sizeof(g_nav_path), "%s", b->path);
@@ -14541,21 +14555,16 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         // Question.
         count += font_emit_text(&g_frame_arena, &g_font, tr(STR_BM_CONFIRM), px + 14.0f, py + 14.0f,
                                 COL(th->text), px, py, pw, ph);
-        // Bouton "Oui" (accent) + "Annuler" (neutre).
-        int oui_h = g_mouse_x >= ox && g_mouse_x < ox + ow && g_mouse_y >= oy && g_mouse_y < oy + oh;
-        int ann_h = g_mouse_x >= ax && g_mouse_x < ax + aw && g_mouse_y >= ay && g_mouse_y < ay + ah;
-        Color oui_bg = th->accent; if (oui_h) { oui_bg.r *= 0.92f; oui_bg.g *= 0.92f; oui_bg.b *= 0.92f; }
-        count += push_rect(&g_frame_arena, ox, oy, ow, oh, COL(oui_bg), 5, 0, 0, (float)w, (float)h);
-        Color white = { 1.0f, 1.0f, 1.0f, 1.0f };
-        { const char *t = tr(STR_BM_YES); float tw2 = font_text_width(&g_font, t);
-          count += font_emit_text(&g_frame_arena, &g_font, t, ox + (ow - tw2) * 0.5f,
-                                  oy + (oh - g_font.line_height) * 0.5f, COL(white), ox, oy, ow, oh); }
-        Color ann_bg = ann_h ? th->hover : (Color){ th->text_faint.r, th->text_faint.g, th->text_faint.b, 0.16f };
-        count += push_rect(&g_frame_arena, ax, ay, aw, ah, COL(ann_bg), 5, 0, 0, (float)w, (float)h);
-        { const char *t = tr(STR_BM_CANCEL); float tw2 = font_text_width(&g_font, t);
-          count += font_emit_text(&g_frame_arena, &g_font, t, ax + (aw - tw2) * 0.5f,
-                                  ay + (ah - g_font.line_height) * 0.5f, COL(th->text), ax, ay, aw, ah); }
-        if (oui_h || ann_h) g_hover_link = 1;
+        // Bouton "Oui" (action principale) + "Annuler". Le clic souris est traite plus haut,
+        // avant l'emission ; ici n'arrive que l'activation au CLAVIER (Entree / Espace sur le
+        // bouton qui a le focus -- cf. WM_KEYDOWN).
+        int ry = button_text(&g_frame_arena, &g_font, th, &BTN_PRIMARY, ox, oy, ow, oh, tr(STR_BM_YES),
+                             0, 1.0f, 0, 0, (float)w, (float)h, &count, FOC_BM_YES);
+        int rn = button_text(&g_frame_arena, &g_font, th, &BTN_SECONDARY, ax, ay, aw, ah, tr(STR_BM_CANCEL),
+                             0, 1.0f, 0, 0, (float)w, (float)h, &count, FOC_BM_NO);
+        if (ry & BTN_CLICKED) { bookmark_remove(g_bm_confirm_idx); settings_mark_dirty(); }
+        if ((ry | rn) & BTN_CLICKED) { g_bm_confirm = 0; g_bm_confirm_idx = -1; focus_set(0); g_dirty = 1; }
+        if ((ry | rn) & BTN_HOVERED) g_hover_link = 1;
     }
 
     // 5b) Popup "filtre par type", APRES le menu (donc au-dessus de tout sauf le drag).
@@ -15713,7 +15722,9 @@ static void render_frame(HWND hwnd) {
 
     int count = 0;
     ime_frame_begin();
+    focus_frame_begin();   // les elements focusables se redeclarent a chaque frame
     Shape *shapes = build_frame_ui(w, h, &count);
+    focus_frame_end();
     ime_frame_end(hwnd);   // le champ actif a signale son curseur pendant le dessin
     double _t_e = now_ms();
     prof_add(PROF_BUILD, _t_e - _t_d);

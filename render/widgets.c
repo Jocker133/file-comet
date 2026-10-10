@@ -55,15 +55,87 @@ const ButtonStyle BTN_SEGMENT    = { 3.0f, 2.0f, 4.0f, BTN_HOVER_ACCENT,  0 };
 const ButtonStyle BTN_CARD       = { 2.0f, 4.0f, 5.0f, BTN_HOVER_NEUTRAL, 1 };
 // Fermer : le survol prend le rouge franc -- un rouge pale se lisait comme un bouton grise.
 const ButtonStyle BTN_CARD_CLOSE = { 2.0f, 4.0f, 5.0f, BTN_HOVER_DANGER,  1 };
+// Boutons de DIALOGUE, pleins au repos : l'action principale en accent (texte blanc, assombrie de
+// 8 % au survol), l'autre en fond discret. Valeurs du dialogue "retirer ce marque-page ?".
+const ButtonStyle BTN_PRIMARY    = { 0.0f, 0.0f, 5.0f, BTN_HOVER_ACCENT,  0, BTN_FILL_ACCENT };
+const ButtonStyle BTN_SECONDARY  = { 0.0f, 0.0f, 5.0f, BTN_HOVER_NEUTRAL, 0, BTN_FILL_SUBTLE };
+
+// --- Focus clavier ---
+#define FOCUS_MAX 64
+static FocusId s_focus;                       // element qui a le focus (0 : aucun)
+static FocusId s_order[FOCUS_MAX], s_prev[FOCUS_MAX];
+static int     s_norder, s_nprev;
+static int     s_activate;                    // Entree/Espace en attente pour s_focus
+
+void focus_frame_begin(void) {
+    memcpy(s_prev, s_order, sizeof(FocusId) * (size_t)s_norder);
+    s_nprev = s_norder;
+    s_norder = 0;
+}
+// Une activation que personne n'a prise (l'element n'est plus dessine) ne doit pas survivre :
+// elle cliquerait un bouton plus tard, sans qu'on ait rien appuye.
+void focus_frame_end(void) { s_activate = 0; }
+
+int focus_item(FocusId id) {
+    if (!id) return 0;
+    if (s_norder < FOCUS_MAX) s_order[s_norder++] = id;
+    return id == s_focus;
+}
+void    focus_set(FocusId id) { s_focus = id; s_activate = 0; }
+FocusId focus_get(void)       { return s_focus; }
+
+// Tab entre deux frames : l'ordre est celui de la frame d'avant, la derniere dessinee. Un focus
+// absent de cet ordre (rien n'avait le focus) part du premier element -- ou du dernier a rebours.
+void focus_key_tab(int backwards) {
+    if (s_nprev <= 0) return;
+    int i = -1;
+    for (int k = 0; k < s_nprev; k++) if (s_prev[k] == s_focus) { i = k; break; }
+    if (i < 0) i = backwards ? 0 : s_nprev - 1;
+    i = (i + (backwards ? s_nprev - 1 : 1)) % s_nprev;
+    s_focus = s_prev[i];
+}
+
+int focus_key_activate(void) {
+    for (int k = 0; k < s_nprev; k++)
+        if (s_prev[k] == s_focus && s_focus) { s_activate = 1; return 1; }
+    return 0;
+}
+
+int focus_activated(FocusId id) {
+    if (!id || !s_activate || id != s_focus) return 0;
+    s_activate = 0;
+    return 1;
+}
+
+int focus_ring(Arena *a, const Theme *th, float x, float y, float w, float h, float radius,
+               float clx, float cly, float clw, float clh) {
+    float s = g_dpi_scale, o = 2.0f * s, r = radius * s + o;
+    Color c = th->accent;
+    return push_ring4(a, x - o, y - o, w + 2.0f * o, h + 2.0f * o, COL(c), r, r, r, r, 1.5f * s,
+                      clx, cly, clw, clh);
+}
 
 int button_frame(Arena *a, const Theme *th, const ButtonStyle *st,
                  float x, float y, float w, float h, int flags, float opacity,
-                 float clx, float cly, float clw, float clh, int *cnt, Color *content) {
+                 float clx, float cly, float clw, float clh, int *cnt, Color *content,
+                 FocusId id) {
     float s = g_dpi_scale;
     int disabled = (flags & BTN_DISABLED) != 0, active = (flags & BTN_ACTIVE) != 0;
     int hov = !disabled && g_mouse_x >= x && g_mouse_x < x + w && g_mouse_y >= y && g_mouse_y < y + h;
+    int focused = !disabled && focus_item(id);
     int n = 0;
-    if (active || hov) {
+    if (st->fill != BTN_FILL_NONE) {   // bouton plein : visible au repos, nuance au survol
+        Color fill;
+        if (st->fill == BTN_FILL_ACCENT) {
+            fill = th->accent;
+            if (hov) { fill.r *= 0.92f; fill.g *= 0.92f; fill.b *= 0.92f; }
+        } else {
+            fill = hov ? th->hover : th->text_faint;
+            if (!hov) fill.a = 0.16f;
+        }
+        fill.a *= opacity;
+        n += push_rect(a, x, y, w, h, COL(fill), st->radius * s, clx, cly, clw, clh);
+    } else if (active || hov) {
         Color fill = active                            ? theme_hover_fill(th)
                    : (st->hover == BTN_HOVER_ACCENT)   ? theme_hover_fill(th)
                    : (st->hover == BTN_HOVER_NEUTRAL)  ? th->hover
@@ -78,7 +150,8 @@ int button_frame(Arena *a, const Theme *th, const ButtonStyle *st,
         // l'indisponible (cliquable, mais discret) -- jamais noir avant le survol.
         Color c;
         if (disabled)                                   { c = th->text_faint; c.a = 0.45f; }
-        else if (hov && st->hover == BTN_HOVER_DANGER)  c = (Color){ 1.0f, 1.0f, 1.0f, 1.0f };
+        else if ((hov && st->hover == BTN_HOVER_DANGER) || st->fill == BTN_FILL_ACCENT)
+                                                        c = (Color){ 1.0f, 1.0f, 1.0f, 1.0f };
         else if (hov || active || !st->quiet)           c = th->text;
         else c = (Color){ th->text_faint.r * 0.7f + th->text.r * 0.3f,
                           th->text_faint.g * 0.7f + th->text.g * 0.3f,
@@ -86,16 +159,20 @@ int button_frame(Arena *a, const Theme *th, const ButtonStyle *st,
         c.a *= opacity;
         *content = c;
     }
+    if (focused) n += focus_ring(a, th, x, y, w, h, st->radius, clx, cly, clw, clh);
     if (cnt) *cnt += n;
     // Le 2e clic d'un double-clic compte comme un clic : un bouton ne connait pas le double-clic.
-    return (hov ? BTN_HOVERED : 0) | ((hov && (g_click || g_dblclick)) ? BTN_CLICKED : 0);
+    // Entree / Espace sur le bouton qui a le focus valent un clic.
+    int clicked = (hov && (g_click || g_dblclick)) || (focused && focus_activated(id));
+    return (hov ? BTN_HOVERED : 0) | (clicked ? BTN_CLICKED : 0);
 }
 
 int button_icon(Arena *a, Font *f, const Theme *th, const ButtonStyle *st,
                 float x, float y, float w, float h, unsigned int cp, float glyph_px,
-                int flags, float opacity, float clx, float cly, float clw, float clh, int *cnt) {
+                int flags, float opacity, float clx, float cly, float clw, float clh, int *cnt,
+                FocusId id) {
     Color c;
-    int r = button_frame(a, th, st, x, y, w, h, flags, opacity, clx, cly, clw, clh, cnt, &c);
+    int r = button_frame(a, th, st, x, y, w, h, flags, opacity, clx, cly, clw, clh, cnt, &c, id);
     int n = font_emit_icon_sized(a, f, cp, x, y, w, h, glyph_px > 0.0f ? glyph_px : h * 0.65f,
                                  COL(c), clx, cly, clw, clh);
     if (cnt) *cnt += n;
@@ -104,9 +181,10 @@ int button_icon(Arena *a, Font *f, const Theme *th, const ButtonStyle *st,
 
 int button_text(Arena *a, Font *f, const Theme *th, const ButtonStyle *st,
                 float x, float y, float w, float h, const char *txt,
-                int flags, float opacity, float clx, float cly, float clw, float clh, int *cnt) {
+                int flags, float opacity, float clx, float cly, float clw, float clh, int *cnt,
+                FocusId id) {
     Color c;
-    int r = button_frame(a, th, st, x, y, w, h, flags, opacity, clx, cly, clw, clh, cnt, &c);
+    int r = button_frame(a, th, st, x, y, w, h, flags, opacity, clx, cly, clw, clh, cnt, &c, id);
     float tw = font_text_width(f, txt);
     int n = font_emit_text(a, f, txt, x + (w - tw) * 0.5f, y + (h - f->line_height) * 0.5f,
                            COL(c), clx, cly, clw, clh);
@@ -165,7 +243,7 @@ int toolbar_button(const Theme *th, float x, float y, float bw, float bh,
     // Pas de curseur "main" sur les boutons de barre d'outils : on garde la fleche standard.
     // Fond seulement au survol (plat au repos, facon native) : plus propre que des boites.
     int st = button_frame(&g_frame_arena, th, &BTN_TOOLBAR, x, y, bw, bh, enabled ? 0 : BTN_DISABLED,
-                          1.0f, clx, cly, clw, clh, pcount, NULL);
+                          1.0f, clx, cly, clw, clh, pcount, NULL, 0);
     Color tc = enabled ? th->text : th->text_faint;
     // Icone vectorielle (police d'icones) centree dans le bouton.
     // Glyphe REDUIT (~13px) : les fleches de nav natives sont plus petites que notre icon_em.

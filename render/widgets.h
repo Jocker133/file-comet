@@ -41,17 +41,40 @@ int push_card(Arena *a, const Theme *th, const CardStyle *st,
 // unique : BLEU dans la fenetre (barre d'outils, groupes), GRIS dans une carte (meme teinte que
 // les lignes des popups), ROUGE pour fermer une carte. L'etat ACTIF est toujours la pastille bleue.
 typedef enum { BTN_HOVER_ACCENT, BTN_HOVER_NEUTRAL, BTN_HOVER_DANGER } BtnHover;
+// Fond AU REPOS : aucun (le bouton n'apparait qu'au survol), ou plein -- les boutons d'un
+// dialogue, qu'on doit voir avant de les survoler.
+typedef enum { BTN_FILL_NONE, BTN_FILL_ACCENT, BTN_FILL_SUBTLE } BtnFill;
 typedef struct ButtonStyle {
     float    inset_x, inset_y;   // retrait de la pastille dans la cellule, px logiques
     float    radius;             // px logiques
     BtnHover hover;
     int      quiet;              // contenu adouci au repos, fonce au survol (bouton pose dans une carte)
+    BtnFill  fill;
 } ButtonStyle;
 
 extern const ButtonStyle BTN_TOOLBAR;      // barre d'outils : la cellule entiere s'allume
 extern const ButtonStyle BTN_SEGMENT;      // bouton d'un groupe encadre : pastille en retrait
 extern const ButtonStyle BTN_CARD;         // bouton pose dans une carte (palette, popup)
 extern const ButtonStyle BTN_CARD_CLOSE;   // fermer, dans une carte
+extern const ButtonStyle BTN_PRIMARY;      // action principale d'un dialogue : plein, accent
+extern const ButtonStyle BTN_SECONDARY;    // autre action d'un dialogue : plein, discret
+
+// --- FOCUS CLAVIER ----------------------------------------------------------------------------
+// Mode immediat : chaque element focusable se DECLARE a chaque frame, dans l'ordre de lecture,
+// avec un identifiant stable (FocusId, 0 = non focusable). Tab / Maj+Tab font circuler le focus
+// dans l'ordre de la frame precedente ; Entree / Espace activent l'element qui l'a.
+typedef unsigned int FocusId;
+void    focus_frame_begin(void);
+void    focus_frame_end(void);
+int     focus_item(FocusId id);       // declare l'element ; 1 s'il a le focus
+void    focus_set(FocusId id);        // donne le focus (0 : personne)
+FocusId focus_get(void);
+void    focus_key_tab(int backwards); // touche Tab
+int     focus_key_activate(void);     // Entree / Espace : 1 si un element l'a recue
+int     focus_activated(FocusId id);  // l'element `id` a ete active au clavier cette frame
+// Anneau de focus autour de la cellule (x, y, w, h) de rayon `radius` (px logiques).
+int     focus_ring(Arena *a, const Theme *th, float x, float y, float w, float h, float radius,
+                   float clx, float cly, float clw, float clh);
 
 enum { BTN_ACTIVE = 1, BTN_DISABLED = 2 };   // drapeaux d'entree
 enum { BTN_HOVERED = 1, BTN_CLICKED = 2 };   // bits de retour
@@ -60,20 +83,24 @@ enum { BTN_HOVERED = 1, BTN_CLICKED = 2 };   // bits de retour
 // ne repond pas : une commande qui s'eclaire sous le curseur promet une action. *content recoit la
 // couleur du contenu (glyphe, texte, dessin) selon l'etat. `opacity` multiplie tout (fondu).
 // Les shapes s'ajoutent a *cnt si cnt != NULL (compte indicatif : chaque bande se compte par sa
-// position, cf. ShapeStream). Renvoie BTN_HOVERED | BTN_CLICKED.
+// position, cf. ShapeStream). `id` != 0 : bouton focusable (anneau de focus, et Entree /
+// Espace le cliquent quand il a le focus). Renvoie BTN_HOVERED | BTN_CLICKED.
 int button_frame(Arena *a, const Theme *th, const ButtonStyle *st,
                  float x, float y, float w, float h, int flags, float opacity,
-                 float clx, float cly, float clw, float clh, int *cnt, Color *content);
+                 float clx, float cly, float clw, float clh, int *cnt, Color *content,
+                 FocusId id);
 
 // Bouton a GLYPHE de la police `f`, centre, de `glyph_px` pixels (0 = 65 % de la hauteur).
 int button_icon(Arena *a, Font *f, const Theme *th, const ButtonStyle *st,
                 float x, float y, float w, float h, unsigned int cp, float glyph_px,
-                int flags, float opacity, float clx, float cly, float clw, float clh, int *cnt);
+                int flags, float opacity, float clx, float cly, float clw, float clh, int *cnt,
+                FocusId id);
 
 // Bouton TEXTE, centre.
 int button_text(Arena *a, Font *f, const Theme *th, const ButtonStyle *st,
                 float x, float y, float w, float h, const char *txt,
-                int flags, float opacity, float clx, float cly, float clw, float clh, int *cnt);
+                int flags, float opacity, float clx, float cly, float clw, float clh, int *cnt,
+                FocusId id);
 
 // Cadre d'un GROUPE de boutons (BTN_SEGMENT) : trait fin, fond de la barre.
 void button_group(Arena *a, const Theme *th, float x, float y, float w, float h,
