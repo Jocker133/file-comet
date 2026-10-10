@@ -70,6 +70,28 @@ static void test_commit_grows_across_pages(void) {
     arena_destroy(&a);
 }
 
+// Flux de formes : le compte se LIT dans l'arene. Des donnees de mise en page poussees AVANT le
+// debut ne comptent pas (un octet impair desaligne meme le debut) ; un octet pousse PENDANT
+// l'emission rompt le flux, et shape_stream_whole le voit.
+static void test_shape_stream(void) {
+    Arena a = arena_create(1 << 20);
+    arena_push(&a, 13, 1);                        // mise en page : taille quelconque
+    ShapeStream s;
+    shape_stream_begin(&s, &a);
+    CHECK_EQ(shape_stream_count(&s), 0);
+    CHECK(((size_t)shape_stream_base(&s) % __alignof(Shape)) == 0);
+    for (int i = 0; i < 3; i++)
+        push_rect(&a, 10.0f * (float)i, 0, 8, 8, 1, 1, 1, 1, 0, 0, 0, 1000, 1000);
+    CHECK_EQ(shape_stream_count(&s), 3);
+    CHECK(shape_stream_whole(&s));
+    CHECK(shape_stream_base(&s)[2].x == 20.0f);   // le tableau est bien contigu depuis le debut
+    push_rect(&a, 5000, 5000, 8, 8, 1, 1, 1, 1, 0, 0, 0, 1000, 1000);   // hors clip : retiree
+    CHECK_EQ(shape_stream_count(&s), 3);
+    arena_push(&a, 1, 1);                         // autre chose qu'une Shape
+    CHECK(!shape_stream_whole(&s));
+    arena_destroy(&a);
+}
+
 static void test_reset_reuses_memory(void) {
     Arena a = arena_create(1 << 20);
     void *first = arena_push(&a, 256, 1);
@@ -2530,6 +2552,7 @@ int main(void) {
     RUN_TEST(test_alignment);
     RUN_TEST(test_commit_grows_across_pages);
     RUN_TEST(test_reset_reuses_memory);
+    RUN_TEST(test_shape_stream);
     RUN_TEST(test_pop_to);
 
     RUN_TEST(test_ui_vertical_flow);

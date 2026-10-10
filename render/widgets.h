@@ -59,8 +59,8 @@ enum { BTN_HOVERED = 1, BTN_CLICKED = 2 };   // bits de retour
 // Fond et etat d'un bouton sur la cellule (x, y, w, h). Un bouton INDISPONIBLE ne s'allume pas et
 // ne repond pas : une commande qui s'eclaire sous le curseur promet une action. *content recoit la
 // couleur du contenu (glyphe, texte, dessin) selon l'etat. `opacity` multiplie tout (fondu).
-// Les shapes s'ajoutent a *cnt si cnt != NULL : NULL pour une arene dont la bande ne se compte
-// pas (g_small_arena -- regle des bandes). Renvoie BTN_HOVERED | BTN_CLICKED.
+// Les shapes s'ajoutent a *cnt si cnt != NULL (compte indicatif : chaque bande se compte par sa
+// position, cf. ShapeStream). Renvoie BTN_HOVERED | BTN_CLICKED.
 int button_frame(Arena *a, const Theme *th, const ButtonStyle *st,
                  float x, float y, float w, float h, int flags, float opacity,
                  float clx, float cly, float clw, float clh, int *cnt, Color *content);

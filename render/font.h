@@ -25,6 +25,11 @@ typedef struct Glyph {
 #define FONT_ASTRAL_SLOTS 512
 
 typedef struct Font {
+    // BANDE de rendu de cette police : l'arene dessinee avec SON atlas. Un glyphe pousse dans
+    // une autre bande sortirait avec les UV d'un autre atlas -- un caractere au hasard. Les
+    // emissions y rangent donc d'office ce qu'on leur donne (cf. font_band_report). NULL :
+    // l'appelant decide. Remise a zero par font_init : a reposer apres chaque (re)creation.
+    Arena *band;
     unsigned int atlas_tex;   // texture GPU de l'atlas (handle opaque du renderer)
     int    atlas_w, atlas_h;
     float  ascent;            // hauteur au-dessus de la baseline
@@ -129,6 +134,10 @@ int font_emit_icon_sized(Arena *arena, Font *f, unsigned int cp,
                    float bx, float by, float bw, float bh, float target,
                    float r, float g, float b, float a,
                    float clip_x, float clip_y, float clip_w, float clip_h);
+
+// Appele quand une emission recoit une arene qui n'est pas la bande de sa police (le glyphe est
+// range dans la bonne). `caller` = adresse de retour de l'appel fautif, pour le retrouver.
+extern void (*font_band_report)(const Font *f, const Arena *got, const void *caller);
 
 #ifdef __cplusplus
 }   // extern "C"

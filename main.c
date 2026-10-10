@@ -1,4 +1,4 @@
-﻿#include <stdio.h>
+#include <stdio.h>
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>       // (le GPU est entierement derriere renderer.h desormais)
@@ -4562,6 +4562,20 @@ static void row_h_recompute(void) {
 #define FONT_MAIN_PX 14
 #define FONT_MENU_PX 12
 
+// Un glyphe envoye dans la bande de l'autre police (cf. Font::band) : l'emission l'a range dans
+// la bonne, on note l'appel a corriger. Une ligne par appelant, avec son decalage dans l'exe
+// (a chercher dans le .map du build).
+static void font_band_log(const Font *f, const Arena *got, const void *caller) {
+    static const void *seen[32];
+    static int nseen;
+    for (int i = 0; i < nseen; i++) if (seen[i] == caller) return;
+    if (nseen < 32) seen[nseen++] = caller;
+    LOG("bandes: texte en %s pousse dans %s, range dans sa bande -- appelant FileComet.exe+0x%llX",
+        f == &g_font ? "grande police" : "petite police",
+        got == &g_frame_arena ? "l'arene de frame" : got == &g_small_arena ? "l'arene small" : "une autre arene",
+        (unsigned long long)((const char *)caller - (const char *)GetModuleHandleW(NULL)));
+}
+
 // (Re)cree les deux polices a la taille physique du DPI courant + recalcule ROW_H.
 // Appelee a l'init (via main) et a chaque WM_DPICHANGED. Le contexte GL doit etre courant.
 static void dpi_rebuild_fonts(void) {
@@ -4570,6 +4584,10 @@ static void dpi_rebuild_fonts(void) {
     const char *fam = g_font_name[0] ? g_font_name : "Segoe UI";
     font_init(&g_font,      fam, (int)((float)(FONT_MAIN_PX + g_font_delta) * g_dpi_scale + 0.5f), 0);
     font_init(&g_menu_font, fam, (int)((float)(FONT_MENU_PX + g_font_delta) * g_dpi_scale + 0.5f), 1);
+    // Une police, une bande : celle que render_frame dessine avec son atlas (cf. Font::band).
+    g_font.band      = &g_frame_arena;
+    g_menu_font.band = &g_small_arena;
+    font_band_report = font_band_log;
     // ROW_H = hauteur du texte + marge (entiere pour l'alignement pixel).
     row_h_recompute();
     renderer_set_atlas(g_font.atlas_tex);
@@ -10551,11 +10569,10 @@ static void draw_bcpop(const Theme *th, int w, int h) {
     }
 }
 
-// Dessine le popup + traite le clic d'un item (g_click). ⚠️ Tout est dessine dans la bande
+// Dessine le popup + traite le clic d'un item (g_click). Tout est dessine dans la bande
 // PETITE POLICE (g_small_arena + g_menu_font, comme la liste de fichiers) : les rects/SDF sont
 // valides dans n'importe quelle bande, le texte a son bon atlas, et l'ordre carte->texte est
-// conserve. Cette bande etant comptee a part (pos/sizeof(Shape)), le retour N'EST PAS ajoute
-// au compteur principal (cf. regle des bandes) -- l'appelant ne fait PAS "count +=".
+// conserve. Pas de compte a rendre : chaque bande se compte par sa position (ShapeStream).
 static void draw_hamburger_popup(const Theme *th, int w, int h) {
     if (!g_hampop_open) return;
     Font *f = &g_menu_font;
@@ -13169,6 +13186,26 @@ static void inspector_feed_selection(Pane *pane) {
     else          inspector_clear_selection();
 }
 
+// Le nombre de formes de la passe principale, LU dans l'arene de frame (cf. ShapeStream) et non
+// plus additionne a la main. Le compte additionne (`manual`) n'est garde que pour signaler un
+// ecart -- un oubli ou un ajout de trop qui, avant, decalait les passes ou faisait lire au
+// renderer au-dela de la fin. `where` : 0 debut des overlays, 1 fin du menu, 2 fin de frame.
+static ShapeStream g_frame_stream;
+static int frame_count_at(int manual, int where) {
+    static const char *names[] = { "debut des overlays", "fin du menu", "fin de frame" };
+    static int warned[3], torn;
+    int real = shape_stream_count(&g_frame_stream);
+    if (!shape_stream_whole(&g_frame_stream) && !torn) {
+        torn = 1;   // invariant de l'arene de frame rompu : autre chose qu'une Shape poussee
+        LOG("bandes: l'arene de frame ne tombe plus sur une forme entiere (%s)", names[where]);
+    }
+    if (real != manual && !warned[where]) {
+        warned[where] = 1;
+        LOG("bandes: compte manuel %d, formes reelles %d (%s)", manual, real, names[where]);
+    }
+    return real;
+}
+
 static Shape *build_frame_ui(int w, int h, int *out_count) {
     g_dnd_rects_n = 0; g_dnd_views_n = 0;   // cibles fines du drag : re-enregistrees par CETTE frame
     arena_reset(&g_frame_arena);   // on jette tout et on reconstruit
@@ -13565,7 +13602,9 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
     ui_end(&ui);
 
-    // 1) Les rectangles de l'UI.
+    // 1) Les rectangles de l'UI. A partir d'ici, l'arene de frame ne recoit plus que des Shape :
+    // le flux en tient le compte (cf. frame_count_at).
+    shape_stream_begin(&g_frame_stream, &g_frame_arena);
     int count = 0;
     Shape *shapes = ui_emit_shapes(&ui, &g_frame_arena, &count);
 
@@ -14415,11 +14454,19 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
     // 5) Le menu contextuel, EN DERNIER. Son texte est rendu avec g_menu_font (plus petite) :
     // ses shapes sont marquees [g_menu_shape_start, +n) pour etre dessinees dans une passe a part.
+    count = frame_count_at(count, 0);
     g_overlay_start = count;   // tout ce qui suit (menu + popups) est dessine APRES le texte de liste
     g_menu_shape_start = -1; g_menu_shape_n = 0;
     if (g_menu_open) {
         g_menu_shape_start = count;
+        // Seule EXCEPTION a "une police, une bande" : le texte du menu est en petite police mais
+        // vit dans l'arene de frame, dans sa plage [g_menu_shape_start, +n), que render_frame
+        // dessine avec l'atlas de g_menu_font. Declaree ici, la ou la plage est definie.
+        Arena *menu_band = g_menu_font.band;
+        g_menu_font.band = &g_frame_arena;
         count += draw_context_menu(th, w, h);
+        g_menu_font.band = menu_band;
+        count = frame_count_at(count, 1);
         g_menu_shape_n = count - g_menu_shape_start;
     }
 
@@ -15012,8 +15059,9 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
           SetTimer(g_hwnd, TIP_TIMER_ID, (UINT)(due < 16.0 ? 16.0 : due), NULL); g_tip_timer = 1;
       } else if (g_tip_timer) { KillTimer(g_hwnd, TIP_TIMER_ID); g_tip_timer = 0; } }
 
-    *out_count = count;
-    return shapes;
+    *out_count = frame_count_at(count, 2);
+    (void)shapes;
+    return shape_stream_base(&g_frame_stream);
 }
 
 // Rassemble (sans doublon) les dossiers a SURVEILLER. Deux passes (A2) : d'abord les

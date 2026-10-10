@@ -519,10 +519,25 @@ static Glyph *icon_glyph(Font *f, unsigned int cp) {
 // visible avec UV au prorata. Gros gain sur le texte des listes virtualisees.
 extern "C" int shape_clip_clamp(Shape *s);
 
+// --- Bande de rendu (cf. Font::band) ---
+// Une police n'est lisible que dans la passe qui porte son atlas. Plutot que de compter sur
+// chaque appelant pour choisir la bonne arene -- la "regle des bandes", violee a l'occasion --
+// l'emission corrige d'elle-meme, et le signale pour qu'on corrige l'appel.
+#include <intrin.h>
+#pragma intrinsic(_ReturnAddress)
+void (*font_band_report)(const Font *f, const Arena *got, const void *caller) = NULL;
+
+static Arena *font_band_fix(Arena *arena, Font *f, const void *caller) {
+    if (!f->band || arena == f->band) return arena;
+    if (font_band_report) font_band_report(f, arena, caller);
+    return f->band;
+}
+
 int font_emit_icon(Arena *arena, Font *f, unsigned int cp,
                    float bx, float by, float bw, float bh,
                    float r, float g, float b, float a,
                    float clip_x, float clip_y, float clip_w, float clip_h) {
+    arena = font_band_fix(arena, f, _ReturnAddress());
     Glyph *gl = icon_glyph(f, cp);
     if (gl->w <= 0.0f || gl->h <= 0.0f) return 0;   // pas d'icone -> rien
     size_t save = arena->pos;
@@ -543,6 +558,7 @@ int font_emit_icon_sized(Arena *arena, Font *f, unsigned int cp,
                    float bx, float by, float bw, float bh, float target,
                    float r, float g, float b, float a,
                    float clip_x, float clip_y, float clip_w, float clip_h) {
+    arena = font_band_fix(arena, f, _ReturnAddress());
     Glyph *gl = icon_glyph(f, cp);
     if (gl->w <= 0.0f || gl->h <= 0.0f) return 0;
     size_t save = arena->pos;
@@ -784,6 +800,7 @@ int font_emit_text(Arena *arena, Font *f, const char *str,
                    float x, float y_top,
                    float r, float g, float b, float a,
                    float clip_x, float clip_y, float clip_w, float clip_h) {
+    arena = font_band_fix(arena, f, _ReturnAddress());
     if (needs_shaping(str))
         return font_emit_text_shaped(arena, f, str, x, y_top, r, g, b, a,
                                      clip_x, clip_y, clip_w, clip_h);
@@ -824,6 +841,7 @@ int font_emit_text_mono(Arena *arena, Font *f, const char *str,
                         float x, float y_top,
                         float r, float g, float b, float a,
                         float clip_x, float clip_y, float clip_w, float clip_h) {
+    arena = font_band_fix(arena, f, _ReturnAddress());
     int count = 0;
     x     = floorf(x + 0.5f);
     y_top = floorf(y_top + 0.5f);

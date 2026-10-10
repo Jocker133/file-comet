@@ -144,6 +144,24 @@ Shape *ui_emit_shapes(UiContext *ui, Arena *arena, int *out_count) {
     return first;
 }
 
+void shape_stream_begin(ShapeStream *s, Arena *a) {
+    s->arena = a;
+    arena_push(a, 0, __alignof(Shape));   // aligne la position : la 1re Shape tombera ici
+    s->start = a->pos;
+}
+
+int shape_stream_count(const ShapeStream *s) {
+    return (int)((s->arena->pos - s->start) / sizeof(Shape));
+}
+
+Shape *shape_stream_base(const ShapeStream *s) {
+    return (Shape *)(s->arena->base + s->start);
+}
+
+int shape_stream_whole(const ShapeStream *s) {
+    return (s->arena->pos - s->start) % sizeof(Shape) == 0;
+}
+
 float ui_clamp_scroll(float scroll, float content_h, float viewport_h) {
     float max_s = content_h - viewport_h;
     if (max_s < 0.0f)    max_s = 0.0f;

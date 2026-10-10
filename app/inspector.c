@@ -1333,10 +1333,8 @@ static void tile_request(float fx, float fy, float fw, float fh) {
 }
 
 // Petit bouton TEXTE ("1:1"...) d'un groupe de la barre (BTN_SEGMENT). 1 si clique.
-// ATTENTION, REGLE DES BANDES : `f` choisit la police ET, avec elle, la bande de rendu. Le fond part
-// dans g_frame_arena (bande principale, comptee dans *cnt) ; le texte en g_menu_font part dans
-// g_small_arena, comptee A PART -- l'additionner a *cnt ferait lire au renderer des shapes
-// au-dela de la fin du tableau (fantomes, voire crash).
+// `f` choisit la police ET, avec elle, la bande de rendu (Font::band) : le fond part dans
+// g_frame_arena, le texte dans la bande de sa police.
 static int text_button(const Theme *th, float x, float y, float bw, float bh,
                        const char *txt, int active, Font *f,
                        float clx, float cly, float clw, float clh, int *cnt) {
@@ -1559,8 +1557,8 @@ static int icon_button(const Theme *th, float x, float y, float w, float h, unsi
 // Bouton ICONE dessine ENTIEREMENT dans la bande "petite police" (g_small_arena). La carte
 // d'infos doit passer AU-DESSUS du texte d'apercu .txt -- qui vit lui aussi dans la bande
 // small, emise avant elle : tout ce qui compose la carte (fonds compris -- les rects pleins
-// ne dependent d'aucun atlas) part donc dans cette bande, et RIEN n'est compte dans la
-// bande principale (regle des bandes). `st` : BTN_TOOLBAR dans la barre, BTN_CARD dans la carte.
+// ne dependent d'aucun atlas) part donc dans cette bande. `st` : BTN_TOOLBAR dans la barre,
+// BTN_CARD dans la carte.
 static int sm_icon_button(const Theme *th, const ButtonStyle *st, float x, float y, float sz,
                           unsigned int cp, int active, float clx, float cly, float clw, float clh) {
     return (button_icon(&g_small_arena, &g_menu_font, th, st, x, y, sz, sz, cp, sz * 0.6f,

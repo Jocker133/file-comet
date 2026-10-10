@@ -60,6 +60,19 @@ void ui_end(UiContext *ui);
 // Renvoie le tableau (contigu) et son nombre via out_count.
 Shape *ui_emit_shapes(UiContext *ui, Arena *arena, int *out_count);
 
+// --- Flux de formes d'une passe de rendu ---
+// Une fois l'emission commencee, une arene ne recoit QUE des Shape (invariant de l'arene de
+// frame). Le nombre de formes se LIT donc dans sa position : on ne l'additionne plus a la main
+// a chaque push. Un oubli faisait perdre des formes ; un ajout de trop (celles d'une AUTRE
+// arene) faisait lire au renderer au-dela de la fin du tableau -- fantomes, voire plantage.
+typedef struct ShapeStream { Arena *arena; size_t start; } ShapeStream;
+void   shape_stream_begin(ShapeStream *s, Arena *a);   // retient le debut, aligne pour des Shape
+int    shape_stream_count(const ShapeStream *s);       // formes poussees depuis le debut
+Shape *shape_stream_base(const ShapeStream *s);        // le tableau contigu
+// 0 si la position ne tombe pas sur une forme entiere : quelqu'un a pousse autre chose qu'une
+// Shape pendant l'emission, et tout ce qui suit est decale.
+int    shape_stream_whole(const ShapeStream *s);
+
 // --- Helpers de scroll (logique pure, testable) ---
 
 // Borne `scroll` dans [0, max] ou max = content_h - viewport_h (>= 0).
