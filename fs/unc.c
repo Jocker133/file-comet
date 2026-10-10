@@ -13,3 +13,12 @@ int unc_split(const char *unc, char *server, int server_cap, const char **share)
     *share = sl + 1;                               // "partage" (ou "partage\sous\dossier")
     return 1;
 }
+
+int unc_is_server(const char *path) {
+    if (!path || path[0] != '\\' || path[1] != '\\') return 0;
+    const char *name = path + 2;
+    if (!name[0] || name[0] == '\\') return 0;                          // "\\" ou "\\\x"
+    if ((name[0] == '?' || name[0] == '.') && name[1] == '\\') return 0;  // "\\?\" ou "\\.\"
+    const char *sl = strchr(name, '\\');
+    return !sl || !sl[1];                          // rien apres le nom, ou un antislash final
+}

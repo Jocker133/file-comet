@@ -6192,13 +6192,24 @@ typedef struct BcpopScan {
 static SRWLOCK    g_bcpop_res_lock = SRWLOCK_INIT;
 static BcpopScan *g_bcpop_res = NULL;   // resultat en attente (possede par la boite)
 
+// Un enfant de serveur (partage, distribution WSL) -> une ligne de completion, comme un dossier.
+static void bcpop_server_push(const char *name, void *ctx) {
+    BcpopScan *s = (BcpopScan *)ctx;
+    if (s->n >= BCPOP_MAX) return;
+    snprintf(s->names[s->n], sizeof(s->names[0]), "%s", name);
+    s->isdir[s->n] = 1;
+    s->n++;
+}
+
 static void CALLBACK bcpop_scan_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
     (void)inst;
     BcpopScan *s = (BcpopScan *)ctx;
     char pat[1024]; wchar_t wq[1024];
     size_t dl = strlen(s->dir);
     snprintf(pat, sizeof(pat), (dl && s->dir[dl - 1] == '\\') ? "%s*" : "%s\\*", s->dir);
-    if (MultiByteToWideChar(CP_UTF8, 0, pat, -1, wq, 1024) > 0) {
+    // "\\wsl.localhost\" : un serveur ne se liste pas par l'API fichier (cf. files_server_children).
+    if (unc_is_server(s->dir)) files_server_children(s->dir, bcpop_server_push, s);
+    else if (MultiByteToWideChar(CP_UTF8, 0, pat, -1, wq, 1024) > 0) {
         WIN32_FIND_DATAW fd;
         HANDLE h = FindFirstFileW(wq, &fd);
         if (h != INVALID_HANDLE_VALUE) {
@@ -15292,6 +15303,12 @@ static void update_watcher_set(void) {
     int  n = 0;
     collect_watch_dirs(g_root, dirs, &n, WATCH_MAX, 0);   // onglets actifs (prioritaires)
     collect_watch_dirs(g_root, dirs, &n, WATCH_MAX, 1);   // onglets de fond (A2)
+    // Un serveur seul n'est pas un dossier : ReadDirectoryChangesW n'a rien a y ouvrir, et le
+    // veilleur le retenterait en boucle (il le declarait meme "disparu").
+    int kept = 0;
+    for (int i = 0; i < n; i++)
+        if (!unc_is_server(dirs[i])) { if (kept != i) memcpy(dirs[kept], dirs[i], sizeof(dirs[0])); kept++; }
+    n = kept;
 
     int same = (n == g_watch_n);
     for (int i = 0; i < n && same; i++) {

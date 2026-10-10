@@ -364,6 +364,10 @@ static void test_path_up(void) {
     files_path_up(p2); CHECK_STR(p2, "C:\\");            // s'arrete a la racine
     char p3[300]; snprintf(p3, sizeof(p3), "%s", "C:\\");
     files_path_up(p3); CHECK_STR(p3, "C:\\");            // deja a la racine
+    // UNC : un partage remonte a son serveur ; un serveur seul n'a pas de parent (jamais "\").
+    char p4[300]; snprintf(p4, sizeof(p4), "%s", "\\\\nas\\photos");
+    files_path_up(p4); CHECK_STR(p4, "\\\\nas");
+    files_path_up(p4); CHECK_STR(p4, "\\\\nas");
 }
 
 // Prefixage \\?\ des chemins longs (logique pure, sans disque).
@@ -1754,6 +1758,17 @@ static void test_unc_split(void) {
     CHECK(unc_split("\\\\serveur\\", s, sizeof(s), &sh) == 0);
     CHECK(unc_split("C:\\Windows", s, sizeof(s), &sh) == 0);
     CHECK(unc_split("", s, sizeof(s), &sh) == 0);
+
+    // unc_is_server : un serveur seul, avec ou sans antislash final ; ni un partage, ni un
+    // chemin local, ni les prefixes \\?\ et \\.\ (chemins longs, peripheriques).
+    CHECK(unc_is_server("\\\\wsl.localhost"));
+    CHECK(unc_is_server("\\\\nas\\"));
+    CHECK(!unc_is_server("\\\\nas\\photos"));
+    CHECK(!unc_is_server("\\\\"));
+    CHECK(!unc_is_server("\\\\?\\C:\\x"));
+    CHECK(!unc_is_server("\\\\.\\pipe"));
+    CHECK(!unc_is_server("C:\\"));
+    CHECK(!unc_is_server(NULL));
 
     // Troncature : un nom de serveur plus long que le tampon doit couper, pas deborder.
     char tiny[6];

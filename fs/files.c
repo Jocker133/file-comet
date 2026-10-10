@@ -1,9 +1,13 @@
 #include "files.h"
 #include "i18n.h"
+#include "unc.h"        // unc_is_server
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <winnetwk.h>   // WNetOpenEnumW / WNetEnumResourceW (enfants d'un serveur)
 #include <shellapi.h>   // SHGetFileInfoW, SHGFI_TYPENAME (nom de type convivial Windows)
+
+#pragma comment(lib, "mpr.lib")
 #include <stdio.h>
 #include <stdlib.h>   // qsort
 #include <string.h>   // strlen, strrchr
@@ -291,6 +295,10 @@ void files_path_up(char *path) {
     if (!path) return;   // meme raison que files_extension : strrchr(NULL) est indefini
     char *last = strrchr(path, '\\');
     if (!last) return;
+    // Un serveur seul ("\\serveur") n'a pas de parent. Sans cette garde, le dernier antislash
+    // trouve etait le second des deux de tete, et le "parent" devenait "\" -- la racine du
+    // lecteur COURANT. Elle existe : le serveur passait alors pour un dossier supprime.
+    if (path[0] == '\\' && path[1] == '\\' && last <= path + 1) return;
     if (last == path + 2) last[1] = '\0';   // "C:\..." -> garde "C:\"
     else                  *last   = '\0';
 }
@@ -495,9 +503,87 @@ static ScanStatus files_diagnose(const char *dir_path, DWORD err) {
 // `ea` (donc contigu, puisque SEULES des entrees y vont) et son nom (longueur exacte) dans
 // `sa` ; l'entree pointe vers son nom. Les deux arenes distinctes evitent d'entrelacer
 // entrees et noms (ce qui casserait la contiguite du tableau d'entrees).
+// --- Enfants d'un serveur ---------------------------------------------------------------------
+// Un serveur n'est pas un dossier : FindFirstFile("\\serveur\*") echoue, et le chemin passait
+// pour un dossier supprime. Ce que l'Explorateur y montre vient des FOURNISSEURS RESEAU de
+// Windows : le reseau Microsoft (SMB) y rend les partages, le fournisseur Plan 9 de WSL les
+// distributions de "\\wsl.localhost". WNetOpenEnum les interroge tous ; NetShareEnum ne parle
+// que SMB, et laisserait "\\wsl.localhost" vide.
+int files_server_children(const char *server, void (*cb)(const char *name, void *ctx), void *ctx) {
+    wchar_t ws[512];
+    if (!server || !cb || MultiByteToWideChar(CP_UTF8, 0, server, -1, ws, 512) <= 0) return -1;
+    size_t wl = wcslen(ws);
+    while (wl > 2 && ws[wl - 1] == L'\\') ws[--wl] = 0;     // "\\serveur\" -> "\\serveur"
+
+    NETRESOURCEW nr;
+    memset(&nr, 0, sizeof(nr));
+    nr.dwScope      = RESOURCE_GLOBALNET;
+    nr.dwType       = RESOURCETYPE_DISK;
+    nr.dwUsage      = RESOURCEUSAGE_CONTAINER;
+    nr.lpRemoteName = ws;
+    HANDLE he = NULL;
+    if (WNetOpenEnumW(RESOURCE_GLOBALNET, RESOURCETYPE_DISK, 0, &nr, &he) != NO_ERROR) return -1;
+
+    DWORD cap = 16384;   // la taille que conseille la documentation
+    void *buf = malloc(cap);
+    if (!buf) { WNetCloseEnum(he); return -1; }
+    int n = 0;
+    for (;;) {
+        DWORD cnt = (DWORD)-1, sz = cap;
+        DWORD r = WNetEnumResourceW(he, &cnt, buf, &sz);
+        if (r == ERROR_MORE_DATA && sz > cap) {   // pas meme UNE entree ne tient : agrandir
+            void *nb = realloc(buf, sz);
+            if (!nb) break;
+            buf = nb; cap = sz;
+            continue;
+        }
+        if (r != NO_ERROR && r != ERROR_MORE_DATA) break;   // ERROR_NO_MORE_ITEMS, ou serveur parti
+        if (cnt == 0 || cnt == (DWORD)-1) break;
+        const NETRESOURCEW *rs = (const NETRESOURCEW *)buf;
+        for (DWORD i = 0; i < cnt; i++) {
+            const wchar_t *rn = rs[i].lpRemoteName;   // "\\serveur\partage"
+            if (!rn) continue;
+            const wchar_t *leaf = wcsrchr(rn, L'\\');
+            leaf = leaf ? leaf + 1 : rn;
+            char name[520];
+            if (!leaf[0] || WideCharToMultiByte(CP_UTF8, 0, leaf, -1, name, (int)sizeof(name), NULL, NULL) <= 0)
+                continue;
+            cb(name, ctx);
+            n++;
+        }
+    }
+    free(buf);
+    WNetCloseEnum(he);
+    return n;
+}
+
+typedef struct { Arena *ea, *sa; FileEntry *first; int count; } ServerScan;
+
+static void server_scan_push(const char *name, void *p) {
+    ServerScan *s = (ServerScan *)p;
+    FileEntry *e = arena_push_struct(s->ea, FileEntry);   // contigu dans ea
+    memset(e, 0, sizeof(*e));
+    if (s->count == 0) s->first = e;
+    size_t nl = strlen(name) + 1;
+    char *nm = (char *)arena_push(s->sa, nl, 1);
+    memcpy(nm, name, nl);
+    e->name   = nm;
+    e->is_dir = 1;   // partage ou distribution : un dossier, dont la taille se calcule ensuite
+    s->count++;
+}
+
 FileList files_scan(Arena *ea, Arena *sa, const char *dir_path) {
     FileList list = { 0 };
     WIN32_FIND_DATAW fd;
+
+    if (unc_is_server(dir_path)) {
+        ServerScan s = { ea, sa, NULL, 0 };
+        // Serveur muet : injoignable, jamais "supprime" -- il n'a pas d'ancetre qui puisse le dire.
+        if (files_server_children(dir_path, server_scan_push, &s) < 0) list.status = SCAN_UNAVAILABLE;
+        list.entries = s.first;
+        list.count   = s.count;
+        return list;
+    }
 
     HANDLE h = files_open_dir(dir_path, &fd);
     if (h == INVALID_HANDLE_VALUE) { list.status = files_diagnose(dir_path, GetLastError()); return list; }

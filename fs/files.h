@@ -72,6 +72,11 @@ typedef enum SortCol {
 // distinctes pour que les entrees restent contigues pendant qu'on empaquette les noms.
 FileList files_scan(Arena *entries_arena, Arena *str_arena, const char *dir_path);
 
+// Enfants d'un SERVEUR seul ("\\serveur", cf. unc_is_server) : ses partages, ou les
+// distributions de "\\wsl.localhost". Appelle `cb` avec chaque NOM (sans le serveur), rend leur
+// nombre, ou -1 si le serveur ne repond pas. BLOQUANT (reseau) : jamais sur le thread UI.
+int files_server_children(const char *server, void (*cb)(const char *name, void *ctx), void *ctx);
+
 // Ce dossier a-t-il ete SUPPRIME (1), ou est-il seulement injoignable (0) ? Le code d'erreur
 // de Windows ne les separe pas : un dossier efface sur le disque systeme et une cle USB retiree
 // echouent tous deux en ERROR_PATH_NOT_FOUND. La reponse vient de la structure du chemin --

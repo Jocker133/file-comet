@@ -12,4 +12,10 @@
 // ("\\serveur") est refuse : il n'y a pas d'emplacement a designer.
 int unc_split(const char *unc, char *server, int server_cap, const char **share);
 
+// Le chemin designe-t-il un SERVEUR seul ("\\serveur" ou "\\serveur\"), sans partage ?
+// Ce n'est pas un dossier : on n'y lit rien par l'API fichier, on demande ses partages au
+// reseau (ou ses distributions, pour "\\wsl.localhost"). Les prefixes "\\?\" et "\\.\"
+// (chemins longs, peripheriques) n'en sont pas.
+int unc_is_server(const char *path);
+
 #endif // UNC_H
