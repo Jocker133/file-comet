@@ -4,6 +4,7 @@
 #include "utf8.h"
 
 #include <dwrite.h>
+#include <dwrite_2.h>         // IDWriteFactory2 / IDWriteFontFallback (repli systeme, Windows 8.1+)
 #include <math.h>             // floorf (pixel-snapping)
 #include <string.h>
 #include <stdlib.h>           // calloc (flush de l'atlas)
@@ -127,6 +128,7 @@ void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
     UINT32 famIndex = 0; BOOL exists = FALSE;
     coll->FindFamilyName(wface, &famIndex, &exists);
     if (!exists) famIndex = 0;                              // defaut : 1re famille dispo
+    lstrcpynW(f->family, exists ? wface : L"Segoe UI", 64);  // base du repli systeme
     IDWriteFontFamily *family = NULL;
     coll->GetFontFamily(famIndex, &family);
     IDWriteFont *font = NULL;
@@ -152,6 +154,18 @@ void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
     f->dw_rt      = rt;
     f->dw_params  = params;
     f->dw_face    = face;
+
+    // REPLI SYSTEME (cf. Font::dw_fallback) : le mecanisme de Windows et des navigateurs, qui
+    // choisit la police d'un caractere selon l'ecriture et la langue. Absent avant 8.1.
+    f->dw_fallback = NULL;
+    {
+        IDWriteFactory2 *f2 = NULL;
+        if (SUCCEEDED(factory->QueryInterface(__uuidof(IDWriteFactory2), (void **)&f2)) && f2) {
+            IDWriteFontFallback *fb = NULL;
+            if (SUCCEEDED(f2->GetSystemFontFallback(&fb))) f->dw_fallback = fb;
+            f2->Release();
+        }
+    }
 
     // Police d'ICONES : Segoe Fluent Icons (Win11), repli Segoe MDL2 Assets (Win10).
     // Reste NULL si aucune des deux n'existe (tres rare) -> font_emit_icon ne dessine rien.
@@ -281,6 +295,8 @@ void font_shutdown(Font *f) {
     if (f->dw_icon_face) ((IDWriteFontFace *)f->dw_icon_face)->Release();
     if (f->dw_emoji_face)((IDWriteFontFace *)f->dw_emoji_face)->Release();
     if (f->dw_mono_face) ((IDWriteFontFace *)f->dw_mono_face)->Release();
+    for (int i = 0; i < f->fb_count; i++) ((IDWriteFontFace *)f->fb_faces[i])->Release();
+    if (f->dw_fallback)  ((IDWriteFontFallback *)f->dw_fallback)->Release();
     if (f->dw_face)      ((IDWriteFontFace *)f->dw_face)->Release();
     if (f->dw_params)    ((IDWriteRenderingParams *)f->dw_params)->Release();
     if (f->dw_rt)        ((IDWriteBitmapRenderTarget *)f->dw_rt)->Release();
@@ -364,6 +380,8 @@ static void raster_glyph_index(Font *f, void *face_v, UINT16 gi, Glyph *g) {
     }
 }
 
+static IDWriteFontFace *fallback_face(Font *f, UINT32 cp, UINT16 *gi_out);   // cf. plus bas
+
 // Renvoie le glyphe d'un codepoint, en le rasterisant + ajoutant a l'atlas si besoin.
 static Glyph *font_get_glyph(Font *f, unsigned int cp) {
     // Cache : table plate pour le BMP (voie chaude), table de hachage au-dela (emoji).
@@ -393,6 +411,13 @@ static Glyph *font_get_glyph(Font *f, unsigned int cp) {
         UINT16 egi = 0;
         ef->GetGlyphIndices(&codepoint, 1, &egi);
         if (egi != 0) { face = ef; gi = egi; }
+    }
+    // Toujours absent : ideogrammes, kana, hangul... -> repli systeme (cf. fallback_face).
+    // Avant lui, ces caracteres sortaient en rectangle -- un nom de fichier chinois illisible.
+    if (gi == 0) {
+        UINT16 fgi = 0;
+        IDWriteFontFace *ff = fallback_face(f, codepoint, &fgi);
+        if (ff) { face = ff; gi = fgi; }
     }
 
     // Avance : design units -> pixels, arrondie a l'entier. Le gain de qualite vient de
@@ -613,9 +638,15 @@ static int needs_shaping(const char *str) {
 // Objets crees SUR LA PILE pour la duree d'un appel (l'analyse est synchrone, l'analyseur
 // ne garde pas de reference) -> Release ne libere rien.
 struct TextSource : IDWriteTextAnalysisSource {
-    const wchar_t *text; UINT32 len;
-    TextSource(const wchar_t *t, UINT32 l) : text(t), len(l) {}
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **obj) override { *obj = this; return S_OK; }
+    const wchar_t *text; UINT32 len; const wchar_t *locale;
+    TextSource(const wchar_t *t, UINT32 l, const wchar_t *loc = L"") : text(t), len(l), locale(loc) {}
+    // QI STRICTE : n'accepter que ce qu'on implemente. Repondre "oui" a tout faisait recevoir
+    // a DirectWrite (repli de police) notre objet pour IDWriteTextAnalysisSource1, dont il
+    // appelait une methode absente de notre table -- plantage dans DWrite.dll.
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **obj) override {
+        if (id == __uuidof(IUnknown) || id == __uuidof(IDWriteTextAnalysisSource)) { *obj = this; return S_OK; }
+        *obj = NULL; return E_NOINTERFACE;
+    }
     ULONG   STDMETHODCALLTYPE AddRef() override  { return 2; }
     ULONG   STDMETHODCALLTYPE Release() override { return 1; }
     HRESULT STDMETHODCALLTYPE GetTextAtPosition(UINT32 pos, const WCHAR **t, UINT32 *l) override {
@@ -630,12 +661,66 @@ struct TextSource : IDWriteTextAnalysisSource {
         return DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;   // l'UI est LTR ; le bidi gere le reste
     }
     HRESULT STDMETHODCALLTYPE GetLocaleName(UINT32 pos, UINT32 *l, const WCHAR **loc) override {
-        *l = len - pos; *loc = L""; return S_OK;
+        *l = len - pos; *loc = locale; return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetNumberSubstitution(UINT32 pos, UINT32 *l, IDWriteNumberSubstitution **s) override {
         *l = len - pos; *s = NULL; return S_OK;
     }
 };
+
+// --- Repli systeme ---------------------------------------------------------------------------
+// La face qui porte `cp`, quand ni la police de texte ni celle des emoji ne l'ont. D'abord les
+// faces deja trouvees (un GetGlyphIndices, rien de plus) : une fois une police japonaise choisie
+// pour un nom, ses voisins y sont pris aussi, et le texte reste homogene. Sinon, le repli de
+// Windows, sur ce seul caractere, dans la LANGUE de l'utilisateur : un meme ideogramme ne se
+// dessine pas pareil en chinois et en japonais, c'est la langue qui tranche.
+static IDWriteFontFace *fallback_face(Font *f, UINT32 cp, UINT16 *gi_out) {
+    *gi_out = 0;
+    for (int i = 0; i < f->fb_count; i++) {
+        IDWriteFontFace *fc = (IDWriteFontFace *)f->fb_faces[i];
+        UINT16 gi = 0;
+        fc->GetGlyphIndices(&cp, 1, &gi);
+        if (gi) { *gi_out = gi; return fc; }
+    }
+    if (!f->dw_fallback) return NULL;
+
+    wchar_t w[2];
+    UINT32 n = 1;
+    if (cp >= 0x10000) {
+        UINT32 v = cp - 0x10000;
+        w[0] = (wchar_t)(0xD800 + (v >> 10)); w[1] = (wchar_t)(0xDC00 + (v & 0x3FF)); n = 2;
+    } else {
+        w[0] = (wchar_t)cp;
+    }
+    static wchar_t loc[LOCALE_NAME_MAX_LENGTH];
+    static int     loc_ready;
+    if (!loc_ready) { if (!GetUserDefaultLocaleName(loc, LOCALE_NAME_MAX_LENGTH)) loc[0] = 0; loc_ready = 1; }
+    TextSource src(w, n, loc);
+    UINT32 mapped = 0; IDWriteFont *mf = NULL; FLOAT sc = 1.0f;
+    // Meme graisse que notre texte (semi-light) : le repli prend la variante voisine si la
+    // police en a une, au lieu d'un ideogramme plus gras que les lettres autour.
+    ((IDWriteFontFallback *)f->dw_fallback)->MapCharacters(&src, 0, n, NULL, f->family,
+        DWRITE_FONT_WEIGHT_SEMI_LIGHT, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+        &mapped, &mf, &sc);
+    if (!mf) return NULL;
+    IDWriteFontFace *fc = NULL;
+    mf->CreateFontFace(&fc);
+    mf->Release();
+    if (!fc) return NULL;
+    UINT16 gi = 0;
+    fc->GetGlyphIndices(&cp, 1, &gi);
+    if (!gi) { fc->Release(); return NULL; }
+    // Gardee pour les caracteres suivants. Huit polices de repli distinctes dans une session,
+    // c'est deja beaucoup : au-dela, la plus ancienne cede sa place.
+    if (f->fb_count == 8) {
+        ((IDWriteFontFace *)f->fb_faces[0])->Release();
+        memmove(&f->fb_faces[0], &f->fb_faces[1], sizeof(f->fb_faces[0]) * 7);
+        f->fb_count = 7;
+    }
+    f->fb_faces[f->fb_count++] = fc;
+    *gi_out = gi;
+    return fc;
+}
 
 // IDWriteTextAnalysisSink : recoit les resultats de l'analyse. On note, PAR CARACTERE,
 // son script et son niveau bidi (pair = LTR, impair = RTL) -> decoupe en runs ensuite.
@@ -643,7 +728,10 @@ struct TextSink : IDWriteTextAnalysisSink {
     DWRITE_SCRIPT_ANALYSIS sa[SHAPE_MAX_CHARS];   // script de chaque caractere
     UINT8                  level[SHAPE_MAX_CHARS];// niveau bidi de chaque caractere
     TextSink() { memset(sa, 0, sizeof(sa)); memset(level, 0, sizeof(level)); }
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void **obj) override { *obj = this; return S_OK; }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **obj) override {
+        if (id == __uuidof(IUnknown) || id == __uuidof(IDWriteTextAnalysisSink)) { *obj = this; return S_OK; }
+        *obj = NULL; return E_NOINTERFACE;
+    }
     ULONG   STDMETHODCALLTYPE AddRef() override  { return 2; }
     ULONG   STDMETHODCALLTYPE Release() override { return 1; }
     HRESULT STDMETHODCALLTYPE SetScriptAnalysis(UINT32 pos, UINT32 n, const DWRITE_SCRIPT_ANALYSIS *a) override {

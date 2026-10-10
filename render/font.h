@@ -57,6 +57,14 @@ typedef struct Font {
     // renvoie .notdef pour un codepoint, on re-tente sur cette face. NULL si absente.
     void  *dw_emoji_face;     // IDWriteFontFace* (emoji), NULL si aucune police d'emoji
 
+    // REPLI SYSTEME : un caractere qu'aucune de nos faces n'a (ideogrammes, hangul, kana...)
+    // est demande au repli de police de Windows, qui choisit la police qui le couvre. Les faces
+    // ainsi trouvees sont gardees et essayees d'abord pour les caracteres suivants.
+    void  *dw_fallback;       // IDWriteFontFallback*, NULL avant Windows 8.1
+    void  *fb_faces[8];       // IDWriteFontFace* deja trouvees par le repli
+    int    fb_count;
+    wchar_t family[64];       // famille de texte : base du repli (meme style si possible)
+
     // Police a CHASSE FIXE : une face de plus dans le MEME atlas, a la meme taille, pour le
     // texte qu'on lit en colonnes -- extraits de code, apercu d'un fichier. Une police a part
     // (avec son atlas) aurait coute une passe de rendu de plus ; une face de plus ne coute que
