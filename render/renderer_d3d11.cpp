@@ -289,7 +289,8 @@ static void rerr(const char *stage, HRESULT hr) {
 // Chronometrage des etapes de creation, ecrit au journal. C'est ce decoupage qui a montre que
 // 60 % du demarrage tenait dans deux appels sans rapport avec la fenetre -- sans lui, on ne
 // voyait qu'un bloc opaque de 160 ms.
-extern "C" void LOG(const char *fmt, ...);
+void (*renderer_log)(const char *fmt, ...) = NULL;   // cf. renderer.h
+#define LOG(...) do { if (renderer_log) renderer_log(__VA_ARGS__); } while (0)
 static double rp_now(void) {
     LARGE_INTEGER f, c; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c);
     return (double)c.QuadPart * 1000.0 / (double)f.QuadPart;

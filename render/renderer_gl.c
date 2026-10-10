@@ -19,6 +19,8 @@
 // linearisation dans le fragment shader. Sous Linux l'equivalent passe par GLX/EGL.
 
 #include "renderer.h"
+
+void (*renderer_log)(const char *fmt, ...) = 0;   // cf. renderer.h (ce backend ne journalise pas)
 #include "gl_loader.h"
 #include <stdio.h>
 #include <stddef.h>   // offsetof

@@ -1,41 +1,18 @@
 #ifndef UI_STATE_H
 #define UI_STATE_H
 
-// Etat de FRAME partage de l'UI immediate-mode : position souris + drapeaux d'entree de la
-// frame courante, arenes de shapes, polices, marqueur de bande overlay. DEFINI dans main.c
-// (la boucle de frame le remplit et le remet a zero) ; les modules UI extraits (menu,
-// sidebar, popups...) le LISENT via les declarations extern ci-dessous.
+// Etat PROPRE A FILE COMET, partage par ses modules (menu, sidebar, popups...) : demandes
+// differees de navigation, renommage en place... DEFINI dans main.c. L'etat de frame GENERIQUE
+// (souris, clics, arenes, polices, echelle) appartient au kit d'interface : ui_frame.h.
 
-#include "arena.h"   // Arena
-#include "font.h"    // Font
+#include "ui_frame.h"   // etat de frame du kit (inclut arena.h et font.h)
 
-// --- Echelle DPI (per-monitor v2, cf. app.manifest) ---
-// 1.0 = 96 DPI (100 %), 1.5 = 144 DPI (150 %)... Definie dans main.c, mise a jour sur
-// WM_DPICHANGED. TOUTES les metriques en pixels "de design" passent par elle : les
-// constantes de layout sont des macros qui multiplient par g_dpi_scale, et les polices
-// sont rasterisees a (taille_design * g_dpi_scale) -> texte net, jamais etire en bitmap.
-extern float g_dpi_scale;
-
-// --- Entree (valable pour la frame courante ; remise a zero en fin de frame) ---
-extern int g_mouse_x, g_mouse_y;            // position du curseur (pixels)
-extern int g_click, g_dblclick, g_rclick;   // clic gauche / double-clic / clic droit cette frame
-extern int g_click_ctrl, g_click_shift;     // modificateurs enfonces lors du clic
-extern int g_hover_link;                    // survol d'un element cliquable -> curseur "main"
-extern int g_hover_text;                    // survol d'un champ texte -> curseur I-beam
 // Champ de saisie du popup MODAL ouvert (recherche de "Aller a", palette de commandes,
 // options, fil d'Ariane, menu contextuel...). A declarer CHAQUE frame par le popup qui en
 // possede un : tant qu'un modal est ouvert, WM_SETCURSOR impose la fleche a tout le reste de
 // la fenetre, et sans ce rectangle le champ du popup n'aurait jamais son I-beam.
 void ui_modal_field(float x, float y, float w, float h);
 
-// --- Rendu (immediate-mode : on accumule des Shapes puis on les envoie au GPU par bandes) ---
-extern Arena g_frame_arena;    // shapes de la frame (reconstruites a chaque frame)
-extern Arena g_small_arena;    // shapes de TEXTE en petite police (passe de rendu dediee)
-extern Font  g_font;           // atlas de glyphes principal (Segoe UI 14)
-extern Font  g_menu_font;      // 2e police (12, nette) : menu / liste / sidebar
-extern int   g_overlay_start;  // 1er index des shapes d'overlay (menu + popups)
-
-extern int   g_dirty;          // 1 = il faut redessiner (invalidation de frame)
 extern char  g_nav_path[1024]; // demande differee : naviguer vers ce chemin ("" = aucune)
 extern char  g_tree_toggle_path[1024];  // demande differee : plier/deplier ce dossier ("" = aucune)
 extern char  g_sb_sel_path[1024];       // entree de sidebar SELECTIONNEE (bleu) ; "" = aucune

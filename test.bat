@@ -49,4 +49,19 @@ if errorlevel 1 (
     exit /b 1
 )
 
+REM --- Garde-fou du kit d'interface ---
+REM  Une application minimale (demo\kit_demo.c) construite avec les SEULS fichiers du kit, et
+REM  des chemins d'inclusion limites a core\ et render\ : ni app\, ni fs\. Le jour ou un element
+REM  du kit inclut un en-tete de File Comet ou appelle une fonction de main.c, ce build casse --
+REM  a la compilation (en-tete introuvable) ou au lien (symbole manquant).
+if not exist build\kit mkdir build\kit
+cl /nologo /W4 /WX /std:c11 /utf-8 /Zi /I core /I render /Fo:build\kit\ /Fd:build\kit\ /Fe:build\kit_demo.exe demo\kit_demo.c core\arena.c core\utf8.c render\ui.c render\ui_frame.c render\widgets.c render\theme.c render\font.cpp render\renderer_d3d11.cpp render\editfield.c render\textedit.c render\ime.c /link user32.lib gdi32.lib >build\kit_demo.log 2>&1
+if errorlevel 1 (
+    type build\kit_demo.log
+    echo.
+    echo GARDE-FOU DU KIT D'INTERFACE FAILED : le kit depend de l'application
+    exit /b 1
+)
+echo BUILD KIT OK -^> build\kit_demo.exe
+
 exit /b 0

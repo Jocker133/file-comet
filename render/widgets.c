@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include "widgets.h"
 #include "ui.h"          // push_rect
-#include "ui_state.h"    // g_frame_arena, g_font, g_mouse_*, g_click, g_dblclick
+#include "ui_frame.h"    // etat de frame du kit : g_frame_arena, g_font, g_mouse_*, g_click...
 #include "font.h"        // font_emit_icon*, font_text_width
 #include "theme.h"       // Theme, Color, COL
 #include "utf8.h"        // utf8_next

@@ -1,0 +1,37 @@
+#ifndef UI_FRAME_H
+#define UI_FRAME_H
+
+// ETAT DE FRAME DU KIT D'INTERFACE : ce que tout element (carte, bouton, champ...) lit pendant
+// le dessin d'une frame -- echelle de l'ecran, souris et clics de la frame, arenes de formes,
+// polices. Le KIT le possede (defini dans ui_frame.c) ; l'application le REMPLIT (boucle de
+// messages, debut et fin de frame) et le lit comme les elements.
+//
+// Ce fichier ne depend de rien d'une application : c'est la frontiere du kit. L'etat propre a
+// une application (navigation, renommage...) vit dans ses propres en-tetes.
+
+#include "arena.h"   // Arena
+#include "font.h"    // Font
+
+// --- Echelle de l'ecran (per-monitor v2) ---
+// 1.0 = 96 DPI (100 %), 1.5 = 144 DPI (150 %)... Mise a jour au changement d'ecran. Toutes les
+// metriques en pixels "de design" passent par elle, et les polices sont rasterisees a
+// (taille_design * g_dpi_scale) : texte net, jamais etire en bitmap.
+extern float g_dpi_scale;
+
+// --- Entree (valable pour la frame courante ; remise a zero en fin de frame) ---
+extern int g_mouse_x, g_mouse_y;            // position du curseur (pixels client)
+extern int g_click, g_dblclick, g_rclick;   // clic gauche / double-clic / clic droit cette frame
+extern int g_click_ctrl, g_click_shift;     // modificateurs enfonces lors du clic
+extern int g_hover_link;                    // survol d'un element cliquable -> curseur "main"
+extern int g_hover_text;                    // survol d'un champ texte -> curseur I-beam
+
+// --- Rendu (mode immediat : on accumule des Shape puis on les envoie au GPU par bandes) ---
+extern Arena g_frame_arena;    // bande principale (police g_font), reconstruite a chaque frame
+extern Arena g_small_arena;    // bande de la petite police (g_menu_font)
+extern Font  g_font;           // police principale
+extern Font  g_menu_font;      // petite police, nette : menus, listes
+extern int   g_overlay_start;  // 1er index des formes d'overlay (menu + popups) dans la bande principale
+
+extern int   g_dirty;          // 1 = il faut redessiner (invalidation de frame)
+
+#endif // UI_FRAME_H

@@ -495,8 +495,7 @@ static void marq_end(void) {
 }
 static int   g_drop_tab     = -1;  // depot a appliquer (differe)
 static int   g_drop_x = 0, g_drop_y = 0;
-int          g_hover_link   = 0;   // survol cliquable (curseur main) -- extern dans ui_state.h
-int          g_hover_text   = 0;   // survol champ texte (curseur I-beam) -- extern dans ui_state.h
+// g_hover_link / g_hover_text : etat de frame du kit (render/ui_frame.c).
 static int   g_filter_editing = 0; // le champ de filtre du panneau focus a-t-il le focus clavier ?
 // --- Saisie d'un emplacement reseau ("Ajouter un emplacement..." dans la barre laterale) ---
 // L'enumeration ne trouve que les serveurs deja connus par une lettre montee ; une adresse que
@@ -571,8 +570,7 @@ static int       g_pdrop_x = 0, g_pdrop_y = 0;
 
 // =============================== § Etat global UI =============================
 static int   g_running     = 1;
-int          g_dirty       = 1;   // extern dans ui_state.h
-float        g_dpi_scale   = 1.0f; // echelle DPI per-monitor (1.0 = 96 DPI) -- extern dans ui_state.h
+// g_dirty, g_dpi_scale : etat de frame du kit (render/ui_frame.c).
 
 // Taille du BACKBUFFER (= derniere renderer_resize). On rend TOUJOURS a cette taille.
 // Pendant un drag de redimensionnement (g_in_sizemove), on ne touche PAS aux buffers :
@@ -1086,22 +1084,15 @@ static float g_cmd_btn_y0, g_cmd_btn_y1, g_cmd_densex0, g_cmd_densex1, g_cmd_clo
 static float g_cmd_rx, g_cmd_ry, g_cmd_rw, g_cmd_rh;
 static int   g_surf_w = 0, g_surf_h = 0;
 static int   g_frame_count = 0;
-int          g_mouse_x     = 0;   // extern dans ui_state.h
-int          g_mouse_y     = 0;   // extern dans ui_state.h
+// g_mouse_x/y, arenes g_frame_arena/g_small_arena, polices g_font/g_menu_font, g_click/
+// g_dblclick/g_rclick et leurs modificateurs, g_overlay_start : etat de frame du kit
+// (render/ui_frame.c).
 // (contexte graphique : possede par le renderer depuis le decouplage GPU, cf. renderer.h)
 
-Arena    g_frame_arena;   // reconstruite a chaque frame (immediate-mode) -- extern dans ui_state.h
-Arena    g_small_arena;   // shapes de TEXTE en petite police -- extern dans ui_state.h
-Font     g_font;          // atlas de glyphes principal -- extern dans ui_state.h
-Font     g_menu_font;     // 2e police (menu/liste/sidebar) -- extern dans ui_state.h
 
 // Etats d'interaction (consommes pendant la construction de la frame).
-int g_click    = 0;       // clic gauche cette frame -- extern dans ui_state.h
 int g_rename_batch = 0;   // le renommage en cours porte-t-il sur plusieurs elements ? cf. app.h
 int g_col_new_from_sel = 0;   // le menu veut une collection neuve pour la selection ; cf. app.h
-int g_click_ctrl = 0;     // Ctrl enfonce lors du clic -- extern dans ui_state.h
-int g_click_shift = 0;    // Maj enfonce lors du clic -- extern dans ui_state.h
-int g_dblclick = 0;       // double-clic cette frame -- extern dans ui_state.h
 static int g_win_active = 1;   // la fenetre a-t-elle le focus ? (bande titre assombrie)
 static int g_winbtn_armed = -1;   // bouton fenetre PRESSE (0=chevron,1=reduire,2=agrandir,3=fermer) :
                                   // l'action ne part qu'au RELACHEMENT sur le meme bouton
@@ -1387,7 +1378,6 @@ static int   g_thispc_collapsed = 0;   // "Ce PC" replie dans la sidebar -> masq
 char  g_sb_sel_path[1024] = ""; // entree de sidebar SELECTIONNEE (bleu) ; "" = aucune (l'emplacement courant reste grise)
 
 // --- Menu contextuel (clic droit) ---
-int          g_rclick = 0;        // clic droit cette frame -- extern dans ui_state.h
 int   g_menu_open = 0;
 float g_menu_x = 0, g_menu_y = 0;
 int   g_menu_target = -1;  // entree (dans P->files) sur laquelle le menu agit (-1 = fond)
@@ -1436,7 +1426,6 @@ int     g_menu_cur = -1;       // item "courant" surligne : 1er a l'ouverture, s
 float   g_menu_view_h = 0.0f;  // hauteur VISIBLE du menu (= contenu, ou borne si scroll)
 int     g_menu_shape_start = -1;   // 1er index de shape du menu (pour la passe de rendu dediee)
 int     g_menu_shape_n = 0;        // nb de shapes du menu
-int            g_overlay_start = 0;       // 1er index des OVERLAYS (menu + popups) -- extern dans ui_state.h
 
 // Identifiants de FOCUS clavier (cf. focus_item) : stables d'une frame a l'autre, 0 = aucun.
 enum { FOC_BM_YES = 1, FOC_BM_NO };   // dialogue "retirer ce marque-page ?"
@@ -16188,6 +16177,7 @@ int main(int argc, char **argv) {
     // demarrage, pour un travail qui n'a besoin ni de la fenetre ni de rien d'autre ici. On le
     // lance MAINTENANT, en fond ; tout ce que le thread principal fait ensuite -- fenetre, OLE,
     // lecteurs, reglages -- se paie desormais en meme temps.
+    renderer_log = LOG;   // le renderer ecrit dans NOTRE journal (il n'en a pas a lui)
     renderer_prewarm();
 
     // OLE (et donc COM STA) sur le thread UI : requis par les extensions de menu contextuel

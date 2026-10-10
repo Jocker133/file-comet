@@ -122,6 +122,10 @@ void renderer_set_thumbs(unsigned int thumbs_tex);
 // Dessine TOUTES les shapes en un seul appel instancie.
 void renderer_draw(const Shape *shapes, int count, int screen_w, int screen_h);
 
+// Journal du renderer (device, perte du GPU, temps de creation). NULL : silencieux. L'application
+// le branche sur le sien ; le renderer ne connait pas son journal (il doit vivre sans elle).
+extern void (*renderer_log)(const char *fmt, ...);
+
 #ifdef __cplusplus
 }   // extern "C"
 #endif
