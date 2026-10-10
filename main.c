@@ -10328,18 +10328,9 @@ static void draw_bcpop(const Theme *th, int w, int h) {
             // qui s'allume sous le curseur promet une action -- elle doit la tenir.
             int ben = (b == 0) ? (P->back_n > 0) : (b == 1) ? (P->fwd_n > 0) :
                       (b == 2) ? (!P->is_thispc && (int)strlen(P->dir) > 3) : 1;
-            int bhov = ben && g_mouse_x >= (int)bx2 && g_mouse_x < (int)(bx2 + btnw) &&
-                       (float)g_mouse_y >= fy && (float)g_mouse_y < fy + fieldh;
-            if (bhov) {
-                Color hb = (b == 3) ? (Color){ 0.85f, 0.30f, 0.25f, 0.85f } : th->hover;   // X = rouge au survol
-                push_rect(&g_small_arena, bx2 + 2.0f, fy + 2.0f, btnw - 4.0f, fieldh - 4.0f, COL(hb), 5.0f, px, py, pw, ph);
-            }
-            // Gris clair si indisponible, gris a peine plus fonce si cliquable (jamais noir).
-            Color gen = { th->text_faint.r * 0.7f + th->text.r * 0.3f, th->text_faint.g * 0.7f + th->text.g * 0.3f,
-                          th->text_faint.b * 0.7f + th->text.b * 0.3f, 1.0f };
-            Color gc = bhov ? (b == 3 ? (Color){ 1, 1, 1, 1 } : th->text)
-                            : (!ben ? (Color){ th->text_faint.r, th->text_faint.g, th->text_faint.b, 0.45f }
-                                    : gen);
+            Color gc;
+            button_frame(&g_small_arena, th, b == 3 ? &BTN_CARD_CLOSE : &BTN_CARD, bx2, fy, btnw, fieldh,
+                         ben ? 0 : BTN_DISABLED, 1.0f, px, py, pw, ph, NULL, &gc);
             if (b == 3) draw_cross_icon(&g_small_arena, bx2 + btnw * 0.5f, fy + fieldh * 0.5f, gc, px, py, pw, ph);
             else        draw_nav_arrow (&g_small_arena, bx2 + btnw * 0.5f, fy + fieldh * 0.5f, b, gc, px, py, pw, ph);
         }
@@ -10988,21 +10979,12 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
             // qui s'allume sous le curseur promet une action -- elle doit la tenir.
             int ben = (b == 0) ? (P->back_n > 0) : (b == 1) ? (P->fwd_n > 0) :
                       (b == 2) ? (!P->is_thispc && (int)strlen(P->dir) > 3) : 1;
-            int bhov = ben && g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + btnw) &&
-                       g_mouse_y >= (int)sy && g_mouse_y < (int)(sy + searchh);
-            if (bhov) {
-                Color hb = (b == 3) ? (Color){ 0.85f, 0.30f, 0.25f, 0.85f } : th->hover;   // X = rouge au survol
-                cnt += push_rect(&g_small_arena, bx + 2.0f, sy + 4.0f, btnw - 4.0f, searchh - 8.0f, COL(goa(hb, ao)), 5.0f, sx, sy, sw, searchh);
-            }
-            // Gris clair si indisponible, gris a peine plus fonce si cliquable (jamais noir).
-            Color gen = { th->text_faint.r * 0.7f + th->text.r * 0.3f, th->text_faint.g * 0.7f + th->text.g * 0.3f,
-                          th->text_faint.b * 0.7f + th->text.b * 0.3f, 1.0f };
-            Color gc = bhov ? (b == 3 ? (Color){ 1, 1, 1, 1 } : th->text)
-                            : (!ben ? (Color){ th->text_faint.r, th->text_faint.g, th->text_faint.b, 0.45f }
-                                    : gen);
-            if (b == 3) cnt += draw_cross_icon(&g_small_arena, bx + btnw * 0.5f, sy + searchh * 0.5f, goa(gc, ao), sx, sy, sw, searchh);
-            else        cnt += draw_nav_arrow (&g_small_arena, bx + btnw * 0.5f, sy + searchh * 0.5f, b, goa(gc, ao), sx, sy, sw, searchh);
-            if (bhov && g_click) {
+            Color gc;
+            int bst = button_frame(&g_small_arena, th, b == 3 ? &BTN_CARD_CLOSE : &BTN_CARD, bx, sy, btnw, searchh,
+                                   ben ? 0 : BTN_DISABLED, ao, sx, sy, sw, searchh, &cnt, &gc);
+            if (b == 3) cnt += draw_cross_icon(&g_small_arena, bx + btnw * 0.5f, sy + searchh * 0.5f, gc, sx, sy, sw, searchh);
+            else        cnt += draw_nav_arrow (&g_small_arena, bx + btnw * 0.5f, sy + searchh * 0.5f, b, gc, sx, sy, sw, searchh);
+            if (bst & BTN_CLICKED) {
                 if      (b == 0) g_nav_back = 1;
                 else if (b == 1) g_nav_forward = 1;
                 else if (b == 2) g_nav_up = 1;
@@ -11510,21 +11492,15 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     g_cmd_closex0 = clusterx + btnw;  g_cmd_closex1 = clusterx + 2.0f * btnw;
     {
         // Densite : compresse/agrandit la hauteur des lignes.
-        float bx = clusterx;
-        int dhov = g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + btnw) && g_mouse_y >= (int)sy && g_mouse_y < (int)(sy + searchh);
-        if (dhov) cnt += push_rect(&g_small_arena, bx + 2.0f, sy + 4.0f, btnw - 4.0f, searchh - 8.0f, COL(goa(th->hover, ao)), 5.0f, sx, sy, sw, searchh);
-        Color dc = dhov ? th->text : th->text_faint;
-        cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, g_cmd_dense ? ICON_VIEWDET : ICON_VIEWLIST, bx, sy, btnw, searchh, 14.0f * dpi, COL(goa(dc, ao)), sx, sy, sw, searchh);
-        if (dhov && g_click) { g_cmd_dense = !g_cmd_dense; g_dirty = 1; }
+        if (button_icon(&g_small_arena, &g_menu_font, th, &BTN_CARD, clusterx, sy, btnw, searchh,
+                        g_cmd_dense ? ICON_VIEWDET : ICON_VIEWLIST, 14.0f * dpi, 0, ao,
+                        sx, sy, sw, searchh, &cnt) & BTN_CLICKED) { g_cmd_dense = !g_cmd_dense; g_dirty = 1; }
     }
     {
         // Fermer (X).
-        float bx = clusterx + btnw;
-        int bhov = g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + btnw) && g_mouse_y >= (int)sy && g_mouse_y < (int)(sy + searchh);
-        if (bhov) cnt += push_rect(&g_small_arena, bx + 2.0f, sy + 4.0f, btnw - 4.0f, searchh - 8.0f, COL(goa((Color){ 0.85f, 0.30f, 0.25f, 0.85f }, ao)), 5.0f, sx, sy, sw, searchh);
-        Color gc = bhov ? (Color){ 1, 1, 1, 1 } : th->text_faint;
-        cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, ICON_WIN_CLOSE, bx, sy, btnw, searchh, 13.0f * dpi, COL(goa(gc, ao)), sx, sy, sw, searchh);
-        if (bhov && g_click) { g_cmd_open = 0; g_dirty = 1; }
+        if (button_icon(&g_small_arena, &g_menu_font, th, &BTN_CARD_CLOSE, clusterx + btnw, sy, btnw, searchh,
+                        ICON_WIN_CLOSE, 13.0f * dpi, 0, ao, sx, sy, sw, searchh, &cnt) & BTN_CLICKED)
+            { g_cmd_open = 0; g_dirty = 1; }
     }
     float fldw = clusterx - sx - 6.0f * dpi;
     ui_modal_field(sx, sy, fldw, searchh);      // -> I-beam au survol
@@ -12182,31 +12158,14 @@ static void draw_options_popup(const Theme *th, int w, int h) {
 
         // DENSITE : masque ou montre la ligne de description. Utile une fois qu'on connait les
         // reglages -- la description aide a les decouvrir, pas a les retrouver.
-        {
-            float bx = clusterx;
-            int dhov = g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + btnw) &&
-                       g_mouse_y >= (int)sy2 && g_mouse_y < (int)(sy2 + fieldh);
-            if (dhov) push_rect(&g_small_arena, bx + 2.0f, sy2 + 4.0f, btnw - 4.0f, fieldh - 8.0f,
-                                COL(goa(th->hover, ao)), 5.0f, sx2, sy2, sw2, fieldh);
-            Color dc = dhov ? th->text : th->text_faint;
-            font_emit_icon_sized(&g_small_arena, f, g_opt_dense ? ICON_VIEWDET : ICON_VIEWLIST,
-                                 bx, sy2, btnw, fieldh, 14.0f * dpi, COL(goa(dc, ao)),
-                                 sx2, sy2, sw2, fieldh);
-            if (dhov && g_click) { g_opt_dense = !g_opt_dense; g_click = 0; g_dirty = 1; }
-        }
+        if (button_icon(&g_small_arena, f, th, &BTN_CARD, clusterx, sy2, btnw, fieldh,
+                        g_opt_dense ? ICON_VIEWDET : ICON_VIEWLIST, 14.0f * dpi, 0, ao,
+                        sx2, sy2, sw2, fieldh, NULL) & BTN_CLICKED)
+            { g_opt_dense = !g_opt_dense; g_click = 0; g_dirty = 1; }
         // FERMER.
-        {
-            float bx = clusterx + btnw;
-            int bhov = g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + btnw) &&
-                       g_mouse_y >= (int)sy2 && g_mouse_y < (int)(sy2 + fieldh);
-            if (bhov) push_rect(&g_small_arena, bx + 2.0f, sy2 + 4.0f, btnw - 4.0f, fieldh - 8.0f,
-                                COL(goa((Color){ 0.85f, 0.30f, 0.25f, 0.85f }, ao)), 5.0f,
-                                sx2, sy2, sw2, fieldh);
-            Color gc = bhov ? (Color){ 1, 1, 1, 1 } : th->text_faint;
-            font_emit_icon_sized(&g_small_arena, f, ICON_WIN_CLOSE, bx, sy2, btnw, fieldh,
-                                 13.0f * dpi, COL(goa(gc, ao)), sx2, sy2, sw2, fieldh);
-            if (bhov && g_click) { g_opt_open = 0; g_click = 0; g_dirty = 1; }
-        }
+        if (button_icon(&g_small_arena, f, th, &BTN_CARD_CLOSE, clusterx + btnw, sy2, btnw, fieldh,
+                        ICON_WIN_CLOSE, 13.0f * dpi, 0, ao, sx2, sy2, sw2, fieldh, NULL) & BTN_CLICKED)
+            { g_opt_open = 0; g_click = 0; g_dirty = 1; }
 
         float fldw = clusterx - sx2 - 6.0f * dpi;
         ui_modal_field(sx2, sy2, fldw, fieldh);   // -> I-beam au survol

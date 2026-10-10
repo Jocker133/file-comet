@@ -35,6 +35,49 @@ int push_card(Arena *a, const Theme *th, const CardStyle *st,
               float x, float y, float w, float h, Color bg, float opacity,
               float cx, float cy, float cw, float ch);
 
+// --- BOUTON : fond, etat et couleur du contenu ---------------------------------------------------
+// Comme la carte, un bouton prend un STYLE au lieu de nombres. La couleur de survol suit une regle
+// unique : BLEU dans la fenetre (barre d'outils, groupes), GRIS dans une carte (meme teinte que
+// les lignes des popups), ROUGE pour fermer une carte. L'etat ACTIF est toujours la pastille bleue.
+typedef enum { BTN_HOVER_ACCENT, BTN_HOVER_NEUTRAL, BTN_HOVER_DANGER } BtnHover;
+typedef struct ButtonStyle {
+    float    inset_x, inset_y;   // retrait de la pastille dans la cellule, px logiques
+    float    radius;             // px logiques
+    BtnHover hover;
+    int      quiet;              // contenu adouci au repos, fonce au survol (bouton pose dans une carte)
+} ButtonStyle;
+
+extern const ButtonStyle BTN_TOOLBAR;      // barre d'outils : la cellule entiere s'allume
+extern const ButtonStyle BTN_SEGMENT;      // bouton d'un groupe encadre : pastille en retrait
+extern const ButtonStyle BTN_CARD;         // bouton pose dans une carte (palette, popup)
+extern const ButtonStyle BTN_CARD_CLOSE;   // fermer, dans une carte
+
+enum { BTN_ACTIVE = 1, BTN_DISABLED = 2 };   // drapeaux d'entree
+enum { BTN_HOVERED = 1, BTN_CLICKED = 2 };   // bits de retour
+
+// Fond et etat d'un bouton sur la cellule (x, y, w, h). Un bouton INDISPONIBLE ne s'allume pas et
+// ne repond pas : une commande qui s'eclaire sous le curseur promet une action. *content recoit la
+// couleur du contenu (glyphe, texte, dessin) selon l'etat. `opacity` multiplie tout (fondu).
+// Les shapes s'ajoutent a *cnt si cnt != NULL : NULL pour une arene dont la bande ne se compte
+// pas (g_small_arena -- regle des bandes). Renvoie BTN_HOVERED | BTN_CLICKED.
+int button_frame(Arena *a, const Theme *th, const ButtonStyle *st,
+                 float x, float y, float w, float h, int flags, float opacity,
+                 float clx, float cly, float clw, float clh, int *cnt, Color *content);
+
+// Bouton a GLYPHE de la police `f`, centre, de `glyph_px` pixels (0 = 65 % de la hauteur).
+int button_icon(Arena *a, Font *f, const Theme *th, const ButtonStyle *st,
+                float x, float y, float w, float h, unsigned int cp, float glyph_px,
+                int flags, float opacity, float clx, float cly, float clw, float clh, int *cnt);
+
+// Bouton TEXTE, centre.
+int button_text(Arena *a, Font *f, const Theme *th, const ButtonStyle *st,
+                float x, float y, float w, float h, const char *txt,
+                int flags, float opacity, float clx, float cly, float clw, float clh, int *cnt);
+
+// Cadre d'un GROUPE de boutons (BTN_SEGMENT) : trait fin, fond de la barre.
+void button_group(Arena *a, const Theme *th, float x, float y, float w, float h,
+                  float clx, float cly, float clw, float clh, int *cnt);
+
 // Bouton de barre d'outils (fond au survol + glyphe centre). Ajoute ses shapes a *pcount,
 // renvoie 1 s'il est clique cette frame (seulement si `enabled`). clx..clh = rect de clip.
 int toolbar_button(const Theme *th, float x, float y, float bw, float bh,

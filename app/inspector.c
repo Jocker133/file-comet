@@ -1332,42 +1332,22 @@ static void tile_request(float fx, float fy, float fw, float fh) {
     pool_submit(tile_work, rq);
 }
 
-// Petit bouton TEXTE ("1:1", "#"...) : fond au survol, accent leger si actif. 1 si clique.
-// ⚠️ REGLE DES BANDES : seules les shapes poussees dans g_frame_arena comptent dans *cnt
-// (compteur de la bande PRINCIPALE). Le texte en g_menu_font part dans g_small_arena, dont
-// la bande est comptee A PART (pos/sizeof(Shape)) -- l'additionner ici ferait lire au
-// renderer des shapes au-dela de la fin du tableau (fantomes, voire crash).
-// Retrait vertical de la pastille active a l'interieur de sa cellule. C'est lui qui donne son
-// air a la rangee : la pastille flotte au lieu de toucher le cadre du groupe.
-#define BTN_PAD_Y (2.0f * g_dpi_scale)   // vertical : cadre 28, pastille 20
-#define BTN_PAD_X (3.0f * g_dpi_scale)   // horizontal : la pastille ne remplit pas la cellule
-
-// `f` choisit la police ET, avec elle, la bande de rendu : la grande police vit dans l'arene
-// de frame (emissions comptees), la petite dans la bande small (jamais comptee). Melanger les
-// deux ferait disparaitre le texte -- c'est la regle des bandes.
+// Petit bouton TEXTE ("1:1"...) d'un groupe de la barre (BTN_SEGMENT). 1 si clique.
+// ATTENTION, REGLE DES BANDES : `f` choisit la police ET, avec elle, la bande de rendu. Le fond part
+// dans g_frame_arena (bande principale, comptee dans *cnt) ; le texte en g_menu_font part dans
+// g_small_arena, comptee A PART -- l'additionner a *cnt ferait lire au renderer des shapes
+// au-dela de la fin du tableau (fantomes, voire crash).
 static int text_button(const Theme *th, float x, float y, float bw, float bh,
                        const char *txt, int active, Font *f,
                        float clx, float cly, float clw, float clh, int *cnt) {
-    int hov = g_mouse_x >= x && g_mouse_x < x + bw && g_mouse_y >= y && g_mouse_y < y + bh;
-    if (active) {
-        // Pastille ACTIVE : fond seul, SANS contour, et retrait vertical -- elle ne doit pas
-        // toucher le cadre du groupe. C'est ce retrait qui donne a la rangee son air aere ;
-        // une pastille pleine hauteur, collee au cadre, la rend etouffee.
-        Color afill = theme_hover_fill(th);
-        float pi = BTN_PAD_Y;
-        *cnt += push_rect(&g_frame_arena, x + BTN_PAD_X, y + pi, bw - 2.0f * BTN_PAD_X,
-                          bh - 2.0f * pi, COL(afill), 4.0f, clx, cly, clw, clh);
-    } else if (hov) {
-        // Survol BLEU, comme toolbar_button et comme le reste de l'application. Ce bouton
-        // utilisait th->hover (gris) : seul de la rangee, il s'allumait d'une autre couleur.
-        *cnt += push_rect(&g_frame_arena, x + BTN_PAD_X, y + BTN_PAD_Y, bw - 2.0f * BTN_PAD_X,
-                          bh - 2.0f * BTN_PAD_Y, COL(theme_hover_fill(th)), 4.0f, clx, cly, clw, clh);
-    }
+    Color c;
+    int st = button_frame(&g_frame_arena, th, &BTN_SEGMENT, x, y, bw, bh, active ? BTN_ACTIVE : 0,
+                          1.0f, clx, cly, clw, clh, cnt, &c);
     float tw = font_text_width(f, txt);
     float tx = x + (bw - tw) * 0.5f, ty = y + (bh - f->line_height) * 0.5f;
-    if (f == &g_font) *cnt += font_emit_text(&g_frame_arena, f, txt, tx, ty, COL(th->text), clx, cly, clw, clh);
-    else              font_emit_text(&g_small_arena, f, txt, tx, ty, COL(th->text), clx, cly, clw, clh);
-    return hov && (g_click || g_dblclick);
+    if (f == &g_font) *cnt += font_emit_text(&g_frame_arena, f, txt, tx, ty, COL(c), clx, cly, clw, clh);
+    else              font_emit_text(&g_small_arena, f, txt, tx, ty, COL(c), clx, cly, clw, clh);
+    return (st & BTN_CLICKED) != 0;
 }
 
 // Bouton FLOTTANT pose SUR l'image. Sa couleur est imposee par l'appelant, pas prise au theme :
@@ -1546,11 +1526,8 @@ static void toggle_glyph(float cx, float cy, float r, int kind, int on, Color c,
 // partout ailleurs.
 static int toggle_button(const Theme *th, float x, float y, float bw, float bh, int kind, int on,
                          float clx, float cly, float clw, float clh, int *cnt) {
-    int hov = g_mouse_x >= x && g_mouse_x < x + bw && g_mouse_y >= y && g_mouse_y < y + bh;
-    if (hov)
-        *cnt += push_rect(&g_frame_arena, x + BTN_PAD_X, y + BTN_PAD_Y,
-                          bw - 2.0f * BTN_PAD_X, bh - 2.0f * BTN_PAD_Y,
-                          COL(theme_hover_fill(th)), 4.0f, clx, cly, clw, clh);
+    int st = button_frame(&g_frame_arena, th, &BTN_SEGMENT, x, y, bw, bh, 0, 1.0f,
+                          clx, cly, clw, clh, cnt, NULL);
     // Meme POIDS VISUEL que les icones voisines. Elles recoivent th->text et sortent a
     // #878787 : leur trait, dessine par la police, est plus FIN qu'un pixel et s'eclaircit
     // donc tout seul par couverture partielle. Notre capsule SDF, elle, couvre le pixel
@@ -1563,47 +1540,31 @@ static int toggle_button(const Theme *th, float x, float y, float bw, float bh, 
     Color gc = th->text; gc.a = 0.73f;
     toggle_glyph(x + bw * 0.5f, y + bh * 0.5f, bh * 0.25f, kind, on, gc,
                  clx, cly, clw, clh, cnt);
-    return hov && (g_click || g_dblclick);
+    return (st & BTN_CLICKED) != 0;
 }
 
-// Cadre d'un GROUPE de boutons (placement, zoom) : fond de la barre, cerne d'un trait fin.
-// Le fond reste celui de la barre -- j'avais essaye une teinte grise, elle alourdit la rangee
-// sans rien apporter : ce qui fait respirer un groupe, ce n'est pas son fond mais l'air autour
-// de ses boutons (cf. BTN_W plus bas). Le trait suffit a le delimiter.
+// Cadre d'un GROUPE de boutons (placement, zoom) : cf. button_group.
 static void group_frame(const Theme *th, float x, float y, float w, float h,
                         float clx, float cly, float clw, float clh, int *cnt) {
-    Color edge = th->text_faint; edge.a = 0.55f;   // vise un gris ~#C6C6C7 sur fond clair
-    *cnt += push_rect(&g_frame_arena, x, y, w, h, COL(edge), 6.0f, clx, cly, clw, clh);
-    *cnt += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f,
-                      COL(th->panel), 5.0f, clx, cly, clw, clh);
+    button_group(&g_frame_arena, th, x, y, w, h, clx, cly, clw, clh, cnt);
 }
 
+// Bouton ICONE d'un groupe de la barre, avec etat actif.
 static int icon_button(const Theme *th, float x, float y, float w, float h, unsigned int cp,
                        int active, float clx, float cly, float clw, float clh, int *cnt) {
-    if (active) {   // meme pastille que text_button ci-dessus
-        *cnt += push_rect(&g_frame_arena, x + BTN_PAD_X, y + BTN_PAD_Y, w - 2.0f * BTN_PAD_X,
-                          h - 2.0f * BTN_PAD_Y, COL(theme_hover_fill(th)), 4.0f, clx, cly, clw, clh);
-    }
-    return toolbar_button(th, x, y, w, h, cp, 1, clx, cly, clw, clh, cnt);
+    return (button_icon(&g_frame_arena, &g_font, th, &BTN_SEGMENT, x, y, w, h, cp, 0.0f,
+                        active ? BTN_ACTIVE : 0, 1.0f, clx, cly, clw, clh, cnt) & BTN_CLICKED) != 0;
 }
 
 // Bouton ICONE dessine ENTIEREMENT dans la bande "petite police" (g_small_arena). La carte
 // d'infos doit passer AU-DESSUS du texte d'apercu .txt -- qui vit lui aussi dans la bande
 // small, emise avant elle : tout ce qui compose la carte (fonds compris -- les rects pleins
 // ne dependent d'aucun atlas) part donc dans cette bande, et RIEN n'est compte dans la
-// bande principale (regle des bandes).
-static int sm_icon_button(const Theme *th, float x, float y, float sz, unsigned int cp, int active,
-                          float clx, float cly, float clw, float clh) {
-    int hov = g_mouse_x >= x && g_mouse_x < x + sz && g_mouse_y >= y && g_mouse_y < y + sz;
-    if (active) {   // idem ; tout part dans la bande petite police (regle des bandes)
-        push_rect(&g_small_arena, x, y + BTN_PAD_Y, sz, sz - 2.0f * BTN_PAD_Y,
-                  COL(theme_hover_fill(th)), 4.0f, clx, cly, clw, clh);
-    } else if (hov) {
-        push_rect(&g_small_arena, x, y, sz, sz, COL(th->hover), 4.0f, clx, cly, clw, clh);
-    }
-    font_emit_icon_sized(&g_small_arena, &g_menu_font, cp, x, y, sz, sz, sz * 0.6f,
-                         COL(th->text), clx, cly, clw, clh);
-    return hov && (g_click || g_dblclick);
+// bande principale (regle des bandes). `st` : BTN_TOOLBAR dans la barre, BTN_CARD dans la carte.
+static int sm_icon_button(const Theme *th, const ButtonStyle *st, float x, float y, float sz,
+                          unsigned int cp, int active, float clx, float cly, float clw, float clh) {
+    return (button_icon(&g_small_arena, &g_menu_font, th, st, x, y, sz, sz, cp, sz * 0.6f,
+                        active ? BTN_ACTIVE : 0, 1.0f, clx, cly, clw, clh, NULL) & BTN_CLICKED) != 0;
 }
 
 // Une ligne "libelle a gauche (gris), valeur a droite (noir)" de la carte d'infos.
@@ -2130,7 +2091,7 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         font_emit_text(&g_small_arena, &g_menu_font, nm, chx - nw - 4.0f,
                        bar_y + (bsz - g_menu_font.line_height) * 0.5f,
                        COL(th->text), clx, cly, clw, clh);
-        if (sm_icon_button(th, chx, bar_y, bsz, ICON_CHEVRON_RIGHT, 0, clx, cly, clw, clh))
+        if (sm_icon_button(th, &BTN_TOOLBAR, chx, bar_y, bsz, ICON_CHEVRON_RIGHT, 0, clx, cly, clw, clh))
             { g_info = 1; g_dirty = 1; }
     } else {
         // Carte d'infos flottante (haut-droite, par-dessus l'apercu).
@@ -2153,7 +2114,7 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         font_emit_text(&g_small_arena, &g_menu_font, nm, icx + 6.0f,
                        icy + (bsz - g_menu_font.line_height) * 0.5f,
                        COL(th->text), icx, icy, icw, ich);
-        if (sm_icon_button(th, icx + icw - 2.0f * bsz - 4.0f, icy, bsz, ICON_I_INFO, g_info == 2,
+        if (sm_icon_button(th, &BTN_CARD, icx + icw - 2.0f * bsz - 4.0f, icy, bsz, ICON_I_INFO, g_info == 2,
                            icx, icy, icw, ich)) {
             g_info = (g_info == 2) ? 1 : 2;
             if (g_info == 2 && !g_props_loaded && g_path[0]) {
@@ -2163,7 +2124,7 @@ int inspector_build_emit(const Theme *th, int w, int h) {
             }
             g_dirty = 1;
         }
-        if (sm_icon_button(th, icx + icw - bsz, icy, bsz, ICON_CHEVRON_DOWN, 0,
+        if (sm_icon_button(th, &BTN_CARD, icx + icw - bsz, icy, bsz, ICON_CHEVRON_DOWN, 0,
                            icx, icy, icw, ich))
             { g_info = 0; g_dirty = 1; }
 

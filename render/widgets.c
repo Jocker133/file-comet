@@ -46,6 +46,84 @@ int push_card(Arena *a, const Theme *th, const CardStyle *st,
     return n;
 }
 
+// Les styles. Chacun reprend les valeurs de la majorite de ses boutons : les pastilles des cartes
+// mesuraient 24 a 29 px de haut selon le champ, pour des retraits de 2 ou 4 px choisis au cas par cas.
+const ButtonStyle BTN_TOOLBAR    = { 0.0f, 0.0f, 4.0f, BTN_HOVER_ACCENT,  0 };
+// Pastille EN RETRAIT : elle flotte dans sa cellule au lieu de toucher le cadre du groupe, c'est
+// ce qui donne a la rangee son air ; pleine hauteur, collee au cadre, elle l'etouffe.
+const ButtonStyle BTN_SEGMENT    = { 3.0f, 2.0f, 4.0f, BTN_HOVER_ACCENT,  0 };
+const ButtonStyle BTN_CARD       = { 2.0f, 4.0f, 5.0f, BTN_HOVER_NEUTRAL, 1 };
+// Fermer : le survol prend le rouge franc -- un rouge pale se lisait comme un bouton grise.
+const ButtonStyle BTN_CARD_CLOSE = { 2.0f, 4.0f, 5.0f, BTN_HOVER_DANGER,  1 };
+
+int button_frame(Arena *a, const Theme *th, const ButtonStyle *st,
+                 float x, float y, float w, float h, int flags, float opacity,
+                 float clx, float cly, float clw, float clh, int *cnt, Color *content) {
+    float s = g_dpi_scale;
+    int disabled = (flags & BTN_DISABLED) != 0, active = (flags & BTN_ACTIVE) != 0;
+    int hov = !disabled && g_mouse_x >= x && g_mouse_x < x + w && g_mouse_y >= y && g_mouse_y < y + h;
+    int n = 0;
+    if (active || hov) {
+        Color fill = active                            ? theme_hover_fill(th)
+                   : (st->hover == BTN_HOVER_ACCENT)   ? theme_hover_fill(th)
+                   : (st->hover == BTN_HOVER_NEUTRAL)  ? th->hover
+                   : (Color){ 0.85f, 0.30f, 0.25f, 0.85f };
+        fill.a *= opacity;
+        float ix = st->inset_x * s, iy = st->inset_y * s;
+        n += push_rect(a, x + ix, y + iy, w - 2.0f * ix, h - 2.0f * iy, COL(fill), st->radius * s,
+                       clx, cly, clw, clh);
+    }
+    if (content) {
+        // Indisponible : gris clair et transparent. Adouci au repos : gris a peine plus fonce que
+        // l'indisponible (cliquable, mais discret) -- jamais noir avant le survol.
+        Color c;
+        if (disabled)                                   { c = th->text_faint; c.a = 0.45f; }
+        else if (hov && st->hover == BTN_HOVER_DANGER)  c = (Color){ 1.0f, 1.0f, 1.0f, 1.0f };
+        else if (hov || active || !st->quiet)           c = th->text;
+        else c = (Color){ th->text_faint.r * 0.7f + th->text.r * 0.3f,
+                          th->text_faint.g * 0.7f + th->text.g * 0.3f,
+                          th->text_faint.b * 0.7f + th->text.b * 0.3f, 1.0f };
+        c.a *= opacity;
+        *content = c;
+    }
+    if (cnt) *cnt += n;
+    // Le 2e clic d'un double-clic compte comme un clic : un bouton ne connait pas le double-clic.
+    return (hov ? BTN_HOVERED : 0) | ((hov && (g_click || g_dblclick)) ? BTN_CLICKED : 0);
+}
+
+int button_icon(Arena *a, Font *f, const Theme *th, const ButtonStyle *st,
+                float x, float y, float w, float h, unsigned int cp, float glyph_px,
+                int flags, float opacity, float clx, float cly, float clw, float clh, int *cnt) {
+    Color c;
+    int r = button_frame(a, th, st, x, y, w, h, flags, opacity, clx, cly, clw, clh, cnt, &c);
+    int n = font_emit_icon_sized(a, f, cp, x, y, w, h, glyph_px > 0.0f ? glyph_px : h * 0.65f,
+                                 COL(c), clx, cly, clw, clh);
+    if (cnt) *cnt += n;
+    return r;
+}
+
+int button_text(Arena *a, Font *f, const Theme *th, const ButtonStyle *st,
+                float x, float y, float w, float h, const char *txt,
+                int flags, float opacity, float clx, float cly, float clw, float clh, int *cnt) {
+    Color c;
+    int r = button_frame(a, th, st, x, y, w, h, flags, opacity, clx, cly, clw, clh, cnt, &c);
+    float tw = font_text_width(f, txt);
+    int n = font_emit_text(a, f, txt, x + (w - tw) * 0.5f, y + (h - f->line_height) * 0.5f,
+                           COL(c), clx, cly, clw, clh);
+    if (cnt) *cnt += n;
+    return r;
+}
+
+// Le fond reste celui de la barre : une teinte grise alourdit la rangee sans rien apporter. Ce qui
+// fait respirer un groupe, c'est l'air autour de ses boutons ; le trait suffit a le delimiter.
+void button_group(Arena *a, const Theme *th, float x, float y, float w, float h,
+                  float clx, float cly, float clw, float clh, int *cnt) {
+    Color edge = th->text_faint; edge.a = 0.55f;   // vise un gris ~#C6C6C7 sur fond clair
+    int n = push_rect(a, x, y, w, h, COL(edge), 6.0f, clx, cly, clw, clh);
+    n += push_rect(a, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, COL(th->panel), 5.0f, clx, cly, clw, clh);
+    if (cnt) *cnt += n;
+}
+
 // Dessine un bouton de barre d'outils (fond + glyphe centre). Ajoute ses shapes a
 // *pcount et renvoie 1 s'il est clique cette frame (seulement s'il est actif).
 // Fleches de navigation FINES (tige ~11px epaisse de 2px,
@@ -84,11 +162,10 @@ int draw_cross_icon(Arena *a, float cx, float cy, Color ink,
 int toolbar_button(const Theme *th, float x, float y, float bw, float bh,
                           unsigned int icon_cp, int enabled,
                           float clx, float cly, float clw, float clh, int *pcount) {
-    int hov = enabled && g_mouse_x >= x && g_mouse_x < x + bw &&
-              g_mouse_y >= y && g_mouse_y < y + bh;
     // Pas de curseur "main" sur les boutons de barre d'outils : on garde la fleche standard.
     // Fond seulement au survol (plat au repos, facon native) : plus propre que des boites.
-    if (hov) *pcount += push_rect(&g_frame_arena, x, y, bw, bh, COL(theme_hover_fill(th)), 4.0f, clx, cly, clw, clh);  // fond #99DEF8, sans contour
+    int st = button_frame(&g_frame_arena, th, &BTN_TOOLBAR, x, y, bw, bh, enabled ? 0 : BTN_DISABLED,
+                          1.0f, clx, cly, clw, clh, pcount, NULL);
     Color tc = enabled ? th->text : th->text_faint;
     // Icone vectorielle (police d'icones) centree dans le bouton.
     // Glyphe REDUIT (~13px) : les fleches de nav natives sont plus petites que notre icon_em.
@@ -104,7 +181,7 @@ int toolbar_button(const Theme *th, float x, float y, float bw, float bh,
     } else
         *pcount += font_emit_icon_sized(&g_frame_arena, &g_font, icon_cp, x, y, bw, bh, bh * 0.65f,
                                         COL(tc), clx, cly, clw, clh);
-    return hov && (g_click || g_dblclick);   // g_dblclick : le 2e clic d'un double-clic compte comme un clic normal
+    return (st & BTN_CLICKED) != 0;
 }
 
 // Dessine une case a cocher de cote `sz`. Cochee -> fond accent + coche ; sinon -> anneau.
