@@ -7,12 +7,21 @@
 #include <string.h>
 #include "crashdump.h"
 #include "app.h"        // LOG, log_flush_now
+#include "arena.h"      // ARENA_EXC_CODE
 
 #pragma comment(lib, "dbghelp.lib")
 
 static wchar_t g_dump_dir[1024] = L"";
+// RESERVE DE SECOURS. Quand la memoire manque, le rapport en manque aussi : MiniDumpWriteDump
+// echouait deux fois sur trois (E_OUTOFMEMORY), mesure sous un plafond de memoire engagee. On
+// engage donc au demarrage un bloc qu'on ne touche jamais (des pages engagees jamais ecrites ne
+// coutent pas de RAM, seulement leur part du plafond), et le filtre le rend a Windows avant
+// toute chose. Avec elle : quatre rapports sur cinq, et la boite de message a chaque fois.
+#define CRASH_RESERVE (16u << 20)
+static void *g_crash_reserve = NULL;
 
 static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
+    if (g_crash_reserve) { VirtualFree(g_crash_reserve, 0, MEM_RELEASE); g_crash_reserve = NULL; }
     // Tout ce qui suit tourne sur le thread qui vient de planter, avec un etat inconnu : on
     // fait le minimum, dans l'ordre du plus utile au moins utile, sans rien allouer sur le tas.
     SYSTEMTIME st; GetLocalTime(&st);
@@ -44,10 +53,29 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
     unsigned code = ep && ep->ExceptionRecord ? (unsigned)ep->ExceptionRecord->ExceptionCode : 0u;
     void *addr = ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionAddress : NULL;
     LOG("PLANTAGE : exception 0x%08X a %p -- rapport %s : %s", code, addr, written ? "ecrit" : "NON ecrit", pathu);
+    // Arena qui n'a pas pu grandir (cf. arena.h) : le chiffre utile est dans les parametres.
+    // Un "memoire epuisee" sans tailles ne dirait pas si l'on a demande 4 Ko ou 3 Go -- la
+    // difference entre une machine a bout et un calcul de taille absurde chez nous.
+    int oom = (code == ARENA_EXC_CODE && ep->ExceptionRecord->NumberParameters >= 5);
+    if (oom) {
+        const ULONG_PTR *ip = ep->ExceptionRecord->ExceptionInformation;
+        static const char *why[] = { "?", "reservation d'adresses refusee", "reserve de l'arene depassee",
+                                     "pages refusees par le systeme (memoire engagee epuisee)" };
+        LOG("PLANTAGE : arene -- %s : %llu octets demandes, %llu engages, %llu reserves, erreur %llu",
+            why[ip[0] <= 3 ? ip[0] : 0], (unsigned long long)ip[1], (unsigned long long)ip[2],
+            (unsigned long long)ip[3], (unsigned long long)ip[4]);
+    }
     log_flush_now();
 
     wchar_t msg[1600];
-    if (written)
+    if (oom && ep->ExceptionRecord->ExceptionInformation[0] == ARENA_FAIL_COMMIT)
+        _snwprintf_s(msg, 1600, _TRUNCATE,
+            L"File Comet s'est arrete : Windows n'avait plus de memoire a lui donner.\n\n"
+            L"Fermer d'autres applications, ou agrandir le fichier d'echange, peut suffire.\n\n"
+            L"Rapport : %ls\n\n"
+            L"Joignez-le, avec fc_debug.log, a votre signalement.",
+            written ? path : L"(non ecrit)");
+    else if (written)
         _snwprintf_s(msg, 1600, _TRUNCATE,
             L"File Comet s'est arrete de facon inattendue (exception 0x%08X).\n\n"
             L"Un rapport a ete ecrit :\n%ls\n\n"
@@ -72,6 +100,7 @@ void crashdump_install(const char *exe_dir) {
     // retire) restent des erreurs de fonction, pas des dialogues bloquants.
     SetErrorMode(SetErrorMode(0) | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     SetUnhandledExceptionFilter(crash_filter);
+    g_crash_reserve = VirtualAlloc(NULL, CRASH_RESERVE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
 }
 
 void crashdump_selftest(void) {

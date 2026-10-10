@@ -150,7 +150,15 @@ static int slide_number(const char *name) {
     return strcmp(p, ".xml") == 0 ? v : -1;
 }
 
+// Bornes, les memes que pour le texte des PDF. Un document de quelques Mo peut ANNONCER une
+// entree de deux Go une fois decompressee (archive piegee, ou simplement abimee) : on la
+// decompresserait en memoire, et la recherche en traite plusieurs a la fois, sur plusieurs
+// fils. Un vrai document.xml depasse rarement quelques dizaines de Mo.
+#define ENTRY_MAX (64u << 20)    // taille decompressee d'une entree, au plus
+#define OUT_MAX   (16u << 20)    // texte cumule (toutes les diapositives d'un pptx), au plus
+
 static void append_entry(ZipArchive *za, int i, Out *o) {
+    if (za->entries[i].usize > ENTRY_MAX || o->n >= OUT_MAX) return;
     void *data = NULL;
     if (!zip_extract(za, i, &data) || !data) return;
     size_t tn = 0;

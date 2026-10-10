@@ -26,6 +26,7 @@
 #include "pool.h"
 #include <stdint.h>
 #include <wchar.h>
+#include <psapi.h>     // GetProcessMemoryInfo (pic de memoire engagee)
 
 // Definition unique des compteurs declares en extern dans test.h.
 int g_check_count = 0;
@@ -2294,6 +2295,37 @@ static void test_officetext(void) {
         if (g) { CHECK(strstr(g, "monde & co") != NULL); free(g); }
     }
     DeleteFileA(path);
+
+    // Le meme docx, mais dont le repertoire central ANNONCE deux Go decompresses. Le texte n'en
+    // sort pas (le contenu ne correspond pas) ; ce qu'on verifie, c'est qu'on n'a pas reserve
+    // ces deux Go pour le constater : le pic de memoire engagee du processus ne bouge pas.
+    {
+        ZBuf zb = {0};
+        unsigned int big = 0x7FFFFFF0u;
+        unsigned int lho2 = zb.n;
+        zb32(&zb, 0x04034B50); zb16(&zb, 20); zb16(&zb, 1u << 11); zb16(&zb, 0);
+        zb16(&zb, 0); zb16(&zb, 0x2921); zb32(&zb, crc); zb32(&zb, len); zb32(&zb, big);
+        zb16(&zb, (unsigned)strlen(name)); zb16(&zb, 0);
+        zbs(&zb, name); zbs(&zb, xml);
+        unsigned int cd2 = zb.n;
+        zb32(&zb, 0x02014B50); zb16(&zb, 20); zb16(&zb, 20); zb16(&zb, 1u << 11); zb16(&zb, 0);
+        zb16(&zb, 0); zb16(&zb, 0x2921); zb32(&zb, crc); zb32(&zb, len); zb32(&zb, big);
+        zb16(&zb, (unsigned)strlen(name)); zb16(&zb, 0); zb16(&zb, 0); zb16(&zb, 0); zb16(&zb, 0); zb32(&zb, 0);
+        zb32(&zb, lho2); zbs(&zb, name);
+        unsigned int cds2 = zb.n - cd2;
+        zb32(&zb, 0x06054B50); zb16(&zb, 0); zb16(&zb, 0); zb16(&zb, 1); zb16(&zb, 1);
+        zb32(&zb, cds2); zb32(&zb, cd2); zb16(&zb, 0);
+        f = NULL; fopen_s(&f, path, "wb"); CHECK(f != NULL);
+        if (f) { fwrite(zb.b, 1, zb.n, f); fclose(f); }
+        PROCESS_MEMORY_COUNTERS pm0 = { sizeof(pm0) }, pm1 = { sizeof(pm1) };
+        GetProcessMemoryInfo(GetCurrentProcess(), &pm0, sizeof(pm0));
+        t = officetext_extract(path, &n);
+        GetProcessMemoryInfo(GetCurrentProcess(), &pm1, sizeof(pm1));
+        CHECK(t == NULL);
+        free(t);
+        CHECK(pm1.PeakPagefileUsage - pm0.PeakPagefileUsage < ((SIZE_T)64 << 20));
+        DeleteFileA(path);
+    }
 }
 
 // ------------------------------------------------------------------------------------------------
