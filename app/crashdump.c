@@ -20,7 +20,15 @@ static wchar_t g_dump_dir[1024] = L"";
 #define CRASH_RESERVE (16u << 20)
 static void *g_crash_reserve = NULL;
 
+static DWORD WINAPI crash_box_thread(LPVOID text) {
+    MessageBoxW(NULL, (const wchar_t *)text, L"File Comet", MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
+    return 0;
+}
+
 static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
+    // Une seule fois : un 2e plantage pendant le rapport (ou sur un autre thread) arrete net.
+    static volatile LONG s_once = 0;
+    if (InterlockedExchange(&s_once, 1)) TerminateProcess(GetCurrentProcess(), 3);
     if (g_crash_reserve) { VirtualFree(g_crash_reserve, 0, MEM_RELEASE); g_crash_reserve = NULL; }
     // Tout ce qui suit tourne sur le thread qui vient de planter, avec un etat inconnu : on
     // fait le minimum, dans l'ordre du plus utile au moins utile, sans rien allouer sur le tas.
@@ -84,8 +92,18 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
         _snwprintf_s(msg, 1600, _TRUNCATE,
             L"File Comet s'est arrete de facon inattendue (exception 0x%08X).\n\n"
             L"Le rapport n'a pas pu etre ecrit dans :\n%ls", code, g_dump_dir);
-    MessageBoxW(NULL, msg, L"File Comet", MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
-    return EXCEPTION_EXECUTE_HANDLER;   // le processus se termine
+    // Le message s'affiche depuis un AUTRE thread, pendant que celui-ci attend sans distribuer
+    // de messages. Affiche ici, sa boucle modale redessinait notre fenetre cassee, qui replantait
+    // aussitot -- le message disparaissait avant d'etre lu.
+    HANDLE box = CreateThread(NULL, 0, crash_box_thread, msg, 0, NULL);
+    if (box) { WaitForSingleObject(box, INFINITE); CloseHandle(box); }
+    else     crash_box_thread(msg);   // plus de quoi creer un thread : tant pis, sur place
+    // On termine NOUS-MEMES. "EXECUTE_HANDLER" ne suffit pas : levee pendant le traitement d'un
+    // message de fenetre, l'exception est avalee par le rappel de fenetre, et l'application
+    // reprenait -- pour replanter a l'image suivante. Mesure : une trentaine de rapports en
+    // quelques secondes, jusqu'au debordement de pile.
+    TerminateProcess(GetCurrentProcess(), code ? code : 3);
+    return EXCEPTION_EXECUTE_HANDLER;
 }
 
 void crashdump_install(const char *exe_dir) {
