@@ -6672,12 +6672,8 @@ static int draw_grepop(const Theme *th, int w, int h) {
     if (listh < rowh * 2.0f) listh = rowh * 2.0f;
     g_grepop_list_y = listy; g_grepop_list_h = listh;
 
-    Color brd = th->text_faint; brd.a = 0.16f;
-    const float RAD = 9.0f * dpi;
-    count += push_shadow(&g_frame_arena, px, py + 6.0f * dpi, pw, ph, RAD, 28.0f * dpi, 0.5f, 0, 0, (float)w, (float)h);
-    count += push_rect(&g_frame_arena, px, py, pw, ph, COL(brd), RAD, 0, 0, (float)w, (float)h);
-    count += push_rect(&g_frame_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f,
-                       COL(th->menu_bg), RAD - 1.0f, 0, 0, (float)w, (float)h);
+    count += push_card(&g_frame_arena, th, &CARD_DIALOG, px, py, pw, ph, th->menu_bg, 1.0f,
+                       0, 0, (float)w, (float)h);
 
     // --- Le champ, et ses options DEDANS : "Aa" casse exacte, "ab" mot entier. Elles vivent
     //     dans le champ parce qu'elles qualifient ce qu'on y tape, et nulle part ailleurs.
@@ -7062,11 +7058,8 @@ static int draw_grepop(const Theme *th, int w, int h) {
         if (lx2 < px + pad) lx2 = px + pad;
         g_grepop_excl_lx = lx2; g_grepop_excl_ly = ly2; g_grepop_excl_lw = lw2; g_grepop_excl_lh = lh2;
 
-        const float R2 = 7.0f * dpi;
-        Color brd2 = th->text_faint; brd2.a = 0.35f;
-        count += push_shadow(&g_frame_arena, lx2, ly2 + 3.0f * dpi, lw2, lh2, R2, 16.0f * dpi, 0.30f, 0, 0, (float)w, (float)h);
-        count += push_rect(&g_frame_arena, lx2, ly2, lw2, lh2, COL(brd2), R2, 0, 0, (float)w, (float)h);
-        count += push_rect(&g_frame_arena, lx2 + 1.0f, ly2 + 1.0f, lw2 - 2.0f, lh2 - 2.0f, COL(th->menu_bg), R2 - 1.0f, 0, 0, (float)w, (float)h);
+        count += push_card(&g_frame_arena, th, &CARD_POPUP, lx2, ly2, lw2, lh2, th->menu_bg, 1.0f,
+                           0, 0, (float)w, (float)h);
 
         float y = ly2 + padl;
         int last_dir = -1;
@@ -7126,13 +7119,8 @@ static int draw_histpop(const Theme *th, int w, int h) {
     g_histpop_y = g_histbtn_y1 + 4.0f * dpi;
 
     float px = g_histpop_x, py = g_histpop_y, pw = g_histpop_w, ph = g_histpop_h;
-    Color brd = th->text_faint; brd.a = 0.16f;
-    const float RAD = 9.0f * dpi;
-    count += push_shadow(&g_frame_arena, px, py + 4.0f * dpi, pw, ph, RAD, 20.0f * dpi, 0.45f,
-                         0, 0, (float)w, (float)h);
-    count += push_rect(&g_frame_arena, px, py, pw, ph, COL(brd), RAD, 0, 0, (float)w, (float)h);
-    count += push_rect(&g_frame_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f,
-                       COL(th->menu_bg), RAD - 1.0f, 0, 0, (float)w, (float)h);
+    count += push_card(&g_frame_arena, th, &CARD_DIALOG, px, py, pw, ph, th->menu_bg, 1.0f,
+                       0, 0, (float)w, (float)h);
 
     Color warn = { 0.85f, 0.45f, 0.20f, 1.0f };
     float y = py + pad;
@@ -7265,18 +7253,8 @@ static int draw_lockpop(const Theme *th, int w, int h) {
     if (g_lockpop_y < 6.0f) g_lockpop_y = 6.0f;
 
     float px = g_lockpop_x, py = g_lockpop_y, pw = g_lockpop_w, ph = g_lockpop_h;
-    // Bordure DISCRETE et ombre PROFONDE, et non l'inverse. Un panneau se detache par ce qu'il
-    // projette, pas par un trait qui le cerne : a 0.45 la bordure ressortait de 63 niveaux sur
-    // le fond, ce qui donnait l'air d'une boite posee a plat.
-    Color brd = th->text_faint; brd.a = 0.16f;
-    // Coins nettement plus ronds : le coin doit se refermer sur 8 lignes ;
-    // le notre le faisait sur 3, d'ou son air de rectangle a peine adouci.
-    const float RAD = 9.0f * dpi;
-    count += push_shadow(&g_frame_arena, px, py + 4.0f * dpi, pw, ph, RAD, 20.0f * dpi, 0.45f,
-                         0, 0, (float)w, (float)h);
-    count += push_rect(&g_frame_arena, px, py, pw, ph, COL(brd), RAD, 0, 0, (float)w, (float)h);
-    count += push_rect(&g_frame_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f,
-                       COL(th->menu_bg), RAD - 1.0f, 0, 0, (float)w, (float)h);
+    count += push_card(&g_frame_arena, th, &CARD_DIALOG, px, py, pw, ph, th->menu_bg, 1.0f,
+                       0, 0, (float)w, (float)h);
 
     float y = py + pad;
     count += font_emit_text(&g_frame_arena, &g_font, tr(STR_LOCKPOP_TITLE), px + pad + 2.0f * dpi,
@@ -10309,11 +10287,7 @@ static void draw_bcpop(const Theme *th, int w, int h) {
     if (g_bcpop_scroll > maxsc) g_bcpop_scroll = maxsc;
     if (g_bcpop_scroll < 0) g_bcpop_scroll = 0;
 
-    // Carte : ombre + bordure + fond.
-    push_shadow(&g_small_arena, px, py + 3.0f, pw, ph, 6.0f, 16.0f, 0.22f, 0, 0, (float)w, (float)h);
-    Color brd = th->text_faint; brd.a = 0.45f;
-    push_rect(&g_small_arena, px, py, pw, ph, COL(brd), 6.0f, 0, 0, (float)w, (float)h);
-    push_rect(&g_small_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f, COL(th->menu_bg), 5.0f, 0, 0, (float)w, (float)h);
+    push_card(&g_small_arena, th, &CARD_POPUP, px, py, pw, ph, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);
 
     // Champ A PLAT : loupe (mode filtre) OU icone du dossier courant (mode chemin) + texte/
     // curseur/selection ; a droite : croix (filtre) OU cluster back/forward/up|close (chemin).
@@ -10617,11 +10591,7 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
     if (px + pw > (float)w) px = (float)w - pw - 4.0f;
     g_hampop_rx = px; g_hampop_ry = py; g_hampop_rw = pw; g_hampop_rh = ph;
 
-    // Carte : ombre DOUCE et peu decalee (petit halo tout autour) + bordure fine + fond.
-    push_shadow(&g_small_arena, px, py + 2.0f, pw, ph, 6.0f, 14.0f, 0.18f, 0, 0, (float)w, (float)h);
-    Color brd = th->text_faint; brd.a = 0.35f;
-    push_rect(&g_small_arena, px, py, pw, ph, COL(brd), 6.0f, 0, 0, (float)w, (float)h);
-    push_rect(&g_small_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f, COL(th->menu_bg), 5.0f, 0, 0, (float)w, (float)h);
+    push_card(&g_small_arena, th, &CARD_POPUP, px, py, pw, ph, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);
 
     float y = py + padv;
     int   clicked = 0;
@@ -11001,11 +10971,7 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
 
     g_goto_rx = px; g_goto_ry = py; g_goto_rw = pw; g_goto_rh = ph;
 
-    // Carte.
-    cnt += push_shadow(&g_small_arena, px, py + 4.0f, pw, ph, 6.0f, 22.0f, 0.28f * ao, 0, 0, (float)w, (float)h);
-    Color brd = th->text_faint; brd.a = 0.45f;
-    cnt += push_rect(&g_small_arena, px, py, pw, ph, COL(goa(brd, ao)), 6.0f, 0, 0, (float)w, (float)h);
-    cnt += push_rect(&g_small_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f, COL(goa(th->menu_bg, ao)), 6.0f, 0, 0, (float)w, (float)h);
+    cnt += push_card(&g_small_arena, th, &CARD_PALETTE, px, py, pw, ph, th->menu_bg, ao, 0, 0, (float)w, (float)h);
 
     float sx = px + pad, sy = py, sw = pw - 2.0f * pad;   // le champ COLLE au haut du popup (centre a 18 px)
 
@@ -11532,11 +11498,7 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     py += (1.0f - ao) * 16.0f * dpi;
     g_cmd_rx = px; g_cmd_ry = py; g_cmd_rw = pw; g_cmd_rh = ph;
 
-    // Carte.
-    cnt += push_shadow(&g_small_arena, px, py + 4.0f, pw, ph, 6.0f, 22.0f, 0.28f * ao, 0, 0, (float)w, (float)h);
-    Color brd = th->text_faint; brd.a = 0.45f;
-    cnt += push_rect(&g_small_arena, px, py, pw, ph, COL(goa(brd, ao)), 6.0f, 0, 0, (float)w, (float)h);
-    cnt += push_rect(&g_small_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f, COL(goa(th->menu_bg, ao)), 5.0f, 0, 0, (float)w, (float)h);
+    cnt += push_card(&g_small_arena, th, &CARD_PALETTE, px, py, pw, ph, th->menu_bg, ao, 0, 0, (float)w, (float)h);
 
     float sx = px + pad, sy = py + pad, sw = pw - 2.0f * pad;
 
@@ -11713,10 +11675,7 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
                         float tw2 = font_text_width(&g_menu_font, tipb) + 16.0f * dpi, th3 = lh + 8.0f * dpi;
                         float tx2 = kcx1 - tw2; if (tx2 < px + 8.0f) tx2 = px + 8.0f;
                         float ty2 = ky - th3 - 4.0f * dpi;
-                        Color tb = th->text_faint; tb.a = 0.5f;
-                        cnt += push_shadow(&g_small_arena, tx2, ty2 + 2.0f, tw2, th3, 6.0f, 10.0f, 0.20f * ao, 0, 0, (float)w, (float)h);
-                        cnt += push_rect(&g_small_arena, tx2, ty2, tw2, th3, COL(goa(tb, ao)), 6.0f, 0, 0, (float)w, (float)h);
-                        cnt += push_rect(&g_small_arena, tx2 + 1.0f, ty2 + 1.0f, tw2 - 2.0f, th3 - 2.0f, COL(goa(th->menu_bg, ao)), 6.0f, 0, 0, (float)w, (float)h);
+                        cnt += push_card(&g_small_arena, th, &CARD_TIP, tx2, ty2, tw2, th3, th->menu_bg, ao, 0, 0, (float)w, (float)h);
                         cnt += font_emit_text(&g_small_arena, &g_menu_font, tipb, tx2 + 8.0f * dpi, ty2 + (th3 - lh) * 0.5f, COL(goa(th->text, ao)), 0, 0, (float)w, (float)h);
                     }
                 }
@@ -12211,10 +12170,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     py += (1.0f - ao) * 16.0f * dpi;
     g_opt_rx = px; g_opt_ry = py; g_opt_rw = pw; g_opt_rh = ph;
 
-    push_shadow(&g_small_arena, px, py + 4.0f, pw, ph, 6.0f, 22.0f, 0.28f * ao, 0, 0, (float)w, (float)h);
-    Color brd = th->text_faint; brd.a = 0.45f;
-    push_rect(&g_small_arena, px, py, pw, ph, COL(goa(brd, ao)), 6.0f, 0, 0, (float)w, (float)h);
-    push_rect(&g_small_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f, COL(goa(th->menu_bg, ao)), 5.0f, 0, 0, (float)w, (float)h);
+    push_card(&g_small_arena, th, &CARD_PALETTE, px, py, pw, ph, th->menu_bg, ao, 0, 0, (float)w, (float)h);
 
     // --- Barre du haut : loupe + champ + boutons (densite, fermer) -------------------------
     // Posee TEL QUEL sur le fond de la carte, sans encadre, comme la palette et "Aller a". Un
@@ -12434,11 +12390,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         float typ = dis_tip_y + rowh - 6.0f * dpi;
         if (typ + th5 > py + ph) typ = dis_tip_y - th5 + 6.0f * dpi;   // pas la place : au-dessus
         if (txp < px + 8.0f) txp = px + 8.0f;
-        push_shadow(&g_small_arena, txp, typ + 2.0f, tw5, th5, 5.0f, 12.0f, 0.22f * ao, 0, 0, (float)w, (float)h);
-        Color tb2 = th->text_faint; tb2.a = 0.5f;
-        push_rect(&g_small_arena, txp, typ, tw5, th5, COL(goa(tb2, ao)), 5.0f, 0, 0, (float)w, (float)h);
-        push_rect(&g_small_arena, txp + 1.0f, typ + 1.0f, tw5 - 2.0f, th5 - 2.0f,
-                  COL(goa(th->menu_bg, ao)), 4.0f, 0, 0, (float)w, (float)h);
+        push_card(&g_small_arena, th, &CARD_TIP, txp, typ, tw5, th5, th->menu_bg, ao, 0, 0, (float)w, (float)h);
         font_emit_text(&g_small_arena, f, why, txp + tpad, typ + (th5 - lh) * 0.5f,
                        COL(goa(th->text, ao)), txp, typ, tw5, th5);
     }
@@ -12488,10 +12440,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         if (dy2 + dh2 > (float)h - 8.0f) dy2 = g_opt_dropy - dh2 - 34.0f * dpi;   // pas la place : au-dessus
         if (dy2 < 8.0f) dy2 = 8.0f;
         g_opt_drop_rx = dx2; g_opt_drop_ry = dy2; g_opt_drop_rw = dw2; g_opt_drop_rh = dh2;
-        push_shadow(&g_small_arena, dx2, dy2 + 3.0f, dw2, dh2, 6.0f, 14.0f, 0.25f * ao, 0, 0, (float)w, (float)h);
-        Color db = th->text_faint; db.a = 0.5f;
-        push_rect(&g_small_arena, dx2, dy2, dw2, dh2, COL(goa(db, ao)), 6.0f, 0, 0, (float)w, (float)h);
-        push_rect(&g_small_arena, dx2 + 1.0f, dy2 + 1.0f, dw2 - 2.0f, dh2 - 2.0f, COL(goa(th->menu_bg, ao)), 5.0f, 0, 0, (float)w, (float)h);
+        push_card(&g_small_arena, th, &CARD_POPUP, dx2, dy2, dw2, dh2, th->menu_bg, ao, 0, 0, (float)w, (float)h);
         int cur = (drop_id == OPT_THEME)        ? g_theme_idx
                 : (drop_id == OPT_SCHEME_LIGHT) ? g_scheme_light
                 : (drop_id == OPT_SCHEME_DARK)  ? g_scheme_dark
@@ -12591,10 +12540,7 @@ static void draw_tabmenu(const Theme *th, int w, int h) {
     if (py2 + ph2 > (float)h - 4.0f) py2 = (float)h - 4.0f - ph2;
     g_tabmenu_rx = px2; g_tabmenu_ry = py2; g_tabmenu_rw = pw2; g_tabmenu_rh = ph2;
 
-    push_shadow(&g_small_arena, px2, py2 + 3.0f, pw2, ph2, 6.0f, 14.0f, 0.25f, 0, 0, (float)w, (float)h);
-    Color brd = th->text_faint; brd.a = 0.5f;
-    push_rect(&g_small_arena, px2, py2, pw2, ph2, COL(brd), 6.0f, 0, 0, (float)w, (float)h);
-    push_rect(&g_small_arena, px2 + 1.0f, py2 + 1.0f, pw2 - 2.0f, ph2 - 2.0f, COL(th->menu_bg), 5.0f, 0, 0, (float)w, (float)h);
+    push_card(&g_small_arena, th, &CARD_POPUP, px2, py2, pw2, ph2, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);
 
     float iy = py2 + padv;
     for (int i = 0; i < nit; i++) {
@@ -12760,11 +12706,8 @@ static void draw_colmenu(const Theme *th, int w, int h) {
     if (py2 < g_colpop_ymin) py2 = g_colpop_ymin;
     g_colmenu_rx = px2; g_colmenu_ry = py2; g_colmenu_rw = pw2; g_colmenu_rh = ph2;
 
-    push_shadow(&g_small_arena, px2, py2 + 3.0f, pw2, ph2, 6.0f, 14.0f, 0.25f, 0, 0, (float)w, (float)h);
-    // Fond #F8F8F8 (th->menu_bg) et non blanc. Bordure 1 px #D8D8D9.
-    Color brd = th->text_faint; brd.a = 0.42f;
-    push_rect(&g_small_arena, px2, py2, pw2, ph2, COL(brd), 6.0f, 0, 0, (float)w, (float)h);
-    push_rect(&g_small_arena, px2 + 1.0f, py2 + 1.0f, pw2 - 2.0f, ph2 - 2.0f, COL(th->menu_bg), 5.0f, 0, 0, (float)w, (float)h);
+    // Fond #F8F8F8 (th->menu_bg) et non blanc (bordure : cf. CARD_POPUP).
+    push_card(&g_small_arena, th, &CARD_POPUP, px2, py2, pw2, ph2, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);
     float labelx = px2 + leftpad + iconw;
     Color white = { 1, 1, 1, 1 };
 
@@ -12884,10 +12827,7 @@ static void draw_rdropmenu(const Theme *th, int w, int h) {
     if (py2 + ph2 > (float)h - 4.0f) py2 = (float)h - 4.0f - ph2;
     g_rdmenu_rx = px2; g_rdmenu_ry = py2; g_rdmenu_rw = pw2; g_rdmenu_rh = ph2;
 
-    push_shadow(&g_small_arena, px2, py2 + 3.0f, pw2, ph2, 6.0f, 14.0f, 0.25f, 0, 0, (float)w, (float)h);
-    Color brd = th->text_faint; brd.a = 0.5f;
-    push_rect(&g_small_arena, px2, py2, pw2, ph2, COL(brd), 6.0f, 0, 0, (float)w, (float)h);
-    push_rect(&g_small_arena, px2 + 1.0f, py2 + 1.0f, pw2 - 2.0f, ph2 - 2.0f, COL(th->menu_bg), 5.0f, 0, 0, (float)w, (float)h);
+    push_card(&g_small_arena, th, &CARD_POPUP, px2, py2, pw2, ph2, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);
 
     float iy = py2 + padv;
     for (int i = 0; i < nit; i++) {
@@ -14529,11 +14469,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     if (g_netadd_open) {
         float px, py, pw, ph;
         netadd_geom(w, h, &px, &py, &pw, &ph);
-        count += push_shadow(&g_frame_arena, px, py + 3.0f, pw, ph, 6.0f, 16.0f, 0.24f, 0, 0, (float)w, (float)h);
-        Color brd = th->text_faint; brd.a = 0.45f;
-        count += push_rect(&g_frame_arena, px, py, pw, ph, COL(brd), 6.0f, 0, 0, (float)w, (float)h);
-        count += push_rect(&g_frame_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f,
-                           COL(th->menu_bg), 5.0f, 0, 0, (float)w, (float)h);
+        count += push_card(&g_frame_arena, th, &CARD_POPUP, px, py, pw, ph, th->menu_bg, 1.0f,
+                           0, 0, (float)w, (float)h);
 
         // TOUT passe par l'arene de frame avec la GRANDE police, et chaque emission cumule
         // dans `count` : a ce stade de la frame la passe petite police est deja emise, un
@@ -14577,10 +14514,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     if (g_bm_confirm && g_bm_confirm_idx >= 0 && g_bm_confirm_idx < g_bm_n) {
         float px, py, pw, ph, ox, oy, ow, oh, ax, ay, aw, ah;
         bm_confirm_geom(w, h, &px, &py, &pw, &ph, &ox, &oy, &ow, &oh, &ax, &ay, &aw, &ah);
-        count += push_shadow(&g_frame_arena, px, py + 3.0f, pw, ph, 6.0f, 14.0f, 0.22f, 0, 0, (float)w, (float)h);
-        Color brd = th->text_faint; brd.a = 0.45f;
-        count += push_rect(&g_frame_arena, px, py, pw, ph, COL(brd), 6.0f, 0, 0, (float)w, (float)h);
-        count += push_rect(&g_frame_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f, COL(th->menu_bg), 5.0f, 0, 0, (float)w, (float)h);
+        count += push_card(&g_frame_arena, th, &CARD_POPUP, px, py, pw, ph, th->menu_bg, 1.0f,
+                           0, 0, (float)w, (float)h);
         // Question.
         count += font_emit_text(&g_frame_arena, &g_font, tr(STR_BM_CONFIRM), px + 14.0f, py + 14.0f,
                                 COL(th->text), px, py, pw, ph);
@@ -14614,16 +14549,11 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         if (g_tfpop_scroll < 0) g_tfpop_scroll = 0;
         if (g_tfpop_scroll > maxscroll) g_tfpop_scroll = maxscroll;
 
-        // Vraie ombre portee SDF (la carte flotte au-dessus du contenu blanc).
-        count += push_shadow(&g_frame_arena, px, py + 3.0f, pw, ph, 6.0f, 14.0f, 0.20f, 0, 0, (float)w, (float)h);
-        // Fond grise + fine bordure (carte qui flotte). Meme surface que TOUS les popups :
-        // th->menu_bg = #F8F8F8 (menu colonnes, hamburger,
-        // dropdown filtre, menu d'onglet et infobulles y sont tous identiques).
-        Color tf_brd = th->text_faint; tf_brd.a = 0.45f;
-        Color popbg  = th->menu_bg;
-        count += push_rect(&g_frame_arena, px, py, pw, ph, COL(tf_brd), 6.0f, 0, 0, (float)w, (float)h);
-        count += push_rect(&g_frame_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f,
-                           COL(popbg), 7, 0, 0, (float)w, (float)h);
+        // Meme surface que TOUS les popups : th->menu_bg = #F8F8F8 (menu
+        // colonnes, hamburger, dropdown filtre, menu d'onglet et infobulles y sont identiques).
+        Color popbg = th->menu_bg;
+        count += push_card(&g_frame_arena, th, &CARD_POPUP, px, py, pw, ph, popbg, 1.0f,
+                           0, 0, (float)w, (float)h);
 
         // Libelles : gris fonce (poids visuel plus leger que le quasi-noir).
         Color lblc = { th->text.r * 0.55f + th->text_dim.r * 0.45f,
@@ -14759,13 +14689,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     if (g_viewpop_show) {
         float px = g_viewpop_rx, py = g_viewpop_ry, pw = g_viewpop_rw, ph = g_viewpop_rh;
         int pop_clicked = (g_click || g_dblclick);   // capture AVANT que les boutons/slider le consomment
-        // Vraie ombre portee SDF.
-        count += push_shadow(&g_frame_arena, px, py + 3.0f, pw, ph, 6.0f, 14.0f, 0.20f, 0, 0, (float)w, (float)h);
-        // Carte : fine bordure + fond blanc.
-        Color vbrd = th->text_faint; vbrd.a = 0.45f;
-        count += push_rect(&g_frame_arena, px, py, pw, ph, COL(vbrd), 6.0f, 0, 0, (float)w, (float)h);
-        count += push_rect(&g_frame_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f,
-                           COL(th->menu_bg), 7, 0, 0, (float)w, (float)h);
+        count += push_card(&g_frame_arena, th, &CARD_POPUP, px, py, pw, ph, th->menu_bg, 1.0f,
+                           0, 0, (float)w, (float)h);
 
         // Couleurs : bleu de SURVOL de la liste (bouton actif + rond), + bleu de remplissage (jauge).
         float hb = 0.20f;

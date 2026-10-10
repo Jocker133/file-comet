@@ -2144,10 +2144,7 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         if (ch2 > maxh) ch2 = maxh;                              // clippe (pas de scroll v1)
         float cx2 = g_ix + g_iw - cw2 - 6.0f, cy2 = bar_y - 2.0f;
 
-        push_shadow(&g_small_arena, cx2, cy2 + 3.0f, cw2, ch2, 8.0f, 12.0f, 0.20f, clx, cly, clw, clh);
-        Color brd = th->text_faint; brd.a = 0.40f;
-        push_rect(&g_small_arena, cx2, cy2, cw2, ch2, COL(brd), 8.0f, clx, cly, clw, clh);
-        push_rect(&g_small_arena, cx2 + 1, cy2 + 1, cw2 - 2, ch2 - 2, COL(th->panel), 7.0f, clx, cly, clw, clh);
+        push_card(&g_small_arena, th, &CARD_POPUP, cx2, cy2, cw2, ch2, th->panel, 1.0f, clx, cly, clw, clh);
         float icx = cx2 + 4.0f, icy = cy2 + 4.0f, icw = cw2 - 8.0f, ich = ch2 - 8.0f;   // clip carte
 
         // En-tete de la carte : nom + [plus/moins d'infos] + [chevron pour fermer].

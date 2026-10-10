@@ -9,6 +9,32 @@
 #include "theme.h"
 #include "font.h"    // Font (police de la coche)   // Theme, Color
 
+// --- CARTE : la surface de tout ce qui flotte (popups, menus, palettes, dialogues) ---------------
+// Ombre, bordure fine, fond en retrait d'un pixel. Les valeurs vivent dans un STYLE, une
+// "elevation" : plus une surface est haute (palette centrale, dialogue), plus son ombre est
+// large. Un appelant choisit son niveau, il ne regle plus de nombres -- c'est ce qui garde
+// toutes les surfaces coherentes entre elles.
+typedef struct CardShadow { float dy, blur, alpha; } CardShadow;
+typedef struct CardStyle {
+    float      radius;          // rayon exterieur, en px LOGIQUES (multiplie par `scale`)
+    int        nshadow;         // couches d'ombre, de la plus large a la plus serree
+    CardShadow shadow[3];       // decalage vertical et flou en px logiques ; opacite 0..1
+    float      border_alpha;    // bordure = th->text_faint a cette opacite
+} CardStyle;
+
+extern const CardStyle CARD_TIP;       // petite bulle a l'interieur d'un popup
+extern const CardStyle CARD_POPUP;     // menus deroulants, listes, petites confirmations
+extern const CardStyle CARD_PALETTE;   // palettes centrales (Aller a, commandes, Options)
+extern const CardStyle CARD_DIALOG;    // grands panneaux, info-bulle riche
+extern const CardStyle CARD_MENU;      // menu contextuel : ombre en trois couches
+
+// Emet une carte de `st` sur (x, y, w, h) : ombre(s), bordure, fond `bg`. Rayon et ombres
+// suivent l'echelle de l'ecran (g_dpi_scale) ; la bordure reste UN pixel physique, nette.
+// `opacity` multiplie tout (fondu d'ouverture ; 1 sinon). Renvoie le nombre de shapes emises.
+int push_card(Arena *a, const Theme *th, const CardStyle *st,
+              float x, float y, float w, float h, Color bg, float opacity,
+              float cx, float cy, float cw, float ch);
+
 // Bouton de barre d'outils (fond au survol + glyphe centre). Ajoute ses shapes a *pcount,
 // renvoie 1 s'il est clique cette frame (seulement si `enabled`). clx..clh = rect de clip.
 int toolbar_button(const Theme *th, float x, float y, float bw, float bh,

@@ -2,6 +2,7 @@
 #include "app.h"        // now_ms, g_show_tooltips
 #include "ui_state.h"   // g_frame_arena
 #include "ui.h"
+#include "widgets.h"    // push_card
 #include <string.h>
 #include <stdio.h>
 
@@ -143,13 +144,8 @@ int tooltip_emit(const Theme *th, Font *f, int w, int h) {
     int cnt = 0;
     Color sh = { 0.0f, 0.0f, 0.0f, 0.18f };
     cnt += push_rect(&g_frame_arena, x - 1.0f, y + 2.0f, cardw + 2.0f, cardh + 2.0f, COL(sh), 10.0f * dpi, 0, 0, (float)w, (float)h);
-    cnt += push_shadow(&g_frame_arena, x, y + 4.0f * dpi, cardw, cardh, 9.0f * dpi, 20.0f * dpi,
-                       0.45f, 0, 0, (float)w, (float)h);
-    // Bordure BEAUCOUP plus proche du fond : a 0.50 elle ressortait de plus de 60 niveaux et
-    // cernait la carte d'un trait dur. C'est l'ombre qui doit la detacher, pas un contour.
-    Color brd = th->text_faint; brd.a = 0.16f;
-    cnt += push_rect(&g_frame_arena, x, y, cardw, cardh, COL(brd), 9.0f * dpi, 0, 0, (float)w, (float)h);
-    cnt += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, cardw - 2.0f, cardh - 2.0f, COL(th->menu_bg), 8.0f * dpi, 0, 0, (float)w, (float)h);
+    cnt += push_card(&g_frame_arena, th, &CARD_DIALOG, x, y, cardw, cardh, th->menu_bg, 1.0f,
+                     0, 0, (float)w, (float)h);
 
     Color chipbg = th->text_faint; chipbg.a = 0.13f;
     Color chipbd = th->text_faint; chipbd.a = 0.38f;

@@ -11,6 +11,41 @@
 #include "utf8.h"        // utf8_next
 #include "glyphs.h"      // ICON_CHECK (push_checkbox)
 
+// Les niveaux d'elevation. Chacun reprend les valeurs que portait deja la majorite de ses
+// popups ; les ecarts entre popups d'un meme niveau n'avaient pas de raison d'etre.
+const CardStyle CARD_TIP     = { 6.0f, 1, { { 2.0f, 10.0f, 0.20f } }, 0.50f };
+// Bordure 0,42 : la valeur qui fixe le niveau -- elle donne un #D8D8D9 sur le fond
+// #F8F8F8 (th->menu_bg) du menu de colonnes. Les autres popups etaient a 0,45 ou 0,50 sans raison.
+const CardStyle CARD_POPUP   = { 6.0f, 1, { { 3.0f, 14.0f, 0.22f } }, 0.42f };
+const CardStyle CARD_PALETTE = { 6.0f, 1, { { 4.0f, 22.0f, 0.28f } }, 0.45f };
+// Grand panneau : bordure DISCRETE et ombre PROFONDE, pas l'inverse. Un panneau se detache par
+// ce qu'il projette, pas par un trait qui le cerne : a 0,45 la bordure ressortait de 63 niveaux
+// sur le fond, l'air d'une boite posee a plat. Coins nettement ronds : le coin doit se
+// refermer sur 8 lignes, un rayon de 6 le faisait sur 3.
+const CardStyle CARD_DIALOG  = { 9.0f, 1, { { 4.0f, 20.0f, 0.45f } }, 0.16f };
+// Menu contextuel : profil d'un menu Windows (~211/255 a 2 px du bord, eteint vers 14 px),
+// un halo diffus PLUS une ombre serree juste sous le bord ; une seule passe sortait trop pale.
+const CardStyle CARD_MENU    = { 8.0f, 3, { { 5.0f, 20.0f, 0.85f }, { 3.0f, 10.0f, 0.80f },
+                                            { 1.0f,  4.0f, 0.55f } }, 0.20f };
+
+int push_card(Arena *a, const Theme *th, const CardStyle *st,
+              float x, float y, float w, float h, Color bg, float opacity,
+              float cx, float cy, float cw, float ch) {
+    float s = g_dpi_scale, r = st->radius * s;
+    int n = 0;
+    for (int i = 0; i < st->nshadow && i < 3; i++)
+        n += push_shadow(a, x, y + st->shadow[i].dy * s, w, h, r, st->shadow[i].blur * s,
+                         st->shadow[i].alpha * opacity, cx, cy, cw, ch);
+    Color edge = th->text_faint; edge.a = st->border_alpha * opacity;
+    n += push_rect(a, x, y, w, h, COL(edge), r, cx, cy, cw, ch);
+    // Fond en retrait d'UN pixel physique, rayon diminue d'autant : les deux arrondis restent
+    // concentriques, la bordure garde la meme epaisseur dans les coins.
+    bg.a *= opacity;
+    n += push_rect(a, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, COL(bg), r > 1.0f ? r - 1.0f : 0.0f,
+                   cx, cy, cw, ch);
+    return n;
+}
+
 // Dessine un bouton de barre d'outils (fond + glyphe centre). Ajoute ses shapes a
 // *pcount et renvoie 1 s'il est clique cette frame (seulement s'il est actif).
 // Fleches de navigation FINES (tige ~11px epaisse de 2px,

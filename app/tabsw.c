@@ -80,11 +80,7 @@ void tabsw_draw(const Theme *th, int w, int h, float right_x) {
     if (px < 4.0f) px = 4.0f;
     g_tabsw_x0 = px; g_tabsw_y0 = py; g_tabsw_x1 = px + pw; g_tabsw_y1 = py + ph; g_tabsw_rowh = rowh;
 
-    // Carte : ombre + bordure + fond.
-    push_shadow(&g_small_arena, px, py + 3.0f, pw, ph, 6.0f, 16.0f, 0.22f, 0, 0, (float)w, (float)h);
-    Color brd = th->text_faint; brd.a = 0.45f;
-    push_rect(&g_small_arena, px, py, pw, ph, COL(brd), 6.0f, 0, 0, (float)w, (float)h);
-    push_rect(&g_small_arena, px + 1.0f, py + 1.0f, pw - 2.0f, ph - 2.0f, COL(th->menu_bg), 5.0f, 0, 0, (float)w, (float)h);
+    push_card(&g_small_arena, th, &CARD_POPUP, px, py, pw, ph, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);
 
     // Champ de recherche A PLAT (pas de boite) : loupe + texte + curseur + croix.
     float fy = py + padv, fcy = fy + fieldh * 0.5f;

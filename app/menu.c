@@ -166,17 +166,7 @@ int draw_context_menu(const Theme *th, int w, int h) {
     float mwc = mw + band;                 // largeur totale de la carte
     float fw = (float)w, fh = (float)h;
 
-    // Ombre portee en DEUX couches, comme un vrai menu Windows (une seule passe rendait un halo
-    // trop pale) : un halo large et diffus qui detache la carte du fond, plus une
-    // ombre serree juste sous le bord qui lui donne son epaisseur.
-    // Profil (a droite du bord) : ~211/255 a 2 px, eteint vers 14 px --
-    // donc SERREE et franche, pas un halo large et pale.
-    cnt += push_shadow(&g_frame_arena, mx, my + 5.0f, mwc, vh, MENU_RADIUS, 20.0f, 0.85f, 0, 0, fw, fh);
-    cnt += push_shadow(&g_frame_arena, mx, my + 3.0f, mwc, vh, MENU_RADIUS, 10.0f, 0.80f, 0, 0, fw, fh);
-    cnt += push_shadow(&g_frame_arena, mx, my + 1.0f, mwc, vh, MENU_RADIUS,  4.0f, 0.55f, 0, 0, fw, fh);
-    Color edge = th->text_faint; edge.a = 0.20f;
-    cnt += push_rect(&g_frame_arena, mx, my, mwc, vh, COL(edge), MENU_RADIUS, 0, 0, fw, fh);
-    cnt += push_rect(&g_frame_arena, mx + 1, my + 1, mwc - 2, vh - 2, COL(th->menu_bg), MENU_RADIUS - 1.0f, 0, 0, fw, fh);
+    cnt += push_card(&g_frame_arena, th, &CARD_MENU, mx, my, mwc, vh, th->menu_bg, 1.0f, 0, 0, fw, fh);
 
     float sh = menu_search_h();
 
