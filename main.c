@@ -1924,7 +1924,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // Go To modal : la molette defile SA liste (et jamais rien derriere).
             if (g_goto_open) {
                 if (mouse_over_goto()) {
-                    g_goto_scroll -= (float)delta / 120.0f * (24.0f * g_dpi_scale) * 2.0f;
+                    g_goto_scroll -= (float)delta / 120.0f * (UI_H_PALETTE_ROW * g_dpi_scale) * 2.0f;
                     g_dirty = 1; if (g_ready) render_frame(hwnd);
                 }
                 return 0;
@@ -1936,7 +1936,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     g_mouse_x >= g_opt_drop_rx && g_mouse_x < g_opt_drop_rx + g_opt_drop_rw &&
                     g_mouse_y >= g_opt_drop_ry && g_mouse_y < g_opt_drop_ry + g_opt_drop_rh) {
                     if (g_opt_drop_scroll < 0.0f) g_opt_drop_scroll = 0.0f;
-                    g_opt_drop_scroll -= (float)delta / 120.0f * (26.0f * g_dpi_scale) * 3.0f;
+                    g_opt_drop_scroll -= (float)delta / 120.0f * (UI_H_MENU_ROW * g_dpi_scale) * 3.0f;
                     g_dirty = 1; if (g_ready) render_frame(hwnd);
                     return 0;
                 }
@@ -6518,7 +6518,7 @@ static int draw_colpanel(const Theme *th, int w, int h) {
                                 0, 0, (float)w, (float)h);
         }
 
-        float pad = 10.0f * dpi;
+        float pad = UI_PAD_CARD * dpi;
         float tx  = px + pad, ty = ry + (rowh - lh) * 0.5f;
 
         if (last) {
@@ -6639,7 +6639,7 @@ static int draw_grepop(const Theme *th, int w, int h) {
     if (!g_grepop_open) return 0;
     int   count = 0;
     float dpi = g_dpi_scale, lh = g_font.line_height;
-    float pad = 10.0f * dpi;
+    float pad = UI_PAD_CARD * dpi;
     // Une grande boite : on y LIT, et une ligne de code veut de la largeur.
     float pw = (float)w * 0.84f; if (pw < 900.0f * dpi) pw = 900.0f * dpi; if (pw > (float)w - 48.0f) pw = (float)w - 48.0f;
     float ph = (float)h * 0.86f; if (ph < 640.0f * dpi) ph = 640.0f * dpi; if (ph > (float)h - 48.0f) ph = (float)h - 48.0f;
@@ -7104,7 +7104,7 @@ static int draw_histpop(const Theme *th, int w, int h) {
     int n = undo_history_count();
     int   count = 0;
     float dpi = g_dpi_scale, lh = g_font.line_height;
-    float pad = 8.0f * dpi, hdrh = 30.0f * dpi, footh = lh + 14.0f * dpi;
+    float pad = UI_PAD_CARD * dpi, hdrh = 30.0f * dpi, footh = lh + 14.0f * dpi;
     float rowh = lh + 12.0f * dpi;            // repliee : une ligne de texte, rien de plus
     float exth = lh + 10.0f * dpi + 26.0f * dpi;   // chemin + bande d'actions
     int   shown = n < 10 ? n : 10;            // au-dela on ne relit plus, on cherche
@@ -7221,13 +7221,13 @@ static int draw_lockpop(const Theme *th, int w, int h) {
     if (!g_lockpop_open) return 0;
     int   count = 0;
     float dpi   = g_dpi_scale;
-    float pad   = 8.0f * dpi;
-    float rowh  = 25.0f * dpi;   // resserre : 30 px pour une ligne d'une seule ligne de texte respirait trop
+    float pad   = UI_PAD_CARD * dpi;
+    float rowh  = UI_H_MENU_ROW * dpi;   // resserre : 30 px pour une ligne d'une seule ligne de texte respirait trop
     // En-tete PLUS HAUT dans sa boite et plus d'air en dessous : 14 px
     // au-dessus du titre, 10 en-dessous ; on avait 17 et 5, d'ou un titre qui semblait colle
     // a la premiere ligne.
     float hdrh  = 30.0f * dpi;
-    float seph  = 7.0f * dpi;
+    float seph  = UI_H_MENU_SEP * dpi;
 
     // Largeur MESUREE sur le contenu : "Ce dossier et ses sous-dossiers" ne tient pas dans la
     // meme place que "This folder and subfolders", et une largeur fixe collerait le libelle a
@@ -10256,7 +10256,7 @@ static void draw_bcpop(const Theme *th, int w, int h) {
     float pw = (g_bcpop_path_mode ? 750.0f : 280.0f) * dpi;
     float fieldh = g_bcpop_path_mode ? 33.0f * dpi : lh + 14.0f * dpi;
     float footh = g_bcpop_path_mode ? lh + 14.0f * dpi : 0.0f;
-    float rowh = 24.0f * dpi, padv = 5.0f * dpi;
+    float rowh = UI_H_MENU_ROW * dpi, padv = UI_PAD_MENU_V * dpi;
     // Le bandeau de filtres ne s'affiche qu'en mode RECHERCHE (mode chemin, sans separateur dans
     // la frappe). Les deux autres modes n'ont nulle part ou l'ecrire : en completion de chemin le
     // champ contient un chemin, et y glisser "type:image" le romprait ; en mode filtre la liste
@@ -10306,7 +10306,7 @@ static void draw_bcpop(const Theme *th, int w, int h) {
     g_bcpop_textx = qx; g_bcpop_fy0 = fy; g_bcpop_fy1 = fy + fieldh;
     if (g_bcpop_ef.drag) ef_drag_to(&g_bcpop_ef, f, g_bcpop_query, (float)g_mouse_x - qx);
     ef_clamp(&g_bcpop_ef, g_bcpop_query);
-    float btnw = 30.0f * dpi, clusterx = px + pw - 8.0f * dpi - 4.0f * btnw;
+    float btnw = UI_W_BTN_CARD * dpi, clusterx = px + pw - 8.0f * dpi - 4.0f * btnw;
     float clrsz = 12.0f * dpi, clrx = px + pw - 14.0f * dpi - clrsz;
     if (g_bcpop_path_mode) { g_bcpop_clrx0 = clusterx; g_bcpop_clrx1 = clusterx + 4.0f * btnw; }
     else                   { g_bcpop_clrx0 = clrx - 6.0f; g_bcpop_clrx1 = clrx + clrsz + 6.0f; }
@@ -10561,7 +10561,7 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
     Font *f = &g_menu_font;
     float lh = f->line_height;
     float dpi = g_dpi_scale;
-    float rowh = 24.0f * dpi, padv = 5.0f * dpi, footh = lh + 12.0f * dpi;
+    float rowh = UI_H_MENU_ROW * dpi, padv = UI_PAD_MENU_V * dpi, footh = lh + 12.0f * dpi;
     float pw = 234.0f * dpi;
     // La largeur suit le CONTENU : l'entree la plus longue, libelle et raccourcis compris, fixe
     // le popup dans la langue courante. Une largeur figee finissait par etre depassee, et le
@@ -10576,7 +10576,7 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
         if (need > pw) pw = need;
     }
     float seps = 0.0f;
-    for (int i = 0; i < HAM_N; i++) if (g_hamitems[i].sep_before) seps += 9.0f * dpi;
+    for (int i = 0; i < HAM_N; i++) if (g_hamitems[i].sep_before) seps += UI_H_MENU_SEP * dpi;
     float ph = padv + (float)HAM_N * rowh + seps + footh;
     float px = SBBTN_MARG, py = LEAF_TAB_H + 2.0f * dpi;
     if (px + pw > (float)w) px = (float)w - pw - 4.0f;
@@ -10590,8 +10590,8 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
         const HamItem *it = &g_hamitems[i];
         if (it->sep_before) {
             Color sl = th->text_faint; sl.a = 0.25f;
-            push_rect(&g_small_arena, px + 10.0f, y + 4.0f * dpi, pw - 20.0f, 1.0f, COL(sl), 0, px, py, pw, ph);
-            y += 9.0f * dpi;
+            push_rect(&g_small_arena, px + 10.0f, y + UI_H_MENU_SEP * 0.5f * dpi - 0.5f, pw - 20.0f, 1.0f, COL(sl), 0, px, py, pw, ph);
+            y += UI_H_MENU_SEP * dpi;
         }
         float rx = px + 6.0f, rw = pw - 12.0f;
         int hov = it->enabled && g_mouse_x >= (int)rx && g_mouse_x < (int)(rx + rw) &&
@@ -10889,9 +10889,9 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
     if (!g_goto_open) return 0;
     int   cnt = 0;
     float dpi = g_dpi_scale, lh = g_menu_font.line_height;
-    float pad = 10.0f * dpi;
+    float pad = UI_PAD_CARD * dpi;
     float searchh = 36.0f * dpi, footh = lh + 14.0f * dpi;   // champ = 36 px depuis le HAUT du popup
-    float rowh = 24.0f * dpi, ic = (float)icons_size(), listgap = 5.0f * dpi;   // pas de ligne : 24 px
+    float rowh = UI_H_PALETTE_ROW * dpi, ic = (float)icons_size(), listgap = 5.0f * dpi;   // pas de ligne : 24 px
 
     // Boite large (~960 px de large, a ~80 px du haut).
     float pw = 960.0f * dpi; if (pw > (float)w - 80.0f) pw = (float)w - 80.0f;
@@ -10967,7 +10967,7 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
     float sx = px + pad, sy = py, sw = pw - 2.0f * pad;   // le champ COLLE au haut du popup (centre a 18 px)
 
     // --- Barre du haut : loupe + champ + (a droite) precedent / suivant / parent / fermer. ---
-    float btnw = 30.0f * dpi;
+    float btnw = UI_W_BTN_CARD * dpi;
     float clusterx = sx + sw - 4.0f * btnw;     // debut des 4 boutons, colles a droite
     {
         // Fleches et croix DESSINEES (draw_nav_arrow / draw_cross_icon), pas des glyphes.
@@ -11432,8 +11432,8 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     if (!g_cmd_open) return 0;
     int   cnt = 0;
     float dpi = g_dpi_scale, lh = g_menu_font.line_height;
-    float pad = 10.0f * dpi;
-    float searchh = 32.0f * dpi, footh = lh + 14.0f * dpi;       // champ compact
+    float pad = UI_PAD_CARD * dpi;
+    float searchh = UI_H_FIELD * dpi, footh = lh + 14.0f * dpi;       // champ compact
     float ic = (float)icons_size(), listgap = 4.0f * dpi;
     float hh  = (g_cmd_dense ? 28.0f : 32.0f) * dpi;            // hauteur en-tete (1 ligne)
     float chh = (g_cmd_dense ? 26.0f : 48.0f) * dpi;            // hauteur commande (2 lignes : titre + desc)
@@ -11485,7 +11485,7 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     float sx = px + pad, sy = py + pad, sw = pw - 2.0f * pad;
 
     // Barre du haut : loupe + champ + (a droite) bouton DENSITE puis bouton fermer (X).
-    float btnw = 28.0f * dpi, clusterx = sx + sw - 2.0f * btnw;
+    float btnw = UI_W_BTN_CARD * dpi, clusterx = sx + sw - 2.0f * btnw;
     // Memorise les rects des boutons -> clics traites dans WM_LBUTTONDOWN (avant le chrome).
     g_cmd_btn_y0 = sy; g_cmd_btn_y1 = sy + searchh;
     g_cmd_densex0 = clusterx;         g_cmd_densex1 = clusterx + btnw;
@@ -12108,7 +12108,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     if (!g_opt_open) return;
     Font *f = &g_menu_font;
     float dpi = g_dpi_scale, lh = f->line_height;
-    float fieldh = 32.0f * dpi;   // champ de filtre : meme hauteur que celui de la palette
+    float fieldh = UI_H_FIELD * dpi;   // champ de filtre : meme hauteur que celui de la palette
 
     // Liste FILTREE, refaite a chaque frame : 39 comparaisons, c'est gratuit devant le rendu,
     // et ca evite d'avoir a l'invalider a chaque cause possible (frappe, langue, ouverture).
@@ -12130,7 +12130,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
 
     // Compact : plus de description, la ligne se resserre sur son seul libelle.
     float rowh = g_opt_dense ? (lh + 20.0f * dpi) : 52.0f * dpi;
-    float pad = 10.0f * dpi, footh = lh + 14.0f * dpi;
+    float pad = UI_PAD_CARD * dpi, footh = lh + 14.0f * dpi;
     float pw = 640.0f * dpi; if (pw > (float)w - 80.0f) pw = (float)w - 80.0f;
     float content_h = (float)g_opt_vn * rowh;              // hauteur totale des lignes RETENUES
     float chrome    = pad + fieldh + 1.0f + 6.0f * dpi + 6.0f * dpi + footh + pad;   // + champ + filet
@@ -12154,7 +12154,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     // beaucoup, et rompait la parente entre les trois popups.
     {
         float sx2 = px + pad, sy2 = py + pad, sw2 = pw - 2.0f * pad;
-        float btnw = 28.0f * dpi, clusterx = sx2 + sw2 - 2.0f * btnw;
+        float btnw = UI_W_BTN_CARD * dpi, clusterx = sx2 + sw2 - 2.0f * btnw;
 
         // DENSITE : masque ou montre la ligne de description. Utile une fois qu'on connait les
         // reglages -- la description aide a les decouvrir, pas a les retrouver.
@@ -12379,7 +12379,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         g_opt_fonts_n = font_list_families(g_opt_fonts, OPT_FONTS_MAX);
     if (drop_id >= 0 && opt_has_dropdown(drop_id)) {
         int nit = drop_themes ? g_theme_count : drop_fonts ? g_opt_fonts_n : (int)LANG_COUNT;
-        float irh = 26.0f * dpi;
+        float irh = UI_H_MENU_ROW * dpi;
         float dw2 = g_opt_dropw;
         for (int it2 = 0; it2 < nit; it2++) {
             const char *nm = drop_themes ? g_themes[it2].name
@@ -12486,7 +12486,7 @@ static void draw_tabmenu(const Theme *th, int w, int h) {
     int nit = (int)(sizeof(items) / sizeof(items[0]));
     Font *f = &g_menu_font;
     float dpi = g_dpi_scale, lh = f->line_height;
-    float irh = 26.0f * dpi, padv = 5.0f * dpi;
+    float irh = UI_H_MENU_ROW * dpi, padv = UI_PAD_MENU_V * dpi;
     float pw2 = 0.0f;
     for (int i = 0; i < nit; i++) {
         float tw2 = font_text_width(f, fr ? items[i].lfr : items[i].len);
@@ -12634,7 +12634,7 @@ static void draw_colmenu(const Theme *th, int w, int h) {
     float dpi = g_dpi_scale, lh = f->line_height;
     // Mesures : lignes de 25 px, marge verticale 5, bandeau de
     // separateur 10 (filet centre), bordure 1 px.
-    float irh = 25.0f * dpi, padv = 5.0f * dpi, seph = 10.0f * dpi;
+    float irh = UI_H_MENU_ROW * dpi, padv = UI_PAD_MENU_V * dpi, seph = UI_H_MENU_SEP * dpi;
     float leftpad = 10.0f * dpi, rightpad = 12.0f * dpi;
     float iconw = 22.0f * dpi;                  // colonne d'icone (actions)
     float gap   = 30.0f * dpi;                  // ecart minimal libelle <-> raccourci/case
@@ -12773,7 +12773,7 @@ static void draw_rdropmenu(const Theme *th, int w, int h) {
     int nit = (int)(sizeof(items) / sizeof(items[0]));
     Font *f = &g_menu_font;
     float dpi = g_dpi_scale, lh = f->line_height;
-    float irh = 26.0f * dpi, padv = 5.0f * dpi, seph = 7.0f * dpi;
+    float irh = UI_H_MENU_ROW * dpi, padv = UI_PAD_MENU_V * dpi, seph = UI_H_MENU_SEP * dpi;
     float pw2 = 0.0f;
     for (int i = 0; i < nit; i++) {
         float tw2 = font_text_width(f, fr ? items[i].lfr : items[i].len);
@@ -14436,7 +14436,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         // texte pousse dans g_small_arena n'irait nulle part (invariant de l'arene de frame).
         Font *nf = &g_font;
         float nlh = nf->line_height;
-        float pad = 14.0f * g_dpi_scale;
+        float pad = UI_PAD_CARD * g_dpi_scale;
         float tx  = px + pad, ty = py + pad;
         count += font_emit_text(&g_frame_arena, nf, tr(STR_NET_ADD_TITLE), tx, ty,
                                 COL(th->text), px, py, pw, ph);

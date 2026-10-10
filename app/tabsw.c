@@ -71,7 +71,7 @@ void tabsw_draw(const Theme *th, int w, int h, float right_x) {
     if (g_tabsw_sel >= n) g_tabsw_sel = (n > 0) ? n - 1 : 0;
     if (g_tabsw_sel < 0)  g_tabsw_sel = 0;
 
-    float pw = 240.0f * dpi, fieldh = lh + 16.0f * dpi, rowh = 42.0f * dpi, padv = 6.0f * dpi;
+    float pw = 240.0f * dpi, fieldh = lh + 16.0f * dpi, rowh = 42.0f * dpi, padv = UI_PAD_MENU_V * dpi;
     int   shown = n < 12 ? n : 12;
     float listh = (n == 0) ? rowh : (float)shown * rowh;
     float ph = padv + fieldh + 1.0f + 4.0f * dpi + listh + padv;

@@ -8,6 +8,7 @@
 #include "arena.h"
 #include "theme.h"
 #include "font.h"    // Font (police de la coche)   // Theme, Color
+#include "metrics.h" // echelle de l'interface (UI_PAD_CARD, UI_H_MENU_ROW...)
 
 // --- CARTE : la surface de tout ce qui flotte (popups, menus, palettes, dialogues) ---------------
 // Ombre, bordure fine, fond en retrait d'un pixel. Les valeurs vivent dans un STYLE, une
