@@ -7,6 +7,7 @@
 #include "ui.h"         // push_rect, push_shadow, push_icon
 #include "widgets.h"    // push_search_icon
 #include "glyphs.h"     // ICON_CANCEL
+#include "popup.h"      // popup_place
 #include "textedit.h"   // tx_prefix_width (mesure du prefixe pour curseur/selection)
 #include "editfield.h"  // EditField + ef_* (curseur/selection partages)
 #include <string.h>
@@ -78,7 +79,7 @@ void tabsw_draw(const Theme *th, int w, int h, float right_x) {
     float ph = padv + fieldh + 1.0f + 4.0f * dpi + listh + padv;
     // Bord droit aligne sur la pastille de survol du chevron (right_x, calcule par main.c).
     float px = right_x - pw, py = (float)LEAF_TAB_H + 2.0f * dpi;
-    if (px < 4.0f) px = 4.0f;
+    popup_place(&px, &py, pw, ph, (float)w, (float)h, -1.0f);
     g_tabsw_x0 = px; g_tabsw_y0 = py; g_tabsw_x1 = px + pw; g_tabsw_y1 = py + ph; g_tabsw_rowh = rowh;
 
     push_card(&g_small_arena, th, &CARD_POPUP, px, py, pw, ph, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);

@@ -232,7 +232,7 @@ extern PaneNode *g_root;               // racine de l'arbre de layout
 extern PaneNode *g_focus_leaf;         // feuille focus
 extern PaneNode *g_prev_leaf;          // dernier AUTRE panneau focalise (cible de "vers l'autre panneau")
 extern int       g_theme_idx;          // index du theme courant dans g_themes
-extern int       g_anim_enabled;       // animations UI ON/OFF (defini dans main.c ; persiste dans le JSON)
+extern int       g_anim_enabled;       // animations UI ON/OFF (defini par le kit, ui_frame.c ; persiste dans le JSON)
 extern int       g_attach_existing;    // ouvrir depuis l'exterieur = un ONGLET, pas une fenetre
 extern int       g_font_delta;         // delta de taille de police UI en px (-3..+6 ; persiste dans le JSON)
 extern int       g_vsync_on;           // vsync ON/OFF (defini par le kit, ui/appwin.c ; persiste dans le JSON)

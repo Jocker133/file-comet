@@ -1,6 +1,7 @@
 // ui/ui_frame.c -- l'etat de frame du kit d'interface. Voir ui_frame.h.
 
 #include "ui_frame.h"
+#include <math.h>   // expf
 
 float g_dpi_scale     = 1.0f;
 int   g_mouse_x       = 0, g_mouse_y = 0;
@@ -18,6 +19,17 @@ int   g_overlay_start = 0;
 int   g_dirty         = 1;
 
 void (*ui_log)(const char *fmt, ...) = 0;
+
+float g_anim_dt      = 0.0f;
+int   g_anim_enabled = 1;
+
+int ui_anim(float *v, float target, float speed, float snap) {
+    if (!g_anim_enabled) { *v = target; return 0; }
+    float d = target - *v;
+    if (d > -snap && d < snap) { *v = target; return 0; }   // assez proche -> on accroche
+    *v += d * (1.0f - expf(-speed * g_anim_dt));             // ease-out
+    return 1;
+}
 
 static float s_modal_x, s_modal_y, s_modal_w, s_modal_h;
 static int   s_modal_on;

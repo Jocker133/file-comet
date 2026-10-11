@@ -162,6 +162,21 @@ static void test_popup(void) {
     CHECK(!popup_char('a'));
     popup_close_all();
     CHECK(!popup_any_open());
+
+    // Placement (echelle 1, marge 4) : recule a droite ; ne tient pas sous l'ancre -> au-dessus ;
+    // sans bascule possible -> remonte ; jamais au-dela de la marge.
+    float x = 950.0f, y = 100.0f;
+    popup_place(&x, &y, 100.0f, 50.0f, 1000.0f, 800.0f, -1.0f);
+    CHECK(x == 896.0f && y == 100.0f);
+    x = 10.0f; y = 780.0f;
+    popup_place(&x, &y, 100.0f, 50.0f, 1000.0f, 800.0f, 770.0f);
+    CHECK(y == 720.0f);
+    x = 10.0f; y = 780.0f;
+    popup_place(&x, &y, 100.0f, 50.0f, 1000.0f, 800.0f, -1.0f);
+    CHECK(y == 746.0f);
+    x = -30.0f; y = -5.0f;
+    popup_place(&x, &y, 100.0f, 900.0f, 1000.0f, 800.0f, -1.0f);
+    CHECK(x == 4.0f && y == 4.0f);
 }
 
 static void test_reset_reuses_memory(void) {

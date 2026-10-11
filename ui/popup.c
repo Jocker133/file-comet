@@ -1,6 +1,8 @@
 // ui/popup.c -- comportement commun des popups. Voir popup.h.
 
 #include "popup.h"
+#include "ui_frame.h"   // g_dirty, g_dpi_scale, ui_anim
+#include "metrics.h"    // UI_POPUP_MARGIN
 
 #define POPUP_MAX 32   // popups declares (le masque de la bande de titre tient sur 32 bits)
 
@@ -115,6 +117,26 @@ int popup_key_down(unsigned vk, unsigned vk_escape) {
     if (s_n == 0 || !(s_stack[s_n - 1]->flags & POPUP_SIMPLE)) return 0;
     if (vk == vk_escape) { do_close(s_stack[s_n - 1]); compact(); }
     return 1;
+}
+
+void popup_place(float *x, float *y, float w, float h, float win_w, float win_h, float above_y) {
+    float m = UI_POPUP_MARGIN * g_dpi_scale;
+    if (*x + w > win_w - m) *x = win_w - m - w;
+    if (*x < m) *x = m;
+    if (*y + h > win_h - m) {
+        if (above_y >= 0.0f && above_y - h >= m) *y = above_y - h;   // au-dessus de l'ancre
+        else                                     *y = win_h - m - h; // sinon : il remonte
+    }
+    if (*y < m) *y = m;
+}
+
+// Vitesse : la meme allure qu'un pas de 22 % par image a 60 Hz -- mais exprimee en temps, si bien
+// qu'une dalle a 165 Hz ne l'accelere plus (2,75 fois plus vite avant).
+#define POPUP_OPEN_SPEED 15.0f
+float popup_open_anim(float *t, float *dy) {
+    if (ui_anim(t, 1.0f, POPUP_OPEN_SPEED, 0.001f)) g_dirty = 1;
+    *dy = (1.0f - *t) * 16.0f * g_dpi_scale;   // demarre 16 px plus bas, remonte a sa place
+    return *t;
 }
 
 int popup_char(unsigned c) {

@@ -1,4 +1,5 @@
 #include "bookmarks.h"
+#include "popup.h"     // popup_place
 #include "places.h"    // THISPC_PATH
 #include "i18n.h"      // tr, STR_SIDEBAR_DRIVES, STR_DRIVE_GENERIC
 #include "icons.h"     // icons_get_path
@@ -62,10 +63,7 @@ void bm_confirm_geom(int w, int h, float *px, float *py, float *pw, float *ph,
                      float *ax, float *ay, float *aw, float *ah) {
     float W = 230.0f, H = 86.0f;
     float x = g_bm_confirm_x - W + 20.0f, y = g_bm_confirm_y + 2.0f;   // s'ouvre vers la gauche du bouton
-    if (x < 4.0f) x = 4.0f;
-    if (x + W > (float)w - 4.0f) x = (float)w - 4.0f - W;
-    if (y < 4.0f) y = 4.0f;
-    if (y + H > (float)h - 4.0f) y = (float)h - 4.0f - H;
+    popup_place(&x, &y, W, H, (float)w, (float)h, -1.0f);
     *px = x; *py = y; *pw = W; *ph = H;
     float bw = 92.0f, bh = 27.0f, pad = 12.0f, gap = 10.0f;
     float byb = y + H - pad - bh;

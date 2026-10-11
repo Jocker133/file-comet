@@ -233,12 +233,11 @@ static int   g_sidebar_shown  = 1;        // etat LOGIQUE cible (affichee / masq
 static float g_sidebar_w_anim = 250.0f;   // largeur ANIMEE (logique) : glisse vers g_sidebar_w (ouverte) ou 0 (fermee)
 
 // === Systeme d'ANIMATIONS (global) =========================================================
-// g_anim_enabled : option ON/OFF (persistee dans le JSON, voir settings.c). g_anim_dt : duree de
-// la frame courante en secondes (delta court -> float OK ; cf. convention temps de now_ms).
+// g_anim_enabled (option ON/OFF, persistee dans le JSON, voir settings.c) et g_anim_dt (duree de
+// la frame courante, posee par render_frame) : etat de frame du kit (ui/ui_frame.h, ui_anim).
 // anim_approach() fait avancer *v vers `target` par lissage exponentiel (ease-out) et renvoie 1
 // tant que ca bouge -> l'appelant pose g_dirty=1 pour la frame suivante (animation auto-entretenue
 // par la boucle de rendu, qui vide g_dirty AVANT de rendre). Animations OFF -> saut instantane.
-int          g_anim_enabled = 1;          // non-static : lu/ecrit par settings.c (extern dans app.h)
 // Rattachement : un dossier ouvert depuis l'exterieur atterrit dans un ONGLET de la fenetre
 // deja ouverte, au lieu d'une fenetre de plus. Defaut ON -- c'est le defaut inverse qui est
 // la plainte ; qui veut plusieurs fenetres le demande, avec ce reglage ou --new-window.
@@ -298,14 +297,8 @@ char         g_font_name[FONT_FAMILY_MAX] = "Segoe UI";
 int          g_sys_scheme      = 0;       // suivre le mode clair/sombre du systeme
 int          g_scheme_light    = 0;       // palette a appliquer quand le systeme est CLAIR
 int          g_scheme_dark     = 1;       // palette a appliquer quand le systeme est SOMBRE
-static float g_anim_dt = 0.0f;
-static int anim_approach(float *v, float target, float speed) {
-    if (!g_anim_enabled) { *v = target; return 0; }
-    float d = target - *v;
-    if (d > -0.5f && d < 0.5f) { *v = target; return 0; }     // assez proche -> on accroche
-    *v += d * (1.0f - expf(-speed * g_anim_dt));              // ease-out
-    return 1;
-}
+// En pixels : on accroche la cible a moins d'un demi-pixel.
+static int anim_approach(float *v, float target, float speed) { return ui_anim(v, target, speed, 0.5f); }
 static PaneNode *g_tabnew_leaf   = NULL; // ajouter un onglet a ce panneau
 static PaneNode *g_tabclose_leaf = NULL; // fermer un onglet...
 static int       g_tabclose_pos  = -1;   // ...a cette position dans la feuille
@@ -6784,8 +6777,9 @@ static int draw_histpop(const Theme *th, int w, int h) {
     g_histpop_h = pad + hdrh + (shown > 0 ? shown * rowh : rowh)
                 + (g_histpop_exp >= 0 ? exth : 0.0f) + pad + footh;
     // Aligne a DROITE sur le bouton, et deroule vers le bas : il vit en haut de fenetre.
-    g_histpop_x = g_histbtn_x1 - g_histpop_w; if (g_histpop_x < 6.0f) g_histpop_x = 6.0f;
+    g_histpop_x = g_histbtn_x1 - g_histpop_w;
     g_histpop_y = g_histbtn_y1 + 4.0f * dpi;
+    popup_place(&g_histpop_x, &g_histpop_y, g_histpop_w, g_histpop_h, (float)w, (float)h, -1.0f);
 
     float px = g_histpop_x, py = g_histpop_y, pw = g_histpop_w, ph = g_histpop_h;
     count += push_card(&g_frame_arena, th, &CARD_DIALOG, px, py, pw, ph, th->menu_bg, 1.0f,
@@ -6917,9 +6911,8 @@ static int draw_lockpop(const Theme *th, int w, int h) {
     // Ouvre VERS LE HAUT, bord droit aligne sur le cadenas : il vit en bas de fenetre, un popup
     // vers le bas sortirait de l'ecran.
     g_lockpop_x = g_lockbtn_x + g_lockbtn_w - g_lockpop_w;
-    if (g_lockpop_x < 6.0f) g_lockpop_x = 6.0f;
     g_lockpop_y = g_lockbtn_y - g_lockpop_h - 4.0f * dpi;
-    if (g_lockpop_y < 6.0f) g_lockpop_y = 6.0f;
+    popup_place(&g_lockpop_x, &g_lockpop_y, g_lockpop_w, g_lockpop_h, (float)w, (float)h, -1.0f);
 
     float px = g_lockpop_x, py = g_lockpop_y, pw = g_lockpop_w, ph = g_lockpop_h;
     count += push_card(&g_frame_arena, th, &CARD_DIALOG, px, py, pw, ph, th->menu_bg, 1.0f,
@@ -9935,8 +9928,7 @@ static void draw_bcpop(const Theme *th, int w, int h) {
     float ph = padv + fieldh + 1.0f + pillsh + 4.0f * dpi + listh + busyh + padv + footh;
     float px = g_bcpop_ax - 6.0f * dpi, py = g_bcpop_ay;
     if (pw > (float)w - 8.0f) pw = (float)w - 8.0f;
-    if (px + pw > (float)w - 4.0f) px = (float)w - 4.0f - pw;
-    if (px < 4.0f) px = 4.0f;
+    popup_place(&px, &py, pw, ph, (float)w, (float)h, -1.0f);
     g_bcpop_rx = px; g_bcpop_ry = py; g_bcpop_rw = pw; g_bcpop_rh = ph; g_bcpop_rowh = rowh; g_bcpop_listh = listh;
 
     // Defilement : garde la selection visible quand ELLE bouge -- pas a chaque frame
@@ -10245,7 +10237,7 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
     for (int i = 0; i < HAM_N; i++) if (g_hamitems[i].sep_before) seps += UI_H_MENU_SEP * dpi;
     float ph = padv + (float)HAM_N * rowh + seps + footh;
     float px = SBBTN_MARG, py = LEAF_TAB_H + 2.0f * dpi;
-    if (px + pw > (float)w) px = (float)w - pw - 4.0f;
+    popup_place(&px, &py, pw, ph, (float)w, (float)h, -1.0f);
     g_hampop_rx = px; g_hampop_ry = py; g_hampop_rw = pw; g_hampop_rh = ph;
 
     push_card(&g_small_arena, th, &CARD_POPUP, px, py, pw, ph, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);
@@ -10606,21 +10598,14 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
     float targetH = contentH; if (targetH > maxH) targetH = maxH; if (targetH < 150.0f * dpi) targetH = 150.0f * dpi;
     if (g_goto_h <= 0.0f) g_goto_h = targetH;          // (re)ouverture : pas d'animation, on part a la bonne taille
     else {
-        g_goto_h += (targetH - g_goto_h) * 0.30f;
-        float d = targetH - g_goto_h; if (d < 0.0f) d = -d;
-        if (d < 0.5f) g_goto_h = targetH; else g_dirty = 1;   // continue d'animer
+        if (ui_anim(&g_goto_h, targetH, 21.0f, 0.5f)) g_dirty = 1;   // continue d'animer
     }
     float ph = g_goto_h;
 
-    // --- Animation d'OUVERTURE : fondu (alpha) + leger glissement vers le haut (la boite
-    //     "monte" en place, facon restauration de fenetre). Approche exponentielle = ease-out. ---
-    if (g_goto_open_t < 1.0f) {
-        g_goto_open_t += (1.0f - g_goto_open_t) * 0.22f;
-        if (g_goto_open_t > 0.999f) g_goto_open_t = 1.0f; else g_dirty = 1;
-    }
-    float te = g_goto_open_t;
-    float ao = te;                              // multiplicateur d'alpha (fondu)
-    py += (1.0f - te) * 16.0f * dpi;            // demarre 16 px plus bas, remonte a sa place
+    // --- Animation d'OUVERTURE : fondu + glissement vers le haut (cf. popup_open_anim). ---
+    float slide;
+    float ao = popup_open_anim(&g_goto_open_t, &slide);   // multiplicateur d'alpha (fondu)
+    py += slide;
 
     g_goto_rx = px; g_goto_ry = py; g_goto_rw = pw; g_goto_rh = ph;
 
@@ -11134,13 +11119,13 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     float maxH = (float)h - py - 16.0f * dpi;
     float targetH = contentH; if (targetH > maxH) targetH = maxH; if (targetH < 150.0f * dpi) targetH = 150.0f * dpi;
     if (g_cmd_h <= 0.0f) g_cmd_h = targetH;
-    else { g_cmd_h += (targetH - g_cmd_h) * 0.30f; float d = targetH - g_cmd_h; if (d < 0) d = -d; if (d < 0.5f) g_cmd_h = targetH; else g_dirty = 1; }
+    else if (ui_anim(&g_cmd_h, targetH, 21.0f, 0.5f)) g_dirty = 1;
     float ph = g_cmd_h;
 
     // Animation d'ouverture (fondu + glissement).
-    if (g_cmd_open_t < 1.0f) { g_cmd_open_t += (1.0f - g_cmd_open_t) * 0.22f; if (g_cmd_open_t > 0.999f) g_cmd_open_t = 1.0f; else g_dirty = 1; }
-    float ao = g_cmd_open_t;
-    py += (1.0f - ao) * 16.0f * dpi;
+    float slide;
+    float ao = popup_open_anim(&g_cmd_open_t, &slide);
+    py += slide;
     g_cmd_rx = px; g_cmd_ry = py; g_cmd_rw = pw; g_cmd_rh = ph;
 
     cnt += push_card(&g_small_arena, th, &CARD_PALETTE, px, py, pw, ph, th->menu_bg, ao, 0, 0, (float)w, (float)h);
@@ -11805,9 +11790,9 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     float px = ((float)w - pw) * 0.5f;
     float py = ((float)h - ph) * 0.5f; if (py < 32.0f * dpi) py = 32.0f * dpi;
 
-    if (g_opt_open_t < 1.0f) { g_opt_open_t += (1.0f - g_opt_open_t) * 0.22f; if (g_opt_open_t > 0.999f) g_opt_open_t = 1.0f; else g_dirty = 1; }
-    float ao = g_opt_open_t;
-    py += (1.0f - ao) * 16.0f * dpi;
+    float slide;
+    float ao = popup_open_anim(&g_opt_open_t, &slide);   // fondu + glissement (cf. popup_open_anim)
+    py += slide;
     g_opt_rx = px; g_opt_ry = py; g_opt_rw = pw; g_opt_rh = ph;
 
     push_card(&g_small_arena, th, &CARD_PALETTE, px, py, pw, ph, th->menu_bg, ao, 0, 0, (float)w, (float)h);
@@ -12061,8 +12046,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         float dh_max = (float)h * 0.55f;
         int   dscroll = 0;
         if (dh2 > dh_max) { dh2 = dh_max; dscroll = 1; }
-        if (dy2 + dh2 > (float)h - 8.0f) dy2 = g_opt_dropy - dh2 - 34.0f * dpi;   // pas la place : au-dessus
-        if (dy2 < 8.0f) dy2 = 8.0f;
+        popup_place(&dx2, &dy2, dw2, dh2, (float)w, (float)h, g_opt_dropy - 34.0f * dpi);   // pas la place : au-dessus
         g_opt_drop_rx = dx2; g_opt_drop_ry = dy2; g_opt_drop_rw = dw2; g_opt_drop_rh = dh2;
         push_card(&g_small_arena, th, &CARD_POPUP, dx2, dy2, dw2, dh2, th->menu_bg, ao, 0, 0, (float)w, (float)h);
         int cur = (drop_id == OPT_THEME)        ? g_theme_idx
@@ -12156,8 +12140,7 @@ static void draw_tabmenu(const Theme *th, int w, int h) {
     pw2 += 36.0f * dpi;
     float ph2 = (float)nit * irh + 2.0f * padv;
     float px2 = g_tabmenu_x, py2 = g_tabmenu_y;
-    if (px2 + pw2 > (float)w - 4.0f) px2 = (float)w - 4.0f - pw2;
-    if (py2 + ph2 > (float)h - 4.0f) py2 = (float)h - 4.0f - ph2;
+    popup_place(&px2, &py2, pw2, ph2, (float)w, (float)h, -1.0f);
     g_tabmenu_rx = px2; g_tabmenu_ry = py2; g_tabmenu_rw = pw2; g_tabmenu_rh = ph2;
 
     push_card(&g_small_arena, th, &CARD_POPUP, px2, py2, pw2, ph2, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);
@@ -12314,9 +12297,7 @@ static void draw_colmenu(const Theme *th, int w, int h) {
     float ph2 = 2.0f * padv + (float)na * irh + (float)nsep * seph + seph + (float)COL_COUNT * irh;
 
     float px2 = g_colpop_x, py2 = g_colpop_y;
-    if (px2 + pw2 > (float)w - 4.0f) px2 = (float)w - 4.0f - pw2;
-    if (py2 + ph2 > (float)h - 4.0f) py2 = (float)h - 4.0f - ph2;
-    if (px2 < 4.0f) px2 = 4.0f;
+    popup_place(&px2, &py2, pw2, ph2, (float)w, (float)h, -1.0f);
     // Plancher haut : le popup remonte si besoin, mais JAMAIS au-dessus du panneau (sinon il
     // recouvrait la barre de titre et les onglets).
     if (py2 < g_colpop_ymin) py2 = g_colpop_ymin;
@@ -12428,8 +12409,7 @@ static void draw_rdropmenu(const Theme *th, int w, int h) {
     pw2 += 36.0f * dpi;
     float ph2 = (float)nit * irh + 2.0f * padv + seph;
     float px2 = g_rdrop_x, py2 = g_rdrop_y;
-    if (px2 + pw2 > (float)w - 4.0f) px2 = (float)w - 4.0f - pw2;
-    if (py2 + ph2 > (float)h - 4.0f) py2 = (float)h - 4.0f - ph2;
+    popup_place(&px2, &py2, pw2, ph2, (float)w, (float)h, -1.0f);
     g_rdmenu_rx = px2; g_rdmenu_ry = py2; g_rdmenu_rw = pw2; g_rdmenu_rh = ph2;
 
     push_card(&g_small_arena, th, &CARD_POPUP, px2, py2, pw2, ph2, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);
@@ -14047,8 +14027,9 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         // Popup : COLLE TOUT A DROITE (bord droit aligne sur l'encadre) ; ouvre via Details OU "%".
         g_viewpop_rw = 240.0f * g_dpi_scale;
         g_viewpop_rh = viewpop_total_h();
-        g_viewpop_rx = (box_x + box_w) - g_viewpop_rw; if (g_viewpop_rx < 6.0f) g_viewpop_rx = 6.0f;
+        g_viewpop_rx = (box_x + box_w) - g_viewpop_rw;
         g_viewpop_ry = cby - g_viewpop_rh;
+        popup_place(&g_viewpop_rx, &g_viewpop_ry, g_viewpop_rw, g_viewpop_rh, (float)w, (float)h, -1.0f);
         {
             int ob = (g_mouse_x >= g_viewbtn_x && g_mouse_x < g_viewbtn_x + g_viewbtn_w &&
                       g_mouse_y >= g_viewbtn_y && g_mouse_y < g_viewbtn_y + g_viewbtn_h) || phov;

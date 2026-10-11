@@ -58,4 +58,15 @@ int  popup_key_down(unsigned vk, unsigned vk_escape);
 // ayant trouve un popup ouvert, ou tout caractere quand un popup SIMPLE est au premier plan.
 int  popup_char(unsigned c);
 
+// PLACEMENT : un popup (w, h) qu'on voudrait en (*x, *y), dans une fenetre (win_w, win_h). Il
+// recule pour ne deborder ni a droite ni en bas, sans jamais passer la marge (UI_POPUP_MARGIN) a
+// gauche ou en haut. S'il ne tient pas SOUS son ancre, il s'ouvre AU-DESSUS : `above_y` = bord
+// haut de l'ancre ; < 0 = pas de bascule, il remonte simplement.
+void popup_place(float *x, float *y, float w, float h, float win_w, float win_h, float above_y);
+
+// Animation d'OUVERTURE : fondu + leger glissement vers le haut (le popup "monte" en place).
+// `*t` : progression, a remettre a 0 a l'ouverture. Renvoie l'opacite ; *dy recoit le decalage
+// vertical a ajouter. Meme allure a toute cadence ; instantanee si les animations sont coupees.
+float popup_open_anim(float *t, float *dy);
+
 #endif // POPUP_H

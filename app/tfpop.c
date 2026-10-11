@@ -9,6 +9,7 @@
 #include "app.h"
 #include "files.h"    // files_type_label
 #include "filter.h"   // filter_match
+#include "popup.h"    // popup_place
 
 // --- Etat vivant du popup ---
 TFType g_tfpop[TFPOP_MAX];     // liste des types (batie a l'ouverture)
@@ -132,9 +133,6 @@ void tfpop_geom(int w, int h, int *visN, float *px, float *py, float *pw, float 
     float width  = TFPOP_W;
     float height = TFPOP_PAD + TFPOP_HDR_H + (float)rows * TFPOP_ROW_H + TFPOP_PAD;
     float x = g_tfpop_ax, y = g_tfpop_ay;
-    if (x + width  > (float)w) x = (float)w - width;
-    if (y + height > (float)h) y = (float)h - height;
-    if (x < 0) x = 0;
-    if (y < 0) y = 0;
+    popup_place(&x, &y, width, height, (float)w, (float)h, -1.0f);
     *px = x; *py = y; *pw = width; *ph = height;
 }

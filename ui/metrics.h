@@ -17,6 +17,8 @@
 #define UI_H_FIELD        32.0f   // champ de saisie d'une palette (Commandes, Options)
 #define UI_W_BTN_CARD     28.0f   // bouton icone pose dans une carte (cf. BTN_CARD)
 
+#define UI_POPUP_MARGIN    4.0f   // ecart minimal entre un popup et le bord de la fenetre (popup_place)
+
 // Ligne de menu (cf. menu_row) : abscisses comptees depuis le bord gauche du menu.
 #define UI_MENU_SEL_X      4.0f   // retrait lateral du surlignage
 #define UI_MENU_SEL_R      5.0f   // rayon du surlignage
