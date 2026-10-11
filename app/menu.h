@@ -9,6 +9,7 @@
 #include "app.h"        // Pane
 #include "theme.h"      // Theme
 #include "shellmenu.h"  // ShellMenuItem
+#include "metrics.h"    // geometrie de la ligne de menu commune
 
 // --- Actions (id stable, independant de la position affichee). Dispatch : menu_action(). ---
 enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
@@ -52,17 +53,17 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
 
 // --- Geometrie / glyphes du menu ---
 #define MENU_W        (236.0f * g_dpi_scale)
-#define MENU_ITEM_H   (25.0f * g_dpi_scale)   // pas des items
-#define MENU_PAD_V     (5.0f * g_dpi_scale)   // respiration haut/bas de la liste
-#define MENU_SEP_H     (9.0f * g_dpi_scale)
+// Lignes, separateurs, surlignage, colonnes d'icone et de libelle : la ligne de menu commune du
+// kit (menu_row / menu_sep, constantes UI_MENU_* de metrics.h).
+#define MENU_ITEM_H   (UI_H_MENU_ROW * g_dpi_scale)   // pas des items
+#define MENU_PAD_V    (UI_PAD_MENU_V * g_dpi_scale)   // respiration haut/bas de la liste
+#define MENU_SEP_H    (UI_H_MENU_SEP * g_dpi_scale)
 #define MENU_RADIUS    (8.0f * g_dpi_scale)   // rayon des coins de la carte (~8)
-#define MENU_SEL_INSET (6.0f * g_dpi_scale)   // retrait lateral de la barre de surlignage
-#define MENU_SEL_RAD   (5.0f * g_dpi_scale)   // rayon des coins de la barre de surlignage
 #define MENU_X_X      (20.0f * g_dpi_scale)   // centre de la croix, depuis le bord DROIT
-// Deux colonnes : l'icone a +12 sur 16 px, le libelle a +35 -- soit 7 px d'air entre les deux.
-#define MENU_ICON_X   (12.0f * g_dpi_scale)
+// Icone de 16 px centree dans la cellule commune, libelle juste apres la cellule.
 #define MENU_ICON_SZ  (16.0f * g_dpi_scale)
-#define MENU_LABEL_X  (35.0f * g_dpi_scale)
+#define MENU_ICON_X   ((UI_MENU_ICON_X + UI_MENU_ICON_W * 0.5f) * g_dpi_scale - MENU_ICON_SZ * 0.5f)
+#define MENU_LABEL_X  ((UI_MENU_ICON_X + UI_MENU_ICON_W) * g_dpi_scale)
 // Indentation d'un niveau de sous-menu (accordeon). Elle doit depasser MENU_LABEL_X, sinon
 // l'icone de l'enfant se retrouve a GAUCHE du texte de son parent et la hierarchie ne se lit
 // plus (c'est ce que faisaient nos 16 px d'avant : tout paraissait aligne). 44 px place

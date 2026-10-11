@@ -102,6 +102,28 @@ int button_text(Arena *a, Font *f, const Theme *th, const ButtonStyle *st,
                 int flags, float opacity, float clx, float cly, float clw, float clh, int *cnt,
                 FocusId id);
 
+// --- LIGNE DE MENU ---
+// Une seule geometrie pour les menus et les listes deroulantes, celle du menu de colonnes, relevee
+// au pixel (constantes UI_MENU_* et UI_H_MENU_*, metrics.h). Le menu occupe (x, w) ; chaque ligne
+// fait UI_H_MENU_ROW de haut, chaque separateur UI_H_MENU_SEP. Le kit dessine le fond et le
+// separateur, et donne les abscisses ; le CONTENU (icone, libelle, raccourci, case, chevron) reste
+// au site, parce qu'il varie d'un menu a l'autre.
+enum { MENU_LIT = 1, MENU_DISABLED = 2, MENU_SOFT = 4 };   // drapeaux de menu_row
+// Fond de la ligne (y, h). MENU_LIT : surlignage plein d'accent (survol, ou ligne courante au
+// clavier). MENU_SOFT : survol adouci (liste de valeurs : la valeur courante est allumee, le
+// survol reste discret). MENU_DISABLED : jamais allumee. Renvoie la couleur du CONTENU : blanc sur
+// l'accent, text_faint indisponible, text sinon. `opacity` multiplie tout (fondu).
+Color menu_row(Arena *a, const Theme *th, float x, float w, float y, float h, int flags,
+               float opacity, float clx, float cly, float clw, float clh, int *cnt);
+// La souris est-elle sur la ligne (y, h) du menu (x, w) ?
+int   menu_row_hover(float x, float w, float y, float h);
+// Filet du separateur dont le bandeau (UI_H_MENU_SEP) commence en y.
+void  menu_sep(Arena *a, const Theme *th, float x, float w, float y, float opacity,
+               float clx, float cly, float clw, float clh, int *cnt);
+float menu_icon_x(float x);                 // debut de la cellule d'icone (largeur UI_MENU_ICON_W)
+float menu_label_x(float x, int icons);     // libelle ; `icons` : le menu a une colonne d'icones
+float menu_right_x(float x, float w);       // bord droit du contenu
+
 // Cadre d'un GROUPE de boutons (BTN_SEGMENT) : trait fin, fond de la barre.
 void button_group(Arena *a, const Theme *th, float x, float y, float w, float h,
                   float clx, float cly, float clw, float clh, int *cnt);

@@ -202,6 +202,45 @@ void button_group(Arena *a, const Theme *th, float x, float y, float w, float h,
     if (cnt) *cnt += n;
 }
 
+// --- Ligne de menu ---
+// Surlignage : retrait lateral UI_MENU_SEL_X, et 1 px degage en haut et en bas -- deux lignes
+// allumees l'une apres l'autre (survol, puis clavier) ne se touchent jamais.
+Color menu_row(Arena *a, const Theme *th, float x, float w, float y, float h, int flags,
+               float opacity, float clx, float cly, float clw, float clh, int *cnt) {
+    float s = g_dpi_scale;
+    int n = 0;
+    if (!(flags & MENU_DISABLED) && (flags & (MENU_LIT | MENU_SOFT))) {
+        Color fill = (flags & MENU_LIT) ? th->accent : theme_hover_fill(th);
+        fill.a *= opacity;
+        n += push_rect(a, x + UI_MENU_SEL_X * s, y + 1.0f * s, w - 2.0f * UI_MENU_SEL_X * s,
+                       h - 2.0f * s, COL(fill), UI_MENU_SEL_R * s, clx, cly, clw, clh);
+    }
+    if (cnt) *cnt += n;
+    Color c = (flags & MENU_DISABLED) ? th->text_faint
+            : (flags & MENU_LIT)      ? (Color){ 1.0f, 1.0f, 1.0f, 1.0f }
+            :                           th->text;
+    c.a *= opacity;
+    return c;
+}
+
+int menu_row_hover(float x, float w, float y, float h) {
+    return (float)g_mouse_x >= x && (float)g_mouse_x < x + w &&
+           (float)g_mouse_y >= y && (float)g_mouse_y < y + h;
+}
+
+void menu_sep(Arena *a, const Theme *th, float x, float w, float y, float opacity,
+              float clx, float cly, float clw, float clh, int *cnt) {
+    float s = g_dpi_scale;
+    Color line = th->text_faint; line.a = 0.25f * opacity;
+    int n = push_rect(a, x + UI_MENU_SEP_X * s, y + UI_H_MENU_SEP * s * 0.5f - 0.5f,
+                      w - 2.0f * UI_MENU_SEP_X * s, 1.0f, COL(line), 0, clx, cly, clw, clh);
+    if (cnt) *cnt += n;
+}
+
+float menu_icon_x(float x)             { return x + UI_MENU_ICON_X * g_dpi_scale; }
+float menu_label_x(float x, int icons) { return x + (icons ? UI_MENU_ICON_X + UI_MENU_ICON_W : UI_MENU_LABEL_X) * g_dpi_scale; }
+float menu_right_x(float x, float w)   { return x + w - UI_MENU_PAD_R * g_dpi_scale; }
+
 // Dessine un bouton de barre d'outils (fond + glyphe centre). Ajoute ses shapes a
 // *pcount et renvoie 1 s'il est clique cette frame (seulement s'il est actif).
 // Fleches de navigation FINES (tige ~11px epaisse de 2px,

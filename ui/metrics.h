@@ -17,4 +17,13 @@
 #define UI_H_FIELD        32.0f   // champ de saisie d'une palette (Commandes, Options)
 #define UI_W_BTN_CARD     28.0f   // bouton icone pose dans une carte (cf. BTN_CARD)
 
+// Ligne de menu (cf. menu_row) : abscisses comptees depuis le bord gauche du menu.
+#define UI_MENU_SEL_X      4.0f   // retrait lateral du surlignage
+#define UI_MENU_SEL_R      5.0f   // rayon du surlignage
+#define UI_MENU_SEP_X      8.0f   // retrait lateral du filet de separateur
+#define UI_MENU_ICON_X    10.0f   // debut de la cellule d'icone...
+#define UI_MENU_ICON_W    22.0f   // ...et sa largeur (glyphe centre dedans)
+#define UI_MENU_LABEL_X   14.0f   // libelle, menu sans icones
+#define UI_MENU_PAD_R     12.0f   // marge droite du contenu (raccourci, case, chevron)
+
 #endif // METRICS_H

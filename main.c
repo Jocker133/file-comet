@@ -7102,8 +7102,7 @@ static int draw_lockpop(const Theme *th, int w, int h) {
         for (int r = LKP_NONE; r <= LKP_CLEARDEF; r++) {
             if (r == LKP_CLEARDEF && !show_clear) continue;
             if (r == LKP_DEFAULT) ty += seph;
-            if (g_mouse_x >= (int)(px + 4.0f) && g_mouse_x < (int)(px + pw - 4.0f) &&
-                g_mouse_y >= (int)ty && g_mouse_y < (int)(ty + rowh)) { hit_row = r; break; }
+            if (menu_row_hover(px, pw, ty, rowh)) { hit_row = r; break; }
             ty += rowh;
         }
     }
@@ -7117,7 +7116,8 @@ static int draw_lockpop(const Theme *th, int w, int h) {
         if (r == LKP_DEFAULT) {
             // Separateur : ce qui suit n'est plus un choix de portee mais une action.
             // Presque invisible : le separateur doit se sentir, pas se voir. A 0.25 il coupait
-            // le panneau en deux d'un trait aussi marque que la bordure.
+            // le panneau en deux d'un trait aussi marque que la bordure. (Ecart DELIBERE au
+            // separateur de menu commun, menu_sep : ce popup est une carte de dialogue titree.)
             Color sep = th->text_faint; sep.a = 0.07f;
             count += push_rect(&g_frame_arena, px + pad, y + seph * 0.5f, pw - 2.0f * pad, 1.0f,
                                COL(sep), 0, px, py, pw, ph);
@@ -7125,12 +7125,10 @@ static int draw_lockpop(const Theme *th, int w, int h) {
         }
         int hov   = (r == hit_row);
         int paint = (hov_row >= 0) ? (r == hov_row) : (r < LKP_DEFAULT && cur == r);
-        if (paint)
-            count += push_rect(&g_frame_arena, px + 5.0f * dpi, y + 1.0f, pw - 10.0f * dpi, rowh - 2.0f,
-                               COL(th->accent), 5.0f, px, py, pw, ph);
-
-        float icx = px + pad + 4.0f * dpi;
-        Color ink = paint ? (Color){ 1.0f, 1.0f, 1.0f, 1.0f } : th->text;
+        Color ink = menu_row(&g_frame_arena, th, px, pw, y, rowh, paint ? MENU_LIT : 0, 1.0f,
+                             px, py, pw, ph, &count);
+        // Cellule d'icone commune : le cadenas dessine et les glyphes y sont centres.
+        float icx = menu_icon_x(px) + (UI_MENU_ICON_W * dpi - 14.0f * dpi) * 0.5f;
         // Une icone par ligne, et distincte. Le meme cadenas ferme sur "ce dossier" et sur "ce
         // dossier et ses sous-dossiers" ne disait pas ce qui les separe ; la fleche vers le bas
         // dit la descendance. Les deux actions en ont une aussi : une ligne sans icone au milieu
@@ -7144,6 +7142,8 @@ static int draw_lockpop(const Theme *th, int w, int h) {
                                           icx, y, 14.0f * dpi, rowh, 14.0f, COL(ink),
                                           px, py, pw, ph);
         }
+        // Libelle a 24 px de l'icone, et non a menu_label_x : ce popup est en GRANDE police et ses
+        // cadenas debordent la cellule commune -- a 32 px, le texte touchait l'icone.
         count += font_emit_text(&g_frame_arena, &g_font, tr(lockpop_label(r)),
                                 icx + 24.0f * dpi, y + (rowh - g_font.line_height) * 0.5f,
                                 COL(ink), px, py, pw, ph);
@@ -10294,8 +10294,8 @@ static void draw_bcpop(const Theme *th, int w, int h) {
         if (gmode) {   // === ligne facon Go To : en-tete de section OU item "nom > chemin" ===
             GotoRow *gr = &g_bcpop_grows[r];
             float isz2 = 16.0f * dpi;
-            if (selrow)
-                push_rect(&g_small_arena, rx, y + 1.0f, rw, rowh - 2.0f, COL(th->accent), 6.0f, px, ly0, pw, lyh);
+            menu_row(&g_small_arena, th, px, rw + 8.0f * dpi, y, rowh, selrow ? MENU_LIT : 0, 1.0f,
+                     px, ly0, pw, lyh, NULL);
             if (gr->is_header) {
                 int coll = (gr->sec >= 0 && gr->sec < GS_COUNT) ? g_goto_collapsed[gr->sec] : 0;
                 Color hc = selrow ? (Color){ 1, 1, 1, 1 } : (hov ? th->text : th->text_dim);
@@ -10339,9 +10339,9 @@ static void draw_bcpop(const Theme *th, int w, int h) {
         }
 
         int i = g_bcpop_vis[r];
-        if (selrow)
-            push_rect(&g_small_arena, rx, y + 1.0f, rw, rowh - 2.0f, COL(th->accent), 6.0f, px, ly0, pw, lyh);
-        Color nmc = selrow ? (Color){ 1, 1, 1, 1 } : th->text;   // (marqueur: barre de scroll ajoutee apres la boucle)
+        // Surlignage de menu commun ; sa largeur s'arrete a la gouttiere de la barre de defilement.
+        Color nmc = menu_row(&g_small_arena, th, px, rw + 8.0f * dpi, y, rowh, selrow ? MENU_LIT : 0, 1.0f,
+                             px, ly0, pw, lyh, NULL);   // (marqueur: barre de scroll ajoutee apres la boucle)
         char full[1300];
         size_t dl2 = strlen(g_bcpop_dir);
         snprintf(full, sizeof(full), (dl2 && g_bcpop_dir[dl2 - 1] == '\\') ? "%s%s" : "%s\\%s",
@@ -10399,10 +10399,10 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
     // (marge de ligne, icone, ecart, pilules de raccourci avec leur padding).
     for (int i = 0; i < HAM_N; i++) {
         const HamItem *it = &g_hamitems[i];
-        float need = 6.0f + 32.0f * dpi + font_text_width(f, tr(it->label_id)) + 12.0f * dpi;
+        float need = menu_label_x(0.0f, 1) + font_text_width(f, tr(it->label_id)) + 12.0f * dpi;
         if (it->shortcut[0])  need += font_text_width(f, it->shortcut)  + 14.0f * dpi;
         if (it->shortcut2[0]) need += font_text_width(f, it->shortcut2) + 14.0f * dpi + 6.0f * dpi;
-        need += 8.0f * dpi + 6.0f;
+        need += UI_MENU_PAD_R * dpi;
         if (need > pw) pw = need;
     }
     float seps = 0.0f;
@@ -10419,18 +10419,18 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
     for (int i = 0; i < HAM_N; i++) {
         const HamItem *it = &g_hamitems[i];
         if (it->sep_before) {
-            Color sl = th->text_faint; sl.a = 0.25f;
-            push_rect(&g_small_arena, px + 10.0f, y + UI_H_MENU_SEP * 0.5f * dpi - 0.5f, pw - 20.0f, 1.0f, COL(sl), 0, px, py, pw, ph);
+            menu_sep(&g_small_arena, th, px, pw, y, 1.0f, px, py, pw, ph, NULL);
             y += UI_H_MENU_SEP * dpi;
         }
-        float rx = px + 6.0f, rw = pw - 12.0f;
-        int hov = it->enabled && g_mouse_x >= (int)rx && g_mouse_x < (int)(rx + rw) &&
-                  g_mouse_y >= (int)y && g_mouse_y < (int)(y + rowh);
+        int hov = it->enabled && menu_row_hover(px, pw, y, rowh);
         Color white = { 1, 1, 1, 1 };
-        if (hov)   // survol = bande accent PLEINE (texte + icone blancs)
-            push_rect(&g_small_arena, rx, y + 1.0f, rw, rowh - 2.0f, COL(th->accent), 5.0f * dpi, px, py, pw, ph);
-        // Icone a gauche : glyphe Segoe ; icon==1 -> texte ">_" (invite terminal) ; icon==0 -> comete.
-        float isz = 16.0f * dpi, icx = rx + 8.0f * dpi, icy = y + (rowh - isz) * 0.5f;
+        // Survol = bande accent PLEINE (texte + icone blancs).
+        Color tc = menu_row(&g_small_arena, th, px, pw, y, rowh,
+                            !it->enabled ? MENU_DISABLED : hov ? MENU_LIT : 0, 1.0f, px, py, pw, ph, NULL);
+        // Icone a gauche, centree dans sa cellule : glyphe Segoe ; icon==1 -> texte ">_" (invite
+        // terminal) ; icon==0 -> comete.
+        float isz = 16.0f * dpi, icx = menu_icon_x(px) + (UI_MENU_ICON_W * dpi - isz) * 0.5f;
+        float icy = y + (rowh - isz) * 0.5f;
         Color icc = hov ? white : (it->enabled ? th->text_dim : th->text_faint);
         if (it->icon == 1)
             font_emit_text(&g_small_arena, f, ">_", icx + 1.0f * dpi, y + (rowh - lh) * 0.5f, COL(icc), px, py, pw, ph);
@@ -10447,11 +10447,10 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
             draw_comet_glyph(icx, icy, isz, it->enabled ? 1.0f : 0.45f,
                              hov ? white : (Color){ 28.0f/255.0f, 112.0f/255.0f, 242.0f/255.0f, 1.0f }, px, py, pw, ph);
 
-        Color tc = hov ? white : (it->enabled ? th->text : th->text_faint);
-        font_emit_text(&g_small_arena, f, tr(it->label_id), icx + isz + 8.0f * dpi,
+        font_emit_text(&g_small_arena, f, tr(it->label_id), menu_label_x(px, 1),
                        y + (rowh - lh) * 0.5f, COL(tc), px, py, pw, ph);
         // Raccourci(s) a DROITE : jusqu'a 2 keycaps (le 2e a l'extreme droite, cf. GoTo "Ctrl+P" "F4").
-        float capright = rx + rw - 8.0f * dpi, capcy = y + rowh * 0.5f;
+        float capright = menu_right_x(px, pw), capcy = y + rowh * 0.5f;
         if (it->shortcut2[0]) capright -= draw_keycap(f, it->shortcut2, capright, capcy, hov, th, px, py, pw, ph) + 6.0f * dpi;
         if (it->shortcut[0])  draw_keycap(f, it->shortcut, capright, capcy, hov, th, px, py, pw, ph);
         if (hov && g_click) clicked = it->action;
@@ -12261,17 +12260,13 @@ static void draw_options_popup(const Theme *th, int w, int h) {
             if (iy2 + irh <= dy2 || iy2 >= dy2 + dh2) continue;   // hors de la carte : rien a emettre
             const char *nm = drop_themes ? g_themes[it2].name
                            : drop_fonts ? g_opt_fonts[it2] : i18n_lang_label((Lang)it2);
-            int ihov = g_mouse_x >= (int)dx2 && g_mouse_x < (int)(dx2 + dw2) &&
-                       g_mouse_y >= (int)iy2 && g_mouse_y < (int)(iy2 + irh) &&
+            int ihov = menu_row_hover(dx2, dw2, iy2, irh) &&
                        g_mouse_y >= (int)dy2 && g_mouse_y < (int)(dy2 + dh2);
-            if (it2 == cur)
-                push_rect(&g_small_arena, dx2 + 4.0f * dpi, iy2 + 1.0f, dw2 - 8.0f * dpi, irh - 2.0f,
-                          COL(goa(th->accent, ao)), 5.0f, dx2, dy2, dw2, dh2);
-            else if (ihov)
-                push_rect(&g_small_arena, dx2 + 4.0f * dpi, iy2 + 1.0f, dw2 - 8.0f * dpi, irh - 2.0f,
-                          COL(goa(theme_hover_fill(th), ao)), 5.0f, dx2, dy2, dw2, dh2);
-            font_emit_text(&g_small_arena, f, nm, dx2 + 14.0f * dpi, iy2 + (irh - lh) * 0.5f,
-                           COL(goa(it2 == cur ? (Color){ 1, 1, 1, 1 } : th->text, ao)), dx2, dy2, dw2, dh2);
+            // Liste de valeurs : la valeur COURANTE est allumee, le survol reste discret.
+            Color tc = menu_row(&g_small_arena, th, dx2, dw2, iy2, irh,
+                                it2 == cur ? MENU_LIT : ihov ? MENU_SOFT : 0, ao, dx2, dy2, dw2, dh2, NULL);
+            font_emit_text(&g_small_arena, f, nm, menu_label_x(dx2, 0), iy2 + (irh - lh) * 0.5f,
+                           COL(tc), dx2, dy2, dw2, dh2);
             if (ihov && g_click) picked = it2;
         }
         if (g_click) {   // clic pendant que le dropdown est ouvert : choisir OU fermer
@@ -12336,16 +12331,12 @@ static void draw_tabmenu(const Theme *th, int w, int h) {
 
     float iy = py2 + padv;
     for (int i = 0; i < nit; i++) {
-        int hov = items[i].enabled &&
-                  g_mouse_x >= (int)px2 && g_mouse_x < (int)(px2 + pw2) &&
-                  g_mouse_y >= (int)iy && g_mouse_y < (int)(iy + irh);
-        if (hov)
-            push_rect(&g_small_arena, px2 + 4.0f, iy + 1.0f, pw2 - 8.0f, irh - 2.0f,
-                      COL(th->accent), 5.0f, px2, py2, pw2, ph2);
-        Color tc = !items[i].enabled ? (Color){ th->text_faint.r, th->text_faint.g, th->text_faint.b, 0.5f }
-                 : hov ? (Color){ 1, 1, 1, 1 } : th->text;
+        int hov = items[i].enabled && menu_row_hover(px2, pw2, iy, irh);
+        Color tc = menu_row(&g_small_arena, th, px2, pw2, iy, irh,
+                            !items[i].enabled ? MENU_DISABLED : hov ? MENU_LIT : 0, 1.0f,
+                            px2, py2, pw2, ph2, NULL);
         font_emit_text(&g_small_arena, f, fr ? items[i].lfr : items[i].len,
-                       px2 + 14.0f * dpi, iy + (irh - lh) * 0.5f, COL(tc), px2, py2, pw2, ph2);
+                       menu_label_x(px2, 0), iy + (irh - lh) * 0.5f, COL(tc), px2, py2, pw2, ph2);
         if (hov && g_click) {
             switch (items[i].act) {
                 case 1: g_tabnew_leaf = l; break;
@@ -12500,7 +12491,7 @@ static void draw_colmenu(const Theme *th, int w, int h) {
 
     // Fond #F8F8F8 (th->menu_bg) et non blanc (bordure : cf. CARD_POPUP).
     push_card(&g_small_arena, th, &CARD_POPUP, px2, py2, pw2, ph2, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);
-    float labelx = px2 + leftpad + iconw;
+    float labelx = menu_label_x(px2, 1);
     Color white = { 1, 1, 1, 1 };
 
     // L'item courant ne doit jamais designer une action DESACTIVEE (cas de la colonne Nom, dont
@@ -12514,27 +12505,23 @@ static void draw_colmenu(const Theme *th, int w, int h) {
     float iy = py2 + padv;
     for (int i = 0; i < na; i++) {
         if (A[i].sep) {
-            Color sl = th->text_faint; sl.a = 0.25f;
-            push_rect(&g_small_arena, px2 + 8.0f * dpi, iy + seph * 0.5f - 0.5f, pw2 - 16.0f * dpi, 1.0f,
-                      COL(sl), 0, px2, py2, pw2, ph2);
+            menu_sep(&g_small_arena, th, px2, pw2, iy, 1.0f, px2, py2, pw2, ph2, NULL);
             iy += seph;
         }
-        int hov = !A[i].dis && g_mouse_x >= (int)px2 && g_mouse_x < (int)(px2 + pw2) &&
-                  g_mouse_y >= (int)iy && g_mouse_y < (int)(iy + irh);
+        int hov = !A[i].dis && menu_row_hover(px2, pw2, iy, irh);
         if (hov) g_colpop_cur = i;          // le survol DEPLACE l'item courant...
         int cur = (g_colpop_cur == i);      // ...mais c'est `cur` qui pilote le surlignage,
-        if (cur)                            //    donc il persiste quand la souris sort du menu.
-            push_rect(&g_small_arena, px2 + 4.0f, iy + 1.0f, pw2 - 8.0f, irh - 2.0f,
-                      COL(th->accent), 5.0f, px2, py2, pw2, ph2);
-        Color tc = A[i].dis ? th->text_faint : (cur ? white : th->text);
-        colmenu_icon(A[i].icon, px2 + leftpad, iy, iconw, irh, tc, px2, py2, pw2, ph2);
+                                            //    donc il persiste quand la souris sort du menu.
+        Color tc = menu_row(&g_small_arena, th, px2, pw2, iy, irh,
+                            A[i].dis ? MENU_DISABLED : cur ? MENU_LIT : 0, 1.0f, px2, py2, pw2, ph2, NULL);
+        colmenu_icon(A[i].icon, menu_icon_x(px2), iy, iconw, irh, tc, px2, py2, pw2, ph2);
         font_emit_text(&g_small_arena, f, fr ? A[i].lfr : A[i].len,
                        labelx, iy + (irh - lh) * 0.5f, COL(tc), px2, py2, pw2, ph2);
         const char *sc = fr ? A[i].sfr : A[i].sen;
         if (sc) {
             float sw = font_text_width(f, sc);
             Color scc = A[i].dis ? th->text_faint : (cur ? white : th->text_faint);
-            font_emit_text(&g_small_arena, f, sc, px2 + pw2 - rightpad - sw, iy + (irh - lh) * 0.5f,
+            font_emit_text(&g_small_arena, f, sc, menu_right_x(px2, pw2) - sw, iy + (irh - lh) * 0.5f,
                            COL(scc), px2, py2, pw2, ph2);
         }
         if (hov && g_click) {
@@ -12555,28 +12542,21 @@ static void draw_colmenu(const Theme *th, int w, int h) {
     }
 
     // --- Separateur puis CHECKLIST des colonnes disponibles (ordre usine = ordre de l'enum) ---
-    {
-        Color sl = th->text_faint; sl.a = 0.25f;
-        push_rect(&g_small_arena, px2 + 8.0f * dpi, iy + seph * 0.5f - 0.5f, pw2 - 16.0f * dpi, 1.0f,
-                  COL(sl), 0, px2, py2, pw2, ph2);
-        iy += seph;
-    }
+    menu_sep(&g_small_arena, th, px2, pw2, iy, 1.0f, px2, py2, pw2, ph2, NULL);
+    iy += seph;
     for (int id = 0; id < COL_COUNT; id++) {
         int lock = col_lockable((ColId)id);                 // Nom : toujours coche, non cliquable
         int ci = cols_index_of((ColId)id);
         int vis = (ci >= 0) ? g_cols[ci].visible : 0;
-        int hov = !lock && g_mouse_x >= (int)px2 && g_mouse_x < (int)(px2 + pw2) &&
-                  g_mouse_y >= (int)iy && g_mouse_y < (int)(iy + irh);
+        int hov = !lock && menu_row_hover(px2, pw2, iy, irh);
         if (hov) g_colpop_cur = na + id;         // meme principe que les actions : survol -> courant
         int cur = (g_colpop_cur == na + id);
-        if (cur)
-            push_rect(&g_small_arena, px2 + 4.0f, iy + 1.0f, pw2 - 8.0f, irh - 2.0f,
-                      COL(th->accent), 5.0f, px2, py2, pw2, ph2);
-        Color tc = lock ? th->text_faint : (cur ? white : th->text);
+        Color tc = menu_row(&g_small_arena, th, px2, pw2, iy, irh,
+                            lock ? MENU_DISABLED : cur ? MENU_LIT : 0, 1.0f, px2, py2, pw2, ph2, NULL);
         font_emit_text(&g_small_arena, f, col_label((ColId)id),
                        labelx, iy + (irh - lh) * 0.5f, COL(tc), px2, py2, pw2, ph2);
         // Contour blanc de la case des que la ligne est COURANTE (fond accent), pas seulement survolee.
-        colmenu_checkbox(px2 + pw2 - rightpad - chk, iy + (irh - chk) * 0.5f, chk,
+        colmenu_checkbox(menu_right_x(px2, pw2) - chk, iy + (irh - chk) * 0.5f, chk,
                          lock ? 1 : vis, lock, cur, th, px2, py2, pw2, ph2);
         if (hov && g_click) {   // bascule la visibilite ; on GARDE le menu ouvert -- ECART DELIBERE
                                 // (le menu natif ferme apres chaque case) :
@@ -12624,19 +12604,15 @@ static void draw_rdropmenu(const Theme *th, int w, int h) {
     float iy = py2 + padv;
     for (int i = 0; i < nit; i++) {
         if (items[i].sep) {   // filet au-dessus d'Annuler
-            Color sl = th->text_faint; sl.a = 0.25f;
-            push_rect(&g_small_arena, px2 + 8.0f * dpi, iy + seph * 0.5f - 0.5f, pw2 - 16.0f * dpi, 1.0f,
-                      COL(sl), 0, px2, py2, pw2, ph2);
+            menu_sep(&g_small_arena, th, px2, pw2, iy, 1.0f, px2, py2, pw2, ph2, NULL);
             iy += seph;
         }
-        int hov = g_mouse_x >= (int)px2 && g_mouse_x < (int)(px2 + pw2) &&
-                  g_mouse_y >= (int)iy && g_mouse_y < (int)(iy + irh);
-        if (hov)
-            push_rect(&g_small_arena, px2 + 4.0f, iy + 1.0f, pw2 - 8.0f, irh - 2.0f,
-                      COL(th->accent), 5.0f, px2, py2, pw2, ph2);
-        Color tc = hov ? (Color){ 1, 1, 1, 1 } : items[i].def ? th->accent : th->text;
+        int hov = menu_row_hover(px2, pw2, iy, irh);
+        Color tc = menu_row(&g_small_arena, th, px2, pw2, iy, irh, hov ? MENU_LIT : 0, 1.0f,
+                            px2, py2, pw2, ph2, NULL);
+        if (!hov && items[i].def) tc = th->accent;   // action par defaut : en couleur accent
         font_emit_text(&g_small_arena, f, fr ? items[i].lfr : items[i].len,
-                       px2 + 14.0f * dpi, iy + (irh - lh) * 0.5f, COL(tc), px2, py2, pw2, ph2);
+                       menu_label_x(px2, 0), iy + (irh - lh) * 0.5f, COL(tc), px2, py2, pw2, ph2);
         if (hov && g_click) {
             // DIFFERE : on est en pleine emission et fileops_copy_move bloque (rendus
             // re-entrants -> double execution). Traite en debut de frame suivante.

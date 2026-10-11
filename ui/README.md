@@ -34,7 +34,7 @@ a lui. A lancer apres chaque synchronisation, et dans les tests de chaque applic
 | `appwin` | Squelette d'application : fenetre, DPI, souris et double-clic, cadre sans barre de titre, redimensionnement, cadence, boucle, passes de rendu |
 | `ui_frame` | Etat de frame : echelle, souris, clics, arenes de formes, polices, invalidation, journal |
 | `ui` | Formes (`Shape`), primitives de dessin, flux de formes (`ShapeStream`) |
-| `widgets`, `metrics.h` | Carte, boutons, focus clavier, case a cocher, rouet... ; echelle d'espacements |
+| `widgets`, `metrics.h` | Carte, boutons, ligne de menu, focus clavier, case a cocher, rouet... ; echelle d'espacements |
 | `font` | Texte DirectWrite : atlas de glyphes, repli de police systeme (CJK), emoji |
 | `glyphs.h` | Codes des icones Segoe Fluent |
 | `theme` | Palettes de couleurs |

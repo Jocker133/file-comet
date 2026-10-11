@@ -140,13 +140,13 @@ void tabsw_draw(const Theme *th, int w, int h, float right_x) {
     }
     for (int r = 0; r < shown; r++) {
         int i = g_tabsw_idx[r];
-        float rx = px + 4.0f * dpi, rw = pw - 8.0f * dpi;
+        float rx = px + 4.0f * dpi;
         int hov = mouse_over_tabsw() && g_mouse_y >= (int)y && g_mouse_y < (int)(y + rowh);
         if (hov) g_tabsw_sel = r;
         int selrow = (r == g_tabsw_sel);
-        if (selrow)   // ligne selectionnee = bleu fort (comme une ligne fichier cliquee) + texte blanc
-            push_rect(&g_small_arena, rx, y + 1.0f, rw, rowh - 2.0f, COL(th->accent), 6.0f, px, py, pw, ph);
-        Color nmc = selrow ? (Color){ 1, 1, 1, 1 } : th->text;
+        // Ligne selectionnee = surlignage de menu commun (accent plein) + texte blanc.
+        Color nmc = menu_row(&g_small_arena, th, px, pw, y, rowh, selrow ? MENU_LIT : 0, 1.0f,
+                             px, py, pw, ph, NULL);
         Color pcc = selrow ? (Color){ 1, 1, 1, 0.85f } : th->text_faint;
         float isz = 26.0f * dpi, ix = rx + 8.0f * dpi, iy = y + (rowh - isz) * 0.5f;
         float u0, v0, u1, v1;

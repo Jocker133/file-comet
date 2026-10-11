@@ -234,12 +234,9 @@ int draw_context_menu(const Theme *th, int w, int h) {
         if (top + MENU_ITEM_H <= my + sh || top >= my + vh) continue;   // hors viewport items
         // Item "courant" surligne, meme sans souris : 1er a l'ouverture, dernier survole ensuite.
         int ihov = (!mi->dis && g_menu_cur == it);
-        if (ihov) {
-            float bx = mx + MENU_SEL_INSET, bw = row_w - 2.0f * MENU_SEL_INSET;
-            cnt += push_rect(&g_frame_arena, bx, top, bw, MENU_ITEM_H,
-                             COL(th->accent), MENU_SEL_RAD, clx, cly, clw, clh);
-        }
-        Color fg = mi->dis ? th->text_faint : ihov ? (Color){ 1,1,1,1 } : th->text;
+        Color fg = menu_row(&g_frame_arena, th, mx, row_w, top, MENU_ITEM_H,
+                            mi->dis ? MENU_DISABLED : ihov ? MENU_LIT : 0, 1.0f,
+                            clx, cly, clw, clh, &cnt);
         float indent = (float)mi->depth * MENU_INDENT;
 
         if (mi->img) {   // vraie icone d'app (atlas RGBA), centree dans la colonne d'icone
@@ -352,11 +349,8 @@ int draw_context_menu(const Theme *th, int w, int h) {
                 }
             }
         }
-        if (mi->sep_after) {
-            Color sep = th->text_faint; sep.a = 0.16f;
-            cnt += push_rect(&g_frame_arena, mx + 10.0f, top + MENU_ITEM_H + MENU_SEP_H * 0.5f,
-                             row_w - 20.0f, 1.0f, COL(sep), 0, clx, cly, clw, clh);
-        }
+        if (mi->sep_after)
+            menu_sep(&g_frame_arena, th, mx, row_w, top + MENU_ITEM_H, 1.0f, clx, cly, clw, clh, &cnt);
     }
 
     // Barre de defilement (piste + curseur) dans la BANDE ajoutee a droite, separee du
