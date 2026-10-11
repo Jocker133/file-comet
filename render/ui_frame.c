@@ -16,3 +16,25 @@ Font  g_menu_font;
 int   g_overlay_start = 0;
 
 int   g_dirty         = 1;
+
+void (*ui_log)(const char *fmt, ...) = 0;
+
+static float s_modal_x, s_modal_y, s_modal_w, s_modal_h;
+static int   s_modal_on;
+
+void ui_frame_begin(void) {
+    arena_reset(&g_frame_arena);
+    arena_reset(&g_small_arena);
+    g_hover_link = 0;
+    g_hover_text = 0;
+    s_modal_on   = 0;
+}
+
+void ui_modal_field(float x, float y, float w, float h) {
+    s_modal_x = x; s_modal_y = y; s_modal_w = w; s_modal_h = h; s_modal_on = 1;
+}
+
+int ui_modal_field_hit(int x, int y) {
+    return s_modal_on && (float)x >= s_modal_x && (float)x < s_modal_x + s_modal_w &&
+                         (float)y >= s_modal_y && (float)y < s_modal_y + s_modal_h;
+}

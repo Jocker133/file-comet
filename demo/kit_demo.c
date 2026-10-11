@@ -3,14 +3,15 @@
 // Elle sert de GARDE-FOU : test.bat la compile avec les fichiers du kit et rien d'autre. Le jour
 // ou un element du kit depend de File Comet (un en-tete de app/, une globale de main.c), cette
 // compilation casse -- avant qu'une deuxieme application ne le decouvre. Elle montre aussi ce
-// qu'une application doit fournir elle-meme : fenetre, boucle de messages, remplissage de l'etat
-// de frame (ui_frame.h), rendu en deux passes.
+// qu'il reste a une application une fois le squelette (appwin.h) pris en charge : decrire sa
+// fenetre, dessiner sa frame, traiter son clavier.
 //
 // Elle n'inclut QUE des en-tetes du kit.
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <string.h>
 #include "ui_frame.h"
 #include "ui.h"
@@ -21,31 +22,28 @@
 #include "glyphs.h"
 #include "editfield.h"
 #include "ime.h"
+#include "appwin.h"
+#include "crashdump.h"
 
 enum { FOC_OK = 1, FOC_CANCEL };
 
-static HWND      g_hwnd;
-static int       g_w = 640, g_h = 420;
-static int       g_ok_n, g_cancel_n, g_mode = 1, g_closes;
+static int       g_ok_n, g_cancel_n, g_mode = 1, g_closes, g_dbl_n;
 static char      g_text[256] = "";
 static EditField g_ef;
 static int       g_text_focus = 1;
 
-static void frame(void) {
+static void frame(HWND hwnd) {
     const Theme *th = &g_themes[0];
-    // Remis a zero AVANT le dessin : une action pendant la frame (clic, Entree) le relevera, et
-    // la frame suivante montrera son effet. Le remettre a zero APRES l'effacerait.
-    g_dirty = 0;
+    appwin_fp_guard();
     float s = g_dpi_scale;
-    arena_reset(&g_frame_arena);
-    arena_reset(&g_small_arena);
+    ui_frame_begin();
     ShapeStream ss;
     shape_stream_begin(&ss, &g_frame_arena);
     ime_frame_begin();
     focus_frame_begin();
 
     int cnt = 0;
-    float W = (float)g_w, H = (float)g_h;
+    float W = (float)g_surf_w, H = (float)g_surf_h;
     cnt += push_rect(&g_frame_arena, 0, 0, W, H, COL(th->base), 0, 0, 0, W, H);
 
     float cw = 460.0f * s, ch = 300.0f * s, cx = (W - cw) * 0.5f, cy = (H - ch) * 0.5f;
@@ -67,8 +65,9 @@ static void frame(void) {
     float tx = x + 8.0f * s, ty = y + (fh - g_font.line_height) * 0.5f;
     if (g_text[0]) font_emit_text(&g_frame_arena, &g_font, g_text, tx, ty, COL(th->text), x, y, fw, fh);
     else           font_emit_text(&g_frame_arena, &g_font, "Tapez du texte (IME compris)", tx, ty, COL(th->text_faint), x, y, fw, fh);
-    if (g_click && g_mouse_x >= x && g_mouse_x < x + fw && g_mouse_y >= y && g_mouse_y < y + fh) {
-        g_text_focus = 1; focus_set(0);
+    if (g_mouse_x >= x && g_mouse_x < x + fw && g_mouse_y >= y && g_mouse_y < y + fh) {
+        g_hover_text = 1;   // -> I-beam (appwin_hover_cursor)
+        if (g_click) { g_text_focus = 1; focus_set(0); }
     }
     if (g_text_focus) {
         char pre[256]; int n = g_ef.caret < (int)sizeof(pre) - 1 ? g_ef.caret : (int)sizeof(pre) - 1;
@@ -91,8 +90,8 @@ static void frame(void) {
 
     // Ligne d'etat.
     char st[256];
-    snprintf(st, sizeof(st), "Valider : %d   Annuler : %d   Fermer : %d   Mode : %s",
-             g_ok_n, g_cancel_n, g_closes, modes[g_mode]);
+    snprintf(st, sizeof(st), "Valider : %d   Annuler : %d   Fermer : %d   Double-clics : %d   Mode : %s",
+             g_ok_n, g_cancel_n, g_closes, g_dbl_n, modes[g_mode]);
     font_emit_text(&g_small_arena, &g_menu_font, st, x, y, COL(th->text_dim), cx, cy, cw, ch);
 
     // Boutons de dialogue, focusables : Tab les parcourt, Entree / Espace activent.
@@ -104,32 +103,30 @@ static void frame(void) {
                     0, 1.0f, cx, cy, cw, ch, &cnt, FOC_CANCEL) & BTN_CLICKED) { g_cancel_n++; g_dirty = 1; }
 
     focus_frame_end();
-    ime_frame_end(g_hwnd);
+    ime_frame_end(hwnd);
     (void)cnt;   // le compte se lit dans le flux (cf. ShapeStream)
 
-    // Deux passes, une par atlas de police.
-    renderer_begin(g_w, g_h, COL(th->base));
-    renderer_set_atlas(g_font.atlas_tex);
-    renderer_draw(shape_stream_base(&ss), shape_stream_count(&ss), g_w, g_h);
-    renderer_set_atlas(g_menu_font.atlas_tex);
-    renderer_draw((Shape *)g_small_arena.base, (int)(g_small_arena.pos / sizeof(Shape)), g_w, g_h);
+    // Pas d'overlay ni de menu : la bande principale entiere, puis la petite police.
+    int n = shape_stream_count(&ss);
+    renderer_begin(g_surf_w, g_surf_h, COL(th->base));
+    appwin_draw_passes(shape_stream_base(&ss), n, n, -1, 0, g_surf_w, g_surf_h);
     renderer_present();
 
     g_click = g_dblclick = g_rclick = 0;
 }
 
+// Ce qui reste a l'application : SES gestes. Taille, position de la souris, sortie de fenetre,
+// DPI, IME et fermeture sont traites par le kit avant d'arriver ici.
 static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
-    case WM_SIZE:
-        g_w = LOWORD(lp); g_h = HIWORD(lp);
-        if (g_w > 0 && g_h > 0) { renderer_resize(g_w, g_h); g_dirty = 1; }
-        return 0;
-    case WM_MOUSEMOVE:
-        g_mouse_x = (short)LOWORD(lp); g_mouse_y = (short)HIWORD(lp); g_dirty = 1;
-        return 0;
     case WM_LBUTTONDOWN:
-        g_mouse_x = (short)LOWORD(lp); g_mouse_y = (short)HIWORD(lp); g_click = 1; g_dirty = 1;
+        g_click = 1;
+        if (appwin_down_is_double()) g_dbl_n++;
+        g_dirty = 1;
         return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT && appwin_hover_cursor()) return TRUE;
+        break;
     case WM_KEYDOWN: {
         int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         if (wp == VK_TAB) { focus_key_tab(shift); if (focus_get()) g_text_focus = 0; }
@@ -146,49 +143,46 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             ef_insert_cp(&g_ef, g_text, (int)sizeof(g_text), (unsigned int)wp); g_dirty = 1;
         }
         return 0;
-    case WM_IME_STARTCOMPOSITION:
-        ime_on_start(h);
-        break;
-    case WM_DESTROY:
-        PostQuitMessage(0);
-        return 0;
     }
     return DefWindowProcW(h, m, wp, lp);
 }
 
-int main(void) {
-    SetProcessDPIAware();
-    HDC sdc = GetDC(NULL); g_dpi_scale = (float)GetDeviceCaps(sdc, LOGPIXELSX) / 96.0f; ReleaseDC(NULL, sdc);
+static void demo_log(const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap); fputc('\n', stderr);
+    va_end(ap);
+}
 
-    WNDCLASSW wc = { 0 };
-    wc.lpfnWndProc = wndproc; wc.hInstance = GetModuleHandleW(NULL);
-    wc.lpszClassName = L"KitDemo"; wc.hCursor = LoadCursor(NULL, IDC_ARROW);
-    RegisterClassW(&wc);
-    g_hwnd = CreateWindowExW(0, L"KitDemo", L"Kit d'interface", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
-                             (int)(640 * g_dpi_scale), (int)(420 * g_dpi_scale), NULL, NULL, wc.hInstance, NULL);
-    if (!g_hwnd || !renderer_create(g_hwnd)) { fprintf(stderr, "fenetre ou GPU indisponible\n"); return 1; }
-
-    g_frame_arena = arena_create(16u << 20);
-    g_small_arena = arena_create(16u << 20);
+static void demo_fonts(void) {
+    if (g_font.dw_factory)      font_shutdown(&g_font);
+    if (g_menu_font.dw_factory) font_shutdown(&g_menu_font);
     font_init(&g_font,      "Segoe UI", (int)(14.0f * g_dpi_scale + 0.5f), 0);
     font_init(&g_menu_font, "Segoe UI", (int)(12.0f * g_dpi_scale + 0.5f), 1);
     g_font.band = &g_frame_arena;
     g_menu_font.band = &g_small_arena;
+}
 
-    RECT rc; GetClientRect(g_hwnd, &rc);
-    g_w = rc.right; g_h = rc.bottom;
-    renderer_resize(g_w, g_h);
+int main(void) {
+    ui_log = demo_log;
+    renderer_log = demo_log;
+    static const CrashConfig crash = { L"Kit d'interface", L"KitDemo", NULL, NULL, demo_log, NULL };
+    crashdump_install(&crash);
+
+    static const AppWin app = {
+        .class_name  = L"KitDemo",
+        .title       = L"Kit d'interface",
+        .width       = 640, .height = 420,
+        .proc        = wndproc,
+        .render      = frame,
+        .dpi_changed = demo_fonts,
+    };
+    HWND hwnd = appwin_create(&app);
+    if (!hwnd || !appwin_gpu_create(hwnd)) { fprintf(stderr, "fenetre ou GPU indisponible\n"); return 1; }
+
+    g_frame_arena = arena_create(16u << 20);
+    g_small_arena = arena_create(16u << 20);
+    demo_fonts();
     focus_set(0);
-    ShowWindow(g_hwnd, SW_SHOW);
-
-    MSG msg;
-    for (;;) {
-        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_QUIT) return 0;
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        if (g_dirty && g_w > 0 && g_h > 0) frame();
-        else MsgWaitForMultipleObjects(0, NULL, FALSE, INFINITE, QS_ALLINPUT);
-    }
+    ShowWindow(hwnd, SW_SHOW);
+    return appwin_run(hwnd);
 }

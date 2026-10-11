@@ -1,4 +1,4 @@
-// app/crashdump.c -- minidump sur exception non rattrapee. Voir crashdump.h.
+// render/crashdump.c -- minidump sur exception non rattrapee. Voir crashdump.h.
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -6,12 +6,17 @@
 #include <stdio.h>
 #include <string.h>
 #include "crashdump.h"
-#include "app.h"        // LOG, log_flush_now
 #include "arena.h"      // ARENA_EXC_CODE
 
 #pragma comment(lib, "dbghelp.lib")
 
 static wchar_t g_dump_dir[1024] = L"";
+static wchar_t g_app_name[64]   = L"Application";
+static wchar_t g_prefix[64]     = L"app";
+static wchar_t g_join[160]      = L"";   // "Joignez-le ... a votre signalement."
+static void (*g_log)(const char *fmt, ...);
+static void (*g_flush)(void);
+#define CLOG(...) do { if (g_log) g_log(__VA_ARGS__); } while (0)
 // RESERVE DE SECOURS. Quand la memoire manque, le rapport en manque aussi : MiniDumpWriteDump
 // echouait deux fois sur trois (E_OUTOFMEMORY), mesure sous un plafond de memoire engagee. On
 // engage donc au demarrage un bloc qu'on ne touche jamais (des pages engagees jamais ecrites ne
@@ -21,7 +26,7 @@ static wchar_t g_dump_dir[1024] = L"";
 static void *g_crash_reserve = NULL;
 
 static DWORD WINAPI crash_box_thread(LPVOID text) {
-    MessageBoxW(NULL, (const wchar_t *)text, L"File Comet", MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
+    MessageBoxW(NULL, (const wchar_t *)text, g_app_name, MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST);
     return 0;
 }
 
@@ -34,8 +39,8 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
     // fait le minimum, dans l'ordre du plus utile au moins utile, sans rien allouer sur le tas.
     SYSTEMTIME st; GetLocalTime(&st);
     wchar_t path[1200];
-    _snwprintf_s(path, 1200, _TRUNCATE, L"%ls\\FileComet-crash-%04d%02d%02d-%02d%02d%02d.dmp",
-                 g_dump_dir, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    _snwprintf_s(path, 1200, _TRUNCATE, L"%ls\\%ls-crash-%04d%02d%02d-%02d%02d%02d.dmp",
+                 g_dump_dir, g_prefix, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
 
     int written = 0;
     HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -60,7 +65,7 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
     char pathu[1200]; WideCharToMultiByte(CP_UTF8, 0, path, -1, pathu, sizeof(pathu), NULL, NULL);
     unsigned code = ep && ep->ExceptionRecord ? (unsigned)ep->ExceptionRecord->ExceptionCode : 0u;
     void *addr = ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionAddress : NULL;
-    LOG("PLANTAGE : exception 0x%08X a %p -- rapport %s : %s", code, addr, written ? "ecrit" : "NON ecrit", pathu);
+    CLOG("PLANTAGE : exception 0x%08X a %p -- rapport %s : %s", code, addr, written ? "ecrit" : "NON ecrit", pathu);
     // Arena qui n'a pas pu grandir (cf. arena.h) : le chiffre utile est dans les parametres.
     // Un "memoire epuisee" sans tailles ne dirait pas si l'on a demande 4 Ko ou 3 Go -- la
     // difference entre une machine a bout et un calcul de taille absurde chez nous.
@@ -69,29 +74,27 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
         const ULONG_PTR *ip = ep->ExceptionRecord->ExceptionInformation;
         static const char *why[] = { "?", "reservation d'adresses refusee", "reserve de l'arene depassee",
                                      "pages refusees par le systeme (memoire engagee epuisee)" };
-        LOG("PLANTAGE : arene -- %s : %llu octets demandes, %llu engages, %llu reserves, erreur %llu",
+        CLOG("PLANTAGE : arene -- %s : %llu octets demandes, %llu engages, %llu reserves, erreur %llu",
             why[ip[0] <= 3 ? ip[0] : 0], (unsigned long long)ip[1], (unsigned long long)ip[2],
             (unsigned long long)ip[3], (unsigned long long)ip[4]);
     }
-    log_flush_now();
+    if (g_flush) g_flush();
 
     wchar_t msg[1600];
     if (oom && ep->ExceptionRecord->ExceptionInformation[0] == ARENA_FAIL_COMMIT)
         _snwprintf_s(msg, 1600, _TRUNCATE,
-            L"File Comet s'est arrete : Windows n'avait plus de memoire a lui donner.\n\n"
+            L"%ls s'est arrete : Windows n'avait plus de memoire a lui donner.\n\n"
             L"Fermer d'autres applications, ou agrandir le fichier d'echange, peut suffire.\n\n"
-            L"Rapport : %ls\n\n"
-            L"Joignez-le, avec fc_debug.log, a votre signalement.",
-            written ? path : L"(non ecrit)");
+            L"Rapport : %ls\n\n%ls",
+            g_app_name, written ? path : L"(non ecrit)", g_join);
     else if (written)
         _snwprintf_s(msg, 1600, _TRUNCATE,
-            L"File Comet s'est arrete de facon inattendue (exception 0x%08X).\n\n"
-            L"Un rapport a ete ecrit :\n%ls\n\n"
-            L"Joignez-le, avec fc_debug.log, a votre signalement.", code, path);
+            L"%ls s'est arrete de facon inattendue (exception 0x%08X).\n\n"
+            L"Un rapport a ete ecrit :\n%ls\n\n%ls", g_app_name, code, path, g_join);
     else
         _snwprintf_s(msg, 1600, _TRUNCATE,
-            L"File Comet s'est arrete de facon inattendue (exception 0x%08X).\n\n"
-            L"Le rapport n'a pas pu etre ecrit dans :\n%ls", code, g_dump_dir);
+            L"%ls s'est arrete de facon inattendue (exception 0x%08X).\n\n"
+            L"Le rapport n'a pas pu etre ecrit dans :\n%ls", g_app_name, code, g_dump_dir);
     // Le message s'affiche depuis un AUTRE thread, pendant que celui-ci attend sans distribuer
     // de messages. Affiche ici, sa boucle modale redessinait notre fenetre cassee, qui replantait
     // aussitot -- le message disparaissait avant d'etre lu.
@@ -106,7 +109,13 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
     return EXCEPTION_EXECUTE_HANDLER;
 }
 
-void crashdump_install(const char *exe_dir) {
+void crashdump_install(const CrashConfig *cfg) {
+    if (cfg->app_name)    wcsncpy_s(g_app_name, 64, cfg->app_name, _TRUNCATE);
+    if (cfg->dump_prefix) wcsncpy_s(g_prefix, 64, cfg->dump_prefix, _TRUNCATE);
+    if (cfg->log_name) _snwprintf_s(g_join, 160, _TRUNCATE, L"Joignez-le, avec %ls, a votre signalement.", cfg->log_name);
+    else               wcsncpy_s(g_join, 160, L"Joignez-le a votre signalement.", _TRUNCATE);
+    g_log = cfg->log; g_flush = cfg->flush;
+    const char *exe_dir = cfg->dir;
     if (exe_dir && exe_dir[0]) {
         MultiByteToWideChar(CP_UTF8, 0, exe_dir, -1, g_dump_dir, 1024);
     } else {
@@ -122,8 +131,8 @@ void crashdump_install(const char *exe_dir) {
 }
 
 void crashdump_selftest(void) {
-    LOG("--crash-test : plantage volontaire pour verifier le rapport");
-    log_flush_now();
+    CLOG("plantage volontaire pour verifier le rapport");
+    if (g_flush) g_flush();
     volatile int *p = NULL;
     *p = 1;                 // acces a l'adresse nulle : exception 0xC0000005
     ExitProcess(3);         // jamais atteint

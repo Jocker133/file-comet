@@ -2,10 +2,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>       // (le GPU est entierement derriere renderer.h desormais)
-#include <windowsx.h>      // GET_X_LPARAM / GET_Y_LPARAM (hit-test du frame custom)
 #include <dbt.h>           // DBT_DEVICEARRIVAL / DBT_DEVICEREMOVECOMPLETE (LEAN_AND_MEAN l'exclut)
-#include <dwmapi.h>        // DwmExtendFrameIntoClientArea (ombre du frame custom)
-#pragma comment(lib, "dwmapi.lib")
 #include "arena.h"
 #include "prof.h"
 #include "renderer.h"
@@ -34,6 +31,7 @@
 #include "labelcolor.h"
 #include "collections.h"   // ensembles nommes d'elements ranges par l'utilisateur
 #include "crashdump.h"     // minidump sur plantage, a cote de l'executable
+#include "appwin.h"        // squelette du kit : fenetre, entrees generiques, cadence, boucle
 #include "grepop.h"        // recherche dans le CONTENU des fichiers : le popup et son modele
 #include <share.h>         // _SH_DENYNO : journal lisible pendant que l'application tourne
 #include "undo.h"        // journal d'annulation des operations sur fichiers // couleur de reperage posee sur un element (menu contextuel)
@@ -55,7 +53,7 @@
 #include "search_match.h" // surlignage : position du match casse+ACCENTS (emit_text_hl)
 #include "thumbs.h"     // miniatures de la vue grille (extraction asynchrone + atlas LRU)
 #include "zipfmt.h"     // navigation DANS les archives .zip (E4 : un zip est un dossier)
-#include <shellapi.h>   // SHAppBarMessage (barre des taches auto-masquee, WM_NCCALCSIZE)
+#include <shellapi.h>   // ShellExecute
 #include "tabs.h"       // onglets + arbre de panneaux : primitives (extrait dans app/tabs.c)
 #include "fileactions.h"// operations fichiers + dispatch menu (extrait dans app/fileactions.c)
 #include "inspector.h"  // panneau de preview (Espace) (app/inspector.c)
@@ -82,7 +80,6 @@
 #include <intrin.h>   // _BitScanForward64 (scan rapide du bitmap de buckets actifs)
 #include <stdint.h>   // uint64_t
 #include <math.h>     // sqrtf (icone comete generee en code)
-#include <float.h>    // _controlfp_s (masque des exceptions flottantes -- cf. fp_guard)
 
 // =============================================================================
 //  main.c — SOMMAIRE.  Cherche le token "§ <Nom>" pour sauter a une section.
@@ -222,7 +219,6 @@ static int       g_insp_txt_drag = 0;    // selection de texte dans l'inspector 
 // g_nc_hover memorise le bouton survole (via WM_NCMOUSEMOVE) pour le fond de survol.
 #define WINBTN_W (46.0f * g_dpi_scale)        // largeur d'une cellule de bouton (metrique Win11)
 #define WINBTN_CLUSTER (4.0f * WINBTN_W)      // largeur des 4 boutons (selecteur-onglet + reduire + agrandir + fermer)
-#define FRAME_RESIZE_BORDER (7.0f * g_dpi_scale) // zone de prise pour le redimensionnement
 
 // Boutons SIDEBAR dans la bande titre, a gauche : hamburger (options, a
 // gauche) + bascule d'affichage de la sidebar (juste a gauche du 1er onglet).
@@ -247,16 +243,14 @@ int          g_anim_enabled = 1;          // non-static : lu/ecrit par settings.
 // la plainte ; qui veut plusieurs fenetres le demande, avec ce reglage ou --new-window.
 int          g_attach_existing = 1;       // non-static : lu/ecrit par settings.c
 int          g_font_delta   = 0;          // delta de taille de police UI (px), persiste (settings.c)
-int          g_vsync_on     = 1;          // vsync, persiste (settings.c) ; applique via renderer_set_vsync
 int          g_recents_track = 1;         // suivi des dossiers recents (Options ; persiste)
 int          g_thumbs_on     = 1;         // miniatures du contenu (Options ; persiste)
 
-// Plafond d'images par seconde. 0 = AUTO : suivre la dalle qui porte la fenetre (cf. le module
-// § Plafond d'images, plus bas, pour le pourquoi et les mesures).
-int          g_fps_cap       = 0;
+// Plafond d'images par seconde (g_fps_cap, 0 = AUTO : suivre la dalle qui porte la fenetre) et
+// vsync (g_vsync_on) : reglages persistes, mais definis par le kit (render/appwin.c), qui les
+// applique.
 static const int g_fps_steps[] = { 0, 30, 60, 75, 90, 120, 144, 165, 240 };   // 0 en tete = Auto
 #define FPS_STEPS_N ((int)(sizeof(g_fps_steps) / sizeof(g_fps_steps[0])))
-static int   g_fps_screen    = 60;        // dernier taux detecte (montre dans les options)
 // --- Reglages d'interaction et d'affichage (popup Options ; tous persistes dans le JSON) ---
 int          g_reverse_scroll = 0;        // inverse le sens de la molette
 int          g_alt_rows       = 0;        // fond alterne une ligne sur deux (lisibilite)
@@ -377,15 +371,7 @@ static int       g_hsort_pane   = -1;
 // WM_SETCURSOR les hit-teste EN DIRECT : un flag pose au rendu serait en retard d'une frame
 // (WM_SETCURSOR arrive AVANT le WM_MOUSEMOVE qui re-rend) -> curseur <-> qui colle apres avoir
 // quitte la zone. Meme approche que divider_at pour les separateurs de panneaux.
-// Rectangle du champ de saisie du popup MODAL ouvert -- re-declare a chaque frame par le
-// popup concerne, hit-teste EN DIRECT par WM_SETCURSOR (comme les barres ci-dessus : g_mouse
-// y a une frame de retard). Sans lui, la fleche imposee aux popups modaux effacerait aussi
-// l'I-beam de LEUR propre champ de recherche.
-static float g_modalfld_x = 0.0f, g_modalfld_y = 0.0f, g_modalfld_w = 0.0f, g_modalfld_h = 0.0f;
-static int   g_modalfld_on = 0;
-void ui_modal_field(float x, float y, float wd, float ht) {
-    g_modalfld_x = x; g_modalfld_y = y; g_modalfld_w = wd; g_modalfld_h = ht; g_modalfld_on = 1;
-}
+// (Champ de saisie du popup MODAL ouvert : ui_modal_field, dans le kit -- render/ui_frame.h.)
 
 #define COLBAR_MAX (COL_COUNT * 16)
 static int       g_colbar_n = 0;
@@ -569,16 +555,8 @@ static PaneNode *g_pdrop_leaf   = NULL;// depot de panneau a appliquer (differe)
 static int       g_pdrop_x = 0, g_pdrop_y = 0;
 
 // =============================== § Etat global UI =============================
-static int   g_running     = 1;
-// g_dirty, g_dpi_scale : etat de frame du kit (render/ui_frame.c).
-
-// Taille du BACKBUFFER (= derniere renderer_resize). On rend TOUJOURS a cette taille.
-// Pendant un drag de redimensionnement (g_in_sizemove), on ne touche PAS aux buffers :
-// chaque ResizeBuffers detruit l'image que DWM affichait -> trou NOIR jusqu'au Present
-// suivant, rouvert 60x/s pendant un drag energique = fenetre noire. A la place, DWM
-// ETIRE le dernier rendu (swap chain DXGI_SCALING_STRETCH) ; le vrai ResizeBuffers + un
-// rendu net n'ont lieu qu'au relachement (WM_EXITSIZEMOVE).
-static int   g_in_sizemove = 0;
+// g_dirty, g_dpi_scale : etat de frame du kit (render/ui_frame.c). Taille du backbuffer
+// (g_surf_w/h) et fenetre reduite (g_minimized) : squelette du kit (render/appwin.c).
 // Drag SORTANT de fichiers : arme au PRESS sur une ligne (dans l'emission), demarre dans
 // WM_MOUSEMOVE apres ~5px de mouvement (DoDragDrop bloque jusqu'au lacher).
 // Activation DIFFEREE de la fenetre : un appui dans la zone cliente d'une fenetre inactive ne
@@ -598,8 +576,6 @@ static int   g_rdrag_x0 = 0, g_rdrag_y0 = 0;
 // Touche MENU (VK_APPS) : demande differee de menu contextuel au CLAVIER.
 // 1 = sur la ligne selectionnee (ancre sur la ligne), 2 = menu de fond du panneau.
 static int   g_appsmenu_req = 0;
-// TrackMouseEvent arme ? (re-arme a chaque retour de la souris ; WM_MOUSELEAVE le consomme)
-static int   g_mouse_tracking = 0;
 
 // --- Drag-and-drop : CIBLES FINES. Pendant qu'un drag OLE survole la fenetre (g_dnd_active),
 // l'emission enregistre chaque rectangle "deposable" (ligne de dossier, cellule de grille,
@@ -632,7 +608,6 @@ static void dnd_reg_view(Pane *pane, float x, float y, float w, float h) {
     DndView *v = &g_dnd_views[g_dnd_views_n++];
     v->pane = pane; v->x = x; v->y = y; v->w = w; v->h = h;
 }
-static int   g_minimized = 0;   // 1 = fenetre reduite -> on ne rend pas (Present invisible tue le device)
 static int   g_hampop_open = 0; // popup du hamburger (menu d'application) ouvert ?
 
 // ============================ Popup du CADENAS ============================================
@@ -1082,7 +1057,6 @@ static int   cmd_run(int action, HWND hwnd);   // execute une action de la palet
 // clic AVANT le chrome qui sinon le vole). y0/y1 = bande ; densite a gauche, fermer (X) a droite.
 static float g_cmd_btn_y0, g_cmd_btn_y1, g_cmd_densex0, g_cmd_densex1, g_cmd_closex0, g_cmd_closex1;
 static float g_cmd_rx, g_cmd_ry, g_cmd_rw, g_cmd_rh;
-static int   g_surf_w = 0, g_surf_h = 0;
 static int   g_frame_count = 0;
 // g_mouse_x/y, arenes g_frame_arena/g_small_arena, polices g_font/g_menu_font, g_click/
 // g_dblclick/g_rclick et leurs modificateurs, g_overlay_start : etat de frame du kit
@@ -1643,7 +1617,6 @@ static int   g_drive_seen = 0;
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     switch (msg) {
         case WM_CLOSE:   settings_save(hwnd); DestroyWindow(hwnd); return 0;
-        case WM_DESTROY: PostQuitMessage(0);  return 0;
 
         // Windows signale un changement de reglage systeme. Celui qui nous interesse est la
         // bascule clair/sombre : elle arrive avec la chaine "ImmersiveColorSet" en lparam.
@@ -1668,47 +1641,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             return TRUE;
 
-        // La fenetre a change de DPI (deplacee sur un autre moniteur, ou reglage d'echelle
-        // change). wparam = nouveau DPI ; lparam = rectangle suggere par Windows (la taille
-        // physique qui garde la MEME taille apparente). On adopte les deux, puis on re-cree
-        // les polices a la nouvelle taille (le texte est re-rasterise, jamais etire).
-        case WM_DPICHANGED: {
-            g_dpi_scale = (float)HIWORD(wparam) / 96.0f;
-            if (g_ready) dpi_rebuild_fonts();
-            RECT *rc = (RECT *)lparam;
-            SetWindowPos(hwnd, NULL, rc->left, rc->top,
-                         rc->right - rc->left, rc->bottom - rc->top,
-                         SWP_NOZORDER | SWP_NOACTIVATE);
-            g_dirty = 1;
-            LOG("WM_DPICHANGED -> scale %.2f", g_dpi_scale);
-            return 0;
-        }
-
-        case WM_PAINT: {
-            PAINTSTRUCT ps;
-            BeginPaint(hwnd, &ps);
-            EndPaint(hwnd, &ps);
-            g_dirty = 1;
-            return 0;
-        }
-
-        case WM_MOUSELEAVE:
-            // La souris a QUITTE la fenetre (ou une fenetre nous recouvre) : sans ce message,
-            // g_mouse garderait sa derniere position et le dernier survol resterait allume
-            // sous l'autre fenetre. Hors champ + redessin.
-            g_mouse_tracking = 0;
-            g_mouse_x = -10000; g_mouse_y = -10000;
-            g_dirty = 1;
-            if (g_ready) render_frame(hwnd);
-            return 0;
+        // (WM_DESTROY, WM_DPICHANGED, WM_PAINT, WM_MOUSELEAVE, la taille, le cadre custom, le
+        // double-clic et la position de la souris : squelette du kit, render/appwin.c. Il a deja
+        // fait sa part quand WM_MOUSEMOVE et WM_LBUTTONDOWN arrivent ici.)
 
         case WM_MOUSEMOVE:
-            g_mouse_x = (int)(short)LOWORD(lparam);
-            g_mouse_y = (int)(short)HIWORD(lparam);
-            if (!g_mouse_tracking) {   // (re)arme WM_MOUSELEAVE pour cette visite de la souris
-                TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hwnd, 0 };
-                if (TrackMouseEvent(&tme)) g_mouse_tracking = 1;
-            }
             if (g_hdrag_armed && !g_hdrag_on) {   // drag d'un TITRE de colonne : demarre apres un seuil
                 if (!(wparam & MK_LBUTTON)) { g_hdrag_armed = 0; }
                 else if (g_hdrag_can &&
@@ -2004,28 +1941,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         }
 
         case WM_LBUTTONDOWN: {
-            g_mouse_x = (int)(short)LOWORD(lparam);
-            g_mouse_y = (int)(short)HIWORD(lparam);
-            // DOUBLE-CLIC CENTRALISE : la classe fenetre n'a plus CS_DBLCLKS -> Windows envoie un
-            // simple WM_LBUTTONDOWN a CHAQUE clic (plus de WM_LBUTTONDBLCLK separe qu'il fallait
-            // mirrorer a la main, source des bugs de double-clic). On detecte le double-clic ICI,
-            // une seule fois (meme delai + tolerance de position que le systeme). `is_dbl` ne sert
+            // Double-clic detecte par le kit, une seule fois (cf. appwin.c). `is_dbl` ne sert
             // qu'aux rares gestes qui le VEULENT (ouvrir un fichier/dossier, selectionner un mot,
-            // agrandir via le titre) ; pour tout le reste, chaque clic = 1 action, automatiquement.
-            int is_dbl = 0;
-            {
-                static DWORD s_last_t = 0; static int s_last_x = 0, s_last_y = 0;
-                DWORD now = (DWORD)GetMessageTime();
-                int cx = GetSystemMetrics(SM_CXDOUBLECLK) / 2, cy = GetSystemMetrics(SM_CYDOUBLECLK) / 2;
-                if (s_last_t && (now - s_last_t) <= GetDoubleClickTime() &&
-                    g_mouse_x - s_last_x >= -cx && g_mouse_x - s_last_x <= cx &&
-                    g_mouse_y - s_last_y >= -cy && g_mouse_y - s_last_y <= cy) {
-                    is_dbl = 1; s_last_t = 0;   // 2e clic d'une paire : RAZ pour qu'un 3e clic reparte a zero
-                } else {
-                    s_last_t = now;
-                }
-                s_last_x = g_mouse_x; s_last_y = g_mouse_y;
-            }
+            // agrandir via le titre) ; pour tout le reste, chaque clic = 1 action.
+            int is_dbl = appwin_down_is_double();
             g_filter_editing = 0;   // tout clic sort du champ de filtre ; un clic SUR le champ
                                     // le re-active pendant le rendu (cf. pane_emit)
             // Menu contextuel ouvert : un clic AILLEURS le ferme, quelle que soit la zone visee.
@@ -2741,64 +2660,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             g_dirty = 1;
             return 0;
 
-        // ============ Frame custom : barre de titre retiree (onglets remontes en haut) ============
-        // WM_NCCALCSIZE : on retire la zone non-cliente du HAUT -> le client occupe TOUTE la
-        // fenetre (les onglets montent dans l'ancienne zone titre). Quand la fenetre est
-        // AGRANDIE, Windows la deborde de l'epaisseur du cadre : on re-rentre de cette epaisseur,
-        // sinon le contenu (et la barre des taches) seraient rognes/couverts.
-        case WM_NCCALCSIZE:
-            if (wparam) {
-                NCCALCSIZE_PARAMS *p = (NCCALCSIZE_PARAMS *)lparam;
-                WINDOWPLACEMENT wp = { sizeof(wp) };
-                if (GetWindowPlacement(hwnd, &wp) && wp.showCmd == SW_SHOWMAXIMIZED) {
-                    int bx = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
-                    int by = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
-                    p->rgrc[0].left   += bx;
-                    p->rgrc[0].right  -= bx;
-                    p->rgrc[0].top    += by;
-                    p->rgrc[0].bottom -= by;
-                    // Barre des taches AUTO-MASQUEE : maximise, on couvrirait la bande de
-                    // 1px qui la fait reapparaitre au survol -> on lui rend 1px sur SON bord
-                    // (sinon la barre masquee ne revient plus en plein ecran).
-                    APPBARDATA abst; memset(&abst, 0, sizeof(abst)); abst.cbSize = sizeof(abst);
-                    if (SHAppBarMessage(ABM_GETSTATE, &abst) & ABS_AUTOHIDE) {
-                        APPBARDATA abpos; memset(&abpos, 0, sizeof(abpos)); abpos.cbSize = sizeof(abpos);
-                        UINT edge = ABE_BOTTOM;   // repli : bord bas (le plus courant)
-                        if (SHAppBarMessage(ABM_GETTASKBARPOS, &abpos)) edge = abpos.uEdge;
-                        if      (edge == ABE_BOTTOM) p->rgrc[0].bottom -= 1;
-                        else if (edge == ABE_TOP)    p->rgrc[0].top    += 1;
-                        else if (edge == ABE_LEFT)   p->rgrc[0].left   += 1;
-                        else                         p->rgrc[0].right  -= 1;
-                    }
-                }
-                return 0;   // pas de bordure non-cliente : le client = toute la fenetre
-            }
-            break;
-
-        // WM_NCHITTEST : on recree NOUS-MEMES les zones non-clientes. Bords = redimensionnement.
-        // Coin haut-droit = les 3 boutons NATIFS (codes HT* -> Windows gere clic + Snap Layouts).
-        // Tout le reste = HTCLIENT (nos onglets/boutons restent cliquables normalement ; le
-        // DEPLACEMENT de la fenetre est gere a part dans WM_LBUTTONDOWN).
-        case WM_NCHITTEST: {
-            POINT pt = { GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
-            ScreenToClient(hwnd, &pt);
-            RECT rc; GetClientRect(hwnd, &rc);
-            WINDOWPLACEMENT wp = { sizeof(wp) };
-            int maxd = GetWindowPlacement(hwnd, &wp) && wp.showCmd == SW_SHOWMAXIMIZED;
-            int b  = (int)FRAME_RESIZE_BORDER;
-            int th_ = (int)LEAF_TAB_H;
-            // Zone des boutons fenetre EN PREMIER : on la garde CLIENT (clics geres par nous
-            // dans WM_LBUTTONDOWN, fiables) -> ca prime sur la fine zone de resize du haut.
-            if (pt.y < th_ && pt.x >= rc.right - (int)WINBTN_CLUSTER) return HTCLIENT;
-            if (!maxd) {   // bords de redimensionnement (pas quand agrandi)
-                int L = pt.x < b, R = pt.x >= rc.right - b, T = pt.y < b, B = pt.y >= rc.bottom - b;
-                if (T && L) return HTTOPLEFT;     if (T && R) return HTTOPRIGHT;
-                if (B && L) return HTBOTTOMLEFT;  if (B && R) return HTBOTTOMRIGHT;
-                if (L) return HTLEFT;  if (R) return HTRIGHT;  if (T) return HTTOP;  if (B) return HTBOTTOM;
-            }
-            return HTCLIENT;
-        }
-
         case WM_SETCURSOR:
             // Curseur de redimensionnement sur un separateur, main sur un element
             // cliquable, fleche ailleurs. (Sur la zone client uniquement.)
@@ -2833,17 +2694,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 // demarre ne pouvant de toute facon pas coexister avec un popup modal.
                 if (g_cmd_open || g_opt_open || g_goto_open || g_menu_open ||
                     g_bcpop_open || g_netadd_open) {
-                    // Une exception : le CHAMP DE SAISIE du popup lui-meme. Il se saisit au
-                    // clavier et se clique comme n'importe quel champ, il doit donc avoir son
-                    // I-beam -- le tout-fleche ci-dessous le lui retirait. On hit-teste `pt`
-                    // (position REELLE, lue plus haut) et non g_mouse, en retard d'une frame.
-                    if (g_modalfld_on &&
-                        (float)pt.x >= g_modalfld_x && (float)pt.x < g_modalfld_x + g_modalfld_w &&
-                        (float)pt.y >= g_modalfld_y && (float)pt.y < g_modalfld_y + g_modalfld_h) {
-                        SetCursor(LoadCursor(NULL, IDC_IBEAM));
-                        return TRUE;
-                    }
-                    SetCursor(LoadCursor(NULL, IDC_ARROW));
+                    // Une exception : le CHAMP DE SAISIE du popup lui-meme (ui_modal_field), qui
+                    // garde son I-beam. Hit-teste a `pt`, position REELLE lue plus haut.
+                    appwin_modal_cursor(pt.x, pt.y);
                     return TRUE;
                 }
 
@@ -2867,6 +2720,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     SetCursor(LoadCursor(NULL, dn->dir == SPLIT_V ? IDC_SIZEWE : IDC_SIZENS));
                     return TRUE;
                 }
+                // (Pas appwin_hover_cursor : la poignee de selection s'intercale entre le champ
+                // texte, prioritaire, et le lien.)
                 if (g_hover_text) { SetCursor(LoadCursor(NULL, IDC_IBEAM)); return TRUE; }
                 if (g_selrun_hot || g_selrun_drag) { SetCursor(LoadCursor(NULL, IDC_SIZENS)); return TRUE; }
                 if (g_hover_link) { SetCursor(LoadCursor(NULL, IDC_HAND)); return TRUE; }
@@ -2875,55 +2730,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 // de panneau reste possible au clic, sans indice de curseur particulier).
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
-
-        case WM_ERASEBKGND:
-            return 1;   // on efface nous-memes (GL) : evite le clignotement au resize
-
-        case WM_SIZE:
-            // Reduit (minimise) : taille client 0 -> on ARRETE de rendre (sinon Present sur
-            // une fenetre invisible finit par tuer le device D3D ; cf. g_minimized).
-            if (wparam == SIZE_MINIMIZED) { g_minimized = 1; return 0; }
-            if (g_minimized) g_minimized = 0;   // restaure/agrandi : on reprend le rendu
-            // Redimensionnement CONTINU, y compris pendant le drag d'un bord : ResizeBuffers +
-            // rendu + Present SYNCHRONES a chaque WM_SIZE -> le texte garde sa taille reelle
-            // (avant : pas de resize pendant le drag, DWM ETIRAIT la derniere image -> texte
-            // deforme jusqu'au relachement). Pas de trou noir : le Present suit immediatement
-            // (vsync deja coupee pendant le drag, cf. WM_ENTERSIZEMOVE).
-            if (LOWORD(lparam) > 0 && HIWORD(lparam) > 0) {
-                renderer_resize(LOWORD(lparam), HIWORD(lparam));
-                g_surf_w = LOWORD(lparam); g_surf_h = HIWORD(lparam);
-                g_dirty = 1;
-                if (g_ready) render_frame(hwnd);
-            }
-            return 0;
-
-        // WM_SIZING = l'utilisateur REDIMENSIONNE en tirant un bord -> mode "etire" (pas de
-        // ResizeBuffers continu, evite le flash noir). On NE le pose PAS dans WM_ENTERSIZEMOVE :
-        // un DEPLACEMENT (titre) declenche aussi ENTERSIZEMOVE mais PAS WM_SIZING -> ainsi la
-        // restauration d'une fenetre agrandie qu'on deplace redimensionne bien le backbuffer
-        // (sinon l'ancienne grande image est etiree dans la petite fenetre = texte minuscule).
-        case WM_SIZING:
-            g_in_sizemove = 1;
-            return DefWindowProcW(hwnd, msg, wparam, lparam);
-
-        // Drag interactif (resize OU deplacement) : vsync coupe (un present bloquant prendrait
-        // du retard sur la souris). Au relachement : vsync retabli + vrai resize + rendu net.
-        case WM_ENTERSIZEMOVE:
-            renderer_set_vsync(0);
-            return 0;
-        case WM_EXITSIZEMOVE: {
-            g_in_sizemove = 0;
-            renderer_set_vsync(1);
-            RECT rc;
-            GetClientRect(hwnd, &rc);
-            if (rc.right > 0 && rc.bottom > 0) {
-                renderer_resize(rc.right, rc.bottom);
-                g_surf_w = rc.right; g_surf_h = rc.bottom;
-            }
-            g_dirty = 1;
-            if (g_ready) render_frame(hwnd);
-            return 0;
-        }
 
         case WM_APP:                 // un scan worker a publie un resultat
             g_dirty = 1;
@@ -3629,12 +3435,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             g_dirty = 1;
             return 0;
         }
-
-        case WM_IME_STARTCOMPOSITION:
-            // Placer composition et candidats AVANT que Windows ne les affiche, sans attendre la
-            // frame suivante ; l'affichage lui-meme reste celui de l'IME (DefWindowProcW).
-            ime_on_start(hwnd);
-            return DefWindowProcW(hwnd, msg, wparam, lparam);
 
         case WM_CHAR: {
             if (g_bm_confirm) return 0;   // dialogue modal : ses touches sont deja traitees (WM_KEYDOWN)
@@ -13225,14 +13025,10 @@ static int frame_count_at(int manual, int where) {
 
 static Shape *build_frame_ui(int w, int h, int *out_count) {
     g_dnd_rects_n = 0; g_dnd_views_n = 0;   // cibles fines du drag : re-enregistrees par CETTE frame
-    arena_reset(&g_frame_arena);   // on jette tout et on reconstruit
-    arena_reset(&g_small_arena);   // shapes texte petite police (liste), passe dediee
-    g_hover_link = 0;              // recalcule chaque frame (survol d'un element cliquable)
-    g_selrun_hot = 0;              // idem : un survol ne survit pas a l'image qui l'a constate
+    ui_frame_begin();              // kit : arenes videes, survols (lien, texte) et champ modal oublies
+    g_selrun_hot = 0;              // un survol ne survit pas a l'image qui l'a constate
     tooltip_begin_frame();         // infobulles : la cible se re-declare a chaque frame
-    g_hover_text = 0;             // idem (survol d'un champ texte -> curseur I-beam)
     g_colbar_n = 0;               // zones des barres d'en-tete : re-enregistrees par CETTE frame
-    g_modalfld_on = 0;            // idem : le champ du popup modal se re-declare a chaque frame
 
     // Animation de deplacement de colonnes : les offsets glissent vers 0. UNE avance par frame
     // (les offsets sont globaux : avancer par-panneau doublerait la vitesse en vue scindee).
@@ -15298,100 +15094,8 @@ static void draw_icon_grid(const Theme *th, int w, int h) {
     font_emit_text(&g_small_arena, f, ftr, pad, (float)h - 18.0f, COL(th->text), 0, 0, (float)w, (float)h);
 }
 
-// Le masque des exceptions flottantes est un etat PAR THREAD, et il ne nous appartient pas
-// vraiment : n'importe quelle DLL chargee dans notre processus peut le changer. Or on en charge
-// beaucoup, et pas des notres -- verbes du menu contextuel, fournisseurs de miniatures,
-// gestionnaires de proprietes, crochets de copie. Certaines runtimes DEMASQUENT la division par
-// zero en s'initialisant.
-//
-// Consequence : nos divisions flottantes, jusque-la parfaitement benignes (une largeur nulle
-// donne l'infini, que le clamp suivant absorbe), se mettent a LEVER. Le plantage arrive alors
-// dans NOTRE code, longtemps apres le coupable et sans aucun rapport visible avec lui.
-//
-// On reaffirme donc le masque a chaque frame. On le LIT d'abord et on n'ecrit que s'il a bouge :
-// la lecture ne coute rien, l'ecriture vide le pipeline flottant. Et on le journalise -- si ca
-// arrive un jour chez un utilisateur, cette ligne dira ce qu'aucune pile d'appels ne dirait.
-// Attente PRECISE du reste d'une frame. Sleep() a la resolution par defaut du systeme
-// (~15,6 ms) DEBORDE : demander 5 ms en donne 15. La periode reelle valait donc le temps de
-// rendu PLUS un quantum entier -- on visait 60 images par seconde, on en delivrait 34, mesure
-// au compteur de frames. Un minuteur haute resolution tient le delai demande.
-// Repli sur Sleep si le systeme est anterieur a Windows 10 1803.
-#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
-#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
-#endif
-
-static void frame_wait(double ms) {
-    static HANDLE timer = NULL;
-    static int    tried = 0;
-    if (ms <= 0.0) return;
-    if (!tried) {
-        tried = 1;
-        timer = CreateWaitableTimerExW(NULL, NULL,
-                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-    }
-    if (timer) {
-        LARGE_INTEGER due;
-        due.QuadPart = -(LONGLONG)(ms * 10000.0);   // relatif, en unites de 100 ns
-        if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
-            WaitForSingleObject(timer, INFINITE);
-            return;
-        }
-    }
-    Sleep((DWORD)ms + 1);
-}
-
-// =============================== § Plafond d'images ==========================================
-// Le plafond de rendu existe pour ne pas tourner a vide : bouger la souris invalide a chaque
-// message, et sans frein la boucle rendait en continu. Mais 60 etait un choix arbitraire, et
-// sur une dalle a 165 Hz il laisse les deux tiers de la fluidite au vestiaire.
-//
-// AUTO = la dalle SOUS LA FENETRE, pas "l'ecran principal". C'est ce qui rend le multi-ecran
-// correct : trainer la fenetre d'un 165 Hz vers un 60 Hz abaisse le plafond, et le ramener le
-// releve. La detection ne coute que deux appels systeme, sans la moindre I/O, donc on peut se
-// permettre de la refaire a chaque frame plutot que de maintenir un cache a jour au fil des
-// deplacements de fenetre -- un cache qu'il faudrait invalider correctement, et qui se
-// tromperait le jour ou on oublierait un cas.
-//
-// Mesure (balayage souris continu a 500 Hz, indexation de fond retombee) : 60 images/s coutent
-// 6,3 % d'un coeur, 165 en coutent 16,1 %. Au repos les deux sont a 0 % -- on ne rend rien
-// quand rien ne change, et c'est ce qui rend un plafond haut acceptable.
-static int screen_hz(HWND hwnd) {
-    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    MONITORINFOEXW mi;
-    memset(&mi, 0, sizeof(mi));
-    mi.cbSize = sizeof(mi);
-    if (!GetMonitorInfoW(mon, (MONITORINFO *)&mi)) return 60;
-    DEVMODEW dm;
-    memset(&dm, 0, sizeof(dm));
-    dm.dmSize = sizeof(dm);
-    if (!EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm)) return 60;
-    int hz = (int)dm.dmDisplayFrequency;
-    if (hz < 30)  return 60;   // 0 ou 1 = "materiel par defaut" : aucune information utile
-    if (hz > 480) hz = 480;    // garde-fou : on ne suit pas un mode aberrant
-    return hz;
-}
-
-static double frame_period_ms(HWND hwnd) {
-    int hz = g_fps_cap;
-    if (hz <= 0) {
-        hz = screen_hz(hwnd);
-        if (hz != g_fps_screen) {
-            g_fps_screen = hz;
-            LOG("cadence: ecran a %d Hz (plafond automatique)", hz);
-        }
-    }
-    if (hz < 30) hz = 30;
-    return 1000.0 / (double)hz;
-}
-
-static void fp_guard(void) {
-    unsigned cur = 0;
-    if (_controlfp_s(&cur, 0, 0) != 0) return;
-    if ((cur & _MCW_EM) == _MCW_EM) return;   // tout masque : rien a faire
-    unsigned dummy = 0;
-    _controlfp_s(&dummy, _MCW_EM, _MCW_EM);
-    LOG("flottant: masque d'exceptions restaure (etait 0x%08X) -- une DLL tierce l'avait ouvert", cur);
-}
+// Attente precise, plafond d'images (dalle sous la fenetre) et garde du flottant : squelette du
+// kit, render/appwin.c.
 
 // --- Amortissement du chargement d'apercu ----------------------------------------------------
 // L'inspecteur suit la selection ; sans amortissement il DECODE l'apercu de chaque ligne
@@ -15500,7 +15204,7 @@ static void watcher_drain(void) {
 
 static void render_frame(HWND hwnd) {
     if (g_minimized) return;   // fenetre reduite : rien a presenter (et Present invisible = device perdu)
-    fp_guard();
+    appwin_fp_guard();
     double _t_frame = now_ms();
     { static double _aprev = 0.0;   // delta-temps des animations (clamp apres une pause -> pas de saut)
       g_anim_dt = (_aprev > 0.0) ? (float)((_t_frame - _aprev) / 1000.0) : 0.0f;
@@ -15958,26 +15662,10 @@ static void render_frame(HWND hwnd) {
         // avant de dessiner -- donc a jour pour ce qu'on s'apprete a montrer.
         icons_pump();
 
-        // Rendu en bandes pour gerer DEUX polices (atlas separes) avec un seul batch chacun :
-        //   [0, overlay_start)   = UI principale (police 14)  ->  atlas g_font
-        //   g_small_arena        = texte de la LISTE (police 12) au-dessus des cartes, sous les overlays
-        //   [menu]               = menu contextuel (police 12)  ->  atlas g_menu_font
-        //   [apres le menu]      = popups (police 14)           ->  atlas g_font
-        Shape *slist = (Shape *)g_small_arena.base;
-        int    slist_n = (int)(g_small_arena.pos / sizeof(Shape));
-        int    ov = g_overlay_start;
-        int    has_menu = (g_menu_shape_start >= 0 && g_menu_shape_n > 0);
-
-        renderer_set_atlas(g_font.atlas_tex);
-        renderer_draw(shapes, ov, w, h);                              // 1) UI principale (panneaux, cluster...)
-
-        renderer_set_atlas(g_menu_font.atlas_tex);                    // 2) petite police : liste + menu
-        if (slist_n > 0)  renderer_draw(slist, slist_n, w, h);
-        if (has_menu)     renderer_draw(shapes + g_menu_shape_start, g_menu_shape_n, w, h);
-
-        renderer_set_atlas(g_font.atlas_tex);                         // 3) overlays restants (popups)
-        int rest = has_menu ? (g_menu_shape_start + g_menu_shape_n) : ov;
-        if (count - rest > 0) renderer_draw(shapes + rest, count - rest, w, h);
+        // Rendu en bandes, une par atlas de police (cf. appwin_draw_passes) : UI principale,
+        // texte de la LISTE (petite police, au-dessus des cartes, sous les overlays), menu
+        // contextuel (petite police), puis les popups.
+        appwin_draw_passes(shapes, count, g_overlay_start, g_menu_shape_start, g_menu_shape_n, w, h);
     }
     double _t_h = now_ms();
     prof_add(PROF_DRAW, _t_h - _t_g);
@@ -16144,6 +15832,117 @@ static int fc_handoff(const char *dir) {
     return res != 0;   // 0 = le receveur a REFUSE (reglage desactive) : on ouvre notre fenetre
 }
 
+// =============================== Crochets du squelette ======================================
+// La boucle, la fenetre et la cadence appartiennent au kit (render/appwin.c). File Comet n'y
+// branche que ce qui lui est propre.
+
+static void fc_render(HWND hwnd) { if (g_ready) render_frame(hwnd); }
+static void fc_dpi_changed(void) { if (g_ready) dpi_rebuild_fonts(); }
+
+// Zone des boutons de fenetre : gardee CLIENTE (clics geres par nous dans WM_LBUTTONDOWN,
+// fiables, contrairement aux codes HT* natifs sur Windows 11) -> elle prime sur la fine zone de
+// redimensionnement du haut.
+static int fc_keep_client(HWND hwnd, int x, int y) {
+    RECT rc; GetClientRect(hwnd, &rc);
+    return y < (int)LEAF_TAB_H && x >= rc.right - (int)WINBTN_CLUSTER;
+}
+
+// A chaque tour de boucle : sauvegarde differee, signes de vie du journal, perte de GPU simulee.
+static void fc_tick(HWND hwnd) {
+    settings_flush_if_due(hwnd);   // sauvegarde JSON differee (debounce ~1 s apres un changement)
+
+    // Compteur d'iterations : signe de vie a haute frequence (toutes les 30 iters)
+    // pour distinguer "boucle morte" de "render_frame qui ne revient pas".
+    static long _iter = 0;
+    _iter++;
+    if (_iter % 30 == 0)
+        LOG("iter %ld (g_dirty=%d busy=%d)", _iter, g_dirty, any_pane_busy());
+
+    // Perte de GPU SIMULEE (--simulate-gpu-loss) : a 5 s, sur le Present d'une frame qu'on
+    // demande expres ; a 10 s, armee sur le prochain redimensionnement -- le chemin du crash
+    // rapporte pendant une installation de pilote. Il faut alors maximiser ou retailler.
+    if (g_sim_gpu_loss) {
+        static int    sim_stage = 0;
+        static double sim_t0 = 0.0;
+        double tn = now_ms();
+        if (sim_t0 == 0.0) sim_t0 = tn;
+        if (sim_stage == 0 && tn - sim_t0 >= 5000.0) {
+            sim_stage = 1; renderer_simulate_loss(1); g_dirty = 1;
+            LOG("simulation: perte du GPU armee sur le prochain Present");
+        } else if (sim_stage == 1 && tn - sim_t0 >= 10000.0) {
+            sim_stage = 2; renderer_simulate_loss(2);
+            LOG("simulation: perte du GPU armee sur le prochain redimensionnement");
+        }
+    }
+
+    // Heartbeat : etat detaille toutes les 500 ms.
+    {
+        static double _hb_last = 0;
+        static int    _hb_fc   = 0;
+        double _now = now_ms();
+        if (_now - _hb_last > 500.0) {
+            int _fps = g_frame_count - _hb_fc;
+            _hb_last = _now; _hb_fc = g_frame_count;
+            int _outstanding = (int)search_outstanding(P->search_shared);
+            LOG("hb: frames+%d busy=%d P.searching=%d P.done=%d P.files=%d outstanding=%d g_dirty=%d",
+                _fps, any_pane_busy(), P->searching, P->search_done,
+                P->search_files.count, _outstanding, g_dirty);
+            // Atlas d'icones : seulement quand il a bouge (une longue session qui le remplit
+            // doit se lire ici -- cases prises, recyclees, entrees evincees).
+            static IconStats _is_prev;
+            IconStats _is; icons_stats(&_is);
+            if (memcmp(&_is, &_is_prev, sizeof(_is)) != 0) {
+                _is_prev = _is;
+                LOG("icones: petites %d/%d (%d libres), grandes %d/%d (%d libres), cache %d, evincees %d",
+                    _is.sm_top, _is.sm_max, _is.sm_free, _is.lg_top, _is.lg_max, _is.lg_free,
+                    _is.ficache_n, _is.evicted);
+            }
+        }
+    }
+}
+
+// Question posee APRES la frame : la boite pompe des messages, donc des frames, et l'arene ou
+// vivent les chemins serait recyclee sous nos pieds.
+static void fc_after_frame(HWND hwnd) { delperm_flush(hwnd); }
+
+static void fc_idle(HWND hwnd) {
+    // AU REPOS : on pre-construit le menu contextuel du FOND du dossier courant, pour
+    // que le clic droit n'ait plus aucun appel COM a faire (les extensions y posent un
+    // curseur d'attente, et leur chargement rend le 1er clic lent). On ATTEND la fin du
+    // prechauffage : avant ca les DLL ne sont pas toutes chargees et le menu obtenu
+    // serait INCOMPLET (l'entree "Ouvrir dans le Terminal" manquait) -- or on le fige
+    // dans le cache. Une seule fois par dossier (le build est cache par chemin).
+    //
+    // SANS L'ATTENDRE : les extensions passent des centaines de ms sur un dossier neuf
+    // (633 ms mesurees, dossier vide d'un depot Git), et l'attente ne laissait passer
+    // aucun clic -- chaque entree dans un sous-dossier rendait la fenetre sourde le temps
+    // qu'elles finissent. Le travail part au thread du shell ; un clic droit arrive avant
+    // sa fin l'attend, lui seul.
+    // (Jamais pendant qu'un menu est ouvert : le thread du shell sert alors ce menu -- sa
+    // construction en fond, puis ses sous-menus et ses commandes.)
+    if (g_shell_prewarm_done && P && P->dir[0] && !P->search_mode && !g_menu_open) {
+        static char   warmed[1024] = "";
+        static double warm_t0 = 0.0;
+        if (warm_t0 != 0.0 && !shellmenu_async_busy()) {
+            LOG("menu du fond prepare en fond : %.0f ms", now_ms() - warm_t0);
+            warm_t0 = 0.0;
+        }
+        if (strcmp(warmed, P->dir) != 0 && shellmenu_warm_dir_async(P->dir, hwnd)) {
+            snprintf(warmed, sizeof(warmed), "%s", P->dir);
+            warm_t0 = now_ms();
+        }
+    }
+}
+
+// Echeances que personne ne viendrait constater : chargement differe de l'apercu,
+// rafraichissement regroupe. La plus proche, ou -1.
+static double fc_deadline_ms(void) {
+    double a = insp_due_in_ms(), b = refresh_due_in_ms();
+    if (a < 0.0) return b;
+    if (b < 0.0) return a;
+    return a < b ? a : b;
+}
+
 int main(int argc, char **argv) {
     // Un DOSSIER peut etre passe en argument : c'est ainsi que "Ouvrir dans une nouvelle
     // fenetre" (popup du chemin) fait viser le bon dossier a la seconde instance. Sans lui,
@@ -16177,7 +15976,8 @@ int main(int argc, char **argv) {
     // demarrage, pour un travail qui n'a besoin ni de la fenetre ni de rien d'autre ici. On le
     // lance MAINTENANT, en fond ; tout ce que le thread principal fait ensuite -- fenetre, OLE,
     // lecteurs, reglages -- se paie desormais en meme temps.
-    renderer_log = LOG;   // le renderer ecrit dans NOTRE journal (il n'en a pas a lui)
+    renderer_log = LOG;   // le renderer et le kit ecrivent dans NOTRE journal (ils n'en ont pas a eux)
+    ui_log       = LOG;
     renderer_prewarm();
 
     // OLE (et donc COM STA) sur le thread UI : requis par les extensions de menu contextuel
@@ -16196,7 +15996,10 @@ int main(int argc, char **argv) {
         LOG("boot: %-20s %7.1f ms", (nm), _bn - _boot_prev); _boot_prev = _bn; } while (0)
     if (g_log_file) setvbuf(g_log_file, NULL, _IOFBF, 65536);   // gros buffer (64 KB)
     // Des que le journal existe : un plantage doit laisser un rapport a cote de lui.
-    crashdump_install(NULL);
+    {
+        static const CrashConfig crash = { L"File Comet", L"FileComet", L"fc_debug.log", NULL, LOG, log_flush_now };
+        crashdump_install(&crash);
+    }
     if (crash_test) crashdump_selftest();
     // Une assertion qui echoue ecrit sur stderr puis abort(). En sous-systeme FENETRE il n'y a
     // pas de console : le message se perd et l'application meurt sans rien dire -- vu le
@@ -16221,38 +16024,25 @@ int main(int argc, char **argv) {
     }
     assert(pNtQueryDirectoryFile && "NtQueryDirectoryFile introuvable dans ntdll");
 
-    HINSTANCE inst = GetModuleHandle(NULL);
-    const wchar_t *CLASS_NAME = L"FileCometWindow";
-
-    // Echelle DPI initiale (per-monitor v2 declare dans le manifeste -> on recoit de vrais
-    // pixels physiques). GetDpiForSystem/GetDpiForWindow charges dynamiquement (Win10 1607+,
-    // meme pattern que NtQueryDirectoryFile) : sur un Windows plus vieux, scale = 1.
-    typedef UINT (WINAPI *GetDpiForSystem_t)(void);
-    typedef UINT (WINAPI *GetDpiForWindow_t)(HWND);
-    HMODULE user32 = GetModuleHandleA("user32.dll");
-    GetDpiForSystem_t pGetDpiForSystem = (GetDpiForSystem_t)GetProcAddress(user32, "GetDpiForSystem");
-    GetDpiForWindow_t pGetDpiForWindow = (GetDpiForWindow_t)GetProcAddress(user32, "GetDpiForWindow");
-    if (pGetDpiForSystem) g_dpi_scale = (float)pGetDpiForSystem() / 96.0f;
-
-    // Fenetre UNICODE : en ANSI, WM_CHAR livrait la page de code du systeme (cp1252) que le code
-    // lisait comme de l'Unicode -- l'euro (AltGr+E) arrivait en 0x80, un caractere de controle,
-    // et tout ce qui sort de cp1252 (grec, cyrillique, une saisie IME chinoise ou japonaise)
-    // en "?". Les versions W de la classe, de DefWindowProc et de la boucle vont ensemble.
-    WNDCLASSW wc = {0};
-    wc.style         = CS_OWNDC;   // PAS de CS_DBLCLKS : on detecte le double-clic nous-memes dans
-                                   // WM_LBUTTONDOWN (chemin unique) -> "2 clics = 2 actions" partout.
-    wc.lpfnWndProc   = window_proc;
-    wc.hInstance     = inst;
-    wc.lpszClassName = CLASS_NAME;
-    wc.hCursor       = LoadCursor(NULL, IDC_ARROW);
-    RegisterClassW(&wc);
-
-    HWND hwnd = CreateWindowExW(
-        0, CLASS_NAME, L"File Comet",
-        WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, CW_USEDEFAULT,
-        (int)(1600.0f * g_dpi_scale), (int)(950.0f * g_dpi_scale),   // taille de design scalee
-        NULL, NULL, inst, NULL);
+    // Fenetre : squelette du kit (DPI, cadre sans barre de titre, entrees generiques, cadence).
+    // Il recoit les messages en premier et passe a window_proc ce qui revient a File Comet.
+    static const AppWin app = {
+        .class_name    = L"FileCometWindow",
+        .title         = L"File Comet",
+        .width         = 1600, .height = 950,   // taille de design (96 dpi)
+        .custom_frame  = 1,                     // les onglets montent dans l'ancienne barre de titre
+        .resize_border = 7.0f,                  // zone de prise des bords (96 dpi)
+        .proc          = window_proc,
+        .render        = fc_render,
+        .dpi_changed   = fc_dpi_changed,
+        .keep_client   = fc_keep_client,
+        .tick          = fc_tick,
+        .after_frame   = fc_after_frame,
+        .busy          = any_pane_busy,
+        .idle          = fc_idle,
+        .deadline_ms   = fc_deadline_ms,
+    };
+    HWND hwnd = appwin_create(&app);
     assert(hwnd != NULL && "CreateWindowEx a echoue");
     BOOT_STEP("  .classe + fenetre");
 
@@ -16266,27 +16056,13 @@ int main(int argc, char **argv) {
     dragdrop_register(hwnd);
     BOOT_STEP("  .glisser-deposer OLE");
 
-    // Frame CUSTOM (barre de titre retiree, cf. WM_NCCALCSIZE) : 1px de cadre etendu par DWM
-    // pour recuperer l'OMBRE portee + le rendu fluide au resize. Puis SWP_FRAMECHANGED force
-    // un WM_NCCALCSIZE (sinon la barre de titre resterait jusqu'au 1er redimensionnement).
-    { MARGINS m = { 0, 0, 0, 1 }; DwmExtendFrameIntoClientArea(hwnd, &m); }
-    SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
-                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-
-    // Affine l'echelle avec le DPI du MONITEUR ou la fenetre est reellement apparue
-    // (peut differer du DPI systeme en multi-ecrans).
-    if (pGetDpiForWindow) g_dpi_scale = (float)pGetDpiForWindow(hwnd) / 96.0f;
-
-    LOG("DPI scale initial : %.2f", g_dpi_scale);
-    BOOT_STEP("  .cadre + DPI");
-
     // Icone "comete" de la fenetre (barre de titre + barre des taches), generee en code.
     { HICON ib = make_comet_icon(32), is = make_comet_icon(16);
       if (ib) SendMessageA(hwnd, WM_SETICON, ICON_BIG,   (LPARAM)ib);
       if (is) SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)is); }
     BOOT_STEP("  .icone");
 
-    if (!renderer_create(hwnd)) {   // device GPU + presentation + vsync + pipeline
+    if (!appwin_gpu_create(hwnd)) {   // device GPU + presentation + vsync + pipeline + backbuffer
         // C'est le SEUL echec ou l'on n'a pas de fenetre pour s'expliquer. Une boite qui dit
         // seulement "ca n'a pas marche" laisse l'utilisateur sans prise : ni cause, ni trace, ni
         // rien a rapporter. On nomme donc l'etape et le code, et on l'ecrit aussi au journal --
@@ -16301,15 +16077,8 @@ int main(int argc, char **argv) {
         MessageBoxA(NULL, msg, "File Comet", MB_ICONERROR);
         return 1;
     }
-    {   // taille initiale du backbuffer (la swap chain a ete creee a la taille client)
-        RECT rc;
-        GetClientRect(hwnd, &rc);
-        g_surf_w = rc.right - rc.left;
-        g_surf_h = rc.bottom - rc.top;
-    }
     BOOT_STEP("  .device GPU");
     BOOT_STEP("fenetre + rendu");
-    renderer_set_vsync(g_vsync_on);   // preference persistee (Options)
     dpi_rebuild_fonts();   // polices a la taille physique du DPI + ROW_H + atlas courant
     BOOT_STEP("polices");
     icons_init(g_dpi_scale);
@@ -16422,188 +16191,7 @@ int main(int argc, char **argv) {
           }
       } }
 
-    while (g_running) {
-        MSG msg;
-        int _drained = 0;
-        while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
-            _drained++;
-            if (msg.message == WM_QUIT) { g_running = 0; break; }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-        settings_flush_if_due(hwnd);   // sauvegarde JSON differee (debounce ~1 s apres un changement)
-        if (_drained > 1000) LOG("peek drained %d msgs (real storm?)", _drained);
-        if (!g_running) break;
-
-        // Compteur d'itrations : signe de vie a haute frequence (toutes les 30 iters)
-        // pour distinguer "boucle morte" de "render_frame qui ne revient pas".
-        static long _iter = 0;
-        _iter++;
-        if (_iter % 30 == 0)
-            LOG("iter %ld (g_dirty=%d busy=%d)", _iter, g_dirty, any_pane_busy());
-
-        // Perte de GPU SIMULEE (--simulate-gpu-loss) : a 5 s, sur le Present d'une frame qu'on
-        // demande exprès ; a 10 s, armee sur le prochain redimensionnement -- le chemin du crash
-        // rapporte pendant une installation de pilote. Il faut alors maximiser ou retailler.
-        if (g_sim_gpu_loss) {
-            static int    sim_stage = 0;
-            static double sim_t0 = 0.0;
-            double tn = now_ms();
-            if (sim_t0 == 0.0) sim_t0 = tn;
-            if (sim_stage == 0 && tn - sim_t0 >= 5000.0) {
-                sim_stage = 1; renderer_simulate_loss(1); g_dirty = 1;
-                LOG("simulation: perte du GPU armee sur le prochain Present");
-            } else if (sim_stage == 1 && tn - sim_t0 >= 10000.0) {
-                sim_stage = 2; renderer_simulate_loss(2);
-                LOG("simulation: perte du GPU armee sur le prochain redimensionnement");
-            }
-        }
-
-        // Heartbeat : etat detaille toutes les 500 ms.
-        {
-            static double _hb_last = 0;
-            static int    _hb_fc   = 0;
-            double _now = now_ms();
-            if (_now - _hb_last > 500.0) {
-                int _fps = g_frame_count - _hb_fc;
-                _hb_last = _now; _hb_fc = g_frame_count;
-                int _outstanding = (int)search_outstanding(P->search_shared);
-                LOG("hb: frames+%d busy=%d P.searching=%d P.done=%d P.files=%d outstanding=%d g_dirty=%d",
-                    _fps, any_pane_busy(), P->searching, P->search_done,
-                    P->search_files.count, _outstanding, g_dirty);
-                // Atlas d'icones : seulement quand il a bouge (une longue session qui le remplit
-                // doit se lire ici -- cases prises, recyclees, entrees evincees).
-                static IconStats _is_prev;
-                IconStats _is; icons_stats(&_is);
-                if (memcmp(&_is, &_is_prev, sizeof(_is)) != 0) {
-                    _is_prev = _is;
-                    LOG("icones: petites %d/%d (%d libres), grandes %d/%d (%d libres), cache %d, evincees %d",
-                        _is.sm_top, _is.sm_max, _is.sm_free, _is.lg_top, _is.lg_max, _is.lg_free,
-                        _is.ficache_n, _is.evicted);
-                }
-            }
-        }
-
-        // Plafond ~60 FPS sur le rendu. Bouger la souris invalide a CHAQUE WM_MOUSEMOVE
-        // (g_dirty=1) ; sans plafond on rendait a 100+ FPS -> pic CPU/ventilateur. On rend
-        // au plus une fois par frame de 16,7 ms ; si une invalidation arrive trop tot, on
-        // attend le reste de la frame (un evenement peut reveiller avant). La 1re
-        // invalidation apres repos passe tout de suite -> reactivite preservee.
-        static double _last_render = 0;
-        const double FRAME_MS = frame_period_ms(hwnd);   // Auto = la dalle SOUS la fenetre
-        double _loop_now = now_ms();
-        if (g_minimized) {
-            // Reduit : aucun rendu, on dort jusqu'au prochain message (restauration, etc.).
-            MsgWaitForMultipleObjectsEx(0, NULL, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-        } else if (g_dirty) {
-            double _since = _loop_now - _last_render;
-            if (_since >= FRAME_MS) {
-                // On vide g_dirty AVANT de rendre : ainsi une frame qui demande une frame
-                // SUIVANTE (animation en cours, ex. hauteur du popup Go To) en repositionnant
-                // g_dirty=1 pendant le rendu est respectee -> l'animation tourne sans qu'il
-                // faille bouger la souris.
-                g_dirty = 0;
-                render_frame(hwnd);
-                _last_render = _loop_now;
-                // Question posee ICI, la frame terminee : la boite pompe des messages, donc des
-                // frames, et l'arene ou vivent les chemins serait recyclee sous nos pieds.
-                delperm_flush(hwnd);
-            } else {
-                // Trop tot : on DORT le reste de la frame (Sleep rend la main au CPU).
-                // PAS de MsgWaitForMultipleObjectsEx(MWMO_INPUTAVAILABLE) ici : il
-                // retournait immediatement tant que des WM_MOUSEMOVE etaient en file
-                // -> la boucle tournait a vide (busy-spin) = gros CPU pour rien. Les
-                // mouvements souris s'accumulent pendant le Sleep et sont coalesces a la
-                // frame suivante (on rend la DERNIERE position).
-                frame_wait(FRAME_MS - _since);
-            }
-        } else if (any_pane_busy()) {
-            render_frame(hwnd);   // anime le spinner (phase basee sur le temps), ~33 fps
-            _last_render = _loop_now;
-            Sleep(30);
-        } else {
-            // AU REPOS : on pre-construit le menu contextuel du FOND du dossier courant, pour
-            // que le clic droit n'ait plus aucun appel COM a faire (les extensions y posent un
-            // curseur d'attente, et leur chargement rend le 1er clic lent). On ATTEND la fin du
-            // prechauffage : avant ca les DLL ne sont pas toutes chargees et le menu obtenu
-            // serait INCOMPLET (l'entree "Ouvrir dans le Terminal" manquait) -- or on le fige
-            // dans le cache. Une seule fois par dossier (le build est cache par chemin).
-            //
-            // SANS L'ATTENDRE : les extensions passent des centaines de ms sur un dossier neuf
-            // (633 ms mesurees, dossier vide d'un depot Git), et l'attente ne laissait passer
-            // aucun clic -- chaque entree dans un sous-dossier rendait la fenetre sourde le temps
-            // qu'elles finissent. Le travail part au thread du shell ; un clic droit arrive avant
-            // sa fin l'attend, lui seul.
-            // (Jamais pendant qu'un menu est ouvert : le thread du shell sert alors ce menu -- sa
-            // construction en fond, puis ses sous-menus et ses commandes.)
-            if (g_shell_prewarm_done && P && P->dir[0] && !P->search_mode && !g_menu_open) {
-                static char   warmed[1024] = "";
-                static double warm_t0 = 0.0;
-                if (warm_t0 != 0.0 && !shellmenu_async_busy()) {
-                    LOG("menu du fond prepare en fond : %.0f ms", now_ms() - warm_t0);
-                    warm_t0 = 0.0;
-                }
-                if (strcmp(warmed, P->dir) != 0 && shellmenu_warm_dir_async(P->dir, hwnd)) {
-                    snprintf(warmed, sizeof(warmed), "%s", P->dir);
-                    warm_t0 = now_ms();
-                }
-            }
-            // On dort jusqu'au prochain evenement OU 2 s max (pour que le rapport ressources
-            // s'affiche en continu). Reveil toutes les 2 s = CPU negligeable, ~0% au repos.
-            //
-            // MAIS : un chargement d'apercu differe est une echeance que PERSONNE ne viendrait
-            // constater. La souris qui s'arrete sur une ligne n'emet plus rien, et l'apercu
-            // n'arriverait qu'au reveil suivant -- jusqu'a deux secondes plus tard, pour un
-            // amortissement de 120 ms. On borne donc l'attente a l'echeance, et on redemande une
-            // frame en sortant : c'est elle qui decidera de charger ou de patienter encore.
-            DWORD tmo = 2000;
-            double insp_in = insp_due_in_ms();
-            double refr_in = refresh_due_in_ms();   // meme raison : une echeance sans temoin
-            if (insp_in >= 0.0 && insp_in < (double)tmo) tmo = (DWORD)insp_in + 1;
-            if (refr_in >= 0.0 && refr_in < (double)tmo) tmo = (DWORD)refr_in + 1;
-            // SCAN DIRECT (fenetre maximisee : l'ecran lit notre image sans passer par le bureau).
-            // Un ecran a rafraichissement variable se cale alors sur nos Present, et au repos on
-            // n'en fait aucun : il tombait a quelques hertz, souris comprise. Mais un Present
-            // coute son prix au pilote (mesure : 4 % d'un coeur a 60 Hz), et la plupart des ecrans
-            // ne varient pas. On ne represente donc que si le rafraichissement S'EFFONDRE
-            // vraiment : en scan direct, toutes les VRR_PROBE_MS, on mesure l'intervalle entre
-            // deux balayages ; au-dela du double de la periode de la dalle, l'ecran s'est cale sur
-            // nous, et on represente la derniere image telle quelle -- une copie GPU, pas une
-            // frame -- au rythme de la dalle plafonne a 60 Hz. Le retour en composition (fenetre
-            // restauree) remet tout a zero. Tant que le mode n'est PAS SU (DXGI ne repond qu'apres
-            // une composition, et une fenetre qu'on vient de maximiser n'a presente qu'une
-            // image), on represente a faible cadence : c'est ce qui fait venir la reponse.
-            const double REPEAT_MIN_MS = 1000.0 / 60.0, PROBE_MS = 250.0, VRR_PROBE_MS = 3000.0;
-            static int    s_vrr = 0;          // l'ecran suit nos Present : on represente
-            static double s_vrr_probe_t = 0.0;
-            int direct = renderer_direct_scanout();
-            if (direct <= 0) s_vrr = 0;
-            else if (!s_vrr && _loop_now - s_vrr_probe_t >= VRR_PROBE_MS) {
-                s_vrr_probe_t = _loop_now;
-                double vb = renderer_vblank_interval_ms();
-                if (vb > FRAME_MS * 2.0 + 4.0) {
-                    s_vrr = 1;
-                    LOG("gpu: l'ecran s'est cale sur nous (%.1f ms entre deux balayages, dalle a %.1f ms) : on represente a cadence fixe", vb, FRAME_MS);
-                } else {
-                    LOG("gpu: scan direct, rafraichissement stable (%.1f ms entre deux balayages) : rien a faire", vb);
-                }
-            }
-            if (direct < 0 || s_vrr) {
-                double per = s_vrr ? (FRAME_MS > REPEAT_MIN_MS ? FRAME_MS : REPEAT_MIN_MS) : PROBE_MS;
-                DWORD rep = (DWORD)per;
-                if (rep < 1) rep = 1;
-                if (rep < tmo) tmo = rep;
-            }
-            DWORD wr = MsgWaitForMultipleObjectsEx(0, NULL, tmo, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-            // Une frame de plus SEULEMENT si une echeance est effectivement tombee. Demander un
-            // rendu tant qu'une echeance est simplement EN ATTENTE ferait tourner la boucle a
-            // pleine cadence pendant tout le delai -- exactement ce qu'on cherche a eviter.
-            if (insp_due_in_ms() == 0.0 || refresh_due_in_ms() == 0.0) g_dirty = 1;
-            // Reveil par l'horloge, rien a rendre : on represente. Un message en attente passe
-            // d'abord (il peut demander une vraie frame) ; sans image gardee, on en rend une.
-            if ((direct < 0 || s_vrr) && wr == WAIT_TIMEOUT && !g_dirty && !renderer_present_repeat()) g_dirty = 1;
-        }
-    }
+    appwin_run(hwnd);   // boucle du kit : rend sur g_dirty, plafonnee a la dalle, dort au repos
 
     watcher_stop();
     // Les jobs du pool (listing, tailles, recherche) ecrivent dans g_size_queue et la boite

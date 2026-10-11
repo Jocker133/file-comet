@@ -7,12 +7,6 @@
 
 #include "ui_frame.h"   // etat de frame du kit (inclut arena.h et font.h)
 
-// Champ de saisie du popup MODAL ouvert (recherche de "Aller a", palette de commandes,
-// options, fil d'Ariane, menu contextuel...). A declarer CHAQUE frame par le popup qui en
-// possede un : tant qu'un modal est ouvert, WM_SETCURSOR impose la fleche a tout le reste de
-// la fenetre, et sans ce rectangle le champ du popup n'aurait jamais son I-beam.
-void ui_modal_field(float x, float y, float w, float h);
-
 extern char  g_nav_path[1024]; // demande differee : naviguer vers ce chemin ("" = aucune)
 extern char  g_tree_toggle_path[1024];  // demande differee : plier/deplier ce dossier ("" = aucune)
 extern char  g_sb_sel_path[1024];       // entree de sidebar SELECTIONNEE (bleu) ; "" = aucune
