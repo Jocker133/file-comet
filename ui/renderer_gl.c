@@ -27,6 +27,8 @@ void (*renderer_log)(const char *fmt, ...) = 0;   // cf. renderer.h (ce backend 
 #include <stdlib.h>
 #include <assert.h>
 
+#pragma comment(lib, "opengl32.lib")   // OpenGL 1.1 + wgl*, le reste via gl_loader
+
 static HWND  g_hwnd_r = NULL;
 static HDC   g_hdc    = NULL;
 static HGLRC g_glrc   = NULL;

@@ -1,4 +1,4 @@
-// render/appwin.c -- squelette d'application du kit. Voir appwin.h.
+// ui/appwin.c -- squelette d'application du kit. Voir appwin.h.
 
 #include "appwin.h"
 #include <windowsx.h>   // GET_X_LPARAM / GET_Y_LPARAM

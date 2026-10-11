@@ -1,4 +1,4 @@
-// render/widgets.c — widgets de dessin immediate-mode (au-dessus des primitives de ui.c).
+// ui/widgets.c — widgets de dessin immediate-mode (au-dessus des primitives de ui.c).
 // Extrait de main.c (VERBATIM). Voir widgets.h.
 
 #include <string.h>

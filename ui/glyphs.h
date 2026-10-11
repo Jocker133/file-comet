@@ -4,7 +4,7 @@
 // Codepoints d'icones de la police "Segoe Fluent Icons" / "Segoe MDL2 Assets" (glyphes
 // vectoriels rendus via font_emit_icon*). Vocabulaire d'icones partage de l'UI (barre d'outils,
 // barre du bas, popup taille d'affichage). Distinct de icons.h (atlas d'icones SHELL par fichier).
-// Extrait de main.c pour etre partage avec render/widgets.c.
+// Extrait de main.c pour etre partage avec ui/widgets.c.
 
 #define ICON_BACK     0xE72B
 #define ICON_FORWARD  0xE72A

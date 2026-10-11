@@ -1,4 +1,4 @@
-// render/ui_frame.c -- l'etat de frame du kit d'interface. Voir ui_frame.h.
+// ui/ui_frame.c -- l'etat de frame du kit d'interface. Voir ui_frame.h.
 
 #include "ui_frame.h"
 

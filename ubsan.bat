@@ -26,9 +26,9 @@ call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat" >nul
 
 REM -fno-sanitize-recover=all : une UB AVORTE le programme (sinon elle est juste loggee).
 set "SAN=-fsanitize=undefined -fno-sanitize-recover=all"
-set "COMMON=/nologo /W4 /std:c11 /utf-8 /Zi /I core /I render /I fs /I app /I tests /Fo:build\"
+set "COMMON=/nologo /W4 /std:c11 /utf-8 /Zi /I core /I ui /I render /I fs /I app /I tests /Fo:build\"
 REM Meme liste que test.bat : tests.c est commun aux deux, tout module qu'il appelle doit y etre.
-set "MODS=core\arena.c core\prof.c core\pool.c render\ui.c fs\files.c fs\filter.c fs\search_match.c core\utf8.c fs\fileops.c app\i18n.c fs\zipfmt.c fs\unc.c app\netloc.c app\labelcolor.c app\itemorder.c"
+set "MODS=ui\arena.c core\prof.c core\pool.c ui\ui.c fs\files.c fs\filter.c fs\search_match.c ui\utf8.c fs\fileops.c app\i18n.c fs\zipfmt.c fs\unc.c app\netloc.c app\labelcolor.c app\itemorder.c"
 
 echo === Compilation tests + fuzzer (UBSan / clang-cl) ===
 "%CLANGCL%" %COMMON% %SAN% /Fe:build\fc_tests_ubsan.exe tests\tests.c %MODS%

@@ -16,7 +16,7 @@ REM --- Fixture ZIP (deflate reel) pour les tests zipfmt (best-effort : saute si
 powershell -NoProfile -Command "$d = Join-Path $env:TEMP 'fc_fixture'; New-Item -ItemType Directory -Force $d | Out-Null; $s = 'Bonjour File Comet ! ' * 200; [System.IO.File]::WriteAllText((Join-Path $d 'fixture.txt'), $s); Compress-Archive -Path (Join-Path $d 'fixture.txt') -DestinationPath build\fixture.zip -Force" >nul 2>&1
 
 REM --- Compiler l'executable de tests (separe de l'app) ---
-cl /nologo /W4 /WX /std:c11 /utf-8 /Zi /I core /I render /I fs /I app /I tests /Fo:build\ /Fd:build\fc_tests.pdb /Fe:build\fc_tests.exe tests\tests.c core\arena.c core\prof.c core\pool.c render\ui.c fs\files.c fs\filter.c fs\search_match.c fs\grep.c fs\pdftext.c fs\officetext.c fs\grepset.c fs\sigindex.c fs\query.c core\utf8.c fs\fileops.c fs\binview.c app\i18n.c fs\zipfmt.c fs\unc.c app\netloc.c app\renamebatch.c app\labelcolor.c app\collections.c app\prunegate.c app\itemorder.c app\undo.c
+cl /nologo /W4 /WX /std:c11 /utf-8 /Zi /I core /I ui /I render /I fs /I app /I tests /Fo:build\ /Fd:build\fc_tests.pdb /Fe:build\fc_tests.exe tests\tests.c ui\arena.c core\prof.c core\pool.c ui\ui.c fs\files.c fs\filter.c fs\search_match.c fs\grep.c fs\pdftext.c fs\officetext.c fs\grepset.c fs\sigindex.c fs\query.c ui\utf8.c fs\fileops.c fs\binview.c app\i18n.c fs\zipfmt.c fs\unc.c app\netloc.c app\renamebatch.c app\labelcolor.c app\collections.c app\prunegate.c app\itemorder.c app\undo.c
 if errorlevel 1 (
     echo.
     echo BUILD DES TESTS FAILED
@@ -50,18 +50,9 @@ if errorlevel 1 (
 )
 
 REM --- Garde-fou du kit d'interface ---
-REM  Une application minimale (demo\kit_demo.c) construite avec les SEULS fichiers du kit, et
-REM  des chemins d'inclusion limites a core\ et render\ : ni app\, ni fs\. Le jour ou un element
-REM  du kit inclut un en-tete de File Comet ou appelle une fonction de main.c, ce build casse --
-REM  a la compilation (en-tete introuvable) ou au lien (symbole manquant).
-if not exist build\kit mkdir build\kit
-cl /nologo /W4 /WX /std:c11 /utf-8 /Zi /I core /I render /Fo:build\kit\ /Fd:build\kit\ /Fe:build\kit_demo.exe demo\kit_demo.c core\arena.c core\utf8.c render\ui.c render\ui_frame.c render\widgets.c render\theme.c render\font.cpp render\renderer_d3d11.cpp render\editfield.c render\textedit.c render\ime.c render\appwin.c render\crashdump.c /link user32.lib gdi32.lib >build\kit_demo.log 2>&1
-if errorlevel 1 (
-    type build\kit_demo.log
-    echo.
-    echo GARDE-FOU DU KIT D'INTERFACE FAILED : le kit depend de l'application
-    exit /b 1
-)
-echo BUILD KIT OK -^> build\kit_demo.exe
+REM  Le kit (ui\) porte son propre garde-fou : sa demonstration, construite avec ses SEULS
+REM  fichiers, pour les deux backends GPU (cf. ui\check.bat).
+call "%~dp0ui\check.bat" "%~dp0build\kit"
+if errorlevel 1 exit /b 1
 
 exit /b 0

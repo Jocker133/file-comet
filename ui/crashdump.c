@@ -1,4 +1,4 @@
-// render/crashdump.c -- minidump sur exception non rattrapee. Voir crashdump.h.
+// ui/crashdump.c -- minidump sur exception non rattrapee. Voir crashdump.h.
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>

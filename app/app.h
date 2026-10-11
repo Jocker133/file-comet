@@ -235,7 +235,7 @@ extern int       g_theme_idx;          // index du theme courant dans g_themes
 extern int       g_anim_enabled;       // animations UI ON/OFF (defini dans main.c ; persiste dans le JSON)
 extern int       g_attach_existing;    // ouvrir depuis l'exterieur = un ONGLET, pas une fenetre
 extern int       g_font_delta;         // delta de taille de police UI en px (-3..+6 ; persiste dans le JSON)
-extern int       g_vsync_on;           // vsync ON/OFF (defini par le kit, render/appwin.c ; persiste dans le JSON)
+extern int       g_vsync_on;           // vsync ON/OFF (defini par le kit, ui/appwin.c ; persiste dans le JSON)
 extern int       g_recents_track;      // suivi des dossiers recents ON/OFF (persiste dans le JSON)
 extern int       g_thumbs_on;           // miniatures du contenu ON/OFF (persiste dans le JSON)
 extern int       g_fps_cap;             // plafond d'images/s ; 0 = Auto (suit la dalle) ; defini par le kit

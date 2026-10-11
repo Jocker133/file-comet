@@ -1,4 +1,4 @@
-// demo/kit_demo.c -- une application MINIMALE construite avec le seul kit d'interface.
+// ui/demo/kit_demo.c -- une application MINIMALE construite avec le seul kit d'interface.
 //
 // Elle sert de GARDE-FOU : test.bat la compile avec les fichiers du kit et rien d'autre. Le jour
 // ou un element du kit depend de File Comet (un en-tete de app/, une globale de main.c), cette

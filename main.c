@@ -113,7 +113,7 @@
 //    Accesseurs panneau ... app/pane.c        (pane_list/disp_entry + selection)
 //    Tree view ............ app/tree.c         (pliage/depliage de dossiers)
 //    Menu : rendu ......... app/menu.c        (construction + dessin du menu contextuel)
-//    Widgets de dessin .... render/widgets.c  (toolbar_button, checkbox, spinner, icones)
+//    Widgets de dessin .... ui/widgets.c  (toolbar_button, checkbox, spinner, icones)
 //    Reglages ............. app/settings.c    (persistance registre)
 //    Tailles de dossiers .. fs/sizes.c        (calcul recursif + cache)
 //    Recherche recursive .. fs/search.c       (pipeline parallele fork-join)
@@ -179,7 +179,6 @@ static DWORD WINAPI log_flush_run(LPVOID arg) {
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
-#pragma comment(lib, "opengl32.lib")
 #pragma comment(lib, "advapi32.lib")   // registre (persistance des reglages)
 
 // =============================== § NTDLL ======================================
@@ -247,7 +246,7 @@ int          g_recents_track = 1;         // suivi des dossiers recents (Options
 int          g_thumbs_on     = 1;         // miniatures du contenu (Options ; persiste)
 
 // Plafond d'images par seconde (g_fps_cap, 0 = AUTO : suivre la dalle qui porte la fenetre) et
-// vsync (g_vsync_on) : reglages persistes, mais definis par le kit (render/appwin.c), qui les
+// vsync (g_vsync_on) : reglages persistes, mais definis par le kit (ui/appwin.c), qui les
 // applique.
 static const int g_fps_steps[] = { 0, 30, 60, 75, 90, 120, 144, 165, 240 };   // 0 en tete = Auto
 #define FPS_STEPS_N ((int)(sizeof(g_fps_steps) / sizeof(g_fps_steps[0])))
@@ -371,7 +370,7 @@ static int       g_hsort_pane   = -1;
 // WM_SETCURSOR les hit-teste EN DIRECT : un flag pose au rendu serait en retard d'une frame
 // (WM_SETCURSOR arrive AVANT le WM_MOUSEMOVE qui re-rend) -> curseur <-> qui colle apres avoir
 // quitte la zone. Meme approche que divider_at pour les separateurs de panneaux.
-// (Champ de saisie du popup MODAL ouvert : ui_modal_field, dans le kit -- render/ui_frame.h.)
+// (Champ de saisie du popup MODAL ouvert : ui_modal_field, dans le kit -- ui/ui_frame.h.)
 
 #define COLBAR_MAX (COL_COUNT * 16)
 static int       g_colbar_n = 0;
@@ -481,7 +480,7 @@ static void marq_end(void) {
 }
 static int   g_drop_tab     = -1;  // depot a appliquer (differe)
 static int   g_drop_x = 0, g_drop_y = 0;
-// g_hover_link / g_hover_text : etat de frame du kit (render/ui_frame.c).
+// g_hover_link / g_hover_text : etat de frame du kit (ui/ui_frame.c).
 static int   g_filter_editing = 0; // le champ de filtre du panneau focus a-t-il le focus clavier ?
 // --- Saisie d'un emplacement reseau ("Ajouter un emplacement..." dans la barre laterale) ---
 // L'enumeration ne trouve que les serveurs deja connus par une lettre montee ; une adresse que
@@ -555,8 +554,8 @@ static PaneNode *g_pdrop_leaf   = NULL;// depot de panneau a appliquer (differe)
 static int       g_pdrop_x = 0, g_pdrop_y = 0;
 
 // =============================== § Etat global UI =============================
-// g_dirty, g_dpi_scale : etat de frame du kit (render/ui_frame.c). Taille du backbuffer
-// (g_surf_w/h) et fenetre reduite (g_minimized) : squelette du kit (render/appwin.c).
+// g_dirty, g_dpi_scale : etat de frame du kit (ui/ui_frame.c). Taille du backbuffer
+// (g_surf_w/h) et fenetre reduite (g_minimized) : squelette du kit (ui/appwin.c).
 // Drag SORTANT de fichiers : arme au PRESS sur une ligne (dans l'emission), demarre dans
 // WM_MOUSEMOVE apres ~5px de mouvement (DoDragDrop bloque jusqu'au lacher).
 // Activation DIFFEREE de la fenetre : un appui dans la zone cliente d'une fenetre inactive ne
@@ -1060,7 +1059,7 @@ static float g_cmd_rx, g_cmd_ry, g_cmd_rw, g_cmd_rh;
 static int   g_frame_count = 0;
 // g_mouse_x/y, arenes g_frame_arena/g_small_arena, polices g_font/g_menu_font, g_click/
 // g_dblclick/g_rclick et leurs modificateurs, g_overlay_start : etat de frame du kit
-// (render/ui_frame.c).
+// (ui/ui_frame.c).
 // (contexte graphique : possede par le renderer depuis le decouplage GPU, cf. renderer.h)
 
 
@@ -1642,7 +1641,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             return TRUE;
 
         // (WM_DESTROY, WM_DPICHANGED, WM_PAINT, WM_MOUSELEAVE, la taille, le cadre custom, le
-        // double-clic et la position de la souris : squelette du kit, render/appwin.c. Il a deja
+        // double-clic et la position de la souris : squelette du kit, ui/appwin.c. Il a deja
         // fait sa part quand WM_MOUSEMOVE et WM_LBUTTONDOWN arrivent ici.)
 
         case WM_MOUSEMOVE:
@@ -4170,7 +4169,7 @@ static void do_navigate_up(void) {
 }
 
 // Pousse une Shape pleine (rectangle colore) dans l'arene. Renvoie 1.
-// push_rect / push_rect4 / push_icon : primitives de dessin deplacees dans render/ui.c
+// push_rect / push_rect4 / push_icon : primitives de dessin deplacees dans ui/ui.c
 // (declarees dans ui.h, deja inclus). main.c continue de les appeler a l'identique.
 
 // Re-scanne le dossier courant (apres une operation qui en change le contenu).
@@ -4277,9 +4276,9 @@ static int  caret_at_x_f(Font *f, const char *s, float x) { return tx_caret_at_x
 static int  word_left(const char *s, int off)  { return tx_word_left(s, off); }
 static int  word_right(const char *s, int off) { return tx_word_right(s, off); }
 
-// (toolbar_button -> render/widgets.c)
+// (toolbar_button -> ui/widgets.c)
 
-// (codepoints d'icones Segoe -> render/glyphs.h)
+// (codepoints d'icones Segoe -> ui/glyphs.h)
 
 // Lignes du popup "taille d'affichage", de HAUT en BAS. Le mode
 // "actif" est desormais DERIVE du zoom (% le plus proche), donc pas de tableau de modes : le
@@ -4345,7 +4344,7 @@ void tfilter_rebuild(Pane *p) {
     if (p->selected >= p->filtered_count) { p->selected = -1; p->anchor = -1; }
 }
 
-// (push_checkbox -> render/widgets.c)
+// (push_checkbox -> ui/widgets.c)
 
 // Dimensions de la liste de fichiers (partagees entre pane_build et pane_emit).
 // Hauteur d'une ligne. RECALCULEE depuis line_height apres font_init (= texte + marge
@@ -4628,7 +4627,7 @@ static float view_row_h(int zoom) {
 // ~127 px (Grandes), ~185 px (Tres grandes, 100 %). Reste net : cellules d'atlas de 192 px.
 static float grid_icon_sz(int zoom) { return (20.0f + (float)zoom * 1.65f) * g_dpi_scale; }
 
-// (name_ellide -> render/widgets.c)
+// (name_ellide -> ui/widgets.c)
 #define PAD       (8.0f * g_dpi_scale)   // marge interieure du panneau de contenu
 #define PANE_FOOTER (40.0f * g_dpi_scale) // hauteur reservee en bas du panneau du fond (cluster compteurs/affichage)
 #define LIST_BOTTOM_PAD (60.0f * g_dpi_scale)   // zone morte en bas (clic-droit dans le vide, liste pleine)
@@ -5990,7 +5989,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     v->has_bar = has_bar; v->bar_x = bar_x; v->thumb_y = thumb_y; v->thumb_h = thumb_h;
 }
 
-// (push_search_icon / push_tree_icon / push_spinner -> render/widgets.c)
+// (push_search_icon / push_tree_icon / push_spinner -> ui/widgets.c)
 
 
 
@@ -15095,7 +15094,7 @@ static void draw_icon_grid(const Theme *th, int w, int h) {
 }
 
 // Attente precise, plafond d'images (dalle sous la fenetre) et garde du flottant : squelette du
-// kit, render/appwin.c.
+// kit, ui/appwin.c.
 
 // --- Amortissement du chargement d'apercu ----------------------------------------------------
 // L'inspecteur suit la selection ; sans amortissement il DECODE l'apercu de chaque ligne
@@ -15833,7 +15832,7 @@ static int fc_handoff(const char *dir) {
 }
 
 // =============================== Crochets du squelette ======================================
-// La boucle, la fenetre et la cadence appartiennent au kit (render/appwin.c). File Comet n'y
+// La boucle, la fenetre et la cadence appartiennent au kit (ui/appwin.c). File Comet n'y
 // branche que ce qui lui est propre.
 
 static void fc_render(HWND hwnd) { if (g_ready) render_frame(hwnd); }

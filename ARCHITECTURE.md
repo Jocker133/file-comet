@@ -133,11 +133,11 @@ functions are not yet scaled — at 150 %+ the UI is slightly denser than design
 
 ### The GPU backend: Direct3D 11 (2026-06-10)
 
-The renderer was ported from OpenGL to **Direct3D 11** (`render/renderer_d3d11.cpp`). The
+The renderer was ported from OpenGL to **Direct3D 11** (`ui/renderer_d3d11.cpp`). The
 boundary is `renderer.h`: Shapes, opaque texture handles, and the lifecycle
 (`renderer_create/begin/present/resize/destroy`). Nothing above that header knows which API
 runs — `font.cpp`, `icons.c` and `main.c` only call the renderer API. The old GL backend is
-kept (compilable) in `render/renderer_gl.c` + `gl_loader.c/h`, excluded from `build.bat`;
+kept (compilable) in `ui/renderer_gl.c` + `gl_loader.c/h`, excluded from `build.bat`;
 swapping the two files in the compile line switches back.
 
 Why D3D11: first-class Windows drivers (fewer iGPU quirks), the **WARP** software rasterizer
@@ -227,15 +227,22 @@ Sources are grouped by concern into folders. The build scripts pass `/I <folder>
 code itself has no path prefixes.
 
 ```
-core/    arena, pool, utf8            foundational utilities
-render/  gl_loader, renderer, font,   graphics, layout & GPU
-         ui, theme, icons
+ui/      the INTERFACE KIT, shared     window skeleton, frame loop, GPU backends,
+         with future apps (see below)  fonts, widgets, themes, text fields, IME
+core/    pool, prof, json             foundational utilities (File Comet only)
+render/  icons, thumbs                File Comet's own GPU atlases
 fs/      files, filter, search_match, filesystem & search
          fileops, places, watcher
 app/     bookmarks, shellmenu, i18n   app-level services
 tests/   tests.c, fuzz.c, test.h      unit tests + fuzzer
 (root)   main.c                       the orchestrator (being split)
 ```
+
+**`ui/` is a unit.** It includes nothing outside itself, and `ui\check.bat` proves it: it
+builds a small demo app (`ui/demo/kit_demo.c`) from `ui/` alone, once per GPU backend
+(`test.bat` runs it). Other apps embed a **copy** of `ui/` in their own repository, so each
+stays buildable on its own; `tools/ui-sync.ps1` propagates it and refuses to overwrite a
+copy that was edited in place. The kit is edited **here only**. See `ui/README.md`.
 
 Files that are **already self-contained** (one concept = one file):
 
@@ -309,7 +316,7 @@ near `now_ms()`.
   **layout-tree foundation** into `app.h`: the `PaneNode` type + constants, the node/tab pool
   globals (`g_root`, `g_focus_leaf`, `g_nodes`) and primitives (`node_alloc`, `node_free`,
   `tab_alloc`, `leftmost_leaf`), and `g_theme_idx`. `main.c` is now ~6070 lines.
-- **draw primitives** → `push_rect` / `push_rect4` / `push_icon` moved into `render/ui.c`
+- **draw primitives** → `push_rect` / `push_rect4` / `push_icon` moved into `ui/ui.c`
   (their natural home — the immediate-mode shape emitter), declared in `ui.h` ✅. Bonus: they
   now live in a module that the test build compiles, so they got a unit test
   (`test_push_primitives`). This unblocks extracting the render-heavy code (menu, sidebar)
@@ -361,10 +368,10 @@ near `now_ms()`.
   `g_rename_active` joined `ui_state.h`. The tree *rendering* (`layout_node`/`emit_node`) stays in
   `main.c`. Three stale `static` forward-decls in `main.c` had to be removed (they conflicted with
   the now-public prototypes in `tabs.h`).
-- **drawing widgets** → extracted to `render/widgets.c` + `render/widgets.h` ✅ (~115 lines:
+- **drawing widgets** → extracted to `ui/widgets.c` + `ui/widgets.h` ✅ (~115 lines:
   `toolbar_button`, `push_checkbox`, `name_ellide`, and the hand-drawn `push_search_icon`/
   `push_tree_icon`/`push_spinner`). These sit one level above `ui.c`'s raw shape primitives. The
-  Segoe Fluent icon codepoints (`ICON_BACK`…`ICON_VIEWDET`) moved to `render/glyphs.h` so both
+  Segoe Fluent icon codepoints (`ICON_BACK`…`ICON_VIEWDET`) moved to `ui/glyphs.h` so both
   `main.c` and `widgets.c` share them. `ui.c` stays dependency-light (pure layout + shapes).
 - **file operations** → extracted to `app/fileactions.c` + `app/fileactions.h` ✅ (~215 lines:
   `collect_selected_paths`, in-place rename open/commit, `create_new_entry`, `refresh_current_dir`,
