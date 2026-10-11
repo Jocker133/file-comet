@@ -1,6 +1,7 @@
 #include "test.h"
 #include "arena.h"
 #include "ui.h"
+#include "popup.h"
 #include "files.h"
 #include "filter.h"
 #include "search_match.h"
@@ -90,6 +91,77 @@ static void test_shape_stream(void) {
     arena_push(&a, 1, 1);                         // autre chose qu'une Shape
     CHECK(!shape_stream_whole(&s));
     arena_destroy(&a);
+}
+
+// Comportement commun des popups (ui/popup.c) : trois popups factices, un par genre.
+static int tp_open[3], tp_over_which = -1, tp_closed_by_cb;
+static int  tp_over0(void) { return tp_over_which == 0; }
+static int  tp_over1(void) { return tp_over_which == 1; }
+static int  tp_over2(void) { return tp_over_which == 2; }
+static void tp_close2(void) { tp_open[2] = 0; tp_closed_by_cb++; }
+static Popup tp_pop[3] = {
+    { &tp_open[0], tp_over0, NULL,      POPUP_SIMPLE },   // petit menu
+    { &tp_open[1], tp_over1, NULL,      POPUP_MODAL },    // palette
+    { &tp_open[2], tp_over2, tp_close2, 0 },              // panneau, fermeture propre
+};
+
+static void test_popup(void) {
+    for (int i = 0; i < 3; i++) popup_register(&tp_pop[i]);
+    CHECK(!popup_any_open());
+    CHECK_EQ(popup_button_down(0, 0, 0, 0), POPUP_NONE);
+
+    // Un seul a la fois : celui qui s'ouvre ferme les autres.
+    tp_open[0] = 1; popup_sync();
+    tp_open[2] = 1; popup_sync();
+    CHECK(!tp_open[0] && tp_open[2]);
+
+    // Clic gauche : dedans, au popup ; dehors, ferme (par sa fermeture propre) et s'arrete la.
+    tp_over_which = 2;
+    CHECK_EQ(popup_button_down(0, 0, 0, 0), POPUP_INSIDE);
+    tp_over_which = -1;
+    CHECK_EQ(popup_button_down(0, 0, 0, 0), POPUP_CLOSED);
+    CHECK(!tp_open[2]);
+    CHECK_EQ(tp_closed_by_cb, 1);
+
+    // Modal : bloque survol et molette partout. Clic droit dehors : ferme et passe.
+    tp_open[1] = 1;
+    CHECK(popup_modal_open());
+    CHECK(popup_blocks());
+    CHECK_EQ(popup_button_down(1, 0, 0, 0), POPUP_PASS);
+    CHECK(!tp_open[1]);
+    CHECK(!popup_blocks());
+
+    // Bande de titre : l'appui passe ; un glisser (fenetre deplacee) garde le popup...
+    tp_open[1] = 1;
+    CHECK_EQ(popup_button_down(0, 1, 100, 100), POPUP_PASS);
+    CHECK(tp_open[1]);
+    popup_title_resolve(130, 100);
+    CHECK(tp_open[1]);
+    // ...un clic (fenetre immobile) le ferme -- mais pas un popup ouvert PAR l'appui.
+    CHECK_EQ(popup_button_down(0, 1, 100, 100), POPUP_PASS);
+    tp_open[0] = 1;
+    popup_title_resolve(100, 100);
+    CHECK(!tp_open[1]);
+    CHECK(tp_open[0]);
+
+    // Petit menu au premier plan : les touches sont avalees, Echap le ferme, et le caractere
+    // Echap qui suit la touche est avale -- une seule fois.
+    CHECK(popup_key_down('A', 27));
+    CHECK(tp_open[0]);
+    CHECK(popup_char('a'));
+    CHECK(popup_key_down(27, 27));
+    CHECK(!tp_open[0]);
+    CHECK(popup_char(27));
+    CHECK(!popup_char(27));
+
+    // Popup qui gere son clavier : Echap lui revient, mais son caractere ne repasse pas derriere.
+    tp_open[2] = 1;
+    CHECK(!popup_key_down(27, 27));
+    CHECK(popup_char(27));
+    CHECK(!popup_key_down('A', 27));
+    CHECK(!popup_char('a'));
+    popup_close_all();
+    CHECK(!popup_any_open());
 }
 
 static void test_reset_reuses_memory(void) {
@@ -2553,6 +2625,7 @@ int main(void) {
     RUN_TEST(test_commit_grows_across_pages);
     RUN_TEST(test_reset_reuses_memory);
     RUN_TEST(test_shape_stream);
+    RUN_TEST(test_popup);
     RUN_TEST(test_pop_to);
 
     RUN_TEST(test_ui_vertical_flow);

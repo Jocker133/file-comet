@@ -32,6 +32,7 @@
 #include "collections.h"   // ensembles nommes d'elements ranges par l'utilisateur
 #include "crashdump.h"     // minidump sur plantage, a cote de l'executable
 #include "appwin.h"        // squelette du kit : fenetre, entrees generiques, cadence, boucle
+#include "popup.h"         // comportement commun des popups (clic dehors, Echap, survol bloque)
 #include "grepop.h"        // recherche dans le CONTENU des fichiers : le popup et son modele
 #include <share.h>         // _SH_DENYNO : journal lisible pendant que l'application tourne
 #include "undo.h"        // journal d'annulation des operations sur fichiers // couleur de reperage posee sur un element (menu contextuel)
@@ -102,6 +103,7 @@
 //    § Layout arbre          layout_node / emit_node / drag&drop de panneaux
 //    § build_frame_ui        assemblage d'une frame (sidebar, barre de statut)
 //    § render_frame & main   boucle de rendu + point d'entree
+//    § Popups                description au kit (ui/popup.h) : clic dehors, Echap, survol
 //
 //  --- Sorti dans des modules (le code n'est plus ici) ---
 //    Marque-pages ......... app/bookmarks.c   (store + popup de confirmation)
@@ -643,12 +645,6 @@ static int mouse_over_histpop(void) {
 // Echap le ferme en WM_KEYDOWN ; le caractere 27 qui SUIT en WM_CHAR trouverait le popup deja
 // ferme et irait fermer l'apercu derriere -- deux fermetures pour une touche. On l'avale.
 static int g_grepop_eat_esc = 0;
-// Clic dans la bande de TITRE popup ouvert : on suspend le jugement, comme pour le cadenas. On
-// y attrape la fenetre pour la deplacer, et perdre le popup en la bougeant reviendrait a
-// interdire de le lire ailleurs sur l'ecran ; un simple clic, lui, doit bien le fermer. La
-// reponse vient au relache : la fenetre a-t-elle bouge ? (grepop_hdr_resolve)
-static int   g_grepop_hdr = 0;
-static POINT g_grepop_hdr_org;
 static int mouse_over_grepop(void) {
     return g_grepop_open && (float)g_mouse_x >= g_grepop_x && (float)g_mouse_x < g_grepop_x + g_grepop_w &&
            (float)g_mouse_y >= g_grepop_y && (float)g_mouse_y < g_grepop_y + g_grepop_h;
@@ -737,13 +733,6 @@ static float g_lockpop_x, g_lockpop_y, g_lockpop_w, g_lockpop_h;
 // doit pas compter comme un clic "dehors" -- le bouton le referme deja lui-meme.
 static float g_lockbtn_x, g_lockbtn_y, g_lockbtn_w, g_lockbtn_h;
 
-// Clic en cours dans la bande titre, popup ouvert : on ne saura qu'au relache si c'etait un CLIC
-// (qui ferme) ou un GLISSER de fenetre (qui garde). On retient l'origine de la fenetre a l'appui ;
-// si elle a bouge, c'etait un glisser. Le test porte sur la FENETRE et non sur le curseur : un
-// tremblement de deux pixels pendant un clic ne deplace rien, et ne doit donc rien changer.
-static int   g_lockpop_hdr = 0;
-static POINT g_lockpop_hdr_org;
-
 static int mouse_over_lockpop(void) {
     return g_lockpop_open && g_mouse_x >= g_lockpop_x && g_mouse_x < g_lockpop_x + g_lockpop_w &&
            g_mouse_y >= g_lockpop_y && g_mouse_y < g_lockpop_y + g_lockpop_h;
@@ -785,7 +774,6 @@ static volatile LONG g_bcpop_gen = 0;
 static int   g_bcpop_loading = 0;           // un listage est en vol pour g_bcpop_dir
 static int   g_bcpop_vis[BCPOP_MAX];        // indices filtres (poses par le draw)
 static int   g_bcpop_visn = 0;
-static unsigned long long g_bcpop_hdr_t = 0;   // press dans la bande TITRE popup ouvert (0 = aucun) ; clic rapide = fermer
 static int   mouse_over_bcpop(void);        // defini plus bas
 static void  bcpop_activate(int idx);       // ouvre/navigue l'entree (defini plus bas)
 static void  bcpop_entry_path(int idx, char *out, size_t cap);   // chemin complet de l'entree idx
@@ -1513,30 +1501,11 @@ static int      g_refresh_pending = 0;  // le watcher a signale un changement di
 int             g_theme_idx = 0; // index du theme courant (non-static : extern dans app.h)
 
 static void render_frame(HWND hwnd);   // defini plus bas ; appele aussi pendant le resize
+static int  fc_hover_blocked(void);              // survol/molette bloques par un popup (§ Popups)
+static void fc_popup_title_resolve(HWND hwnd);   // regle de la bande de titre (§ Popups)
+static int  fc_over_opt(void);                   // popup Options, liste de valeurs comprise (§ Popups)
 static void dpi_rebuild_fonts(void);   // defini plus bas (pres de ROW_H) ; appele par WM_DPICHANGED
 
-// Verdict differe du clic dans la bande titre : la fenetre a-t-elle bouge depuis l'appui ? Non,
-// c'etait un clic -> le popup du cadenas se ferme. Oui, c'etait un glisser -> il reste.
-static void lockpop_hdr_resolve(HWND hwnd) {
-    if (!g_lockpop_hdr) return;
-    g_lockpop_hdr = 0;
-    RECT rw; GetWindowRect(hwnd, &rw);
-    if (rw.left == g_lockpop_hdr_org.x && rw.top == g_lockpop_hdr_org.y && g_lockpop_open) {
-        g_lockpop_open = 0;
-        g_dirty = 1; if (g_ready) render_frame(hwnd);
-    }
-}
-// Meme regle pour le popup de recherche dans le contenu : la fenetre n'a pas bouge = c'etait
-// un clic, il ferme ; elle a bouge = c'etait un deplacement, le popup reste.
-static void grepop_hdr_resolve(HWND hwnd) {
-    if (!g_grepop_hdr) return;
-    g_grepop_hdr = 0;
-    RECT rw; GetWindowRect(hwnd, &rw);
-    if (rw.left == g_grepop_hdr_org.x && rw.top == g_grepop_hdr_org.y && g_grepop_open) {
-        grepop_close();
-        g_dirty = 1; if (g_ready) render_frame(hwnd);
-    }
-}
 // start_rename / commit_rename / create_new_entry / collect_selected_paths -> app/fileactions.c.
 // pane_at / divider_at / leaf_strip_at -> declarees dans tabs.h.
 // settings_save / settings_load / restore_window -> declarees dans settings.h.
@@ -1914,6 +1883,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 if (g_ready) render_frame(hwnd);
                 return 0;
             }
+            // Sous un popup (ou un popup modal ouvert) : rien ne defile derriere. Les popups qui
+            // ont une liste l'ont deja prise ci-dessus.
+            if (fc_hover_blocked()) return 0;
             // Inspector sous la souris : texte -> defilement ; PDF -> tourne les pages.
             if (inspector_wheel(g_mouse_x, g_mouse_y, delta)) {
                 g_dirty = 1;
@@ -1946,20 +1918,16 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             int is_dbl = appwin_down_is_double();
             g_filter_editing = 0;   // tout clic sort du champ de filtre ; un clic SUR le champ
                                     // le re-active pendant le rendu (cf. pane_emit)
-            // Menu contextuel ouvert : un clic AILLEURS le ferme, quelle que soit la zone visee.
-            //
-            // La fermeture vivait dans la construction de frame, pilotee par g_click. Or plusieurs
-            // branches ci-dessous retournent tot -- boutons de fenetre, bande titre, onglets --
-            // sans jamais poser g_click : cliquer la laissait le menu affiche. La regle appartient
-            // donc ici, avant toute branche, ou elle s'applique une fois pour toutes.
-            //
-            // Le clic est CONSOMME, comme le faisait deja la fermeture d'origine : refermer un
-            // menu est une action a soi seule, elle ne doit pas en declencher une seconde dessous.
-            if (g_menu_open && !mouse_over_menu()) {
-                g_menu_open = 0;
-                shellmenu_free();
-                g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
+            // Popups ouverts : un clic HORS d'eux les ferme, quelle que soit la zone visee -- ici,
+            // avant toute branche, parce que plusieurs d'entre elles retournent tot (boutons de
+            // fenetre, onglets) sans jamais poser g_click. Le clic est CONSOMME : refermer est une
+            // action a soi seule. Sauf dans la bande de titre, ou il suit son cours (deplacer la
+            // fenetre) et ne ferme qu'au relachement, si la fenetre n'a pas bouge (cf. popup.h).
+            int pop;
+            {
+                RECT rw; GetWindowRect(hwnd, &rw);
+                pop = popup_button_down(0, g_mouse_y < (int)LEAF_TAB_H, rw.left, rw.top);
+                if (pop == POPUP_CLOSED) { g_dirty = 1; if (g_ready) render_frame(hwnd); return 0; }
             }
             // 0--) Boutons fenetre (frame custom) : reduire / agrandir-restaurer / fermer / chevron.
             //      Clic gere par NOUS (fiable, contrairement aux codes HT* natifs sur Win11).
@@ -1973,10 +1941,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
-            // Popup SELECTEUR D'ONGLET ouvert : clic sur une ligne -> bascule ; clic en dehors -> ferme.
-            // (Gere ICI, avant le chrome, pour ne pas que le clic soit consomme par la barre/liste.)
-            if (g_tabsw_open) {
-                if (mouse_over_tabsw()) {
+            // Popup SELECTEUR D'ONGLET : clic sur une ligne -> bascule. (Gere ICI, avant le chrome,
+            // pour ne pas que le clic soit consomme par la barre/liste. Dehors : cf. popups.)
+            if (g_tabsw_open && mouse_over_tabsw()) {
+                {
                     if ((float)g_mouse_y >= g_tabsw_fy0 && (float)g_mouse_y < g_tabsw_fy1) {   // dans le CHAMP de saisie
                         if ((float)g_mouse_x >= g_tabsw_clrx0 && (float)g_mouse_x < g_tabsw_clrx1) {  // la croix
                             if (g_tabsw_query[0]) { g_tabsw_query[0] = 0; g_tabsw_sel = 0; ef_reset(&g_tabsw_ef); }
@@ -1990,12 +1958,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                         int row = (int)(((float)g_mouse_y - g_tabsw_listy) / g_tabsw_rowh);
                         if (row >= 0 && row < g_tabsw_count) tabsw_activate(g_tabsw_idx[row]);
                     }
-                } else g_tabsw_open = 0;   // clic en dehors -> ferme
+                }
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
-            // Dropdown du fil d'Ariane ouvert : clic DANS le popup (champ / croix / ligne),
-            // clic DEHORS -> ferme (et consomme, comme les autres petits popups).
+            // Dropdown du fil d'Ariane : clic DANS le popup (champ / croix / ligne).
             if (g_bcpop_open) {
                 if (mouse_over_bcpop()) {
                     // Barre de scroll : drag du pouce, ou clic sur le rail = une page vers le clic.
@@ -2054,16 +2021,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     }
                     g_dirty = 1; if (g_ready) render_frame(hwnd);
                     return 0;
-                } else if (g_mouse_y >= (int)LEAF_TAB_H) {   // clic DEHORS (hors bande titre) -> ferme + consomme
-                    g_bcpop_open = 0;
-                    g_dirty = 1; if (g_ready) render_frame(hwnd);
-                    return 0;
                 }
-                // Clic dans la BANDE TITRE : le popup RESTE ouvert et le clic suit son cours
-                // (drag de fenetre / onglets). Un clic RAPIDE (relache < 250 ms) fermera le
-                // popup -- un MAINTIEN (drag de fenetre) le laisse ouvert, meme apres relache.
-                g_bcpop_hdr_t = GetTickCount64();
-                g_dirty = 1;
             }
             // 0=) Boutons SIDEBAR (bande titre, a gauche) : hamburger (options) + bascule.
             //     A traiter AVANT le deplacement de fenetre (ils sont dans la zone titre).
@@ -2084,43 +2042,22 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     return 0;
                 }
             }
-            // Popup hamburger ouvert : clic HORS du popup -> on le ferme (modal, on consomme).
-            // (Le clic SUR un item est traite dans build_frame_ui via g_click.)
-            // Popup du cadenas : clic hors de lui (et hors de son bouton, qui le referme
-            // lui-meme) -> on ferme et on consomme.
-            // EXCEPTION : dans le HEADER on suspend le jugement. On y attrape la fenetre pour la
-            // deplacer, et perdre le popup en la bougeant reviendrait a interdire de le lire
-            // ailleurs sur l'ecran ; mais un simple clic, lui, doit bien le fermer. La reponse
-            // n'arrive qu'au relache (lockpop_hdr_resolve).
-            // Popup de recherche dans le contenu : MODAL. Dedans, ses zones traitent le clic
-            // (champ, options, portees, lignes) ; dehors, il se ferme et le clic est consomme --
-            // un clic qui ferme ET agit derriere ferait deux choses pour un geste.
-            if (g_grepop_open) {
-                if (mouse_over_grepop()) {
-                    g_click = 1; g_dblclick = is_dbl;
-                    g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
-                    g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
-                    g_dirty = 1; if (g_ready) render_frame(hwnd);
-                    if (g_grepop_ef.drag || g_grepop_mask_ef.drag) SetCapture(hwnd);
-                    return 0;
-                }
-                if (g_mouse_y < (int)LEAF_TAB_H) {
-                    // Bande de titre : on laisse le clic suivre son cours (deplacement, onglets)
-                    // et l'on tranche au relache, quand on saura si la fenetre a bouge.
-                    RECT rw; GetWindowRect(hwnd, &rw);
-                    g_grepop_hdr_org.x = rw.left; g_grepop_hdr_org.y = rw.top;
-                    g_grepop_hdr = 1;
-                } else {
-                    grepop_close();
-                    g_dirty = 1; if (g_ready) render_frame(hwnd);
-                    return 0;
-                }
+            // (Les fermetures par clic DEHORS -- menu d'application, cadenas, recherche de contenu,
+            //  historique, collections, Aller a, Commandes, Options, menus d'onglet, de colonne et
+            //  du drag droit -- sont faites en tete par popup_button_down. Restent ici les clics
+            //  DEDANS que ces popups traitent eux-memes.)
+            // Popup de recherche dans le contenu : ses zones traitent le clic (champ, options,
+            // portees, lignes).
+            if (g_grepop_open && mouse_over_grepop()) {
+                g_click = 1; g_dblclick = is_dbl;
+                g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
+                g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                if (g_grepop_ef.drag || g_grepop_mask_ef.drag) SetCapture(hwnd);
+                return 0;
             }
-            // Panneau d'historique : dedans -> g_click (les lignes traitent) ; dehors -> ferme.
-            if (g_histpop_open) {
-                if (mouse_over_histpop()) { g_click = 1; g_click_ctrl = (wparam & MK_CONTROL) ? 1 : 0; }
-                else { g_histpop_open = 0; g_dirty = 1; if (g_ready) render_frame(hwnd); return 0; }
-            }
+            // Panneau d'historique : dedans -> g_click (les lignes traitent).
+            if (g_histpop_open && mouse_over_histpop()) { g_click = 1; g_click_ctrl = (wparam & MK_CONTROL) ? 1 : 0; }
             // Le bouton d'historique BASCULE le panneau. Teste avant les boutons de fenetre :
             // il est juste a leur gauche, dans la meme bande de titre.
             if (g_histbtn_x1 > g_histbtn_x0 &&
@@ -2131,91 +2068,15 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 return 0;
             }
             // Panneau des collections : meme partage que celui d'historique -- dedans les lignes
-            // traitent, dehors ca ferme. Un nommage en cours est VALIDE en sortant plutot
-            // qu'abandonne : on vient de creer la collection, la perdre parce qu'on a clique a
-            // cote serait perdre le geste entier.
-            if (g_colpanel_open) {
-                if (mouse_over_colpanel()) { g_click = 1; }
-                else {
-                    if (g_colname_id >= 0) { col_set_name(g_colname_id, g_colname_buf); settings_mark_dirty(); }
-                    g_colname_id = -1;
-                    g_colpanel_open = 0;
-                    g_dirty = 1; if (g_ready) render_frame(hwnd); return 0;
-                }
-            }
-            if (g_lockpop_open && !mouse_over_lockpop() &&
-                !(g_mouse_x >= (int)g_lockbtn_x && g_mouse_x < (int)(g_lockbtn_x + g_lockbtn_w) &&
-                  g_mouse_y >= (int)g_lockbtn_y && g_mouse_y < (int)(g_lockbtn_y + g_lockbtn_h))) {
-                if (g_mouse_y < (int)LEAF_TAB_H) {
-                    RECT rw; GetWindowRect(hwnd, &rw);
-                    g_lockpop_hdr_org.x = rw.left; g_lockpop_hdr_org.y = rw.top;
-                    g_lockpop_hdr = 1;
-                } else {
-                    g_lockpop_open = 0; g_dirty = 1; if (g_ready) render_frame(hwnd);
-                    return 0;
-                }
-            }
-            if (g_hampop_open && !mouse_over_hampop() && !mouse_over_goto()) {
-                g_hampop_open = 0; g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
-            }
-            // Popup "Aller a..." MODAL : clic hors de la boite -> ferme SEULEMENT (et consomme :
-            // rien derriere n'est cliquable). EXCEPTION : le HEADER (barre d'onglets) reste
-            // utilisable SANS fermer le popup -> on laisse le clic continuer.
-            if (g_goto_open && !mouse_over_goto() && g_mouse_y >= (int)LEAF_TAB_H) {
-                g_goto_open = 0; g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
-            }
-            // Menu des onglets : clic dedans -> g_click (les items traitent) ; dehors -> ferme.
-            if (g_tabmenu_open) {
-                if (mouse_over_tabmenu()) {
-                    g_click = 1;
-                    g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
-                    g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
-                } else {
-                    g_tabmenu_open = 0;
-                }
-                g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
-            }
-            if (g_colpop_open) {   // menu d'en-tete de colonne : dedans -> g_click (l'item traite) ; dehors -> ferme
-                if (mouse_over_colmenu()) {
-                    g_click = 1;
-                    g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
-                    g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
-                } else {
-                    g_colpop_open = 0;
-                }
-                g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
-            }
-            // Menu du drag droit : clic dedans -> g_click (les items traitent) ; dehors -> annule.
-            if (g_rdrop_pending) {
-                if (mouse_over_rdmenu()) {
-                    g_click = 1;
-                    g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
-                    g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
-                } else {
-                    dnd_rdrop_finish(0);
-                }
-                g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
-            }
-            // Palette de commandes MODALE : clic hors de la boite -> ferme (et consomme).
-            if (g_cmd_open && !mouse_over_cmd()) {
-                g_cmd_open = 0; g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
-            }
-            // Popup OPTIONS modal : clic dedans -> g_click (les lignes traitent) ; dehors -> ferme.
-            if (g_opt_open) {
-                if (mouse_over_opt()) {
-                    g_click = 1;
-                    g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
-                    g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
-                } else {
-                    g_opt_open = 0;
-                    g_opt_drop = -1;
-                }
+            // traitent.
+            if (g_colpanel_open && mouse_over_colpanel()) { g_click = 1; }
+            // Menus d'onglet, d'en-tete de colonne, du drag droit, et popup Options : dedans ->
+            // g_click (les items traitent).
+            if ((g_tabmenu_open && mouse_over_tabmenu()) || (g_colpop_open && mouse_over_colmenu()) ||
+                (g_rdrop_pending && mouse_over_rdmenu()) || (g_opt_open && fc_over_opt())) {
+                g_click = 1;
+                g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
+                g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
@@ -2244,7 +2105,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     return 0;
                 }
                 // Ailleurs dans le popup (lignes) : on pose g_click, le popup traite (la liste
-                // derriere est deja neutralisee par !mouse_over_goto()).
+                // derriere est deja neutralisee par fc_hover_blocked()).
                 g_click = 1;
                 g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
                 g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
@@ -2273,6 +2134,18 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
+            // Clic DANS un autre popup (menu contextuel, menu d'application, cadenas, filtre par
+            // type, dialogue) : il est a lui, le chrome ne doit pas le prendre au passage.
+            // (Historique et collections laissent leur clic suivre son cours, comme avant.)
+            if (pop == POPUP_INSIDE && !(g_histpop_open && mouse_over_histpop()) &&
+                !(g_colpanel_open && mouse_over_colpanel())) {
+                g_click = 1; g_dblclick = is_dbl;
+                g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
+                g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                if (g_tfpop_ef.drag) SetCapture(hwnd);   // selection glissee dans le champ du filtre
+                return 0;
+            }
             // 0-) Bande TITRE (frame custom) : zone vide a gauche des onglets -> on DEPLACE la
             //     fenetre (delegue au systeme : double-clic = agrandir, accroche aux bords).
             int cap_left  = g_mouse_x < (int)fmaxf(g_content_left + TABS_LGAP, SB_BTNZONE);
@@ -2289,13 +2162,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 if (is_dbl) { ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE); return 0; }  // double-clic titre = agrandir/restaurer
                 ReleaseCapture();
                 SendMessageA(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, lparam);   // BLOQUE jusqu'au relache
-                lockpop_hdr_resolve(hwnd);   // ce chemin AVALE le relache : c'est ici qu'on tranche
-                grepop_hdr_resolve(hwnd);
-                if (g_bcpop_hdr_t) {   // popup du fil d'Ariane ouvert : clic rapide = fermer, maintien = garder
-                    if (GetTickCount64() - g_bcpop_hdr_t < 250) g_bcpop_open = 0;
-                    g_bcpop_hdr_t = 0;
-                    g_dirty = 1; if (g_ready) render_frame(hwnd);
-                }
+                fc_popup_title_resolve(hwnd);   // ce chemin AVALE le relache : c'est ici qu'on tranche
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
             // 0pre) Frontiere de la barre laterale. AVANT tout le reste : la bande recouvre le
@@ -2364,13 +2232,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                             if (is_dbl) { ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE); return 0; }  // double-clic = agrandir/restaurer
                             ReleaseCapture();
                             SendMessageA(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, lparam);   // BLOQUE jusqu'au relache
-                            lockpop_hdr_resolve(hwnd);   // ce chemin AVALE le relache : c'est ici qu'on tranche
-                            grepop_hdr_resolve(hwnd);
-                            if (g_bcpop_hdr_t) {   // popup du fil d'Ariane ouvert : clic rapide = fermer, maintien = garder
-                                if (GetTickCount64() - g_bcpop_hdr_t < 250) g_bcpop_open = 0;
-                                g_bcpop_hdr_t = 0;
-                                g_dirty = 1; if (g_ready) render_frame(hwnd);
-                            }
+                            fc_popup_title_resolve(hwnd);   // ce chemin AVALE le relache : c'est ici qu'on tranche
+                            g_dirty = 1; if (g_ready) render_frame(hwnd);
                             return 0;
                         }
                         g_pdrag_armed = 1; g_pdrag_leaf = strip;   // split : drag du panneau
@@ -2397,8 +2260,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // L'appui n'avait pas active la fenetre (cf. WM_MOUSEACTIVATE) : c'etait un clic,
             // pas un glissement, elle vient devant maintenant.
             if (g_activate_pending == WM_LBUTTONDOWN) { g_activate_pending = 0; SetForegroundWindow(hwnd); }
-            lockpop_hdr_resolve(hwnd);   // clic dans le header qui n'a pas pris la fenetre (onglets)
-            grepop_hdr_resolve(hwnd);
+            fc_popup_title_resolve(hwnd);   // appui dans la bande de titre qui n'a pas pris la fenetre (onglets)
             g_fdrag_arm = 0;   // press sur une ligne relache sans mouvement : simple clic
             if (g_selrun_drag) {   // fin de l'extension d'une plage (deja peinte, image par image)
                 g_selrun_drag = 0; g_selrun_pane = -1;
@@ -2448,11 +2310,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_goto_sbdrag = 0; g_bcpop_sbdrag = 0; g_cmd_sbdrag = 0; ReleaseCapture();
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
-            }
-            if (g_bcpop_hdr_t) {   // press bande titre avec popup du fil d'Ariane ouvert
-                if (GetTickCount64() - g_bcpop_hdr_t < 250) g_bcpop_open = 0;   // clic rapide = fermer
-                g_bcpop_hdr_t = 0;
-                g_dirty = 1;      // (on ne consomme pas : l'onglet clique s'active normalement)
             }
             if (g_winbtn_armed >= 0) {   // bouton fenetre arme : agir SEULEMENT si relache dessus
                 int armed = g_winbtn_armed; g_winbtn_armed = -1;
@@ -2579,7 +2436,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         case WM_MBUTTONDOWN:
             g_mouse_x = (int)(short)LOWORD(lparam);
             g_mouse_y = (int)(short)HIWORD(lparam);
-            if (g_colpop_open) g_colpop_open = 0;
+            {   // popups : un clic du milieu DEHORS les ferme et agit la ou il tombe ; dedans, rien
+                RECT rw; GetWindowRect(hwnd, &rw);
+                if (popup_button_down(2, 0, rw.left, rw.top) == POPUP_INSIDE) return 0;
+            }
             g_mclick = 1;
             g_dirty = 1; if (g_ready) render_frame(hwnd);
             return 0;
@@ -2588,19 +2448,17 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             g_mouse_x = (int)(short)LOWORD(lparam);
             g_mouse_y = (int)(short)HIWORD(lparam);
             g_rdown_consumed = 0;
-            if (g_goto_open) {   // Go To modal : clic droit = fermer si hors popup, JAMAIS de menu derriere
-                if (!mouse_over_goto() && g_mouse_y >= (int)LEAF_TAB_H) g_goto_open = 0;
-                g_rdown_consumed = 1;   // et pas de menu au relachement
-                g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
+            {   // Popups : un clic droit DEHORS les ferme et agit la ou il tombe (il ouvre au
+                // relachement le menu de ce qu'il vise : d'un menu a l'autre en un geste).
+                RECT rw; GetWindowRect(hwnd, &rw);
+                if (popup_button_down(1, 0, rw.left, rw.top) == POPUP_INSIDE) {
+                    // Dedans : le menu du drag droit s'annule ; ailleurs, pas de menu par-dessus.
+                    if (g_rdrop_pending) dnd_rdrop_finish(0);
+                    g_rdown_consumed = 1;
+                    g_dirty = 1; if (g_ready) render_frame(hwnd);
+                    return 0;
+                }
             }
-            if (g_rdrop_pending) {   // menu "Copier/Deplacer ici" ouvert : clic droit = annuler
-                dnd_rdrop_finish(0);
-                g_rdown_consumed = 1;
-                g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
-            }
-            if (g_colpop_open) g_colpop_open = 0;   // clic droit : ferme le menu de colonne (rouvre au relachement si sur un en-tete)
             // Le MENU contextuel s'ouvre au RELACHEMENT (WM_RBUTTONUP), comme l'Explorateur :
             // le press peut devenir un DRAG DROIT (la build arme g_rdrag_arm sur une ligne).
             g_rpress = 1;
@@ -2677,7 +2535,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 if (g_sbdrag)       { SetCursor(LoadCursor(NULL, IDC_SIZEWE)); return TRUE; }
                 if (inspector_pan_at((int)pt.x, (int)pt.y)) { SetCursor(LoadCursor(NULL, IDC_SIZEALL)); return TRUE; }
 
-                // Un popup MODAL est ouvert : aucune des zones testees ci-dessous n'est
+                // Un popup est ouvert (cf. popup.h) : aucune des zones testees ci-dessous n'est
                 // atteignable -- le clic y est consomme par le popup, ou le ferme. Y proposer un
                 // curseur de redimensionnement est donc toujours faux. C'est ce qui faisait
                 // apparaitre une double fleche quand un bouton du popup tombait au-dessus d'un
@@ -2690,9 +2548,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 // suivant, quand la position rattrapait la realite.
                 //
                 // Place APRES les glissements en cours : ceux-la gardent leur curseur, un drag
-                // demarre ne pouvant de toute facon pas coexister avec un popup modal.
-                if (g_cmd_open || g_opt_open || g_goto_open || g_menu_open ||
-                    g_bcpop_open || g_netadd_open) {
+                // demarre ne pouvant de toute facon pas coexister avec un popup.
+                if (popup_any_open() || g_netadd_open) {
                     // Une exception : le CHAMP DE SAISIE du popup lui-meme (ui_modal_field), qui
                     // garde son I-beam. Hit-teste a `pt`, position REELLE lue plus haut.
                     appwin_modal_cursor(pt.x, pt.y);
@@ -2767,6 +2624,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             break;
 
         case WM_KEYDOWN: {
+            // Popups (cf. ui/popup.h) : Echap qui ferme un popup n'agit pas une seconde fois
+            // derriere, et un petit menu au premier plan se ferme a Echap et avale les touches.
+            if (popup_key_down((unsigned)wparam, VK_ESCAPE)) {
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             // Dialogue "retirer ce marque-page ?" : MODAL, il prend TOUT le clavier. Avant, il ne
             // repondait qu'a la souris -- ni Echap, ni Entree : on ne pouvait pas en sortir au clavier.
             if (g_bm_confirm) {
@@ -2832,24 +2695,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
-            if (g_tabmenu_open) {   // menu des onglets : Echap ferme, le reste est avale
-                if (wparam == VK_ESCAPE) g_tabmenu_open = 0;
-                g_dirty = 1;
-                return 0;
-            }
-            if (g_colpop_open) {   // menu d'en-tete de colonne : Echap ferme, le reste est avale
-                if (wparam == VK_ESCAPE) g_colpop_open = 0;
-                g_dirty = 1;
-                return 0;
-            }
-            if (g_histpop_open) {
-                switch (wparam) {
-                    case VK_ESCAPE: g_histpop_open = 0; break;
-                    default: break;
-                }
-                g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
-            }
+            // (Menu des onglets, d'en-tete de colonne, historique, cadenas, menu d'application,
+            //  menu du drag droit : popups SIMPLES, traites par popup_key_down ci-dessus.)
             // Popup de recherche dans le contenu : il prend TOUT le clavier. Les fleches parcourent
             // les resultats sans quitter le champ (Entree ouvre), Tab passe au masque, Ctrl+Debut/Fin
             // vont aux bouts de la liste, le reste edite le champ qui a le focus. La frappe arrive
@@ -2943,11 +2790,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 (wparam == VK_OEM_PLUS || wparam == VK_ADD)) {
                 g_colfit_all = 1;
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
-            }
-            if (g_rdrop_pending) {   // menu du drag droit : Echap annule, le reste est avale
-                if (wparam == VK_ESCAPE) dnd_rdrop_finish(0);
-                g_dirty = 1;
                 return 0;
             }
             // Dropdown du fil d'Ariane : Haut/Bas = liste ; Entree = activer ; Echap = fermer ;
@@ -3436,6 +3278,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         }
 
         case WM_CHAR: {
+            // Caractere Echap d'une touche qui a deja ferme un popup, ou frappe sous un petit menu.
+            if (popup_char((unsigned)wparam)) return 0;
             if (g_bm_confirm) return 0;   // dialogue modal : ses touches sont deja traitees (WM_KEYDOWN)
             unsigned int c = (unsigned int)wparam;
 
@@ -3643,12 +3487,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 return 0;
             }
 
-            // Hors champ de filtre : Echap (menu > inspector > deselection), Retour arriere
-            // = remonter, Espace = inspector (preview de la selection).
+            // Hors champ de filtre : Echap (inspector > deselection ; un popup ouvert l'a deja
+            // pris, cf. popup_char), Retour arriere = remonter, Espace = inspector (preview).
             if (c == 27) {
-                if (g_hampop_open) g_hampop_open = 0;
-                else if (g_menu_open) g_menu_open = 0;
-                else if (inspector_is_open()) inspector_close();
+                if (inspector_is_open()) inspector_close();
                 else {
                     FileList *fl = pane_list(P);
                     int any = 0;
@@ -5233,7 +5075,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         // Hit-test (clic / double-clic / clic droit) sur une cellule.
         int mouse_in = (g_mouse_x >= list_x && g_mouse_x < list_x + inner_w - (has_bar ? SBAR_W : 0.0f) && !on_bar &&
                         g_mouse_y >= list_y && g_mouse_y < list_y + list_h &&
-                        !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open);
+                        !fc_hover_blocked());
         int gclick_on = 0, grclick_on = 0;
         if (mouse_in && (g_click || g_dblclick || g_rclick || g_rpress)) {
             FileList *gfl = pane_list(pane); int *gflt = pane_filt(pane);
@@ -5325,8 +5167,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     // de l'interface, donc colhead_hit est faux de lui-meme.
     int colhead_hit = (g_mouse_x >= list_x && g_mouse_x < list_x + row_w &&
                        g_mouse_y >= colhead_y && g_mouse_y < colhead_y + ROW_H &&
-                       !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() &&
-                       !mouse_over_hampop() && !g_bcpop_open && !g_goto_open);
+                       !fc_hover_blocked());
 
     // Zones des barres de separation, pour le curseur <-> (WM_SETCURSOR) : k>=1, la premiere
     // colonne n'a pas de barre. Enregistrees CHAQUE frame (positions finales).
@@ -5658,7 +5499,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     // Le hit-test des lignes ignore la colonne de la barre de scroll.
     int mouse_in_list = (g_mouse_x >= list_x && g_mouse_x < list_x + inner_w && !on_bar &&
                          g_mouse_y >= list_y && g_mouse_y < list_y + list_h &&
-                         !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open);
+                         !fc_hover_blocked());
 
     ui_push_at(ui, list_x, list_y, inner_w, list_h);   // conteneur (definit le clip)
     Box **rows = arena_push_array(&g_frame_arena, Box *, vis > 0 ? vis : 1);
@@ -7253,8 +7094,7 @@ static int tm_cell(const Theme *th, Pane *pane, int di, float rx, float ry, floa
     int *flt = pane_filt(pane);
     FileEntry *e = &fl->entries[flt[di]];
     int hov = g_mouse_x >= rx && g_mouse_x < rx + rw && g_mouse_y >= ry && g_mouse_y < ry + rh &&
-              !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() &&
-              !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
+              !fc_hover_blocked();
 
     Color base;
     if (e->is_dir) {   // dossier : accent adouci (ressort des fichiers pastel)
@@ -7576,8 +7416,7 @@ static void emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
         float aw = font_text_width(f, acts);
         float ax = cx - aw * 0.5f;
         int hov = g_mouse_x >= ax && g_mouse_x < ax + aw && g_mouse_y >= y && g_mouse_y < y + lh &&
-                  !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() &&
-                  !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
+                  !fc_hover_blocked();
         font_emit_text(&g_small_arena, f, acts, ax, y, COL(th->accent), clx, cly, clw, clh);
         if (hov)   // un lien doit se signaler AVANT le clic : soulignement au survol
             push_rect(&g_small_arena, ax, y + lh - 1.0f * g_dpi_scale, aw,
@@ -8283,7 +8122,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             int hov = g_mouse_x >= x && g_mouse_x < x + tile_w &&
                       g_mouse_y >= y && g_mouse_y < y + tile_h &&
                       g_mouse_y >= cly && g_mouse_y < cly + clh &&
-                      !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
+                      !fc_hover_blocked();
             int is_sel   = (pane->anchor   == di);   // SELECTIONNE -> carte pleine (persiste, comme un fichier)
             int is_focus = (pane->selected == di);   // FOCUS seul -> anneau (apres un clic dans le vide)
             if (hov && g_click)    { pane->selected = di; pane->anchor = di; hit_tile = 1; }  // selectionne + focus
@@ -8378,7 +8217,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                       g_mouse_x < clx + clw - (v->has_bar ? SBAR_W : 0.0f) &&
                       g_mouse_y >= cyc && g_mouse_y < cyc + chh &&
                       g_mouse_y >= cly && g_mouse_y < cly + clh &&
-                      !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
+                      !fc_hover_blocked();
             char gpath[1024]; entry_abs_path(pane, ei, gpath, sizeof(gpath));
             unsigned glcol = labelcolor_get(gpath);
             // Modes compacts : fin separateur horizontal entre elements (facon Details).
@@ -8480,7 +8319,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // Chevron de tri visible SEULEMENT quand la souris est sur l'en-tete (pas affiche au repos).
         int hdr_hov = g_mouse_y >= (int)colhead_y && g_mouse_y < (int)(colhead_y + ROW_H) &&
                       g_mouse_x >= (int)v->list_x && g_mouse_x < (int)(v->list_x + v->inner_w) &&
-                      !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
+                      !fc_hover_blocked();
         // Dessine le chevron de tri juste apres le libelle `lbl` de la colonne (SC) en (X), largeur (W).
         #define SORT_ARROW(SC, X, W) do {                                                              \
             if (pane->sort_col == (SC) && hdr_hov)                                                     \
@@ -8529,7 +8368,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         }
         {
             float hr = v->list_x + v->inner_w - (v->has_bar ? SBAR_W : 0.0f);   // bord droit utile
-            int in_hdr = !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open &&
+            int in_hdr = !fc_hover_blocked() &&
                          v->hdrag_j < 0 &&   // pas de survol d'en-tete pendant un drag de titre
                          !g_colresize_on &&  // ...ni pendant un redimensionnement de colonne
                          g_mouse_y >= colhead_y && g_mouse_y < colhead_y + ROW_H &&
@@ -8815,7 +8654,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                   g_mouse_x < v->list_x + v->inner_w - (v->has_bar ? SBAR_W : 0.0f) &&
                   g_mouse_y >= row->y && g_mouse_y < row->y + row_h &&
                   !(g_texp_path[0] && g_texp_pane == (int)(pane - g_tabs) && (first + k) > v->anim_P) &&   // pas de survol sur les lignes EN MOUVEMENT (le dossier parent survole GARDE son hover)
-                  !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
+                  !fc_hover_blocked();
         // Une ligne en edition ne porte NI crochet NI lavis de selection : le champ dit deja
         // qu'elle est prise, et pendant un lot le crochet doublerait exactement la rangee de
         // champs. Les deux ensemble donnaient un empilement illisible.
@@ -8991,8 +8830,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             int cb_over = g_mouse_x >= (int)(x_name_r - 2.0f * g_dpi_scale) &&
                           g_mouse_x <  (int)(x_name_r + 18.0f * g_dpi_scale) &&
                           g_mouse_y >= row->y && g_mouse_y < row->y + row_h &&
-                          !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() &&
-                          !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
+                          !fc_hover_blocked();
             // Reglage "Cases de selection" : desactive -> la case ne remplace jamais l'icone
             // (l'icone du fichier reste visible en toute circonstance).
             if (g_show_checkboxes && (cb_over || (rsel && sel_multi))) {
@@ -9203,8 +9041,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             const char *loc = rel[0] ? rel : ".";
             int lochov = g_mouse_x >= (int)x_type && g_mouse_x < (int)x_sd3 &&
                          g_mouse_y >= row->y && g_mouse_y < row->y + row_h &&
-                         !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() &&
-                         !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
+                         !fc_hover_blocked();
             if (lochov) g_hover_link = 1;
             Color locc = lochov ? th->accent : (rsel ? sel_d : th->text_dim);
             font_emit_text(&g_small_arena, &g_menu_font, loc, x_type, ty_s, COL(locc),
@@ -9273,8 +9110,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     files_path_up(pdir);
                     int phov = g_mouse_x >= (int)cx && g_mouse_x < (int)(cx + cw - 6) &&
                                g_mouse_y >= row->y && g_mouse_y < row->y + row_h &&
-                               !mouse_over_tfpop() && !mouse_over_viewpop() && !mouse_over_menu() &&
-                               !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
+                               !fc_hover_blocked();
                     if (phov) g_hover_link = 1;
                     Color pc = phov ? th->accent : cdim;
                     font_emit_text(&g_small_arena, &g_menu_font, pdir, cx, ty_s, COL(pc), cx, cy, cw - 6, ch);
@@ -10491,9 +10327,6 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
 
 // --- Popup "Aller a..." (Go To) ---
 static int mouse_over_goto(void) {
-    // Couvre AUSSI le popup Commandes (mutuellement exclusif) : toutes les gardes du survol/clic
-    // de la liste/sidebar testent !mouse_over_goto(), donc ceci les protege des deux popups.
-    if (mouse_over_cmd() || mouse_over_tabsw() || mouse_over_opt() || mouse_over_tabmenu() || mouse_over_rdmenu() || mouse_over_colmenu()) return 1;
     return g_goto_open && g_mouse_x >= g_goto_rx && g_mouse_x < g_goto_rx + g_goto_rw &&
            g_mouse_y >= g_goto_ry && g_mouse_y < g_goto_ry + g_goto_rh;
 }
@@ -13484,7 +13317,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             float rhrh = g_font.line_height + 4.0f;
             int rchov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
                         g_mouse_y >= sy && g_mouse_y < sy + rhrh &&
-                        !mouse_over_hampop() && !g_bcpop_open && !mouse_over_goto();
+                        !fc_hover_blocked();
             if (rchov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
             if (rchov) {
                 float t = 1.0f, rr = 6.0f;
@@ -13509,7 +13342,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     const char *label = recent_label(ri, klb, sizeof(klb));
                     int rhov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
                                g_mouse_y >= sy && g_mouse_y < sy + row_h &&
-                               !mouse_over_hampop() && !g_bcpop_open && !mouse_over_goto();
+                               !fc_hover_blocked();
                     if (rhov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
                     if (rhov) {
                         float t = 1.0f, rr = 6.0f;
@@ -13560,7 +13393,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             float bhrh = g_font.line_height + 4.0f;
             int bmhov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
                         g_mouse_y >= sy && g_mouse_y < sy + bhrh &&
-                        !mouse_over_hampop() && !g_bcpop_open && !mouse_over_goto();
+                        !fc_hover_blocked();
             if (bmhov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
             if (bmhov) {
                 float t = 1.0f, rr = 6.0f;
@@ -13585,7 +13418,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     Bookmark *b = &g_bm[bi];
                     int rhov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
                                g_mouse_y >= sy && g_mouse_y < sy + row_h &&
-                               !mouse_over_hampop() && !g_bcpop_open && !mouse_over_goto();
+                               !fc_hover_blocked();
                     if (rhov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
                     float trx = sx + sw - 22.0f;
                     int on_trash = rhov && g_mouse_x >= trx && g_mouse_x < trx + 18.0f * g_dpi_scale;
@@ -13693,7 +13526,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 // sous leur nom. L'icone et le nom restent dans le haut (row_h).
                 float rh = e->is_drive ? row_h + 10.0f : row_h;
                 int hov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
-                          g_mouse_y >= sy && g_mouse_y < sy + rh && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
+                          g_mouse_y >= sy && g_mouse_y < sy + rh && !fc_hover_blocked();
                 if (hov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
                 int current  = (i == cur_idx);
                 int selected = (g_sb_sel_path[0] && _stricmp(g_sb_sel_path, e->path) == 0);   // clic sur l'entree -> bleu
@@ -14640,7 +14473,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
     // Sur un popup (menu hamburger / Go To / Commandes), le curseur reste STANDARD : ces overlays
     // couvrent la sidebar/liste dont la detection de survol a (a tort) pose g_hover_link.
-    if (mouse_over_hampop() || mouse_over_goto() || mouse_over_cmd()) g_hover_link = 0;
+    if (popup_over()) g_hover_link = 0;
 
     // Badge du DRAG-AND-DROP : suit le curseur ; dit l'action (Deplacer/Copier/Ranger vers X)
     // et, apres un spring, les touches de sortie (Ret. arr. = defaire, Echap = tout annuler).
@@ -15180,6 +15013,7 @@ static void watcher_drain(void) {
 static void render_frame(HWND hwnd) {
     if (g_minimized) return;   // fenetre reduite : rien a presenter (et Present invisible = device perdu)
     appwin_fp_guard();
+    popup_sync();   // pile des popups : ouvertures de la frame precedente, un seul a la fois
     double _t_frame = now_ms();
     { static double _aprev = 0.0;   // delta-temps des animations (clamp apres une pause -> pas de saut)
       g_anim_dt = (_aprev > 0.0) ? (float)((_t_frame - _aprev) / 1000.0) : 0.0f;
@@ -15807,6 +15641,72 @@ static int fc_handoff(const char *dir) {
     return res != 0;   // 0 = le receveur a REFUSE (reglage desactive) : on ouvre notre fenetre
 }
 
+// =============================== § Popups ===================================================
+// Chaque popup est DECRIT au kit (ui/popup.h) : drapeau d'ouverture, survol, fermeture. Le kit en
+// tire la pile des popups ouverts, et les memes regles pour tous -- clic hors d'eux, Echap,
+// clic droit, molette et survol bloques dessous, un seul a la fois.
+static void fc_menu_close(void)     { g_menu_open = 0; shellmenu_free(); }
+// Un choix deja fait (g_rdrop_do) attend la frame suivante pour s'executer : ne pas l'annuler.
+static void fc_rdrop_close(void)    { if (g_rdrop_do < 0) dnd_rdrop_finish(0); }
+static void fc_opt_close(void)      { g_opt_open = 0; g_opt_drop = -1; }
+// Un nommage en cours est VALIDE en sortant plutot qu'abandonne : on vient de creer la
+// collection, la perdre parce qu'on a clique a cote serait perdre le geste entier.
+static void fc_colpanel_close(void) {
+    if (g_colname_id >= 0) { col_set_name(g_colname_id, g_colname_buf); settings_mark_dirty(); }
+    g_colname_id = -1;
+    g_colpanel_open = 0;
+}
+static void fc_bm_confirm_close(void) { g_bm_confirm = 0; g_bm_confirm_idx = -1; focus_set(0); }
+// Le popup Options COMPREND sa liste de valeurs, qui deborde de la carte : un clic sur une valeur
+// hors de la carte n'est pas un clic "dehors".
+static int fc_over_opt(void) {
+    return mouse_over_opt() ||
+           (g_opt_open && g_opt_drop >= 0 &&
+            g_mouse_x >= g_opt_drop_rx && g_mouse_x < g_opt_drop_rx + g_opt_drop_rw &&
+            g_mouse_y >= g_opt_drop_ry && g_mouse_y < g_opt_drop_ry + g_opt_drop_rh);
+}
+static int fc_over_bm_confirm(void) {
+    if (!g_bm_confirm) return 0;
+    float px, py, pw, ph, ox, oy, ow, oh, ax, ay, aw, ah;
+    bm_confirm_geom(g_surf_w, g_surf_h, &px, &py, &pw, &ph, &ox, &oy, &ow, &oh, &ax, &ay, &aw, &ah);
+    return g_mouse_x >= px && g_mouse_x < px + pw && g_mouse_y >= py && g_mouse_y < py + ph;
+}
+
+static Popup g_popups[] = {
+    { &g_menu_open,       mouse_over_menu,     fc_menu_close,       0 },
+    { &g_colpop_open,     mouse_over_colmenu,  NULL,                POPUP_SIMPLE },
+    { &g_tabmenu_open,    mouse_over_tabmenu,  NULL,                POPUP_SIMPLE },
+    { &g_rdrop_pending,   mouse_over_rdmenu,   fc_rdrop_close,      POPUP_SIMPLE },
+    { &g_hampop_open,     mouse_over_hampop,   NULL,                POPUP_SIMPLE },
+    { &g_histpop_open,    mouse_over_histpop,  NULL,                POPUP_SIMPLE },
+    { &g_lockpop_open,    mouse_over_lockpop,  NULL,                POPUP_SIMPLE },
+    { &g_colpanel_open,   mouse_over_colpanel, fc_colpanel_close,   0 },
+    { &g_tabsw_open,      mouse_over_tabsw,    NULL,                0 },
+    { &g_tfpop_open,      mouse_over_tfpop,    NULL,                0 },
+    { &g_bcpop_open,      mouse_over_bcpop,    NULL,                POPUP_MODAL },
+    { &g_goto_open,       mouse_over_goto,     NULL,                POPUP_MODAL },
+    { &g_cmd_open,        mouse_over_cmd,      NULL,                POPUP_MODAL },
+    { &g_opt_open,        fc_over_opt,         fc_opt_close,        POPUP_MODAL },
+    { &g_grepop_open,     mouse_over_grepop,   grepop_close,        POPUP_MODAL },
+    { &g_bm_confirm,      fc_over_bm_confirm,  fc_bm_confirm_close, POPUP_MODAL },
+};
+
+static void fc_popups_register(void) {
+    for (int i = 0; i < (int)(sizeof(g_popups) / sizeof(g_popups[0])); i++) popup_register(&g_popups[i]);
+}
+
+// Le survol et la molette s'arretent ici : sur un popup, sous un popup modal, ou sur le popup de
+// taille d'affichage (affiche au survol, il n'a pas d'ouverture a gerer).
+static int fc_hover_blocked(void) { return popup_blocks() || mouse_over_viewpop(); }
+
+// Position de la fenetre a l'ecran, pour la regle de la bande de titre (cf. popup.h).
+static void fc_popup_title_resolve(HWND hwnd) {
+    int before = popup_any_open();
+    RECT rw; GetWindowRect(hwnd, &rw);
+    popup_title_resolve(rw.left, rw.top);
+    if (popup_any_open() != before) g_dirty = 1;
+}
+
 // =============================== Crochets du squelette ======================================
 // La boucle, la fenetre et la cadence appartiennent au kit (ui/appwin.c). File Comet n'y
 // branche que ce qui lui est propre.
@@ -16116,6 +16016,7 @@ int main(int argc, char **argv) {
     BOOT_STEP("modules de fond");
     settings_load();
     BOOT_STEP("reglages");
+    fc_popups_register();   // comportement commun des popups (cf. § Popups)
     // places_init a tourne AVANT settings_load : la section reseau a donc ete batie alors que
     // la liste des emplacements saisis etait encore vide. On la rebatit maintenant qu'ils sont
     // relus -- sans quoi ils ne reapparaitraient qu'apres un changement de langue.
