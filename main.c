@@ -998,6 +998,9 @@ static float g_opt_rows_y0, g_opt_rows_vh; // fenetre visible des lignes (calcul
 static char  g_opt_fonts[OPT_FONTS_MAX][FONT_FAMILY_MAX];
 static int   g_opt_fonts_n = -1;          // -1 = pas encore enumere
 static float g_opt_drop_scroll = 0.0f;    // defilement du dropdown (listes longues)
+static ScrollView g_tfpop_sv;              // barre du popup de filtre par type (cf. ui/scroll.h)
+static ScrollView g_grepop_sv;             // barre des resultats de la recherche de contenu
+static ScrollView g_optdrop_sv;            // sa barre (cf. ui/scroll.h)
 static float g_opt_drop_rx, g_opt_drop_ry, g_opt_drop_rw, g_opt_drop_rh;   // rect dessine (molette)
 static int   g_font_rebuild_pending = 0;   // rebuild de police DIFFERE en debut de frame (jamais
                                            // pendant l'emission : les shapes referencent l'atlas)
@@ -1797,8 +1800,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     g_mouse_x >= g_opt_drop_rx && g_mouse_x < g_opt_drop_rx + g_opt_drop_rw &&
                     g_mouse_y >= g_opt_drop_ry && g_mouse_y < g_opt_drop_ry + g_opt_drop_rh) {
                     if (g_opt_drop_scroll < 0.0f) g_opt_drop_scroll = 0.0f;
-                    g_opt_drop_scroll -= (float)delta / 120.0f * (UI_H_MENU_ROW * g_dpi_scale) * 3.0f;
-                    g_dirty = 1; if (g_ready) render_frame(hwnd);
+                    scroll_wheel(&g_optdrop_sv, delta, UI_H_MENU_ROW * g_dpi_scale * 3.0f);
+                    if (g_ready) render_frame(hwnd);
                     return 0;
                 }
                 if (mouse_over_opt()) {
@@ -1833,7 +1836,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (g_grepop_open) {
                 if (mouse_over_grepop() && g_mouse_y >= (int)g_grepop_list_y &&
                     g_mouse_y < (int)(g_grepop_list_y + g_grepop_list_h))
-                    g_grepop_scroll -= (float)delta / 120.0f * g_grepop_rowh * 3.0f;
+                    scroll_wheel(&g_grepop_sv, delta, g_grepop_rowh * 3.0f);
                 g_dirty = 1;
                 if (g_ready) render_frame(hwnd);
                 return 0;
@@ -1841,7 +1844,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // Popup de filtre par type sous la souris : on defile SA liste (pas le panneau).
             if (g_tfpop_open && g_mouse_x >= g_tfpop_rx && g_mouse_x < g_tfpop_rx + g_tfpop_rw &&
                 g_mouse_y >= g_tfpop_ry && g_mouse_y < g_tfpop_ry + g_tfpop_rh) {
-                g_tfpop_scroll -= (float)delta / 120.0f * TFPOP_ROW_H * 2.0f;
+                scroll_wheel(&g_tfpop_sv, delta, TFPOP_ROW_H * 2.0f);
                 g_dirty = 1;
                 if (g_ready) render_frame(hwnd);
                 return 0;
@@ -2008,7 +2011,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
                 g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
-                if (g_grepop_ef.drag || g_grepop_mask_ef.drag) SetCapture(hwnd);
+                if (g_grepop_ef.drag || g_grepop_mask_ef.drag || scroll_dragging()) SetCapture(hwnd);
                 return 0;
             }
             // Panneau d'historique : dedans -> g_click (les lignes traitent).
@@ -6384,16 +6387,17 @@ static int draw_grepop(const Theme *th, int w, int h) {
     int   n = g_grepop_res.n;
     int   st_done = 0, st_total = 0;
     int   status = grepop_status(&st_done, &st_total);
-    {   // Defilement borne ; la selection venue du clavier est amenee a l'ecran.
-        float maxs = (float)n * rowh - listh; if (maxs < 0.0f) maxs = 0.0f;
+    {   // Defilement : la selection venue du clavier est amenee a l'ecran. Barre (style CARTE) :
+        // bornes, glisser, clic sur la piste -- avant les lignes, qui s'arretent a sa gouttiere
+        // (elle ne recouvre donc rien, et peut etre dessinee tout de suite).
         if (g_grepop_reveal && g_grepop_sel >= 0) {
             g_grepop_reveal = 0;
-            float st = (float)g_grepop_sel * rowh, sb = st + rowh;
-            if (st < g_grepop_scroll)            g_grepop_scroll = st;
-            else if (sb > g_grepop_scroll + listh) g_grepop_scroll = sb - listh;
+            g_grepop_scroll = scroll_reveal(g_grepop_scroll, listh, (float)g_grepop_sel * rowh, rowh);
         }
-        if (g_grepop_scroll > maxs) g_grepop_scroll = maxs;
-        if (g_grepop_scroll < 0.0f) g_grepop_scroll = 0.0f;
+        scroll_layout(&g_grepop_sv, &SCROLL_CARD, &g_grepop_scroll, lx, listy, lw, listh, (float)n * rowh);
+        scroll_input(&g_grepop_sv, &SCROLL_CARD);
+        count += scroll_draw(&g_frame_arena, th, &SCROLL_CARD, &g_grepop_sv, 1.0f, lx, listy, lw, listh, NULL);
+        if (g_grepop_sv.has_bar) lw -= scroll_gutter(&SCROLL_CARD);
     }
     if (n == 0 && status == 0 && g_grepop_query[0] && grepop_set_count() > 0) {
         const char *msg = tr(STR_GREP_NONE);
@@ -6408,7 +6412,8 @@ static int draw_grepop(const Theme *th, int w, int h) {
     for (int i = first; i < first + nvis && i < n; i++) {
         float ry = listy + (float)i * rowh - g_grepop_scroll;
         if (ry + rowh < listy || ry > listy + listh) continue;
-        int hov = g_mouse_x >= (int)lx && g_mouse_x < (int)(lx + lw) &&
+        int hov = !scroll_is_dragging(&g_grepop_sv) &&
+                  g_mouse_x >= (int)lx && g_mouse_x < (int)(lx + lw) &&
                   g_mouse_y >= (int)ry && g_mouse_y < (int)(ry + rowh) &&
                   g_mouse_y >= (int)listy && g_mouse_y < (int)(listy + listh);
         int sel = (i == g_grepop_sel);
@@ -11689,7 +11694,9 @@ static void draw_options_popup(const Theme *th, int w, int h) {
                   g_mouse_x >= (int)px && g_mouse_x < (int)(px + pw - sbw) &&
                   g_mouse_y >= (int)y && g_mouse_y < (int)(y + rowh) &&
                   g_mouse_y >= (int)rows_y0 && g_mouse_y < (int)rows_y1;
-        int focused = (k == g_opt_sel);   // g_opt_sel suit la liste filtree
+        // g_opt_sel est un rang dans la liste FILTREE (le clavier le lit ainsi) : un clic y range
+        // donc k, jamais i -- sinon, filtre actif, Gauche/Droite modifiaient un autre reglage.
+        int focused = (k == g_opt_sel);
 
         // Survol : voile clair ; focus clavier : anneau accent (les controles restent lisibles).
         if (hov && !focused && !r->dis) {
@@ -11778,22 +11785,22 @@ static void draw_options_popup(const Theme *th, int w, int h) {
             font_emit_text(&g_small_arena, f, vals, valx + (vw2 - vw) * 0.5f, ccy - lh * 0.5f, COL(goa(th->text, ra)), cx, cyv, cw, chv);
             // Clic sur - / + (lignes branchees seulement ; le reste de la ligne ne fait que focaliser).
             if (r->wired && g_opt_drop < 0 && hov && g_click) {
-                if      (g_mouse_x >= (int)minusx && g_mouse_x < (int)(minusx + bsz)) { opt_activate(i, -1); g_opt_sel = i; g_click = 0; }
-                else if (g_mouse_x >= (int)plusx  && g_mouse_x < (int)(plusx + bsz))  { opt_activate(i, +1); g_opt_sel = i; g_click = 0; }
-                else { g_opt_sel = i; g_click = 0; }
+                if      (g_mouse_x >= (int)minusx && g_mouse_x < (int)(minusx + bsz)) { opt_activate(i, -1); g_opt_sel = k; g_click = 0; }
+                else if (g_mouse_x >= (int)plusx  && g_mouse_x < (int)(plusx + bsz))  { opt_activate(i, +1); g_opt_sel = k; g_click = 0; }
+                else { g_opt_sel = k; g_click = 0; }
             }
         }
         // Clic sur la ligne. Lignes branchees : interrupteur -> bascule ; valeur -> ouvre le
         // dropdown. Lignes affichage-seul : le clic focalise seulement (controle non branche).
         if (hov && r->dis) { dis_tip = i; dis_tip_y = y; }   // infobulle dessinee apres la boucle
         if (hov && g_click) {
-            if (r->dis) { g_opt_sel = i; g_click = 0; }        // inactive : focus seulement
+            if (r->dis) { g_opt_sel = k; g_click = 0; }        // inactive : focus seulement
             else if (r->wired && g_opt_drop < 0 && r->kind != 2) {
                 if (r->kind == 0) opt_activate(i, +1);
                 else if (opt_has_dropdown(r->id)) { g_opt_drop = i; g_opt_drop_scroll = -1.0f; }  // -1 : a caler sur la valeur courante
                 else opt_activate(i, +1);        // pilule sans liste : le clic fait avancer la valeur
             }
-            g_opt_sel = i;
+            g_opt_sel = k;
             g_click = 0;
         }
     }
@@ -11874,33 +11881,35 @@ static void draw_options_popup(const Theme *th, int w, int h) {
                 if (_stricmp(g_opt_fonts[it2], g_font_name) == 0) { cur = it2; break; }
         }
         float inner_h = dh2 - 8.0f * dpi;
-        float smax_d  = (float)nit * irh - inner_h; if (smax_d < 0.0f) smax_d = 0.0f;
         if (!dscroll) g_opt_drop_scroll = 0.0f;
-        else {
+        else if (g_opt_drop_scroll < 0.0f) {
             // A l'ouverture, amener la valeur COURANTE sous les yeux : dans une liste de
             // centaines de polices, repartir du haut obligerait a chercher son propre reglage.
-            if (g_opt_drop_scroll < 0.0f) {
-                float want = (float)cur * irh - inner_h * 0.5f;
-                g_opt_drop_scroll = (want < 0.0f) ? 0.0f : want;
-            }
-            if (g_opt_drop_scroll > smax_d) g_opt_drop_scroll = smax_d;
-            if (g_opt_drop_scroll < 0.0f)   g_opt_drop_scroll = 0.0f;
+            float want = (float)cur * irh - inner_h * 0.5f;
+            g_opt_drop_scroll = (want < 0.0f) ? 0.0f : want;
         }
+        // Barre de defilement (style CARTE) : bornes, glisser, clic sur la piste ; les lignes
+        // s'arretent avant sa gouttiere.
+        scroll_layout(&g_optdrop_sv, &SCROLL_CARD, &g_opt_drop_scroll, dx2, dy2 + 4.0f * dpi, dw2, inner_h,
+                      (float)nit * irh);
+        scroll_input(&g_optdrop_sv, &SCROLL_CARD);
+        float dwr = dw2 - (g_optdrop_sv.has_bar ? scroll_gutter(&SCROLL_CARD) : 0.0f);
         float iy2 = dy2 + 4.0f * dpi - g_opt_drop_scroll;
         int picked = -1;
         for (int it2 = 0; it2 < nit; it2++, iy2 += irh) {
             if (iy2 + irh <= dy2 || iy2 >= dy2 + dh2) continue;   // hors de la carte : rien a emettre
             const char *nm = drop_themes ? g_themes[it2].name
                            : drop_fonts ? g_opt_fonts[it2] : i18n_lang_label((Lang)it2);
-            int ihov = menu_row_hover(dx2, dw2, iy2, irh) &&
+            int ihov = !scroll_is_dragging(&g_optdrop_sv) && menu_row_hover(dx2, dwr, iy2, irh) &&
                        g_mouse_y >= (int)dy2 && g_mouse_y < (int)(dy2 + dh2);
             // Liste de valeurs : la valeur COURANTE est allumee, le survol reste discret.
-            Color tc = menu_row(&g_small_arena, th, dx2, dw2, iy2, irh,
+            Color tc = menu_row(&g_small_arena, th, dx2, dwr, iy2, irh,
                                 it2 == cur ? MENU_LIT : ihov ? MENU_SOFT : 0, ao, dx2, dy2, dw2, dh2, NULL);
             font_emit_text(&g_small_arena, f, nm, menu_label_x(dx2, 0), iy2 + (irh - lh) * 0.5f,
                            COL(tc), dx2, dy2, dw2, dh2);
             if (ihov && g_click) picked = it2;
         }
+        scroll_draw(&g_small_arena, th, &SCROLL_CARD, &g_optdrop_sv, ao, dx2, dy2, dw2, dh2, NULL);
         if (g_click) {   // clic pendant que le dropdown est ouvert : choisir OU fermer
             if (picked >= 0) {
                 if      (drop_id == OPT_THEME)        { g_theme_idx   = picked; settings_mark_dirty(); }
@@ -12922,7 +12931,9 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // bouton fermer) ; clic DEHORS -> on ferme. Dans tous les cas le clic est consomme.
     // On traite AUSSI g_dblclick : sur un double-clic, le 2e clic arrive en WM_LBUTTONDBLCLK
     // (g_dblclick, pas g_click) ; sans ca, cocher/decocher vite ignorait le 2e clic.
-    if (g_tfpop_open && (g_click || g_dblclick)) {
+    // (Un clic sur SA barre de defilement est laisse au dessin du popup, qui la fait glisser.)
+    if (g_tfpop_open && (g_click || g_dblclick) &&
+        !scroll_bar_at(&g_tfpop_sv, &SCROLL_CARD, (float)g_mouse_x, (float)g_mouse_y)) {
         int visN; float px, py, pw, ph;
         tfpop_geom(w, h, &visN, &px, &py, &pw, &ph);
         int inside = g_mouse_x >= px && g_mouse_x < px + pw && g_mouse_y >= py && g_mouse_y < py + ph;
@@ -13960,11 +13971,14 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         tfpop_geom(w, h, &visN, &px, &py, &pw, &ph);
         g_tfpop_rx = px; g_tfpop_ry = py; g_tfpop_rw = pw; g_tfpop_rh = ph;
 
-        int rows = visN < TFPOP_VIS_MAX ? visN : TFPOP_VIS_MAX;
-        float maxscroll = (float)(visN - rows) * TFPOP_ROW_H;
-        if (maxscroll < 0) maxscroll = 0;
-        if (g_tfpop_scroll < 0) g_tfpop_scroll = 0;
-        if (g_tfpop_scroll > maxscroll) g_tfpop_scroll = maxscroll;
+        // Liste des types : barre de defilement (style CARTE) -- bornes, glisser, clic sur la
+        // piste, avant les lignes ; case et compteur reculent de sa gouttiere.
+        float listtop = py + TFPOP_PAD + TFPOP_HDR_H;
+        float listbot = py + ph - TFPOP_PAD;
+        scroll_layout(&g_tfpop_sv, &SCROLL_CARD, &g_tfpop_scroll, px, listtop, pw, listbot - listtop,
+                      (float)visN * TFPOP_ROW_H);
+        scroll_input(&g_tfpop_sv, &SCROLL_CARD);
+        float gut = g_tfpop_sv.has_bar ? scroll_gutter(&SCROLL_CARD) : 0.0f;
 
         // Meme surface que TOUS les popups : th->menu_bg = #F8F8F8 (menu
         // colonnes, hamburger, dropdown filtre, menu d'onglet et infobulles y sont identiques).
@@ -14066,21 +14080,20 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                              pw - 12.0f, 1.0f, COL(sep), 0, 0, 0, (float)w, (float)h); }
 
         // --- Lignes de types ---
-        float listtop = py + TFPOP_PAD + TFPOP_HDR_H;
-        float listbot = py + ph - TFPOP_PAD;
-        float cbx = px + pw - 14.0f - 16.0f;     // case a cocher (16px), 14px de marge a droite
+        float cbx = px + pw - 14.0f - 16.0f - gut;   // case a cocher (16px), 14px de marge a droite
         float lx  = px + 12.0f + 18.0f + 9.0f;   // debut du libelle (apres l'icone 18px)
         int vis[TFPOP_MAX]; int vn = tfpop_visible(vis, TFPOP_MAX);
         for (int r = 0; r < vn; r++) {
             float ry = listtop - g_tfpop_scroll + (float)r * TFPOP_ROW_H;
             if (ry + TFPOP_ROW_H <= listtop || ry >= listbot) continue;   // hors zone visible
             TFType *t = &g_tfpop[vis[r]];
-            int rhov = g_mouse_x >= px && g_mouse_x < px + pw &&
+            int rhov = !scroll_is_dragging(&g_tfpop_sv) &&
+                       g_mouse_x >= px && g_mouse_x < px + pw - gut &&
                        g_mouse_y >= ry && g_mouse_y < ry + TFPOP_ROW_H &&
                        g_mouse_y >= listtop && g_mouse_y < listbot;
             // Survol : bande bleu clair pleine largeur (comme la selection de la liste).
             if (rhov)
-                count += push_rect(&g_frame_arena, px + 3.0f, ry, pw - 6.0f, TFPOP_ROW_H,
+                count += push_rect(&g_frame_arena, px + 3.0f, ry, pw - 6.0f - gut, TFPOP_ROW_H,
                                    COL(th->accent_dim), 4, px, listtop, pw, listbot - listtop);
             // Icone reelle du type.
             float u0, v0, u1, v1;
@@ -14101,6 +14114,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             count += push_checkbox(&g_font, cbx, ry + (TFPOP_ROW_H - 16.0f) * 0.5f, 16.0f,
                                    type_label_shown(tp, t->label), th, px, listtop, pw, listbot - listtop);
         }
+        scroll_draw(&g_frame_arena, th, &SCROLL_CARD, &g_tfpop_sv, 1.0f, px, listtop, pw, listbot - listtop, &count);
     }
 
     // 5c) Popup "taille d'affichage" : boutons de mode (gauche) + slider de TAILLE (droite, rond glissant).

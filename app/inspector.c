@@ -21,6 +21,7 @@
 #include "ui_state.h"
 #include "ui.h"           // push_rect, push_shadow, shape_clip_clamp
 #include "widgets.h"      // toolbar_button
+#include "scroll.h"       // barre de defilement du texte
 #include "font.h"
 #include "theme.h"
 #include "pool.h"        // decodage de region : threadpool partage
@@ -141,6 +142,7 @@ static int   *g_txt_lines = NULL;    // offset du DEBUT de chaque ligne dans g_t
 static int    g_txt_nlines = 0;
 static int    g_txt_active = 0;      // 1 = le fichier courant s'affiche en mode texte
 static float  g_txt_scroll = 0.0f;
+static ScrollView g_txt_sv;          // sa barre (cf. ui/scroll.h)
 static int    g_txt_sel_a = 0, g_txt_sel_b = 0;   // selection en offsets d'OCTETS (a = ancre)
 // ALLER A UNE LIGNE (recherche dans le contenu). La demande peut preceder le chargement -- la
 // navigation vers le dossier est asynchrone, le fichier arrive apres -- donc elle attend par
@@ -1914,8 +1916,11 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         //     molette, SELECTION a la souris (Ctrl+C copie -- pas d'edition). ---
         float pad = 10.0f * dpi;
         float lh  = g_menu_font.line_height + 4.0f * dpi;
+        // A droite, la gouttiere de la barre de defilement prend la place de la marge -- reservee
+        // EN PERMANENCE : la reserver seulement quand le texte deborde changerait la largeur de
+        // coupe, donc la hauteur, donc le besoin de barre.
         g_tx_x = ax + pad; g_tx_y = ay + pad;
-        g_tx_w = aw - 2.0f * pad; g_tx_h = ah - 2.0f * pad;
+        g_tx_w = aw - pad - scroll_gutter(&SCROLL_CARD); g_tx_h = ah - 2.0f * pad;
 
         Color tb = th->text_faint; tb.a = 0.25f;
         cnt += push_rect(&g_frame_arena, ax, ay, aw, ah, COL(tb), 6.0f, clx, cly, clw, clh);
@@ -1939,10 +1944,11 @@ int inspector_build_emit(const Theme *th, int w, int h) {
             mark_b = (g_txt_mark < g_txt_nlines) ? g_txt_lines[g_txt_mark] : g_txt_len + 1;
         }
 
-        float maxs = (float)g_nwraps * lh - g_tx_h;
-        if (maxs < 0.0f) maxs = 0.0f;
-        if (g_txt_scroll < 0.0f)  g_txt_scroll = 0.0f;
-        if (g_txt_scroll > maxs)  g_txt_scroll = maxs;
+        // Barre de defilement (style CARTE) : bornes, glisser, clic sur la piste. La selection de
+        // texte (prise avant, dans WM_LBUTTONDOWN) reste a la zone de texte, la barre est a cote.
+        scroll_layout(&g_txt_sv, &SCROLL_CARD, &g_txt_scroll, ax, g_tx_y, aw, g_tx_h, (float)g_nwraps * lh);
+        scroll_input(&g_txt_sv, &SCROLL_CARD);
+        cnt += scroll_draw(&g_frame_arena, th, &SCROLL_CARD, &g_txt_sv, 1.0f, clx, cly, clw, clh, NULL);
 
         int first = (int)(g_txt_scroll / lh);
         int nvis  = (int)(g_tx_h / lh) + 2;
@@ -2276,7 +2282,7 @@ int inspector_wheel(int mx, int my, int delta) {
         (float)my < g_iy || (float)my >= g_iy + g_ih) return 0;
     if (g_txt_active) {   // texte : defilement (borne au rendu)
         float lh = g_menu_font.line_height + 4.0f * g_dpi_scale;
-        g_txt_scroll -= (float)delta / 120.0f * lh * 3.0f;
+        scroll_wheel(&g_txt_sv, delta, lh * 3.0f);
         return 1;
     }
     if (g_pdf_pages > 1) {   // PDF : la molette TOURNE LES PAGES
