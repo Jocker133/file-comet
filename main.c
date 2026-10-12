@@ -943,6 +943,8 @@ static int g_prof_show = 0;   // DEBUG : superposition du profil de frame (F11)
 // le bord bas est INATTEIGNABLE.
 static float g_sb_scroll = 0.0f;
 static float g_sb_maxscroll = 0.0f;                    // 0 = rien a defiler
+static float g_sb_content_h = 0.0f;                    // hauteur du contenu, a la derniere pose
+static ScrollView g_sb_sv;                             // sa barre (cf. ui/scroll.h)
 static float g_sb_x, g_sb_y, g_sb_w, g_sb_h;           // rect ecran, pour le test de la molette
 // Largeur de la barre laterale, en unites LOGIQUES (avant mise a l'echelle DPI) : c'est elle
 // qu'on persiste, pour qu'un reglage fait sur un ecran se retrouve identique sur un autre.
@@ -987,6 +989,7 @@ static int   g_opt_vis[96];                // lignes retenues (indices dans g_op
 static int   g_opt_vn = 0;                 // combien -- g_opt_sel indexe CETTE liste, pas la table
 static int   g_opt_dense = 0;              // 1 = compact : la description est masquee
 static float g_opt_scroll = 0.0f;          // defilement vertical de la liste d'options (longue)
+static ScrollView g_opt_sv;                 // sa barre (cf. ui/scroll.h)
 static int   g_opt_scroll_to_sel = 0;      // 1 = recaler le defilement sur la ligne selectionnee (nav clavier)
 static float g_opt_rows_y0, g_opt_rows_vh; // fenetre visible des lignes (calculee au rendu, lue par la molette)
 // Familles de polices installees : listees UNE FOIS a la premiere ouverture du selecteur
@@ -1799,8 +1802,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     return 0;
                 }
                 if (mouse_over_opt()) {
-                    g_opt_scroll -= (float)delta / 120.0f * (52.0f * g_dpi_scale) * 1.5f;
-                    g_dirty = 1; if (g_ready) render_frame(hwnd);
+                    scroll_wheel(&g_opt_sv, delta, 52.0f * g_dpi_scale * 1.5f);
+                    if (g_ready) render_frame(hwnd);
                 }
                 return 0;
             }
@@ -1821,7 +1824,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             // Menu contextuel ouvert + souris dessus : on defile LE MENU (s'il deborde).
             if (g_menu_open && mouse_over_menu()) {
-                g_menu_scroll -= (float)delta / 120.0f * MENU_ITEM_H * 2.0f;
+                scroll_wheel(&g_menu_sv, delta, MENU_ITEM_H * 2.0f);
                 g_dirty = 1;
                 if (g_ready) render_frame(hwnd);
                 return 0;
@@ -1857,10 +1860,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (g_sb_maxscroll > 0.0f &&
                 g_mouse_x >= g_sb_x && g_mouse_x < g_sb_x + g_sb_w &&
                 g_mouse_y >= g_sb_y && g_mouse_y < g_sb_y + g_sb_h) {
-                g_sb_scroll -= (float)delta / 120.0f * (3.0f * (g_font.line_height + 4.0f));
-                if (g_sb_scroll < 0.0f) g_sb_scroll = 0.0f;
-                if (g_sb_scroll > g_sb_maxscroll) g_sb_scroll = g_sb_maxscroll;
-                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                scroll_wheel(&g_sb_sv, delta, 3.0f * (g_font.line_height + 4.0f));
+                if (g_ready) render_frame(hwnd);
                 return 0;
             }
             Pane *sp = pane_at(g_mouse_x, g_mouse_y);            // le panneau sous la souris
@@ -2032,6 +2033,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
                 g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
+                if (scroll_dragging()) SetCapture(hwnd);   // le clic a saisi une barre
                 return 0;
             }
             // Clic DANS le popup Commandes : les BOUTONS du champ (densite / fermer) sont traites
@@ -4015,7 +4017,6 @@ static double refresh_due_in_ms(void) {
 // =============================== § Operations fichiers ========================
 // (collecte/renommage/creation + menu_action -> app/fileactions.c)
 
-// MENU_SBAR_W -> deplace dans menu.h (utilise par le rendu du menu, dans menu.c).
 
 // Hauteur totale du contenu du menu (items + separateurs + marges).
 // =============================== § Menu : rendu (deplace) =====================
@@ -4841,8 +4842,11 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
                              + g_menu_font.line_height + 10.0f * g_dpi_scale
                              + (float)ndrv * THISPC_TILE_H
                              + 8.0f * g_dpi_scale;
-            pane->scroll_y = ui_clamp_scroll(pane->scroll_y, tp_content, v->list_h);
-            v->content_h = tp_content;   // relu a l'emission pour le pouce
+            // Barre (style CARTE, comme la barre laterale : posee sur les tuiles, sans piste) :
+            // bornes, glisser, clic sur la piste.
+            scroll_layout(&pane->sv, &SCROLL_CARD, &pane->scroll_y, list_x, v->list_y, inner_w, v->list_h, tp_content);
+            scroll_input(&pane->sv, &SCROLL_CARD);
+            v->content_h = tp_content;
         }
         if (active) { g_page_rows = 0; g_grid_cols = 0; }
         return;
@@ -7981,20 +7985,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                        x + 8.0f, y, COL(th->text_dim), clx, cly, clw, clh);
         y += g_menu_font.line_height + 10.0f * g_dpi_scale;
 
-        // Pouce de defilement, meme traitement que la barre laterale : seul, sans piste, et
-        // seulement s'il y a matiere. Le pouce commun est court-circuite ici (has_bar = 0).
-        if (v->content_h > v->list_h + 0.5f) {
-            float maxs = v->content_h - v->list_h;
-            float bw = 4.0f * g_dpi_scale;
-            float bx = v->list_x + v->inner_w - bw - 2.0f * g_dpi_scale;
-            float thh = v->list_h * (v->list_h / v->content_h);
-            float thmin = 28.0f * g_dpi_scale;
-            if (thh < thmin) thh = thmin;
-            float ty = v->list_y + (pane->scroll_y / maxs) * (v->list_h - thh);
-            Color tbc = th->text_faint; tbc.a = 0.42f;
-            count += push_rect(&g_frame_arena, bx, ty, bw, thh, COL(tbc), bw * 0.5f,
-                               clx, cly, clw, clh);
-        }
+        // Barre de defilement, meme traitement que la barre laterale (style CARTE, posee sur les
+        // tuiles). Le pouce commun des listes est court-circuite ici (has_bar = 0).
+        scroll_draw(&g_frame_arena, th, &SCROLL_CARD, &pane->sv, 1.0f, clx, cly, clw, clh, &count);
 
         int nplaces; const Place *pls = places_list(&nplaces);
         int di = 0, hit_tile = 0, rclick_done = 0;   // di = rang du lecteur (sert d'indice de selection)
@@ -11616,8 +11609,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     float chrome    = pad + fieldh + 1.0f + 6.0f * dpi + 6.0f * dpi + footh + pad;   // + champ + filet
     float max_ph    = (float)h - 96.0f * dpi;              // la carte ne depasse pas l'ecran
     float ph = chrome + content_h;
-    int   scrollable = 0;
-    if (ph > max_ph) { ph = max_ph; scrollable = 1; }      // trop de lignes -> liste defilante
+    if (ph > max_ph) ph = max_ph;                           // trop de lignes -> liste defilante
     float px = ((float)w - pw) * 0.5f;
     float py = ((float)h - ph) * 0.5f; if (py < 32.0f * dpi) py = 32.0f * dpi;
 
@@ -11675,16 +11667,15 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     float rows_y1 = py + ph - footh - pad * 0.5f - 6.0f * dpi;
     float vh = rows_y1 - rows_y0;
     g_opt_rows_y0 = rows_y0; g_opt_rows_vh = vh;
-    float smax = content_h - vh; if (smax < 0.0f) smax = 0.0f;
     if (g_opt_scroll_to_sel) {   // nav clavier : garder la ligne selectionnee visible
-        float st = (float)g_opt_sel * rowh, sb = st + rowh;
-        if (st < g_opt_scroll)      g_opt_scroll = st;
-        if (sb > g_opt_scroll + vh) g_opt_scroll = sb - vh;
+        g_opt_scroll = scroll_reveal(g_opt_scroll, vh, (float)g_opt_sel * rowh, rowh);
         g_opt_scroll_to_sel = 0;
     }
-    if (g_opt_scroll > smax) g_opt_scroll = smax;
-    if (g_opt_scroll < 0.0f) g_opt_scroll = 0.0f;
-    float sbw = scrollable ? 8.0f * dpi : 0.0f;   // largeur reservee a la barre de defilement
+    // Barre de defilement (style CARTE) : bornes, glisser, clic sur la piste -- pas tant qu'une
+    // liste de valeurs est ouverte par-dessus.
+    scroll_layout(&g_opt_sv, &SCROLL_CARD, &g_opt_scroll, px, rows_y0, pw, vh, content_h);
+    if (g_opt_drop < 0) scroll_input(&g_opt_sv, &SCROLL_CARD);
+    float sbw = g_opt_sv.has_bar ? scroll_gutter(&SCROLL_CARD) : 0.0f;   // largeur reservee a la barre
 
     int lang_fr = (i18n_get_lang() == LANG_FR);
     int   dis_tip = -1; float dis_tip_y = 0.0f;   // ligne inactive survolee (infobulle en fin de rendu)
@@ -11807,15 +11798,8 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         }
     }
 
-    // Barre de defilement (bande dediee a droite de la fenetre des lignes).
-    if (scrollable && smax > 0.0f) {
-        float bx = px + pw - sbw - 2.0f * dpi;
-        push_rect(&g_small_arena, bx, rows_y0, sbw, vh, COL(goa((Color){ th->text_faint.r, th->text_faint.g, th->text_faint.b, 0.14f }, ao)), sbw * 0.5f, px, rows_y0, pw, vh);
-        float thh = vh * (vh / content_h); if (thh < 24.0f * dpi) thh = 24.0f * dpi;
-        float thy = rows_y0 + (g_opt_scroll / smax) * (vh - thh);
-        Color tc = th->text_faint; tc.a = 0.5f;
-        push_rect(&g_small_arena, bx + 1.0f * dpi, thy + 1.0f * dpi, sbw - 2.0f * dpi, thh - 2.0f * dpi, COL(goa(tc, ao)), (sbw - 2.0f * dpi) * 0.5f, px, rows_y0, pw, vh);
-    }
+    // Barre de defilement dans la gouttiere de droite.
+    scroll_draw(&g_small_arena, th, &SCROLL_CARD, &g_opt_sv, ao, px, rows_y0, pw, vh, NULL);
 
     // Infobulle d'une ligne INACTIVE : dit POURQUOI elle l'est. Sans elle, une ligne grisee
     // est une impasse -- l'utilisateur voit un reglage qu'il ne peut pas toucher, sans motif.
@@ -12898,7 +12882,9 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // Menu contextuel ouvert : un clic gauche est traite AVANT la liste (le menu est
     // au-dessus). Un clic sur un item l'execute ; un clic ailleurs ferme. Dans tous
     // les cas on consomme le clic pour que la liste ne selectionne rien derriere.
-    if (g_menu_open && (g_click || g_dblclick)) {   // g_dblclick : le 2e clic d'un double-clic compte comme un clic normal
+    // (Un clic sur SA barre de defilement est laisse au dessin du menu, qui la fait glisser.)
+    if (g_menu_open && (g_click || g_dblclick) &&   // g_dblclick : le 2e clic d'un double-clic compte comme un clic normal
+        !scroll_bar_at(&g_menu_sv, &SCROLL_CARD, (float)g_mouse_x, (float)g_mouse_y)) {
         int it = menu_hit(h);
         // Croix du champ de recherche : efface la recherche si texte, sinon ferme le menu.
         int on_x = menu_x_hit();
@@ -13079,6 +13065,12 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     float scx = sidebar->clip_x, scy = sidebar->clip_y, scw = sidebar->clip_w, sch = sidebar->clip_h;
     g_sb_x = sidebar->x; g_sb_y = sidebar->y; g_sb_w = sidebar->w; g_sb_h = sidebar->h;
     float sb_sy_end = sidebar->y;   // bas du contenu de la barre laterale (rempli plus bas)
+    // Barre de defilement : glisser et clic sur la piste AVANT les elements, qui ne doivent pas
+    // recevoir un clic pose sur elle. La hauteur du contenu est celle de la pose precedente --
+    // elle n'est connue qu'une fois tout pose, plus bas, ou l'on rebornera.
+    scroll_layout(&g_sb_sv, &SCROLL_CARD, &g_sb_scroll, sidebar->x, sidebar->y, sidebar->w, sidebar->h,
+                  g_sb_content_h);
+    scroll_input(&g_sb_sv, &SCROLL_CARD);
     // (La ligne "Theme : X (Ctrl+T)" a ete RETIREE : le theme se regle dans Options, Ctrl+,.)
 
     // (Ligne "Langue : X" RETIREE pour l'instant -- le changement de langue passera par la
@@ -13452,31 +13444,20 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         sb_sy_end = sy;   // bas atteint par le contenu (encore decale du defilement)
     }
 
-    // --- Defilement de la barre laterale : bornage et pouce ---
+    // --- Defilement de la barre laterale : bornage et barre ---
     {
-        float sb_content_h = (sb_sy_end + g_sb_scroll) - sidebar->y + 10.0f * g_dpi_scale;
-        float maxs = sb_content_h - sidebar->h;
-        if (maxs < 0.0f) maxs = 0.0f;
-        g_sb_maxscroll = maxs;
         // Bornage APRES coup : la hauteur du contenu n'est connue qu'une fois pose, et elle
         // depend de ce qui est replie. Au pire une frame deborde d'un cran puis se recale --
         // invisible, et cela evite d'avoir a predire une hauteur variable.
-        if (g_sb_scroll > maxs) { g_sb_scroll = maxs; g_dirty = 1; }
-        if (g_sb_scroll < 0.0f) { g_sb_scroll = 0.0f; g_dirty = 1; }
-
-        if (maxs > 0.5f) {
-            // POUCE SEUL, sans piste : la barre laterale est etroite, une piste pleine hauteur
-            // y tracerait un trait permanent le long du contenu.
-            float bw = 4.0f * g_dpi_scale;
-            float bx = sidebar->x + sidebar->w - bw - 2.0f * g_dpi_scale;
-            float thh = sidebar->h * (sidebar->h / content_h);
-            float thmin = 28.0f * g_dpi_scale;
-            if (thh < thmin) thh = thmin;
-            float ty = sidebar->y + (g_sb_scroll / maxs) * (sidebar->h - thh);
-            Color sbc = th->text_faint; sbc.a = 0.42f;
-            count += push_rect(&g_frame_arena, bx, ty, bw, thh, COL(sbc), bw * 0.5f,
-                               scx, scy, scw, sch);
-        }
+        g_sb_content_h = (sb_sy_end + g_sb_scroll) - sidebar->y + 10.0f * g_dpi_scale;
+        float before = g_sb_scroll;
+        scroll_layout(&g_sb_sv, &SCROLL_CARD, &g_sb_scroll, sidebar->x, sidebar->y, sidebar->w, sidebar->h,
+                      g_sb_content_h);
+        if (g_sb_scroll != before) g_dirty = 1;
+        g_sb_maxscroll = g_sb_sv.has_bar ? g_sb_content_h - sidebar->h : 0.0f;
+        // Style CARTE, donc sans piste : la barre laterale est etroite, une piste pleine hauteur
+        // y tracerait un trait permanent le long du contenu.
+        scroll_draw(&g_frame_arena, th, &SCROLL_CARD, &g_sb_sv, 1.0f, scx, scy, scw, sch, &count);
     }
 
     // Selectionnes VISIBLES : le compte doit dire ce que les actions vont traiter. Il portait

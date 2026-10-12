@@ -10,6 +10,7 @@
 #include "theme.h"      // Theme
 #include "shellmenu.h"  // ShellMenuItem
 #include "metrics.h"    // geometrie de la ligne de menu commune
+#include "scroll.h"     // barre de defilement commune
 
 // --- Actions (id stable, independant de la position affichee). Dispatch : menu_action(). ---
 enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
@@ -70,15 +71,10 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
 // l'icone enfant franchement a droite du libelle parent, l'imbrication saute aux yeux.
 #define MENU_INDENT   (44.0f * g_dpi_scale)
 #define MENU_SEARCH_H (30.0f * g_dpi_scale)
-#define MENU_SBAR_W    (8.0f * g_dpi_scale)   // largeur de la barre de defilement du menu
-// Quand une barre apparait, la carte S'ELARGIT a droite d'une BANDE dediee (+19 px) plutot que
-// de la superposer au contenu : ainsi la croix, les chevrons et les raccourcis ne se decalent
-// pas au moment ou la barre surgit. La barre vit dans la bande, separee du contenu par un
-// espace. gap = espace contenu<->barre ;
-// pad = marge barre<->bord ; band = largeur totale ajoutee.
-#define MENU_SBAR_GAP  (7.0f * g_dpi_scale)
-#define MENU_SBAR_PAD  (4.0f * g_dpi_scale)
-#define MENU_SBAR_BAND (MENU_SBAR_GAP + MENU_SBAR_W + MENU_SBAR_PAD)
+// Quand une barre apparait, la carte S'ELARGIT a droite d'une BANDE dediee plutot que de la
+// superposer au contenu : ainsi la croix, les chevrons et les raccourcis ne se decalent pas au
+// moment ou la barre surgit. La bande est la gouttiere de la barre commune (style CARTE).
+#define MENU_SBAR_BAND (scroll_gutter(&SCROLL_CARD))
 // Raccourcis : marge a droite du dernier, ecart entre deux alternatives.
 #define MENU_SC_PAD   (13.0f * g_dpi_scale)
 #define MENU_SC_GAP   (14.0f * g_dpi_scale)
@@ -171,6 +167,7 @@ extern MNode *g_menu_roots[MENU_ROOTS_MAX];
 extern int   g_menu_nroots;
 extern float g_menu_w;
 extern float g_menu_scroll;
+extern ScrollView g_menu_sv;   // sa barre (geometrie de la frame, glisser)
 extern int   g_menu_searchable;
 extern char  g_menu_search[128];
 extern int   g_menu_cur;   // item "courant" surligne

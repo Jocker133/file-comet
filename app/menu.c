@@ -75,6 +75,9 @@ static void menu_visible_band(int h, float *top, float *bot) {
 
 // Calcule la hauteur VISIBLE du menu et borne le scroll. L'en-tete de recherche est FIXE
 // (collant) ; seuls les items defilent. Ecrit g_menu_view_h ; renvoie 1 s'il faut une barre.
+ScrollView g_menu_sv;
+static int s_menu_reveal = 0;   // la ligne courante a bouge au clavier : la ramener en vue
+
 static int menu_viewport(int h) {
     float sh = menu_search_h();
     float items_content = panel_height(g_menu_items, g_menu_count);
@@ -220,6 +223,17 @@ int draw_context_menu(const Theme *th, int w, int h) {
     float row_w = mw;
     float th_off = (MENU_ITEM_H - g_menu_font.line_height) * 0.5f;
 
+    // Barre de defilement (style CARTE) dans la bande de droite : bornes, glisser, clic sur la
+    // piste -- avant les items. Une ligne courante deplacee au clavier est ramenee en vue.
+    float items_content = panel_height(g_menu_items, g_menu_count);
+    if (s_menu_reveal && g_menu_cur >= 0) {
+        g_menu_scroll = scroll_reveal(g_menu_scroll, vh - sh, panel_item_top(g_menu_items, g_menu_cur, 0.0f),
+                                      MENU_ITEM_H);
+        s_menu_reveal = 0;
+    }
+    scroll_layout(&g_menu_sv, &SCROLL_CARD, &g_menu_scroll, mx, my + sh, mwc, vh - sh, items_content);
+    scroll_input(&g_menu_sv, &SCROLL_CARD);
+
     // Le survol DEPLACE le courant -- calcule AVANT la boucle de dessin. (Le faire dans la boucle
     // laissait deux items surlignes : l'item deja dessine avec l'ancien courant, plus le nouveau.)
     if (g_mouse_x >= mx && g_mouse_x < mx + row_w &&
@@ -353,20 +367,9 @@ int draw_context_menu(const Theme *th, int w, int h) {
             menu_sep(&g_frame_arena, th, mx, row_w, top + MENU_ITEM_H, 1.0f, clx, cly, clw, clh, &cnt);
     }
 
-    // Barre de defilement (piste + curseur) dans la BANDE ajoutee a droite, separee du
-    // contenu par MENU_SBAR_GAP : elle ne mord pas sur les chevrons/raccourcis.
-    if (hs) {
-        float items_content = panel_height(g_menu_items, g_menu_count);
-        float items_view = vh - sh;
-        float bx = mx + mw + MENU_SBAR_GAP, by = my + sh + 3.0f, bh = items_view - 6.0f;
-        Color trk = th->text_faint; trk.a = 0.10f;
-        cnt += push_rect(&g_frame_arena, bx, by, MENU_SBAR_W, bh, COL(trk), MENU_SBAR_W * 0.5f, 0, 0, fw, fh);
-        float thh = bh * (items_view / items_content); if (thh < 22.0f) thh = 22.0f;
-        float maxsc = items_content - items_view;
-        float ty = by + (bh - thh) * (maxsc > 0.0f ? g_menu_scroll / maxsc : 0.0f);
-        Color thmb = th->text_faint; thmb.a = 0.45f;
-        cnt += push_rect(&g_frame_arena, bx, ty, MENU_SBAR_W, thh, COL(thmb), MENU_SBAR_W * 0.5f, 0, 0, fw, fh);
-    }
+    // Barre de defilement dans la BANDE ajoutee a droite : elle ne mord pas sur les chevrons
+    // ni les raccourcis.
+    scroll_draw(&g_frame_arena, th, &SCROLL_CARD, &g_menu_sv, 1.0f, 0, 0, fw, fh, &cnt);
     return cnt;
 }
 
@@ -583,6 +586,7 @@ void menu_move_cur(int dir) {
         if (i >= g_menu_count) i = 0;
         if (!g_menu_items[i].dis) { g_menu_cur = i; break; }
     }
+    s_menu_reveal = 1;   // au clavier, la ligne courante ne doit pas sortir de la vue
     g_dirty = 1;
 }
 
