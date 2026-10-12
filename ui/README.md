@@ -33,6 +33,7 @@ a lui. A lancer apres chaque synchronisation, et dans les tests de chaque applic
 |---|---|
 | `appwin` | Squelette d'application : fenetre, DPI, souris et double-clic, cadre sans barre de titre, redimensionnement, cadence, boucle, passes de rendu |
 | `popup` | Comportement commun des popups : un seul a la fois, clic dehors, bande de titre, Echap, survol et molette bloques dessous ; placement dans la fenetre ; animation d'ouverture |
+| `scroll` | Zone defilante : decalage borne, molette, barre (glisser, clic sur la piste), garder visible ; styles PANNEAU et CARTE |
 | `ui_frame` | Etat de frame : echelle, souris, clics, arenes de formes, polices, invalidation, journal |
 | `ui` | Formes (`Shape`), primitives de dessin, flux de formes (`ShapeStream`) |
 | `widgets`, `metrics.h` | Carte, boutons, ligne de menu, focus clavier, case a cocher, rouet... ; echelle d'espacements |

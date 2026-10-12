@@ -12,6 +12,7 @@
 #include "files.h"
 #include "prunegate.h"   // PruneGate (champ de Pane)
 #include "font.h"      // FONT_FAMILY_MAX (famille de police persistee)
+#include "scroll.h"    // ScrollView (barre de defilement du panneau)
 
 #define HIST_MAX      64
 #define VIEWCACHE_CAP 32
@@ -61,6 +62,7 @@ typedef struct Pane {
     Arena    str_arena;           // arene des noms (longueur variable) du listing
     FileList files;               // contenu du dossier scanne
     float    scroll_y;            // defilement de la liste (px)
+    ScrollView sv;                // sa barre : geometrie de la frame, glisser (cf. ui/scroll.h)
     char     filter[128];         // filtre applique
     char     filter_input[128];   // filtre en cours de frappe
     int     *filtered;            // indices (dans files) qui matchent

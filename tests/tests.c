@@ -2,6 +2,8 @@
 #include "arena.h"
 #include "ui.h"
 #include "popup.h"
+#include "scroll.h"
+#include "ui_frame.h"
 #include "files.h"
 #include "filter.h"
 #include "search_match.h"
@@ -177,6 +179,50 @@ static void test_popup(void) {
     x = -30.0f; y = -5.0f;
     popup_place(&x, &y, 100.0f, 900.0f, 1000.0f, 800.0f, -1.0f);
     CHECK(x == 4.0f && y == 4.0f);
+}
+
+// Zone defilante (ui/scroll.c), echelle 1 : contenu de 300 dans une zone de 100.
+static void test_scroll(void) {
+    float off = 500.0f;
+    ScrollView sv = { 0 };
+    scroll_layout(&sv, &SCROLL_CARD, &off, 0.0f, 100.0f, 200.0f, 100.0f, 300.0f);
+    CHECK(off == 200.0f);                        // borne au maximum (300 - 100)
+    CHECK(sv.has_bar);
+    CHECK(sv.bar_x == 185.0f);                   // 200 - (5 + 10)
+    CHECK(sv.thumb_y + sv.thumb_h == 200.0f);    // en bas de la piste
+
+    // Clic sur la piste au-dessus du curseur : une page vers le haut, et le clic est pris.
+    g_mouse_x = 190; g_mouse_y = 110; g_click = 1;
+    CHECK(scroll_input(&sv, &SCROLL_CARD));
+    CHECK(off == 100.0f);
+    CHECK(!g_click);
+
+    // Appui sur le curseur : le glisser commence ; la souris tout en bas -> decalage maximal.
+    g_mouse_y = (int)(sv.thumb_y + 2.0f); g_click = 1;
+    CHECK(scroll_input(&sv, &SCROLL_CARD));
+    CHECK(scroll_dragging() && scroll_is_dragging(&sv));
+    g_mouse_y = 400;
+    CHECK(!scroll_input(&sv, &SCROLL_CARD));
+    CHECK(off == 200.0f);
+    scroll_release();
+    CHECK(!scroll_dragging());
+
+    // Molette : borne des deux cotes.
+    scroll_wheel(&sv, 120, 50.0f);
+    CHECK(off == 150.0f);
+    scroll_wheel(&sv, 480, 50.0f);
+    CHECK(off == 0.0f);
+
+    // Contenu plus court que la zone : ni barre ni decalage.
+    off = 40.0f;
+    scroll_layout(&sv, &SCROLL_CARD, &off, 0.0f, 100.0f, 200.0f, 100.0f, 80.0f);
+    CHECK(!sv.has_bar && off == 0.0f);
+
+    // Garder visible : le minimum de deplacement, rien si c'est deja visible.
+    CHECK(scroll_reveal(0.0f, 100.0f, 150.0f, 25.0f) == 75.0f);
+    CHECK(scroll_reveal(100.0f, 100.0f, 50.0f, 25.0f) == 50.0f);
+    CHECK(scroll_reveal(50.0f, 100.0f, 60.0f, 25.0f) == 50.0f);
+    g_mouse_x = g_mouse_y = 0; g_click = 0;
 }
 
 static void test_reset_reuses_memory(void) {
@@ -2641,6 +2687,7 @@ int main(void) {
     RUN_TEST(test_reset_reuses_memory);
     RUN_TEST(test_shape_stream);
     RUN_TEST(test_popup);
+    RUN_TEST(test_scroll);
     RUN_TEST(test_pop_to);
 
     RUN_TEST(test_ui_vertical_flow);

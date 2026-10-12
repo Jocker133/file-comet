@@ -536,8 +536,6 @@ static int ef_clipboard_key(EditField *e, char *buf, int cap, unsigned key, int 
     return 0;
 }
 static int   g_search_toggle = -1; // bascule du mode recherche a appliquer (index pool, differe)
-static Pane *g_sbar_drag = NULL;   // panneau dont on glisse la barre de scroll (NULL = aucun)
-static float g_sbar_grab = 0;      // offset souris dans le curseur de la barre au debut du glissement
 
 // Drag-and-drop d'un PANNEAU entier (feuille + tous ses onglets), saisi par une zone
 // vide de sa barre d'onglets.
@@ -931,16 +929,8 @@ enum { GS_RECENTS = 0, GS_BOOKMARKS, GS_STORAGE, GS_PLACES, GS_COUNT };
 static unsigned char g_goto_collapsed[GS_COUNT] = { 0 };
 static char  g_goto_sel_path[1024] = "";// chemin de l'entree selectionnee (pose a la frame)
 static int   g_goto_sel_isfile = 0;     // 1 = l'entree selectionnee est un FICHIER (Entree = ouvrir)
-// Barres de scroll INTERACTIVES des popups (zones posees par le draw ; drag via WM_MOUSEMOVE).
-static float g_goto_sbx, g_goto_sby, g_goto_sbw, g_goto_sbh = 0;   // pouce (sbh=0 : pas de barre)
-static float g_goto_sbt0, g_goto_sbt1, g_goto_sbmax;               // rail [t0,t1) + scroll max
-static int   g_goto_sbdrag = 0; static float g_goto_sbgrab = 0;
-static float g_bcpop_sbx, g_bcpop_sby, g_bcpop_sbw, g_bcpop_sbh = 0;
-static float g_bcpop_sbt0, g_bcpop_sbt1, g_bcpop_sbmax;
-static int   g_bcpop_sbdrag = 0; static float g_bcpop_sbgrab = 0;
-static float g_cmd_sbx, g_cmd_sby, g_cmd_sbw, g_cmd_sbh = 0;   // barre de la palette de commandes
-static float g_cmd_sbt0, g_cmd_sbt1, g_cmd_sbmax;
-static int   g_cmd_sbdrag = 0; static float g_cmd_sbgrab = 0;
+// Zones defilantes des popups (cf. ui/scroll.h) : geometrie de la frame + etat du glisser.
+static ScrollView g_goto_sv, g_bcpop_sv, g_cmd_sv;
 static float g_goto_scroll = 0.0f;
 static float g_goto_h = 0.0f;           // hauteur ANIMEE du popup (s'ajuste au contenu ; 0 = a (re)initialiser)
 static float g_goto_open_t = 0.0f;      // progression de l'animation d'OUVERTURE (0 -> 1 ; fondu + glissement)
@@ -1700,30 +1690,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     }
                 }
             }
-            if (g_cmd_sbdrag) {   // drag du pouce de la barre de la palette de commandes
-                float track = (g_cmd_sbt1 - g_cmd_sbt0) - g_cmd_sbh;
-                if (track > 0.5f) {
-                    float t = (((float)g_mouse_y - g_cmd_sbgrab) - g_cmd_sbt0) / track;
-                    if (t < 0.0f) t = 0.0f;
-                    if (t > 1.0f) t = 1.0f;
-                    g_cmd_scroll = t * g_cmd_sbmax;
-                }
-                g_dirty = 1;
-                if (g_ready) render_frame(hwnd);
-                return 0;
-            }
-            if (g_goto_sbdrag || g_bcpop_sbdrag) {   // drag du pouce d'une barre de popup
-                float t0   = g_goto_sbdrag ? g_goto_sbt0 : g_bcpop_sbt0;
-                float t1   = g_goto_sbdrag ? g_goto_sbt1 : g_bcpop_sbt1;
-                float thh  = g_goto_sbdrag ? g_goto_sbh  : g_bcpop_sbh;
-                float grab = g_goto_sbdrag ? g_goto_sbgrab : g_bcpop_sbgrab;
-                float mx2  = g_goto_sbdrag ? g_goto_sbmax : g_bcpop_sbmax;
-                float track = (t1 - t0) - thh;
-                if (track > 0.5f) {
-                    float t = (((float)g_mouse_y - grab) - t0) / track;
-                    if (t < 0.0f) t = 0.0f; if (t > 1.0f) t = 1.0f;
-                    if (g_goto_sbdrag) g_goto_scroll = t * mx2; else g_bcpop_scroll = t * mx2;
-                }
+            if (scroll_dragging()) {   // glisser d'une barre de defilement : la frame suit la souris
                 g_dirty = 1;
                 if (g_ready) render_frame(hwnd);
                 return 0;
@@ -1784,7 +1751,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     g_pdrag_armed = 0;
                 }
             }
-            if ((g_drag_tab >= 0 || g_pdrag_active || g_sbar_drag) && g_ready) render_frame(hwnd);  // suit le glissement
+            if ((g_drag_tab >= 0 || g_pdrag_active || scroll_dragging()) && g_ready) render_frame(hwnd);  // suit le glissement
             g_dirty = 1;
             return 0;
 
@@ -1815,7 +1782,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // Go To modal : la molette defile SA liste (et jamais rien derriere).
             if (g_goto_open) {
                 if (mouse_over_goto()) {
-                    g_goto_scroll -= (float)delta / 120.0f * (UI_H_PALETTE_ROW * g_dpi_scale) * 2.0f;
+                    scroll_wheel(&g_goto_sv, delta, UI_H_PALETTE_ROW * g_dpi_scale * 2.0f);
                     g_dirty = 1; if (g_ready) render_frame(hwnd);
                 }
                 return 0;
@@ -1840,14 +1807,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // Palette de commandes MODALE : la molette defile SA liste (jamais rien derriere).
             if (g_cmd_open) {
                 if (mouse_over_cmd()) {
-                    g_cmd_scroll -= (float)delta / 120.0f * (44.0f * g_dpi_scale) * 2.0f;
+                    scroll_wheel(&g_cmd_sv, delta, 44.0f * g_dpi_scale * 2.0f);
                     g_dirty = 1; if (g_ready) render_frame(hwnd);
                 }
                 return 0;
             }
             // Dropdown du fil d'Ariane sous la souris : on defile SA liste.
             if (g_bcpop_open && mouse_over_bcpop()) {
-                g_bcpop_scroll -= (float)delta / 120.0f * g_bcpop_rowh * 2.0f;
+                scroll_wheel(&g_bcpop_sv, delta, g_bcpop_rowh * 2.0f);
                 g_dirty = 1;
                 if (g_ready) render_frame(hwnd);
                 return 0;
@@ -1958,17 +1925,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // Dropdown du fil d'Ariane : clic DANS le popup (champ / croix / ligne).
             if (g_bcpop_open) {
                 if (mouse_over_bcpop()) {
-                    // Barre de scroll : drag du pouce, ou clic sur le rail = une page vers le clic.
-                    if (g_bcpop_sbh > 0 && (float)g_mouse_x >= g_bcpop_sbx - 8.0f &&
-                        (float)g_mouse_x < g_bcpop_sbx + g_bcpop_sbw + 4.0f &&
-                        (float)g_mouse_y >= g_bcpop_sbt0 && (float)g_mouse_y < g_bcpop_sbt1) {
-                        if ((float)g_mouse_y >= g_bcpop_sby && (float)g_mouse_y < g_bcpop_sby + g_bcpop_sbh) {
-                            g_bcpop_sbdrag = 1; g_bcpop_sbgrab = (float)g_mouse_y - g_bcpop_sby;
-                            SetCapture(hwnd);
-                        } else
-                            g_bcpop_scroll += ((float)g_mouse_y < g_bcpop_sby) ? -(g_bcpop_sbt1 - g_bcpop_sbt0)
-                                                                               :  (g_bcpop_sbt1 - g_bcpop_sbt0);
+                    // Barre de defilement : la frame la traite (glisser, page vers le clic).
+                    if (scroll_bar_at(&g_bcpop_sv, &SCROLL_CARD, (float)g_mouse_x, (float)g_mouse_y)) {
+                        g_click = 1;
                         g_dirty = 1; if (g_ready) render_frame(hwnd);
+                        if (scroll_dragging()) SetCapture(hwnd);
                         return 0;
                     }
                     if ((float)g_mouse_y >= g_bcpop_fy0 && (float)g_mouse_y < g_bcpop_fy1) {   // champ
@@ -2084,47 +2045,24 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                         g_cmd_dense = !g_cmd_dense; g_dirty = 1; if (g_ready) render_frame(hwnd); return 0;
                     }
                 }
-                // Barre de scroll : drag du pouce, ou clic sur le rail = une page vers le clic.
-                if (g_cmd_sbh > 0 && (float)g_mouse_x >= g_cmd_sbx - 8.0f &&
-                    (float)g_mouse_x < g_cmd_sbx + g_cmd_sbw + 4.0f &&
-                    (float)g_mouse_y >= g_cmd_sbt0 && (float)g_mouse_y < g_cmd_sbt1) {
-                    if ((float)g_mouse_y >= g_cmd_sby && (float)g_mouse_y < g_cmd_sby + g_cmd_sbh) {
-                        g_cmd_sbdrag = 1; g_cmd_sbgrab = (float)g_mouse_y - g_cmd_sby;
-                        SetCapture(hwnd);
-                    } else
-                        g_cmd_scroll += ((float)g_mouse_y < g_cmd_sby) ? -(g_cmd_sbt1 - g_cmd_sbt0)
-                                                                       :  (g_cmd_sbt1 - g_cmd_sbt0);
-                    g_dirty = 1; if (g_ready) render_frame(hwnd);
-                    return 0;
-                }
-                // Ailleurs dans le popup (lignes) : on pose g_click, le popup traite (la liste
+                // Ailleurs dans le popup (lignes, barre de defilement) : on pose g_click, le popup
+                // traite (la liste
                 // derriere est deja neutralisee par fc_hover_blocked()).
                 g_click = 1;
                 g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
                 g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
+                if (scroll_dragging()) SetCapture(hwnd);   // le clic a saisi la barre
                 return 0;
             }
             // Clic DANS le popup Go To : on pose g_click (les lignes le traitent). Le chrome est
             // court-circuite. mouse_over_goto() couvre la boite Go To.
             if (g_goto_open && mouse_over_goto()) {
-                // Barre de scroll : drag du pouce, ou clic sur le rail = une page vers le clic.
-                if (g_goto_sbh > 0 && (float)g_mouse_x >= g_goto_sbx - 8.0f &&
-                    (float)g_mouse_x < g_goto_sbx + g_goto_sbw + 4.0f &&
-                    (float)g_mouse_y >= g_goto_sbt0 && (float)g_mouse_y < g_goto_sbt1) {
-                    if ((float)g_mouse_y >= g_goto_sby && (float)g_mouse_y < g_goto_sby + g_goto_sbh) {
-                        g_goto_sbdrag = 1; g_goto_sbgrab = (float)g_mouse_y - g_goto_sby;
-                        SetCapture(hwnd);
-                    } else
-                        g_goto_scroll += ((float)g_mouse_y < g_goto_sby) ? -(g_goto_sbt1 - g_goto_sbt0)
-                                                                         :  (g_goto_sbt1 - g_goto_sbt0);
-                    g_dirty = 1; if (g_ready) render_frame(hwnd);
-                    return 0;
-                }
                 g_click = 1;
                 g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
                 g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
+                if (scroll_dragging()) SetCapture(hwnd);   // le clic a saisi la barre
                 return 0;
             }
             // Clic DANS un autre popup (menu contextuel, menu d'application, cadenas, filtre par
@@ -2136,7 +2074,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
                 g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
-                if (g_tfpop_ef.drag) SetCapture(hwnd);   // selection glissee dans le champ du filtre
+                if (g_tfpop_ef.drag || scroll_dragging()) SetCapture(hwnd);   // champ du filtre, barre
                 return 0;
             }
             // 0-) Bande TITRE (frame custom) : zone vide a gauche des onglets -> on DEPLACE la
@@ -2244,7 +2182,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (g_ready) render_frame(hwnd);   // traite le clic immediatement
             // Glissements qui doivent recevoir leur relachement meme si la souris sort de la
             // fenetre (champ / popup / scroll / slider / balayage de selection).
-            if (g_filter_ef.drag || g_sbar_drag || g_tfpop_ef.drag || g_vslider_drag ||
+            if (g_filter_ef.drag || scroll_dragging() || g_tfpop_ef.drag || g_vslider_drag ||
                 g_cbsweep_on || g_grepop_ef.drag || g_grepop_mask_ef.drag) SetCapture(hwnd);
             return 0;
         }
@@ -2299,8 +2237,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
-            if (g_goto_sbdrag || g_bcpop_sbdrag || g_cmd_sbdrag) {   // fin du drag d'une barre de popup
-                g_goto_sbdrag = 0; g_bcpop_sbdrag = 0; g_cmd_sbdrag = 0; ReleaseCapture();
+            if (scroll_dragging()) {   // fin du glisser d'une barre de defilement
+                scroll_release(); ReleaseCapture();
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
@@ -2319,11 +2257,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     else if (armed == 1) ShowWindow(hwnd, SW_MINIMIZE);
                     else { g_tabsw_open = !g_tabsw_open; g_tabsw_query[0] = 0; g_tabsw_sel = 0; ef_reset(&g_tabsw_ef); }  // chevron
                 }
-                g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
-            }
-            if (g_sbar_drag) {     // fin du glissement de la barre de scroll
-                g_sbar_drag = NULL; ReleaseCapture();
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
@@ -2498,11 +2431,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             g_hdrag_armed  = 0;      // titre de colonne arme
             g_hdrag_on     = 0;      // titre de colonne en glissement
             g_colresize_on = 0;      // redimensionnement de colonne
-            g_sbar_drag    = NULL;   // barre de scroll
             g_filter_ef.drag  = 0;      // selection dans le champ de filtre
             g_bcpop_ef.drag   = 0;      // champ du dropdown du fil d'Ariane
-            g_goto_sbdrag     = 0;      // barres de scroll des popups
-            g_bcpop_sbdrag    = 0;
+            scroll_release();           // barres de defilement (popups comme panneaux)
             g_tfpop_ef.drag   = 0;      // selection dans le champ du popup filtre-type
             g_grepop_ef.drag  = 0;      // ... et dans les champs du popup de recherche de contenu
             g_grepop_mask_ef.drag = 0;
@@ -4979,26 +4910,12 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
             if (deep > overscroll) overscroll = deep;
         }
         float eff_content_h = content_h + overscroll;
-        int   has_bar = eff_content_h > list_h + 0.5f;
-        float bar_x   = list_x + inner_w + PAD - SBAR_W;   // COLLEE au bord droit du panneau (bord ecran en plein ecran)
-        float max_scroll = eff_content_h - list_h; if (max_scroll < 0.0f) max_scroll = 0.0f;
-        float thumb_h = 0.0f;
-        if (has_bar) { thumb_h = list_h * (list_h / eff_content_h);
-                       if (thumb_h < 24.0f) thumb_h = 24.0f; if (thumb_h > list_h) thumb_h = list_h; }
-        int on_bar = has_bar && g_mouse_x >= bar_x && g_mouse_x < bar_x + SBAR_W &&
-                     g_mouse_y >= list_y && g_mouse_y < list_y + list_h;
-        if (g_sbar_drag == pane && has_bar) {
-            float span = list_h - thumb_h;
-            float frac = span > 0.0f ? (g_mouse_y - g_sbar_grab - list_y) / span : 0.0f;
-            if (frac < 0.0f) frac = 0.0f; if (frac > 1.0f) frac = 1.0f;
-            pane->scroll_y = frac * max_scroll;
-        } else if (g_click && on_bar) {
-            float span = list_h - thumb_h;
-            float frac = max_scroll > 0.0f ? pane->scroll_y / max_scroll : 0.0f;
-            float ty   = list_y + frac * span;
-            if (g_mouse_y >= ty && g_mouse_y < ty + thumb_h) { g_sbar_drag = pane; g_sbar_grab = g_mouse_y - ty; }
-            else pane->scroll_y += (g_mouse_y < ty) ? -list_h : list_h;
-        }
+        // Barre COLLEE au bord droit du panneau (bord ecran en plein ecran) ; le decalage est
+        // borne ici a chaque frame, quoi qui l'ait pousse (molette, piste, auto-defilement).
+        scroll_layout(&pane->sv, &SCROLL_PANE, &pane->scroll_y, list_x, list_y, inner_w + PAD, list_h, eff_content_h);
+        scroll_input(&pane->sv, &SCROLL_PANE);   // glisser du curseur, clic sur la piste
+        int   has_bar = pane->sv.has_bar;
+        int   on_bar  = scroll_bar_at(&pane->sv, &SCROLL_PANE, (float)g_mouse_x, (float)g_mouse_y);
         // Rectangle de selection, version GRILLE. Meme geste, mais l'intersection est en DEUX
         // dimensions : une cellule est prise si le rectangle la touche, pas seulement si sa
         // rangee est traversee. Les indices couverts ne forment donc plus un intervalle -- on
@@ -5134,11 +5051,10 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         v->cell_style = cell_style;
         v->colhead_y = list_y; v->list_y = list_y; v->list_h = list_h;
         v->rows = NULL; v->first = first; v->vis = vis; v->active = active;
-        float thumb_y = list_y;
-        if (has_bar) { float span = list_h - thumb_h;
-                       float frac = max_scroll > 0.0f ? pane->scroll_y / max_scroll : 0.0f;
-                       thumb_y = list_y + frac * span; }
-        v->has_bar = has_bar; v->bar_x = bar_x; v->thumb_y = thumb_y; v->thumb_h = thumb_h;
+        // Position finale de la barre, d'apres le decalage tel qu'il sort de la frame.
+        scroll_layout(&pane->sv, &SCROLL_PANE, &pane->scroll_y, list_x, list_y, inner_w + PAD, list_h, eff_content_h);
+        v->has_bar = pane->sv.has_bar; v->bar_x = pane->sv.bar_x;
+        v->thumb_y = pane->sv.thumb_y; v->thumb_h = pane->sv.thumb_h;
         return;
     }
 
@@ -5386,33 +5302,10 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         if (deep > overscroll) overscroll = deep;
     }
     float eff_content_h = content_h + overscroll;
-    int   has_bar    = eff_content_h > list_h + 0.5f;
-    float bar_x      = list_x + inner_w + PAD - SBAR_W;   // COLLEE au bord droit du panneau (bord ecran en plein ecran)
-    float max_scroll = eff_content_h - list_h; if (max_scroll < 0.0f) max_scroll = 0.0f;
-    float thumb_h    = 0.0f;
-    if (has_bar) {
-        thumb_h = list_h * (list_h / eff_content_h);
-        if (thumb_h < 24.0f)  thumb_h = 24.0f;
-        if (thumb_h > list_h) thumb_h = list_h;
-    }
-    int on_bar = has_bar && g_mouse_x >= bar_x && g_mouse_x < bar_x + SBAR_W &&
-                 g_mouse_y >= list_y && g_mouse_y < list_y + list_h;
-    if (g_sbar_drag == pane && has_bar) {                 // glissement du curseur en cours
-        float span = list_h - thumb_h;
-        float frac = span > 0.0f ? (g_mouse_y - g_sbar_grab - list_y) / span : 0.0f;
-        if (frac < 0.0f) frac = 0.0f;
-        if (frac > 1.0f) frac = 1.0f;
-        pane->scroll_y = frac * max_scroll;
-    } else if (g_click && on_bar) {
-        float span = list_h - thumb_h;
-        float frac = max_scroll > 0.0f ? pane->scroll_y / max_scroll : 0.0f;
-        float ty   = list_y + frac * span;
-        if (g_mouse_y >= ty && g_mouse_y < ty + thumb_h) {   // sur le curseur -> demarre le glissement
-            g_sbar_drag = pane; g_sbar_grab = g_mouse_y - ty;
-        } else {                                             // sur la piste -> page haut/bas
-            pane->scroll_y += (g_mouse_y < ty) ? -list_h : list_h;
-        }
-    }
+    // Barre COLLEE au bord droit du panneau (bord ecran en plein ecran).
+    scroll_layout(&pane->sv, &SCROLL_PANE, &pane->scroll_y, list_x, list_y, inner_w + PAD, list_h, eff_content_h);
+    scroll_input(&pane->sv, &SCROLL_PANE);   // glisser du curseur, clic sur la piste (page)
+    int on_bar = scroll_bar_at(&pane->sv, &SCROLL_PANE, (float)g_mouse_x, (float)g_mouse_y);
 
     // Balayage de selection arrive pres d'un bord : la liste defile TOUTE SEULE, sinon le
     // geste buterait sur la derniere ligne visible. Cadence bornee par une horloge et non par
@@ -5813,14 +5706,10 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     v->rows = rows; v->first = first; v->vis = vis;
     v->active = active;
 
-    // Position finale du curseur de la barre (d'apres le scroll borne).
-    float thumb_y = list_y;
-    if (has_bar) {
-        float span = list_h - thumb_h;
-        float frac = max_scroll > 0.0f ? pane->scroll_y / max_scroll : 0.0f;
-        thumb_y = list_y + frac * span;
-    }
-    v->has_bar = has_bar; v->bar_x = bar_x; v->thumb_y = thumb_y; v->thumb_h = thumb_h;
+    // Position finale de la barre, d'apres le decalage tel qu'il sort de la frame.
+    scroll_layout(&pane->sv, &SCROLL_PANE, &pane->scroll_y, list_x, list_y, inner_w + PAD, list_h, eff_content_h);
+    v->has_bar = pane->sv.has_bar; v->bar_x = pane->sv.bar_x;
+    v->thumb_y = pane->sv.thumb_y; v->thumb_h = pane->sv.thumb_h;
 }
 
 // (push_search_icon / push_tree_icon / push_spinner -> ui/widgets.c)
@@ -9173,16 +9062,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
     }   // fin else (mode liste/colonnes)
 
     // Barre de scroll a droite de la liste (piste + curseur).
-    if (v->has_bar) {
-        float bx = v->bar_x, by = v->list_y, bh = v->list_h;
-        count += push_rect(&g_frame_arena, bx, by, SBAR_W, bh, COL(th->scroll_track), SBAR_W * 0.5f, bx, by, SBAR_W, bh);
-        int thumb_hov = (g_mouse_x >= bx && g_mouse_x < bx + SBAR_W &&
-                         g_mouse_y >= v->thumb_y && g_mouse_y < v->thumb_y + v->thumb_h);
-        Color tc = (g_sbar_drag == pane || thumb_hov) ? th->text_dim : th->text_faint;
-        float pad = 2.0f;
-        count += push_rect(&g_frame_arena, bx + pad, v->thumb_y + pad, SBAR_W - 2 * pad, v->thumb_h - 2 * pad,
-                           COL(tc), (SBAR_W - 2 * pad) * 0.5f, bx, by, SBAR_W, bh);
-    }
+    if (v->has_bar)
+        scroll_draw(&g_frame_arena, th, &SCROLL_PANE, &pane->sv, 1.0f, 0, 0, 0, 0, &count);
 
     // Overlay "Indexation en cours" centre dans la zone liste tant que le merge final
     // n'a pas tourne (architecture C1 : la liste est strictement vide pendant l'index).
@@ -9935,15 +9816,10 @@ static void draw_bcpop(const Theme *th, int w, int h) {
     // (sinon la molette serait annulee par ce recadrage).
     { static int s_prev_sel = -999;
       if (g_bcpop_sel != s_prev_sel) {
-          if (g_bcpop_sel >= 0) {
-              if (g_bcpop_sel < (int)(g_bcpop_scroll / rowh)) g_bcpop_scroll = g_bcpop_sel * rowh;
-              if (g_bcpop_sel >= (int)(g_bcpop_scroll / rowh) + shown) g_bcpop_scroll = (g_bcpop_sel - shown + 1) * rowh;
-          }
+          if (g_bcpop_sel >= 0)
+              g_bcpop_scroll = scroll_reveal(g_bcpop_scroll, listh, (float)g_bcpop_sel * rowh, rowh);
           s_prev_sel = g_bcpop_sel;
       } }
-    float maxsc = (float)n * rowh - listh; if (maxsc < 0) maxsc = 0;
-    if (g_bcpop_scroll > maxsc) g_bcpop_scroll = maxsc;
-    if (g_bcpop_scroll < 0) g_bcpop_scroll = 0;
 
     push_card(&g_small_arena, th, &CARD_POPUP, px, py, pw, ph, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);
 
@@ -10106,13 +9982,16 @@ static void draw_bcpop(const Theme *th, int w, int h) {
                        COL(th->text_faint), px, py, pw, ph);
         return;
     }
+    // Zone defilante (cf. ui/scroll.h) : bornes, glisser et clic sur la barre.
+    scroll_layout(&g_bcpop_sv, &SCROLL_CARD, &g_bcpop_scroll, px, y, pw, listh, (float)n * rowh);
+    scroll_input(&g_bcpop_sv, &SCROLL_CARD);
     int first = (int)(g_bcpop_scroll / rowh);
     float ly0 = y, lyh = listh;
     y -= (g_bcpop_scroll - (float)first * rowh);
-    int bc_sb_on = (n > shown);
+    float gutter = g_bcpop_sv.has_bar ? scroll_gutter(&SCROLL_CARD) : 0.0f;
     for (int r = first; r < first + shown + 1 && r < n; r++) {
-        float rx = px + 4.0f * dpi, rw = pw - 8.0f * dpi - (bc_sb_on ? 20.0f * dpi : 0.0f);
-        int hov = !g_bcpop_sbdrag &&                // pas de survol pendant le drag de la barre
+        float rx = px + 4.0f * dpi, rw = pw - 8.0f * dpi - gutter;
+        int hov = !scroll_is_dragging(&g_bcpop_sv) &&   // pas de survol pendant le glisser de la barre
                   mouse_over_bcpop() && g_mouse_x < (int)(rx + rw) &&        // s'arrete a la gouttiere
                   g_mouse_y >= (int)y && g_mouse_y < (int)(y + rowh) &&
                   (float)g_mouse_y >= ly0 && (float)g_mouse_y < ly0 + lyh;
@@ -10192,22 +10071,8 @@ static void draw_bcpop(const Theme *th, int w, int h) {
         y += rowh;
     }
 
-    // Barre de defilement dans SA gouttiere : pouce epais, drag + clic rail.
-    g_bcpop_sbh = 0;
-    if (n > shown) {
-        float sbw = 10.0f * dpi, sbx = px + pw - sbw - 5.0f * dpi;
-        float frac = (float)shown / (float)n;
-        float thh = lyh * frac; if (thh < 28.0f * dpi) thh = 28.0f * dpi;
-        float maxs = (float)n * rowh - lyh; if (maxs < 1.0f) maxs = 1.0f;
-        float t = g_bcpop_scroll / maxs; if (t < 0) t = 0; if (t > 1) t = 1;
-        float thy = ly0 + (lyh - thh) * t;
-        g_bcpop_sbx = sbx; g_bcpop_sby = thy; g_bcpop_sbw = sbw; g_bcpop_sbh = thh;
-        g_bcpop_sbt0 = ly0; g_bcpop_sbt1 = ly0 + lyh; g_bcpop_sbmax = maxs;
-        int sbhov = g_mouse_x >= (int)(sbx - 3.0f) && g_mouse_x < (int)(sbx + sbw + 4.0f) &&
-                    g_mouse_y >= (int)ly0 && g_mouse_y < (int)(ly0 + lyh);
-        Color sc2 = th->text_faint; sc2.a = (sbhov || g_bcpop_sbdrag) ? 0.85f : 0.55f;
-        push_rect(&g_small_arena, sbx, thy, sbw, thh, COL(sc2), sbw * 0.5f, px, ly0, pw, lyh);
-    }
+    // Barre de defilement dans SA gouttiere.
+    scroll_draw(&g_small_arena, th, &SCROLL_CARD, &g_bcpop_sv, 1.0f, px, ly0, pw, lyh, NULL);
 }
 
 // Dessine le popup + traite le clic d'un item (g_click). Tout est dessine dans la bande
@@ -10687,20 +10552,18 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
     int   nvis  = (int)(listh / rowh) + 1;
     // Defilement : garde la selection visible quand ELLE bouge (clavier) -- pas a chaque
     // frame, sinon la molette serait annulee par ce recadrage.
+    // Au pixel : une ligne a moitie cachee en bas remonte entiere.
     { static int s_prev_sel = -999;
       if (g_goto_sel != s_prev_sel) {
-          if (g_goto_sel < (int)(g_goto_scroll / rowh)) g_goto_scroll = g_goto_sel * rowh;
-          if (g_goto_sel >= (int)(g_goto_scroll / rowh) + nvis) g_goto_scroll = (g_goto_sel - nvis + 1) * rowh;
+          g_goto_scroll = scroll_reveal(g_goto_scroll, listh, (float)g_goto_sel * rowh, rowh);
           s_prev_sel = g_goto_sel;
       } }
-    float maxsc = (float)nrows * rowh - listh; if (maxsc < 0) maxsc = 0;
-    if (g_goto_scroll > maxsc) g_goto_scroll = maxsc;
-    if (g_goto_scroll < 0) g_goto_scroll = 0;
+    scroll_layout(&g_goto_sv, &SCROLL_CARD, &g_goto_scroll, px, listy, pw, listh, (float)nrows * rowh);
+    scroll_input(&g_goto_sv, &SCROLL_CARD);   // glisser, clic sur la barre
 
     // Geometrie des lignes : bandes quasi PLEINE LARGEUR, faible inset.
     float bx0 = px + 5.0f * dpi, bw0 = pw - 10.0f * dpi, brnd = 5.0f * dpi;
-    int   sb_on = (float)nrows * rowh > listh;
-    if (sb_on) bw0 -= 20.0f * dpi;             // gouttiere : les lignes s'arretent AVANT la barre
+    if (g_goto_sv.has_bar) bw0 -= scroll_gutter(&SCROLL_CARD);   // les lignes s'arretent AVANT la barre
     float hicx = px + 14.0f * dpi;             // x de l'icone d'en-tete
     float iticx = px + 24.0f * dpi;            // x de l'icone d'item (legerement indente)
 
@@ -10711,7 +10574,7 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
         float rowclip = listy + listh - ry;   // borne BASSE de la liste : rien ne deborde sous le pied
         if (rowclip <= 0.0f) break;
         if (rowclip > rowh) rowclip = rowh;
-        int hov = !g_goto_sbdrag &&                 // pas de survol pendant le drag de la barre
+        int hov = !scroll_is_dragging(&g_goto_sv) &&   // pas de survol pendant le glisser de la barre
                   g_mouse_x >= (int)bx0 && g_mouse_x < (int)(bx0 + bw0) &&   // s'arrete a la gouttiere
                   g_mouse_y >= (int)ry && g_mouse_y < (int)(ry + rowh);
         // : le SURVOL ne deplace PAS la selection (la bande bleue reste ou le
@@ -10813,23 +10676,8 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
         }
     }
 
-    // Barre de defilement dans SA gouttiere : pouce epais, drag + clic rail.
-    g_goto_sbh = 0;
-    if (sb_on) {
-        float sbw = 10.0f * dpi, sbx = px + pw - sbw - 5.0f * dpi;
-        float frac = listh / ((float)nrows * rowh);
-        float thh = listh * frac; if (thh < 28.0f * dpi) thh = 28.0f * dpi;
-        float maxsb = (float)nrows * rowh - listh; if (maxsb < 1.0f) maxsb = 1.0f;
-        float t = g_goto_scroll / maxsb; if (t < 0) t = 0; if (t > 1) t = 1;
-        float thy = listy + (listh - thh) * t;
-        g_goto_sbx = sbx; g_goto_sby = thy; g_goto_sbw = sbw; g_goto_sbh = thh;
-        g_goto_sbt0 = listy; g_goto_sbt1 = listy + listh; g_goto_sbmax = maxsb;
-        int sbhov = g_mouse_x >= (int)(sbx - 3.0f) && g_mouse_x < (int)(sbx + sbw + 4.0f) &&
-                    g_mouse_y >= (int)listy && g_mouse_y < (int)(listy + listh);
-        Color sc2 = th->text_faint; sc2.a = (sbhov || g_goto_sbdrag) ? 0.85f : 0.55f;
-        cnt += push_rect(&g_small_arena, sbx, thy, sbw, thh,
-                         COL(goa(sc2, ao)), sbw * 0.5f, px, listy, pw, listh);
-    }
+    // Barre de defilement dans SA gouttiere.
+    scroll_draw(&g_small_arena, th, &SCROLL_CARD, &g_goto_sv, ao, px, listy, pw, listh, &cnt);
 
     // === Pied : ligne de demarcation + aides clavier dans des "touches" (keycaps), centrees. ===
     float footy0 = py + ph - footh;
@@ -11170,22 +11018,20 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     // la molette serait annulee par ce recadrage (meme lecon que le Go To).
     { static int s_prev_sel = -999;
       if (g_cmd_sel != s_prev_sel) {
-          if (seltop < g_cmd_scroll) g_cmd_scroll = seltop;
-          if (seltop + selh > g_cmd_scroll + listh) g_cmd_scroll = seltop + selh - listh;
+          g_cmd_scroll = scroll_reveal(g_cmd_scroll, listh, seltop, selh);
           s_prev_sel = g_cmd_sel;
       } }
-    float maxsc = totalH - listh; if (maxsc < 0) maxsc = 0;
-    if (g_cmd_scroll > maxsc) g_cmd_scroll = maxsc; if (g_cmd_scroll < 0) g_cmd_scroll = 0;
+    scroll_layout(&g_cmd_sv, &SCROLL_CARD, &g_cmd_scroll, px, listy, pw, listh, totalH);
+    scroll_input(&g_cmd_sv, &SCROLL_CARD);   // glisser, clic sur la barre
 
     float bx0 = px + 5.0f * dpi, bw0 = pw - 10.0f * dpi, brnd = 5.0f * dpi;
-    int   sb_on = totalH > listh + 0.5f;
-    if (sb_on) bw0 -= 20.0f * dpi;   // gouttiere : les lignes s'arretent AVANT la barre
+    if (g_cmd_sv.has_bar) bw0 -= scroll_gutter(&SCROLL_CARD);   // les lignes s'arretent AVANT la barre
     float y = listy - g_cmd_scroll;
     for (int k = 0; k < n; k++) {
         struct CmdRow *r = &rows_[k];
         float rh = r->is_header ? hh : chh;
         if (y + rh > listy && y < listy + listh) {
-            int hov = !g_cmd_sbdrag &&
+            int hov = !scroll_is_dragging(&g_cmd_sv) &&
                       g_mouse_x >= (int)bx0 && g_mouse_x < (int)(bx0 + bw0) &&
                       g_mouse_y >= (int)y && g_mouse_y < (int)(y + rh);
             // Survol et focus clavier sont DISTINCTS : le focus (fleches) est la
@@ -11336,23 +11182,8 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
         y += rh;
     }
 
-    // Barre de defilement dans SA gouttiere : pouce epais, drag + clic rail.
-    g_cmd_sbh = 0;
-    if (sb_on) {
-        float sbw = 10.0f * dpi, sbx = px + pw - sbw - 5.0f * dpi;
-        float frac = listh / totalH;
-        float thh = listh * frac; if (thh < 28.0f * dpi) thh = 28.0f * dpi;
-        float maxsb = totalH - listh; if (maxsb < 1.0f) maxsb = 1.0f;
-        float t = g_cmd_scroll / maxsb; if (t < 0) t = 0; if (t > 1) t = 1;
-        float thy = listy + (listh - thh) * t;
-        g_cmd_sbx = sbx; g_cmd_sby = thy; g_cmd_sbw = sbw; g_cmd_sbh = thh;
-        g_cmd_sbt0 = listy; g_cmd_sbt1 = listy + listh; g_cmd_sbmax = maxsb;
-        int sbhov = g_mouse_x >= (int)(sbx - 3.0f) && g_mouse_x < (int)(sbx + sbw + 4.0f) &&
-                    g_mouse_y >= (int)listy && g_mouse_y < (int)(listy + listh);
-        Color sc2 = th->text_faint; sc2.a = (sbhov || g_cmd_sbdrag) ? 0.85f : 0.55f;
-        cnt += push_rect(&g_small_arena, sbx, thy, sbw, thh,
-                         COL(goa(sc2, ao)), sbw * 0.5f, px, listy, pw, listh);
-    }
+    // Barre de defilement dans SA gouttiere.
+    scroll_draw(&g_small_arena, th, &SCROLL_CARD, &g_cmd_sv, ao, px, listy, pw, listh, &cnt);
 
     // Pied : keycaps Haut/Bas, Entree, Echap.
     float footy0 = py + ph - footh;
