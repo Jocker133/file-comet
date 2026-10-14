@@ -75,6 +75,9 @@ void appwin_modal_cursor(int x, int y);
 // infini, absorbe par le clamp suivant) leverait alors une exception dans NOTRE code.
 void appwin_fp_guard(void);
 
+// Horloge monotone haute resolution, en millisecondes (a passer a ui_anim_tick).
+double appwin_clock_ms(void);
+
 // Envoie les formes au GPU en trois passes, une par atlas de police :
 //   [0, overlay_start)        bande principale            (g_font)
 //   g_small_arena             texte de la petite police   (g_menu_font)

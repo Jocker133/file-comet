@@ -11318,6 +11318,7 @@ static const OptRow g_optrows[] = {
 
 };
 #define OPT_N ((int)(sizeof(g_optrows) / sizeof(g_optrows[0])))
+static float g_opt_sw_t[OPT_N];   // position animee de chaque interrupteur (cf. toggle_switch)
 
 static int mouse_over_opt(void) {
     return g_opt_open && g_mouse_x >= g_opt_rx && g_mouse_x < g_opt_rx + g_opt_rw &&
@@ -11619,6 +11620,8 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     float py = ((float)h - ph) * 0.5f; if (py < 32.0f * dpi) py = 32.0f * dpi;
 
     float slide;
+    if (g_opt_open_t <= 0.0f)   // ouverture : les interrupteurs se posent sans glisser
+        for (int i = 0; i < OPT_N; i++) g_opt_sw_t[i] = -1.0f;
     float ao = popup_open_anim(&g_opt_open_t, &slide);   // fondu + glissement (cf. popup_open_anim)
     py += slide;
     g_opt_rx = px; g_opt_ry = py; g_opt_rw = pw; g_opt_rh = ph;
@@ -11734,17 +11737,11 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         // --- Controle a droite ---
         float cxr = px + pw - 16.0f * dpi - sbw;   // bord droit des controles
         float ccy = y + rowh * 0.5f;
-        if (r->kind == 0) {                  // INTERRUPTEUR : piste arrondie + bouton rond
+        if (r->kind == 0) {                  // INTERRUPTEUR
             // Etat : lignes branchees -> vrai etat ; affichage-seul -> position par defaut figee.
             int on = r->wired ? opt_toggle_state(r->id) : r->def_on;
-            float tw2 = 38.0f * dpi, th2 = 20.0f * dpi;
-            float tx2 = cxr - tw2, ty2 = ccy - th2 * 0.5f;
-            Color trk = on ? th->accent : th->text_faint;
-            trk.a = on ? 1.0f : 0.55f;
-            push_rect(&g_small_arena, tx2, ty2, tw2, th2, COL(goa(trk, ra)), th2 * 0.5f, cx, cyv, cw, chv);
-            float kd = th2 - 6.0f * dpi;
-            float kx = on ? (tx2 + tw2 - kd - 3.0f * dpi) : (tx2 + 3.0f * dpi);
-            push_rect(&g_small_arena, kx, ty2 + 3.0f * dpi, kd, kd, COL(goa((Color){ 1, 1, 1, 1 }, ra)), kd * 0.5f, cx, cyv, cw, chv);
+            toggle_switch(&g_small_arena, th, cxr - UI_W_SWITCH * dpi, ccy - UI_H_SWITCH * dpi * 0.5f, on,
+                          &g_opt_sw_t[i], ra, cx, cyv, cw, chv, NULL);
         } else if (r->kind == 1) {           // VALEUR : pilule + chevron
             const char *val = r->wired ? opt_pill_value(r->id, th) : r->pv;
             if (!val) val = "";
@@ -14822,9 +14819,7 @@ static void render_frame(HWND hwnd) {
     appwin_fp_guard();
     popup_sync();   // pile des popups : ouvertures de la frame precedente, un seul a la fois
     double _t_frame = now_ms();
-    { static double _aprev = 0.0;   // delta-temps des animations (clamp apres une pause -> pas de saut)
-      g_anim_dt = (_aprev > 0.0) ? (float)((_t_frame - _aprev) / 1000.0) : 0.0f;
-      if (g_anim_dt > 0.1f) g_anim_dt = 0.1f;  _aprev = _t_frame; }
+    ui_anim_tick(_t_frame);   // delta-temps des animations (borne apres une pause -> pas de saut)
     g_frame_count++;
     if (g_font_rebuild_pending) {   // taille de police changee (Options) : AVANT toute emission
         g_font_rebuild_pending = 0;

@@ -35,10 +35,14 @@ extern int   g_overlay_start;  // 1er index des formes d'overlay (menu + popups)
 extern int   g_dirty;          // 1 = il faut redessiner (invalidation de frame)
 
 // --- Animations ---
-// L'application pose g_anim_dt en debut de frame : duree de la frame precedente en secondes,
-// bornee (un delta COURT : un float suffit). g_anim_enabled : le reglage de l'utilisateur.
+// g_anim_dt : duree de la frame precedente en secondes, bornee (un delta COURT : un float
+// suffit). g_anim_enabled : le reglage de l'utilisateur.
 extern float g_anim_dt;
 extern int   g_anim_enabled;
+// A appeler en debut de chaque frame avec l'heure courante (ms, horloge monotone : cf.
+// appwin_clock_ms) : pose g_anim_dt. Borne a 0,1 s -- apres une pause, une animation reprend
+// la ou elle en etait au lieu de sauter a sa fin.
+void ui_anim_tick(double now_ms);
 // Fait avancer *v vers `target` par lissage exponentiel (ease-out), au meme rythme quelle que
 // soit la cadence d'images. `speed` : constante de vitesse (1/s) ; `snap` : ecart sous lequel on
 // accroche la cible. Animations coupees : saut immediat. Renvoie 1 tant que ca bouge -- poser

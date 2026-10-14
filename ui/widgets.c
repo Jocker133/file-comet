@@ -318,6 +318,27 @@ int push_checkbox(Font *f, float x, float y, float sz, int checked, const Theme 
     return n;
 }
 
+#define SWITCH_SPEED 25.0f   // ease-out : ~120 ms pour traverser la piste
+
+void toggle_switch(Arena *a, const Theme *th, float x, float y, int on, float *t, float opacity,
+                   float clx, float cly, float clw, float clh, int *cnt) {
+    float s = g_dpi_scale, k = on ? 1.0f : 0.0f;
+    if (t) {
+        if (*t < 0.0f || *t > 1.0f) *t = k;
+        else if (ui_anim(t, k, SWITCH_SPEED, 0.01f)) g_dirty = 1;
+        k = *t;
+    }
+    float w = UI_W_SWITCH * s, h = UI_H_SWITCH * s, p = UI_SWITCH_PAD * s, d = h - 2.0f * p;
+    // Piste : du gris (eteint) a l'accent (allume), en suivant le bouton.
+    Color off = th->text_faint; off.a = 0.55f;
+    Color trk = { off.r + (th->accent.r - off.r) * k, off.g + (th->accent.g - off.g) * k,
+                  off.b + (th->accent.b - off.b) * k, (off.a + (1.0f - off.a) * k) * opacity };
+    int n = push_rect(a, x, y, w, h, COL(trk), h * 0.5f, clx, cly, clw, clh);
+    n += push_rect(a, x + p + (w - d - 2.0f * p) * k, y + p, d, d, 1.0f, 1.0f, 1.0f, opacity, d * 0.5f,
+                   clx, cly, clw, clh);
+    if (cnt) *cnt += n;
+}
+
 // Tronque `src` (UTF-8) pour tenir dans `maxw` px ; ajoute "..." si coupe. Ecrit dans out (cap octets).
 void name_ellide(char *out, int cap, const char *src, float maxw) {
     if (font_text_width(&g_font, src) <= maxw || cap < 8) { snprintf(out, (size_t)cap, "%s", src); return; }

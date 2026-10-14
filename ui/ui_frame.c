@@ -23,6 +23,14 @@ void (*ui_log)(const char *fmt, ...) = 0;
 float g_anim_dt      = 0.0f;
 int   g_anim_enabled = 1;
 
+void ui_anim_tick(double now_ms) {
+    static double prev = 0.0;   // un instant absolu : double, jamais float
+    g_anim_dt = (prev > 0.0) ? (float)((now_ms - prev) / 1000.0) : 0.0f;
+    if (g_anim_dt > 0.1f) g_anim_dt = 0.1f;
+    if (g_anim_dt < 0.0f) g_anim_dt = 0.0f;
+    prev = now_ms;
+}
+
 int ui_anim(float *v, float target, float speed, float snap) {
     if (!g_anim_enabled) { *v = target; return 0; }
     float d = target - *v;

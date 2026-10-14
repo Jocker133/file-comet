@@ -141,6 +141,16 @@ int toolbar_button(const Theme *th, float x, float y, float bw, float bh,
 int push_checkbox(Font *f, float x, float y, float sz, int checked, const Theme *th,
                   float clx, float cly, float clw, float clh);
 
+// --- INTERRUPTEUR ---
+// Piste arrondie et bouton rond blanc, de taille fixe (UI_W_SWITCH x UI_H_SWITCH) pose en (x, y) ;
+// allume = piste accent, bouton a droite. Dessin seul : le clic appartient a l'appelant (dans les
+// Options, toute la ligne bascule). `t` : position ANIMEE du bouton, de 0 (eteint) a 1 (allume),
+// gardee par l'appelant, une par interrupteur -- comme le decalage d'une ScrollView. Elle glisse
+// vers `on` (instantane sans animations) ; hors de [0, 1] (-1 a l'ouverture), elle se cale sans
+// glisser : un interrupteur ne s'anime pas a sa premiere apparition. NULL : pas d'animation.
+void toggle_switch(Arena *a, const Theme *th, float x, float y, int on, float *t, float opacity,
+                   float clx, float cly, float clw, float clh, int *cnt);
+
 // Tronque `src` (UTF-8) pour tenir dans `maxw` px ; ajoute "..." si coupe. Ecrit dans out (cap octets).
 void name_ellide(char *out, int cap, const char *src, float maxw);
 

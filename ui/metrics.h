@@ -19,6 +19,11 @@
 
 #define UI_POPUP_MARGIN    4.0f   // ecart minimal entre un popup et le bord de la fenetre (popup_place)
 
+// Interrupteur (cf. toggle_switch) : piste arrondie, bouton rond en retrait de UI_SWITCH_PAD.
+#define UI_W_SWITCH       38.0f
+#define UI_H_SWITCH       20.0f
+#define UI_SWITCH_PAD      3.0f
+
 // Ligne de menu (cf. menu_row) : abscisses comptees depuis le bord gauche du menu.
 #define UI_MENU_SEL_X      4.0f   // retrait lateral du surlignage
 #define UI_MENU_SEL_R      5.0f   // rayon du surlignage

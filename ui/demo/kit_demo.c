@@ -31,10 +31,13 @@ static int       g_ok_n, g_cancel_n, g_mode = 1, g_closes, g_dbl_n;
 static char      g_text[256] = "";
 static EditField g_ef;
 static int       g_text_focus = 1;
+static int       g_dark;            // interrupteur : theme sombre
+static float     g_dark_t = -1.0f;  // sa position animee (cf. toggle_switch)
 
 static void frame(HWND hwnd) {
-    const Theme *th = &g_themes[0];
+    const Theme *th = &g_themes[g_dark ? 1 : 0];
     appwin_fp_guard();
+    ui_anim_tick(appwin_clock_ms());
     float s = g_dpi_scale;
     ui_frame_begin();
     ShapeStream ss;
@@ -46,7 +49,7 @@ static void frame(HWND hwnd) {
     float W = (float)g_surf_w, H = (float)g_surf_h;
     cnt += push_rect(&g_frame_arena, 0, 0, W, H, COL(th->base), 0, 0, 0, W, H);
 
-    float cw = 460.0f * s, ch = 300.0f * s, cx = (W - cw) * 0.5f, cy = (H - ch) * 0.5f;
+    float cw = 460.0f * s, ch = 340.0f * s, cx = (W - cw) * 0.5f, cy = (H - ch) * 0.5f;
     cnt += push_card(&g_frame_arena, th, &CARD_DIALOG, cx, cy, cw, ch, th->menu_bg, 1.0f, 0, 0, W, H);
     float pad = UI_PAD_CARD * s * 2.0f, x = cx + pad, y = cy + pad;
     font_emit_text(&g_frame_arena, &g_font, "Kit d'interface - demonstration", x, y, COL(th->text), cx, cy, cw, ch);
@@ -86,7 +89,19 @@ static void frame(HWND hwnd) {
         if (button_text(&g_frame_arena, &g_font, th, &BTN_SEGMENT, x + (float)i * bw, y, bw, bh, modes[i],
                         g_mode == i ? BTN_ACTIVE : 0, 1.0f, cx, cy, cw, ch, &cnt, 0) & BTN_CLICKED)
             { g_mode = i; g_dirty = 1; }
-    y += bh + 22.0f * s;
+    y += bh + 18.0f * s;
+
+    // Interrupteur : toute la ligne bascule, le bouton glisse.
+    {
+        float sh = UI_H_SWITCH * s;
+        font_emit_text(&g_frame_arena, &g_font, "Theme sombre", x, y + (sh - g_font.line_height) * 0.5f,
+                       COL(th->text), cx, cy, cw, ch);
+        toggle_switch(&g_frame_arena, th, x + fw - UI_W_SWITCH * s, y, g_dark, &g_dark_t, 1.0f,
+                      cx, cy, cw, ch, &cnt);
+        if (g_click && g_mouse_x >= x && g_mouse_x < x + fw && g_mouse_y >= y && g_mouse_y < y + sh)
+            { g_dark = !g_dark; g_click = 0; g_dirty = 1; }
+        y += sh + 22.0f * s;
+    }
 
     // Ligne d'etat.
     char st[256];

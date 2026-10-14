@@ -181,6 +181,30 @@ static void test_popup(void) {
     CHECK(x == 4.0f && y == 4.0f);
 }
 
+// Horloge des animations (ui/ui_frame.c) : delta borne, jamais negatif ; et le lissage.
+static void test_anim_tick(void) {
+    ui_anim_tick(1000.0);
+    CHECK(g_anim_dt == 0.0f);                    // premiere frame : pas de delta
+    ui_anim_tick(1016.0);
+    CHECK(g_anim_dt > 0.0159f && g_anim_dt < 0.0161f);
+    ui_anim_tick(9000.0);
+    CHECK(g_anim_dt == 0.1f);                    // apres une pause : borne, pas de saut
+    ui_anim_tick(8000.0);
+    CHECK(g_anim_dt == 0.0f);                    // horloge qui recule : rien
+
+    // Interrupteur (vitesse 25) : une frame a 60 Hz le fait avancer d'un tiers environ, et il
+    // finit par s'accrocher a sa cible.
+    g_anim_enabled = 1; g_anim_dt = 1.0f / 60.0f;
+    float t = 0.0f;
+    CHECK(ui_anim(&t, 1.0f, 25.0f, 0.01f));
+    CHECK(t > 0.30f && t < 0.40f);
+    for (int i = 0; i < 30; i++) ui_anim(&t, 1.0f, 25.0f, 0.01f);
+    CHECK(t == 1.0f);
+    g_anim_enabled = 0; t = 0.0f;
+    CHECK(!ui_anim(&t, 1.0f, 25.0f, 0.01f) && t == 1.0f);   // animations coupees : saut
+    g_anim_enabled = 1; g_anim_dt = 0.0f;
+}
+
 // Zone defilante (ui/scroll.c), echelle 1 : contenu de 300 dans une zone de 100.
 static void test_scroll(void) {
     float off = 500.0f;
@@ -2687,6 +2711,7 @@ int main(void) {
     RUN_TEST(test_reset_reuses_memory);
     RUN_TEST(test_shape_stream);
     RUN_TEST(test_popup);
+    RUN_TEST(test_anim_tick);
     RUN_TEST(test_scroll);
     RUN_TEST(test_pop_to);
 

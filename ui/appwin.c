@@ -26,7 +26,7 @@ static AppWin s_app;
 static int    s_mouse_tracking = 0;   // TrackMouseEvent arme (WM_MOUSELEAVE le consomme)
 static int    s_down_double    = 0;   // le WM_LBUTTONDOWN courant complete un double-clic
 
-static double clock_ms(void) {
+double appwin_clock_ms(void) {
     static LARGE_INTEGER freq;
     if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
     LARGE_INTEGER c; QueryPerformanceCounter(&c);
@@ -411,7 +411,7 @@ int appwin_run(HWND hwnd) {
         // attend le reste de la periode (un evenement peut reveiller avant). La premiere
         // invalidation apres le repos passe tout de suite : la reactivite est preservee.
         const double FRAME_MS = frame_period_ms(hwnd);
-        double now = clock_ms();
+        double now = appwin_clock_ms();
         if (g_minimized) {
             // Reduite : aucun rendu, on dort jusqu'au prochain message (restauration...).
             MsgWaitForMultipleObjectsEx(0, NULL, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
