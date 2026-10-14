@@ -29,7 +29,7 @@ where cl >nul 2>&1
 if errorlevel 1 echo ERREUR: environnement MSVC non charge (vcvars64.bat).& exit /b 1
 :env_ok
 
-set COMMON="%UI%demo\kit_demo.c" "%UI%arena.c" "%UI%utf8.c" "%UI%ui.c" "%UI%ui_frame.c" "%UI%widgets.c" "%UI%theme.c" "%UI%font.cpp" "%UI%editfield.c" "%UI%textedit.c" "%UI%ime.c" "%UI%appwin.c" "%UI%popup.c" "%UI%scroll.c" "%UI%dropdown.c" "%UI%crashdump.c"
+set COMMON="%UI%demo\kit_demo.c" "%UI%arena.c" "%UI%utf8.c" "%UI%ui.c" "%UI%ui_frame.c" "%UI%widgets.c" "%UI%theme.c" "%UI%font.cpp" "%UI%editfield.c" "%UI%textedit.c" "%UI%ime.c" "%UI%appwin.c" "%UI%popup.c" "%UI%scroll.c" "%UI%dropdown.c" "%UI%field.c" "%UI%crashdump.c"
 
 REM Un sous-dossier par backend : les .obj communs ne doivent pas se melanger.
 if not exist "%OUT%\d3d11" mkdir "%OUT%\d3d11"

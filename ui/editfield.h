@@ -13,6 +13,8 @@ typedef struct {
     int sel;                // ancre de selection (== caret -> pas de selection)
     int drag;               // glissement souris : 0=aucun, 1=par caractere, 2=par mot
     int word_lo, word_hi;   // mot d'ancrage (pour le glissement par mot)
+    float scroll_x;         // decalage horizontal du texte (px) : le dessin (field_text) le tient
+                            // pour garder le curseur visible ; la souris en tient compte
 } EditField;
 
 // --- Selection ---
@@ -37,7 +39,7 @@ void ef_right(EditField *e, const char *buf, int word, int extend);
 void ef_home (EditField *e, int extend);
 void ef_end  (EditField *e, const char *buf, int extend);
 
-// --- Souris (relx = abscisse RELATIVE au debut du texte du champ) ---
+// --- Souris (relx = abscisse RELATIVE au debut du champ de texte, sans decalage : il est ajoute ici) ---
 void ef_click     (EditField *e, Font *f, const char *buf, float relx);  // pose le curseur + glissement par caractere
 void ef_click_word(EditField *e, Font *f, const char *buf, float relx);  // selectionne le mot + glissement par mot
 void ef_drag_to   (EditField *e, Font *f, const char *buf, float relx);  // etend la selection selon e->drag

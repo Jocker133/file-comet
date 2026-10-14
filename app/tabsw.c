@@ -10,6 +10,7 @@
 #include "popup.h"      // popup_place
 #include "textedit.h"   // tx_prefix_width (mesure du prefixe pour curseur/selection)
 #include "editfield.h"  // EditField + ef_* (curseur/selection partages)
+#include "field.h"      // field_text (dessin du champ)
 #include <string.h>
 #include <stdio.h>
 
@@ -111,23 +112,13 @@ void tabsw_draw(const Theme *th, int w, int h, float right_x) {
                   COL(clrbg), 8.0f * dpi, px, py, pw, ph);
     }
     font_emit_icon_sized(&g_small_arena, f, ICON_CANCEL, clrx, fcy - clrsz * 0.5f, clrsz, clrsz, clrsz, COL(th->text_faint), px, py, pw, ph);
-    // Surbrillance de la SELECTION (derriere le texte), comme le champ de filtre.
-    if (ef_has_sel(&g_tabsw_ef)) {
-        float sx0 = qx + tx_prefix_width(f, g_tabsw_query, ef_sel_lo(&g_tabsw_ef));
-        float sx1 = qx + tx_prefix_width(f, g_tabsw_query, ef_sel_hi(&g_tabsw_ef));
-        push_rect(&g_small_arena, sx0, fcy - lh * 0.5f, sx1 - sx0, lh, COL(th->accent), 0, px, py, pw, ph);
-    }
-    // Texte saisi (ou placeholder).
-    if (g_tabsw_query[0])
-        font_emit_text(&g_small_arena, f, g_tabsw_query, qx, fcy - lh * 0.5f, COL(th->text), px, py, pw, ph);
-    else {
+    // Texte (ou invite), selection et curseur -- toujours actif : on saisit dans ce champ. Il
+    // s'arrete avant la croix.
+    {
         char ph2[64]; snprintf(ph2, sizeof(ph2), "Rechercher %d onglet%s\xE2\x80\xA6", n, n > 1 ? "s" : "");
-        font_emit_text(&g_small_arena, f, ph2, qx, fcy - lh * 0.5f, COL(th->text_faint), px, py, pw, ph);
+        field_text(&g_small_arena, f, th, &g_tabsw_ef, g_tabsw_query, ph2, qx, fy, g_tabsw_clrx0 - qx, fieldh,
+                   FIELD_FOCUS, 1.0f, px, py, pw, ph, NULL);
     }
-    // Curseur (toujours visible : on saisit dans ce champ).
-    { float caretx = qx + tx_prefix_width(f, g_tabsw_query, g_tabsw_ef.caret);
-      ime_caret(caretx + 1.0f, fcy - lh * 0.5f, lh);
-      push_rect(&g_small_arena, caretx + 1.0f, fcy - lh * 0.5f, 1.5f * dpi, lh, COL(th->text), 0, px, py, pw, ph); }
     // Trait separateur sous le champ (#D8).
     // Etait un gris clair opaque (#D8D8D9), donc lumineux sur un fond sombre.
     { Color sep = th->separator;

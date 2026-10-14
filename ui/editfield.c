@@ -13,7 +13,7 @@ void ef_clamp(EditField *e, const char *buf) {
     if (e->sel   > n) e->sel   = n;  if (e->sel   < 0) e->sel   = 0;
 }
 void ef_collapse(EditField *e)   { e->sel = e->caret; }
-void ef_reset(EditField *e)      { e->caret = e->sel = e->drag = 0; e->word_lo = e->word_hi = 0; }
+void ef_reset(EditField *e)      { e->caret = e->sel = e->drag = 0; e->word_lo = e->word_hi = 0; e->scroll_x = 0.0f; }
 void ef_select_all(EditField *e, const char *buf) { e->sel = 0; e->caret = (int)strlen(buf); }
 
 void ef_del_sel(EditField *e, char *buf) {
@@ -71,16 +71,16 @@ void ef_home(EditField *e, int extend)                 { e->caret = 0; if (!exte
 void ef_end (EditField *e, const char *buf, int extend) { int n = (int)strlen(buf); e->caret = n; if (!extend) e->sel = n; }
 
 void ef_click(EditField *e, Font *f, const char *buf, float relx) {
-    int off = tx_caret_at_x(f, buf, relx);
+    int off = tx_caret_at_x(f, buf, relx + e->scroll_x);
     e->caret = off; e->sel = off; e->drag = 1;
 }
 void ef_click_word(EditField *e, Font *f, const char *buf, float relx) {
-    int off = tx_caret_at_x(f, buf, relx);
+    int off = tx_caret_at_x(f, buf, relx + e->scroll_x);
     int ws, we; tx_word_bounds(buf, off, &ws, &we);
     e->sel = ws; e->caret = we; e->word_lo = ws; e->word_hi = we; e->drag = 2;
 }
 void ef_drag_to(EditField *e, Font *f, const char *buf, float relx) {
-    int off = tx_caret_at_x(f, buf, relx);
+    int off = tx_caret_at_x(f, buf, relx + e->scroll_x);
     if (e->drag == 2) {   // granularite mot : union du mot courant et du mot d'ancrage
         int ws, we; tx_word_bounds(buf, off, &ws, &we);
         e->sel   = ws < e->word_lo ? ws : e->word_lo;

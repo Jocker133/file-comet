@@ -42,6 +42,7 @@ a lui. A lancer apres chaque synchronisation, et dans les tests de chaque applic
 | `glyphs.h` | Codes des icones Segoe Fluent |
 | `theme` | Palettes de couleurs |
 | `editfield`, `textedit` | Champ de saisie : curseur, selection, mots, presse-papiers |
+| `field` | Champ de saisie dessine : invite, selection (texte blanc sur accent), curseur net, defilement horizontal ; cadre |
 | `ime` | Fenetres de l'IME placees au curseur du champ actif |
 | `renderer.h`, `renderer_d3d11.cpp`, `renderer_gl.c`, `gl_loader` | Rendu GPU : Direct3D 11 (Windows), OpenGL (base du portage) |
 | `crashdump` | Rapport de plantage (minidump + message) |

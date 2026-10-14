@@ -34,6 +34,7 @@
 #include "appwin.h"        // squelette du kit : fenetre, entrees generiques, cadence, boucle
 #include "popup.h"         // comportement commun des popups (clic dehors, Echap, survol bloque)
 #include "dropdown.h"      // liste deroulante : declencheur (pilule, boite) et liste de valeurs
+#include "field.h"         // champ de saisie dessine : texte, invite, selection, curseur, cadre
 #include "grepop.h"        // recherche dans le CONTENU des fichiers : le popup et son modele
 #include <share.h>         // _SH_DENYNO : journal lisible pendant que l'application tourne
 #include "undo.h"        // journal d'annulation des operations sur fichiers // couleur de reperage posee sur un element (menu contextuel)
@@ -499,6 +500,14 @@ static void netadd_geom(int w, int h, float *px, float *py, float *pw, float *ph
 }
 
 static EditField g_filter_ef = {0}; // curseur + selection + glissement du champ de filtre (buffer = P->filter_input)
+// Champs des palettes (Aller a, Commandes, Options) : les fleches y pilotent la LISTE, pas le
+// curseur, qui reste donc en fin de saisie. Leur EditField ne sert qu'au dessin (field_text), et
+// garde le decalage d'une saisie plus longue que le champ.
+static EditField g_goto_fld, g_cmd_fld, g_opt_fld;
+static EditField *palette_field(EditField *e, const char *buf) {
+    e->caret = e->sel = (int)strlen(buf);
+    return e;
+}
 
 // Ctrl+C / Ctrl+X / Ctrl+V dans un champ EditField. Renvoie 1 si la touche a ete CONSOMMEE
 // (meme sans effet : sans selection, Ctrl+C ne doit pas retomber dans les raccourcis globaux
@@ -6098,23 +6107,10 @@ static int draw_colpanel(const Theme *th, int w, int h) {
 
         if (g_colname_id == id) {
             // Nommage sur place : le champ occupe la ligne, rien d'autre ne s'y passe.
-            count += push_rect(&g_frame_arena, tx - 4.0f * dpi, ry + 4.0f * dpi,
-                               name_w + 8.0f * dpi, rowh - 8.0f * dpi, COL(th->accent),
-                               4.0f * dpi, px, ry, pw, rowh);
-            count += push_rect(&g_frame_arena, tx - 3.0f * dpi, ry + 5.0f * dpi,
-                               name_w + 6.0f * dpi, rowh - 10.0f * dpi, COL(th->panel),
-                               3.5f * dpi, px, ry, pw, rowh);
-            if (ef_has_sel(&g_colname_ef)) {
-                float sx0 = tx + prefix_width(g_colname_buf, ef_sel_lo(&g_colname_ef));
-                float sx1 = tx + prefix_width(g_colname_buf, ef_sel_hi(&g_colname_ef));
-                count += push_rect(&g_frame_arena, sx0, ry + 6.0f * dpi, sx1 - sx0,
-                                   rowh - 12.0f * dpi, COL(th->accent), 0, px, ry, pw, rowh);
-            }
-            count += font_emit_text(&g_frame_arena, &g_font, g_colname_buf, tx, ty,
-                                    COL(th->text), px, ry, name_w, rowh);
-            ime_caret(tx + prefix_width(g_colname_buf, g_colname_ef.caret), ty, lh);
-            count += push_rect(&g_frame_arena, tx + prefix_width(g_colname_buf, g_colname_ef.caret),
-                               ty, 1.5f, lh, COL(th->text), 0, px, ry, pw, rowh);
+            field_frame(&g_frame_arena, th, tx - 4.0f * dpi, ry + 4.0f * dpi, name_w + 8.0f * dpi,
+                        rowh - 8.0f * dpi, 1, 1.0f, px, ry, pw, rowh, &count);
+            field_text(&g_frame_arena, &g_font, th, &g_colname_ef, g_colname_buf, NULL, tx, ty, name_w, lh,
+                       FIELD_FOCUS, 1.0f, px, ry, pw, rowh, &count);
             continue;
         }
 
@@ -6151,30 +6147,13 @@ static int grepop_field(const Theme *th, EditField *ef, char *buf, const char *h
                         float fx, float fy, float fw, float fh, float text_right,
                         float px, float py, float pw, float ph) {
     int count = 0;
-    float dpi = g_dpi_scale, lh = g_font.line_height;
-    float tx = fx + 8.0f * dpi, ty = fy + (fh - lh) * 0.5f;
-    float tw = text_right - tx;
-    const float R = 5.0f * dpi;
-    Color ring = focused ? th->accent : th->separator;
-    count += push_rect(&g_frame_arena, fx, fy, fw, fh, COL(th->base), R, px, py, pw, ph);
-    count += push_ring4(&g_frame_arena, (float)(int)fx + 0.5f, (float)(int)fy + 0.5f,
-                        (float)(int)fw - 1.0f, (float)(int)fh - 1.0f, COL(ring), R, R, R, R, 1.0f,
-                        px, py, pw, ph);
+    float tx = fx + UI_FIELD_PAD_X * g_dpi_scale;
+    field_frame(&g_frame_arena, th, fx, fy, fw, fh, focused, 1.0f, px, py, pw, ph, &count);
     if (g_mouse_x >= (int)fx && g_mouse_x < (int)(fx + fw) && g_mouse_y >= (int)fy && g_mouse_y < (int)(fy + fh))
         g_hover_text = 1;
     if (ef->drag) ef_drag_to(ef, &g_font, buf, (float)g_mouse_x - tx);
-    ef_clamp(ef, buf);
-    if (focused && ef_has_sel(ef)) {
-        float sx0 = tx + prefix_width(buf, ef_sel_lo(ef)), sx1 = tx + prefix_width(buf, ef_sel_hi(ef));
-        Color sc = th->accent; sc.a = 0.35f;
-        count += push_rect(&g_frame_arena, sx0, ty, sx1 - sx0, lh, COL(sc), 0, fx, fy, tw + 8.0f * dpi, fh);
-    }
-    if (buf[0])    count += font_emit_text(&g_frame_arena, &g_font, buf, tx, ty, COL(th->text), fx, fy, tw, fh);
-    else if (hint) count += font_emit_text(&g_frame_arena, &g_font, hint, tx, ty, COL(th->text_faint), fx, fy, tw, fh);
-    if (focused) ime_caret(tx + prefix_width(buf, ef->caret), ty, lh);
-    if (focused)
-        count += push_rect(&g_frame_arena, tx + prefix_width(buf, ef->caret), ty, 1.5f, lh, COL(th->text),
-                           0, fx, fy, tw + 8.0f * dpi, fh);
+    field_text(&g_frame_arena, &g_font, th, ef, buf, hint, tx, fy, text_right - tx, fh,
+               focused ? FIELD_FOCUS : 0, 1.0f, px, py, pw, ph, &count);
     return count;
 }
 
@@ -7893,22 +7872,12 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                                       COL(th->text_faint), clx, cly, clw, clh);
 
         float ftx = ix + isz + 7.0f;
-        float fcy = fb_y + (fb_h - g_menu_font.line_height) * 0.5f;   // PETITE police
         float fcw = (qbx - 6.0f) - ftx;
-        // Curseur/selection bornes a la longueur du texte (le focus = ce panneau si fediting).
-        if (fediting) ef_clamp(&g_filter_ef, pane->filter_input);
-        // Surbrillance de la selection, derriere le texte.
-        if (fediting && ef_has_sel(&g_filter_ef)) {
-            float sx0 = ftx + tx_prefix_width(&g_menu_font, pane->filter_input, ef_sel_lo(&g_filter_ef));
-            float sx1 = ftx + tx_prefix_width(&g_menu_font, pane->filter_input, ef_sel_hi(&g_filter_ef));
-            count += push_rect(&g_frame_arena, sx0, fb_y + 3.0f, sx1 - sx0, fb_h - 6.0f,
-                               COL(th->accent), 0, ftx, fb_y, fcw, fb_h);
-        }
-        if (pane->filter_input[0]) {       // texte saisi -> on l'affiche
-            font_emit_text(&g_small_arena, &g_menu_font, pane->filter_input, ftx, fcy,
-                           COL(th->text), ftx, fb_y, fcw, fb_h);
-        } else {                           // champ vide -> placeholder TOUJOURS (meme en edition),
-                                           // pour que le mode Filtrer/Rechercher reste visible
+        // Texte, selection et curseur. Champ vide : l'invite reste affichee MEME en edition --
+        // c'est elle qui dit le mode, Filtrer ou Rechercher. L'etat d'edition partage
+        // (g_filter_ef) n'appartient qu'au panneau qui edite : les autres montrent le debut de
+        // leur texte.
+        {
             char fph[64]; const char *phs;
             if (pane->search_mode) {
                 phs = tr(STR_SEARCH_PLACEHOLDER);
@@ -7916,18 +7885,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 snprintf(fph, sizeof(fph), tr(STR_FILTER_PLACEHOLDER), pane->files.count);
                 phs = fph;
             }
-            // Decale d'un cran : le curseur se posait PILE sur la premiere lettre, et
-            // "Filtrer" se lisait "|iltrer". Le decalage vaut en permanence -- un texte qui
-            // sauterait de 4 px a la prise de focus attirerait l'oeil pour rien.
-            font_emit_text(&g_small_arena, &g_menu_font, phs,
-                           ftx + 4.0f * g_dpi_scale, fcy, COL(th->text_faint),
-                           ftx, fb_y, fcw, fb_h);
-        }
-        if (fediting) {                    // curseur : FIN (1px), un peu plus haut que le texte
-            float caretx = ftx + tx_prefix_width(&g_menu_font, pane->filter_input, g_filter_ef.caret);
-            ime_caret(caretx + 1.0f, fb_y + 3.0f, fb_h - 6.0f);
-            count += push_rect(&g_frame_arena, caretx + 1.0f, fb_y + 3.0f, 1.0f, fb_h - 6.0f,
-                               COL(th->text), 0, ftx, fb_y, fcw, fb_h);
+            EditField idle = { 0 };
+            field_text(&g_small_arena, &g_menu_font, th, fediting ? &g_filter_ef : &idle, pane->filter_input,
+                       phs, ftx, fb_y, fcw, fb_h, fediting ? FIELD_FOCUS : 0, 1.0f, clx, cly, clw, clh, NULL);
         }
 
         // Dessin du bouton bascule (fond si actif/survole, icone arborescence).
@@ -8808,18 +8768,13 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 count += push_rect(&g_frame_arena, x_text_r + prefix_width(eb, ecar), ty,
                                    1.5f, g_font.line_height, COL(ec), 0.0f, fx, cy, fw, ch);
             } else {
-                if (g_rename_sel != g_rename_caret) {
-                    float sx0 = x_text_r + prefix_width(g_rename_buf, rename_sel_lo());
-                    float sx1 = x_text_r + prefix_width(g_rename_buf, rename_sel_hi());
-                    count += push_rect(&g_frame_arena, sx0, row->y + 2.0f, sx1 - sx0, row_h - 4.0f,
-                                       COL(th->accent), 0.0f, fx, cy, fw, ch);
-                }
-                count += font_emit_text(&g_frame_arena, &g_font, g_rename_buf, x_text_r, ty,
-                                        COL(th->text), fx, cy, fw, ch);
-                float caret_x = x_text_r + prefix_width(g_rename_buf, g_rename_caret);
-                ime_caret(caret_x, ty, g_font.line_height);
-                count += push_rect(&g_frame_arena, caret_x, ty, 1.5f, g_font.line_height,
-                                   COL(th->text), 0.0f, fx, cy, fw, ch);
+                // L'etat du clavier passe par l'EditField emprunte, qui garde aussi le decalage
+                // horizontal d'un nom plus long que la colonne.
+                rnfld_pull();
+                field_text(&g_frame_arena, &g_font, th, &g_rename_ef, g_rename_buf, NULL,
+                           x_text_r, ty, (fx + fw - 4.0f) - x_text_r, g_font.line_height,
+                           FIELD_FOCUS, 1.0f, fx, cy, fw, ch, &count);
+                rnfld_push();
             }
         } else if (pane->search_mode && pane->search_query[0]) {
             name_hit_w = font_text_width(&g_menu_font, e->name);
@@ -9865,38 +9820,18 @@ static void draw_bcpop(const Theme *th, int w, int h) {
         }
         font_emit_icon_sized(&g_small_arena, f, ICON_CANCEL, clrx, fcy - clrsz * 0.5f, clrsz, clrsz, clrsz, COL(th->text_faint), px, py, pw, ph);
     }
-    // Texte/selection/curseur clippes AVANT le cluster/la croix.
-    float ftw = (g_bcpop_path_mode ? clusterx - 6.0f * dpi : px + pw - 8.0f * dpi) - qx;
-    float selx0 = 0.0f, selx1 = 0.0f;
-    int   hassel = ef_has_sel(&g_bcpop_ef);
-    if (hassel) {   // bloc de selection PLEINE hauteur + texte blanc dedans
-        selx0 = qx + tx_prefix_width(f, g_bcpop_query, ef_sel_lo(&g_bcpop_ef));
-        selx1 = qx + tx_prefix_width(f, g_bcpop_query, ef_sel_hi(&g_bcpop_ef));
-        float selh = lh + 7.0f * dpi;
-        push_rect(&g_small_arena, selx0 - 1.0f, fcy - selh * 0.5f, selx1 - selx0 + 2.0f, selh,
-                  COL(th->accent), 2.0f, qx, fy, ftw, fieldh);
+    // Texte (ou invite), selection et curseur -- toujours actif : on saisit dans ce champ. Il
+    // s'arrete AVANT le cluster de boutons, ou avant la croix.
+    {
+        float ftw = (g_bcpop_path_mode ? clusterx - 6.0f * dpi : g_bcpop_clrx0) - qx;
+        char ph2[64];
+        if (g_bcpop_path_mode)   // champ vide en mode chemin : invite du Go To
+            snprintf(ph2, sizeof(ph2), "%s", "Ouvrir ou d\xC3\xA9plier un dossier...");
+        else
+            snprintf(ph2, sizeof(ph2), tr(STR_FILTER_PLACEHOLDER), g_bcpop_n);
+        field_text(&g_small_arena, f, th, &g_bcpop_ef, g_bcpop_query, ph2, qx, fy, ftw, fieldh,
+                   FIELD_FOCUS, 1.0f, px, py, pw, ph, NULL);
     }
-    if (g_bcpop_query[0]) {
-        float tty = fcy - lh * 0.5f;
-        if (hassel) {   // 3 passes clippees : normal | BLANC (dans la selection) | normal
-            if (selx0 > qx)
-                font_emit_text(&g_small_arena, f, g_bcpop_query, qx, tty, COL(th->text), qx, fy, selx0 - qx, fieldh);
-            font_emit_text(&g_small_arena, f, g_bcpop_query, qx, tty, COL(((Color){ 1, 1, 1, 1 })), selx0, fy, selx1 - selx0, fieldh);
-            if (selx1 < qx + ftw)
-                font_emit_text(&g_small_arena, f, g_bcpop_query, qx, tty, COL(th->text), selx1, fy, qx + ftw - selx1, fieldh);
-        } else
-            font_emit_text(&g_small_arena, f, g_bcpop_query, qx, tty, COL(th->text), qx, fy, ftw, fieldh);
-    }
-    else if (g_bcpop_path_mode)   // champ vide en mode chemin : invite du Go To
-        font_emit_text(&g_small_arena, f, "Ouvrir ou déplier un dossier...", qx, fcy - lh * 0.5f,
-                       COL(th->text_faint), qx, fy, ftw, fieldh);
-    else {
-        char ph2[64]; snprintf(ph2, sizeof(ph2), tr(STR_FILTER_PLACEHOLDER), g_bcpop_n);
-        font_emit_text(&g_small_arena, f, ph2, qx, fcy - lh * 0.5f, COL(th->text_faint), qx, fy, ftw, fieldh);
-    }
-    { float caretx = qx + tx_prefix_width(f, g_bcpop_query, g_bcpop_ef.caret);
-      ime_caret(caretx + 1.0f, fcy - lh * 0.5f, lh + 4.0f * dpi);
-      push_rect(&g_small_arena, caretx + 1.0f, fcy - lh * 0.5f, 1.0f, lh + 4.0f * dpi, COL(th->text), 0, qx, fy, ftw + 4.0f, fieldh); }
     { Color sep = th->text_faint; sep.a = 0.30f;
       push_rect(&g_small_arena, px + 1.0f, fy + fieldh, pw - 2.0f, 1.0f, COL(sep), 0, px, py, pw, ph); }
 
@@ -10500,11 +10435,10 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
     cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, ICON_M_SEARCH, sx + 4.0f * dpi, sy, 24.0f * dpi, searchh,
                                 13.0f * dpi, COL(goa(th->text_faint, ao)), sx, sy, fldw, searchh);
     float tx = sx + 32.0f * dpi, tcy = sy + (searchh - lh) * 0.5f;
-    if (g_goto_query[0])
-        cnt += font_emit_text(&g_small_arena, &g_menu_font, g_goto_query, tx, tcy, COL(goa(th->text, ao)), sx, sy, fldw, searchh);
-    else {
-        cnt += font_emit_text(&g_small_arena, &g_menu_font, "Ouvrir ou déplier un dossier...", tx, tcy,
-                              COL(goa(th->text_faint, ao)), sx, sy, fldw, searchh);
+    field_text(&g_small_arena, &g_menu_font, th, palette_field(&g_goto_fld, g_goto_query), g_goto_query,
+               "Ouvrir ou d\xC3\xA9plier un dossier...", tx, sy, sx + fldw - tx, searchh, FIELD_FOCUS, ao,
+               sx, sy, fldw, searchh, &cnt);
+    if (!g_goto_query[0]) {
         // Le rappel ne s'annonce que quand il a quelque chose a rendre, et la ou on le cherchera :
         // au bout du champ vide. Un raccourci qui ne se decouvre pas n'existe pas.
         if (g_goto_lastq[0]) {
@@ -10515,10 +10449,6 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
                                   COL(goa(hc2, ao)), sx, sy, fldw, searchh);
         }
     }
-    { float cw = font_text_width(&g_menu_font, g_goto_query);   // curseur FIN et HAUT (1 px x ~23 px)
-      float ch2 = 23.0f * dpi;
-      ime_caret(tx + cw + 1.0f, sy + (searchh - ch2) * 0.5f, ch2);
-      cnt += push_rect(&g_small_arena, tx + cw + 1.0f, sy + (searchh - ch2) * 0.5f, 1.0f, ch2, COL(goa(th->text, ao)), 0, sx, sy, fldw, searchh); }
     { Color sl = th->text_faint; sl.a = 0.25f;   // separateur sous le champ
       cnt += push_rect(&g_small_arena, sx, sy + searchh, sw, 1.0f, COL(goa(sl, ao)), 0, px, py, pw, ph); }
 
@@ -10986,12 +10916,9 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     float fldw = clusterx - sx - 6.0f * dpi;
     ui_modal_field(sx, sy, fldw, searchh);      // -> I-beam au survol
     cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, ICON_M_SEARCH, sx + 4.0f * dpi, sy, 24.0f * dpi, searchh, 15.0f * dpi, COL(goa(th->text_dim, ao)), sx, sy, fldw, searchh);
-    float tx = sx + 32.0f * dpi, tcy = sy + (searchh - lh) * 0.5f;
-    if (g_cmd_query[0]) cnt += font_emit_text(&g_small_arena, &g_menu_font, g_cmd_query, tx, tcy, COL(goa(th->text, ao)), sx, sy, fldw, searchh);
-    else                cnt += font_emit_text(&g_small_arena, &g_menu_font, tr(STR_CMD_PROMPT), tx, tcy, COL(goa(th->text_faint, ao)), sx, sy, fldw, searchh);
-    { float cw = font_text_width(&g_menu_font, g_cmd_query);
-      ime_caret(tx + cw + 1.0f, tcy, lh);
-      cnt += push_rect(&g_small_arena, tx + cw + 1.0f, tcy, 1.5f, lh, COL(goa(th->text, ao)), 0, sx, sy, fldw, searchh); }
+    float tx = sx + 32.0f * dpi;
+    field_text(&g_small_arena, &g_menu_font, th, palette_field(&g_cmd_fld, g_cmd_query), g_cmd_query,
+               tr(STR_CMD_PROMPT), tx, sy, sx + fldw - tx, searchh, FIELD_FOCUS, ao, sx, sy, fldw, searchh, &cnt);
     { Color sl = th->text_faint; sl.a = 0.25f;
       cnt += push_rect(&g_small_arena, sx, sy + searchh, sw, 1.0f, COL(goa(sl, ao)), 0, px, py, pw, ph); }
 
@@ -11645,19 +11572,10 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         font_emit_icon_sized(&g_small_arena, f, ICON_M_SEARCH, sx2 + 4.0f * dpi, sy2,
                              24.0f * dpi, fieldh, 15.0f * dpi, COL(goa(th->text_dim, ao)),
                              sx2, sy2, fldw, fieldh);
-        float tx2 = sx2 + 32.0f * dpi, tcy = sy2 + (fieldh - lh) * 0.5f;
-        if (g_opt_search[0])
-            font_emit_text(&g_small_arena, f, g_opt_search, tx2, tcy, COL(goa(th->text, ao)),
-                           sx2, sy2, fldw, fieldh);
-        else
-            font_emit_text(&g_small_arena, f, tr(STR_OPT_SEARCH), tx2, tcy,
-                           COL(goa(th->text_faint, ao)), sx2, sy2, fldw, fieldh);
-        // Curseur : le champ ne se navigue pas (les fleches pilotent la liste), il reste donc
-        // toujours en fin de saisie.
-        { float cw2 = font_text_width(f, g_opt_search);
-          ime_caret(tx2 + cw2 + 1.0f, tcy, lh);
-          push_rect(&g_small_arena, tx2 + cw2 + 1.0f, tcy, 1.5f, lh, COL(goa(th->text, ao)), 0,
-                    sx2, sy2, fldw, fieldh); }
+        float tx2 = sx2 + 32.0f * dpi;
+        field_text(&g_small_arena, f, th, palette_field(&g_opt_fld, g_opt_search), g_opt_search,
+                   tr(STR_OPT_SEARCH), tx2, sy2, sx2 + fldw - tx2, fieldh, FIELD_FOCUS, ao,
+                   sx2, sy2, fldw, fieldh, NULL);
         { Color sl = th->text_faint; sl.a = 0.25f;
           push_rect(&g_small_arena, sx2, sy2 + fieldh, sw2, 1.0f, COL(goa(sl, ao)), 0,
                     px, py, pw, ph); }
@@ -13851,23 +13769,11 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
         // Champ : cadre accent -- il a le focus par construction, la carte capte le clavier.
         float fh = 30.0f * g_dpi_scale, fw = pw - pad * 2.0f;
-        Color fbrd = th->accent; fbrd.a = 0.9f;
-        count += push_rect(&g_frame_arena, tx, ty, fw, fh, COL(fbrd), 5.0f, px, py, pw, ph);
-        count += push_rect(&g_frame_arena, tx + 1.0f, ty + 1.0f, fw - 2.0f, fh - 2.0f,
-                           COL(th->panel), 4.0f, px, py, pw, ph);
+        field_frame(&g_frame_arena, th, tx, ty, fw, fh, 1, 1.0f, px, py, pw, ph, &count);
         ui_modal_field(tx, ty, fw, fh);   // -> I-beam au survol
-        float qx = tx + 8.0f * g_dpi_scale;
-        float qy = ty + (fh - nlh) * 0.5f;
-        if (ef_has_sel(&g_netadd_ef)) {   // selection DERRIERE le texte
-            float s0 = qx + tx_prefix_width(nf, g_netadd_buf, ef_sel_lo(&g_netadd_ef));
-            float s1 = qx + tx_prefix_width(nf, g_netadd_buf, ef_sel_hi(&g_netadd_ef));
-            count += push_rect(&g_frame_arena, s0, qy, s1 - s0, nlh, COL(th->accent), 0, px, py, pw, ph);
-        }
-        count += font_emit_text(&g_frame_arena, nf, g_netadd_buf, qx, qy, COL(th->text), px, py, pw, ph);
-        { float cx2 = qx + tx_prefix_width(nf, g_netadd_buf, g_netadd_ef.caret);
-          ime_caret(cx2 + 1.0f, qy, nlh);
-          count += push_rect(&g_frame_arena, cx2 + 1.0f, qy, 1.5f * g_dpi_scale, nlh,
-                             COL(th->text), 0, px, py, pw, ph); }
+        float qx = tx + UI_FIELD_PAD_X * g_dpi_scale;
+        field_text(&g_frame_arena, nf, th, &g_netadd_ef, g_netadd_buf, NULL, qx, ty,
+                   tx + fw - UI_FIELD_PAD_X * g_dpi_scale - qx, fh, FIELD_FOCUS, 1.0f, px, py, pw, ph, &count);
         ty += fh + 9.0f * g_dpi_scale;
 
         // Sous le champ : l'aide, ou le motif du refus. Jamais les deux -- l'erreur REMPLACE
@@ -13943,31 +13849,13 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_M_SEARCH, mx, my, msz + 4.0f, TFPOP_HDR_H, msz,
                                           COL(th->text_faint), px, py, pw, ph);
             float tx = mx + msz + 7.0f;
-            float ty = hdr_cy - g_font.line_height * 0.5f;
-            float tw = fld_r - tx;
             // Glissement en cours (bouton maintenu apres un clic/double-clic dans le champ).
             if (g_tfpop_ef.drag) ef_drag_to(&g_tfpop_ef, &g_font, g_tfpop_search, (float)g_mouse_x - tx);
-            ef_clamp(&g_tfpop_ef, g_tfpop_search);
-            // Surbrillance de la selection (derriere le texte).
-            if (ef_has_sel(&g_tfpop_ef)) {
-                float sx0 = tx + prefix_width(g_tfpop_search, ef_sel_lo(&g_tfpop_ef));
-                float sx1 = tx + prefix_width(g_tfpop_search, ef_sel_hi(&g_tfpop_ef));
-                count += push_rect(&g_frame_arena, sx0, ty, sx1 - sx0, g_font.line_height,
-                                   COL(th->accent_dim), 0, tx, py, tw, TFPOP_HDR_H);
-            }
-            if (g_tfpop_search[0]) {
-                count += font_emit_text(&g_frame_arena, &g_font, g_tfpop_search, tx, ty, COL(lblc),
-                                        tx, py, tw, TFPOP_HDR_H);
-            } else {
-                char phs[64]; snprintf(phs, sizeof(phs), tr(STR_TFILTER_PLACEHOLDER), g_tfpop_n);
-                count += font_emit_text(&g_frame_arena, &g_font, phs, tx, ty, COL(th->text_faint),
-                                        tx, py, tw, TFPOP_HDR_H);
-            }
-            // Caret a sa position (le champ est toujours actif tant que le popup est ouvert).
-            float caretx = tx + prefix_width(g_tfpop_search, g_tfpop_ef.caret);
-            ime_caret(caretx + 1.0f, ty, g_font.line_height);
-            count += push_rect(&g_frame_arena, caretx + 1.0f, ty, 1.5f, g_font.line_height,
-                               COL(th->accent), 0, tx, py, tw, TFPOP_HDR_H);
+            // Texte (ou invite), selection et curseur : le champ est toujours actif tant que le
+            // popup est ouvert.
+            char phs[64]; snprintf(phs, sizeof(phs), tr(STR_TFILTER_PLACEHOLDER), g_tfpop_n);
+            field_text(&g_frame_arena, &g_font, th, &g_tfpop_ef, g_tfpop_search, phs, tx, my, fld_r - tx,
+                       TFPOP_HDR_H, FIELD_FOCUS, 1.0f, px, py, pw, ph, &count);
         }
         // Boutons a ETAT : "tout cocher" actif si tout n'est pas deja coche ; "tout decocher"
         // actif si quelque chose est coche. Desactive = grise + pas de survol. Actif = anneau

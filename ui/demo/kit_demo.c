@@ -23,6 +23,7 @@
 #include "editfield.h"
 #include "ime.h"
 #include "dropdown.h"
+#include "field.h"
 #include "appwin.h"
 #include "crashdump.h"
 
@@ -73,25 +74,26 @@ static void frame(HWND hwnd) {
         { g_closes++; g_dirty = 1; }
     y += 40.0f * s;
 
-    // Champ de saisie : cadre, texte, curseur (et l'IME le suit).
+    // Champ de saisie : cadre, texte, selection, curseur (et l'IME le suit) ; un texte plus long
+    // que le champ defile. Clic = curseur, double-clic = mot, glisser = selection.
     float fw = cw - 2.0f * pad, fh = UI_H_FIELD * s;
-    Color edge = th->text_faint; edge.a = 0.45f;
-    cnt += push_rect(&g_frame_arena, x, y, fw, fh, COL(edge), 5.0f * s, cx, cy, cw, ch);
-    cnt += push_rect(&g_frame_arena, x + 1, y + 1, fw - 2, fh - 2, COL(th->panel), 4.0f * s, cx, cy, cw, ch);
-    float tx = x + 8.0f * s, ty = y + (fh - g_font.line_height) * 0.5f;
-    if (g_text[0]) font_emit_text(&g_frame_arena, &g_font, g_text, tx, ty, COL(th->text), x, y, fw, fh);
-    else           font_emit_text(&g_frame_arena, &g_font, "Tapez du texte (IME compris)", tx, ty, COL(th->text_faint), x, y, fw, fh);
+    float tx = x + UI_FIELD_PAD_X * s;
+    field_frame(&g_frame_arena, th, x, y, fw, fh, g_text_focus, 1.0f, cx, cy, cw, ch, &cnt);
     if (g_mouse_x >= x && g_mouse_x < x + fw && g_mouse_y >= y && g_mouse_y < y + fh) {
         g_hover_text = 1;   // -> I-beam (appwin_hover_cursor)
-        if (g_click) { g_text_focus = 1; focus_set(0); }
+        if (g_click || g_dblclick) {
+            g_text_focus = 1; focus_set(0);
+            if (g_dblclick) ef_click_word(&g_ef, &g_font, g_text, (float)g_mouse_x - tx);
+            else            ef_click(&g_ef, &g_font, g_text, (float)g_mouse_x - tx);
+            g_click = g_dblclick = 0;
+        }
     }
-    if (g_text_focus) {
-        char pre[256]; int n = g_ef.caret < (int)sizeof(pre) - 1 ? g_ef.caret : (int)sizeof(pre) - 1;
-        memcpy(pre, g_text, (size_t)n); pre[n] = 0;
-        float caret_x = tx + font_text_width(&g_font, pre);
-        cnt += push_rect(&g_frame_arena, caret_x, ty, 1.5f * s, g_font.line_height, COL(th->text), 0, x, y, fw, fh);
-        ime_caret(caret_x, ty, g_font.line_height);
+    if (g_ef.drag) {
+        if (GetKeyState(VK_LBUTTON) & 0x8000) ef_drag_to(&g_ef, &g_font, g_text, (float)g_mouse_x - tx);
+        else                                  g_ef.drag = 0;
     }
+    field_text(&g_frame_arena, &g_font, th, &g_ef, g_text, "Tapez du texte (IME compris)", tx, y,
+               fw - 2.0f * UI_FIELD_PAD_X * s, fh, g_text_focus ? FIELD_FOCUS : 0, 1.0f, cx, cy, cw, ch, &cnt);
     y += fh + 18.0f * s;
 
     // Groupe de trois boutons a etat actif.
@@ -168,7 +170,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_LBUTTONDOWN:
         g_click = 1;
-        if (appwin_down_is_double()) g_dbl_n++;
+        if (appwin_down_is_double()) { g_dblclick = 1; g_dbl_n++; }
         g_dirty = 1;
         return 0;
     case WM_SETCURSOR:
@@ -181,6 +183,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         else if ((wp == VK_RETURN || wp == VK_SPACE) && !g_text_focus) focus_key_activate();
         else if (g_text_focus && wp == VK_LEFT)  ef_left(&g_ef, g_text, 0, shift);
         else if (g_text_focus && wp == VK_RIGHT) ef_right(&g_ef, g_text, 0, shift);
+        else if (g_text_focus && wp == VK_HOME)  ef_home(&g_ef, shift);
+        else if (g_text_focus && wp == VK_END)   ef_end(&g_ef, g_text, shift);
         else if (g_text_focus && wp == VK_BACK)  ef_backspace(&g_ef, g_text);
         else if (g_text_focus && wp == VK_DELETE) ef_delete(&g_ef, g_text);
         g_dirty = 1;

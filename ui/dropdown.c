@@ -7,11 +7,11 @@
 #include "popup.h"       // popup_place
 #include "glyphs.h"      // ICON_CHEVRON_DOWN
 #include "metrics.h"
+#include "field.h"       // field_frame (cadre de la BOITE), UI_FIELD_PAD_X
 
 // Geometrie, en px logiques. Le chevron est centre a CHEV_R du bord droit dans les deux styles.
 #define PILL_TEXT_X   14.0f
-#define BOX_TEXT_X     8.0f
-#define BOX_R          5.0f
+#define BOX_R          5.0f   // = rayon de field_frame
 #define CHEV_R        14.0f
 #define CHEV_CELL     20.0f
 #define CHEV_PX       10.0f
@@ -45,14 +45,13 @@ int dropdown_button(Arena *a, Font *f, const Theme *th, DropStyle st,
                            r - 1.0f, clx, cly, clw, clh);
         tx = x + PILL_TEXT_X * s;
     } else {
-        // Boite : le cadre d'un champ, trait d'un pixel net.
+        // Boite : le cadre d'un champ (field_frame), accent quand elle est ouverte ; le survol
+        // se pose a l'interieur du trait.
         float r = BOX_R * s;
-        n += push_rect(a, x, y, w, h, COL(op(th->base, opacity)), r, clx, cly, clw, clh);
-        if (hov) n += push_rect(a, x, y, w, h, COL(op(th->hover, opacity)), r, clx, cly, clw, clh);
-        Color ring = op(open ? th->accent : th->separator, opacity);
-        n += push_ring4(a, (float)(int)x + 0.5f, (float)(int)y + 0.5f, (float)(int)w - 1.0f, (float)(int)h - 1.0f,
-                        COL(ring), r, r, r, r, 1.0f, clx, cly, clw, clh);
-        tx = x + BOX_TEXT_X * s;
+        n += field_frame(a, th, x, y, w, h, open, opacity, clx, cly, clw, clh, NULL);
+        if (hov) n += push_rect(a, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, COL(op(th->hover, opacity)),
+                                r - 1.0f, clx, cly, clw, clh);
+        tx = x + UI_FIELD_PAD_X * s;
     }
     // Texte, coupe a la case du chevron ET au clip de l'appelant.
     float chx = x + w - (CHEV_R + CHEV_CELL * 0.5f) * s;
@@ -72,7 +71,7 @@ int dropdown_button(Arena *a, Font *f, const Theme *th, DropStyle st,
 }
 
 float dropdown_fit_w(Font *f, DropStyle st, const char *text) {
-    float pad = (st == DROP_PILL) ? PILL_TEXT_X : BOX_TEXT_X;
+    float pad = (st == DROP_PILL) ? PILL_TEXT_X : UI_FIELD_PAD_X;
     return font_text_width(f, text ? text : "") + (pad + TEXT_END) * g_dpi_scale;
 }
 
