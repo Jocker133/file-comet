@@ -22,6 +22,7 @@
 #include "glyphs.h"
 #include "editfield.h"
 #include "ime.h"
+#include "dropdown.h"
 #include "appwin.h"
 #include "crashdump.h"
 
@@ -33,6 +34,11 @@ static EditField g_ef;
 static int       g_text_focus = 1;
 static int       g_dark;            // interrupteur : theme sombre
 static float     g_dark_t = -1.0f;  // sa position animee (cf. toggle_switch)
+static int       g_lang, g_lang_open;   // liste deroulante : la valeur, et si elle est deroulee
+static DropList  g_lang_dl;
+static const char *s_langs[] = { "Francais", "English", "Deutsch", "Italiano" };
+
+static const char *lang_label(void *ud, int i) { (void)ud; return s_langs[i]; }
 
 static void frame(HWND hwnd) {
     const Theme *th = &g_themes[g_dark ? 1 : 0];
@@ -45,11 +51,18 @@ static void frame(HWND hwnd) {
     ime_frame_begin();
     focus_frame_begin();
 
+    // Liste deroulee : elle est dessinee en DERNIER (par-dessus), mais elle seule recoit la souris.
+    // Le reste de la frame la voit donc hors de la fenetre, et elle la recupere a son tour --
+    // seulement si elle etait deja ouverte : le clic qui l'ouvre n'est pas un clic "ailleurs".
+    int list_was_open = g_lang_open;
+    int sv_click = g_click, sv_mx = g_mouse_x, sv_my = g_mouse_y;
+    if (list_was_open) { g_click = 0; g_mouse_x = g_mouse_y = -10000; }
+
     int cnt = 0;
     float W = (float)g_surf_w, H = (float)g_surf_h;
     cnt += push_rect(&g_frame_arena, 0, 0, W, H, COL(th->base), 0, 0, 0, W, H);
 
-    float cw = 460.0f * s, ch = 340.0f * s, cx = (W - cw) * 0.5f, cy = (H - ch) * 0.5f;
+    float cw = 460.0f * s, ch = 390.0f * s, cx = (W - cw) * 0.5f, cy = (H - ch) * 0.5f;
     cnt += push_card(&g_frame_arena, th, &CARD_DIALOG, cx, cy, cw, ch, th->menu_bg, 1.0f, 0, 0, W, H);
     float pad = UI_PAD_CARD * s * 2.0f, x = cx + pad, y = cy + pad;
     font_emit_text(&g_frame_arena, &g_font, "Kit d'interface - demonstration", x, y, COL(th->text), cx, cy, cw, ch);
@@ -108,6 +121,16 @@ static void frame(HWND hwnd) {
     snprintf(st, sizeof(st), "Valider : %d   Annuler : %d   Fermer : %d   Double-clics : %d   Mode : %s",
              g_ok_n, g_cancel_n, g_closes, g_dbl_n, modes[g_mode]);
     font_emit_text(&g_small_arena, &g_menu_font, st, x, y, COL(th->text_dim), cx, cy, cw, ch);
+    y += 30.0f * s;
+
+    // Liste deroulante (pilule) : le declencheur ici, la liste en fin de frame.
+    float lbh = 26.0f * s, lbw = dropdown_fit_w(&g_font, DROP_PILL, s_langs[g_lang]);
+    float lbx = x + fw - lbw, lby = y;
+    font_emit_text(&g_frame_arena, &g_font, "Langue", x, y + (lbh - g_font.line_height) * 0.5f,
+                   COL(th->text), cx, cy, cw, ch);
+    if (dropdown_button(&g_frame_arena, &g_font, th, DROP_PILL, lbx, lby, lbw, lbh, s_langs[g_lang],
+                        g_lang_open ? DROP_OPEN : 0, 1.0f, cx, cy, cw, ch, &cnt) & BTN_CLICKED)
+        { g_lang_open = 1; droplist_open(&g_lang_dl); g_click = 0; g_dirty = 1; }
 
     // Boutons de dialogue, focusables : Tab les parcourt, Entree / Espace activent.
     // Declares dans l'ordre de LECTURE (gauche puis droite) : c'est l'ordre que suit Tab.
@@ -116,6 +139,15 @@ static void frame(HWND hwnd) {
                     "Valider", 0, 1.0f, cx, cy, cw, ch, &cnt, FOC_OK) & BTN_CLICKED) { g_ok_n++; g_dirty = 1; }
     if (button_text(&g_frame_arena, &g_font, th, &BTN_SECONDARY, cx + cw - pad - dw, dy, dw, dh, "Annuler",
                     0, 1.0f, cx, cy, cw, ch, &cnt, FOC_CANCEL) & BTN_CLICKED) { g_cancel_n++; g_dirty = 1; }
+
+    if (g_lang_open) {
+        if (list_was_open) { g_click = sv_click; g_mouse_x = sv_mx; g_mouse_y = sv_my; }
+        int k = droplist(&g_frame_arena, &g_font, th, &g_lang_dl, lbx, lby, lbw, lbh,
+                         (int)(sizeof(s_langs) / sizeof(s_langs[0])), lang_label, NULL, g_lang,
+                         1.0f, W, H, &cnt);
+        if (k >= 0) g_lang = k;
+        if (k != DROP_NONE) { g_lang_open = 0; droplist_close(&g_lang_dl); }   // choisi, ou clic ailleurs
+    }
 
     focus_frame_end();
     ime_frame_end(hwnd);
@@ -144,7 +176,8 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         break;
     case WM_KEYDOWN: {
         int shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
-        if (wp == VK_TAB) { focus_key_tab(shift); if (focus_get()) g_text_focus = 0; }
+        if (wp == VK_ESCAPE && g_lang_open) { g_lang_open = 0; droplist_close(&g_lang_dl); }
+        else if (wp == VK_TAB) { focus_key_tab(shift); if (focus_get()) g_text_focus = 0; }
         else if ((wp == VK_RETURN || wp == VK_SPACE) && !g_text_focus) focus_key_activate();
         else if (g_text_focus && wp == VK_LEFT)  ef_left(&g_ef, g_text, 0, shift);
         else if (g_text_focus && wp == VK_RIGHT) ef_right(&g_ef, g_text, 0, shift);
