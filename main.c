@@ -7527,7 +7527,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             float sw = font_text_width(&g_menu_font, lbl);
             float pw = seg_pad + 16.0f * ds + sw + seg_pad;
             int hov = !g_bcpop_open && g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h &&
-                      g_mouse_x >= bcx && g_mouse_x < bcx + pw && bcx < bc_right;
+                      g_mouse_x >= bcx && g_mouse_x < bcx + pw && bcx < bc_right && g_mouse_x < bc_right;
             Color fill = th->accent; fill.a = hov ? 0.30f : 0.18f;
             count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw, pill_h, COL(fill), 8.0f * ds,
                                bx, tb_y, bc_right - bx, tb_h + 2.0f);
@@ -7554,7 +7554,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             float pw = seg_pad + sw + seg_pad;
             int has_next = !pane->is_thispc || (g_breadcrumbs && pane->crumb[0]);   // un chemin suivra-t-il ?
             float chevw = has_next ? (font_text_width(&g_menu_font, "\xE2\x80\xBA") + 8.0f * ds) : 0.0f;
-            int in_y = !g_bcpop_open && g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h && bcx < bc_right;
+            int in_y = !g_bcpop_open && g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h && bcx < bc_right && g_mouse_x < bc_right;
             int hovA = in_y && g_mouse_x >= bcx && g_mouse_x < bcx + pw;
             int hovB = in_y && has_next && g_mouse_x >= bcx + pw && g_mouse_x < bcx + pw + chevw;
             int is_open = g_bcpop_open && _stricmp(g_bcpop_dir, THISPC_PATH) == 0;
@@ -7659,7 +7659,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 const char *rest = q; if (*rest == '\\') rest++;
                 int has_next = (*rest != 0);
                 float chevw = has_next ? (font_text_width(&g_menu_font, "\xE2\x80\xBA") + 8.0f * ds) : 0.0f;
-                int in_y  = !g_bcpop_open && g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h && bcx < bc_right;
+                int in_y  = !g_bcpop_open && g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h && bcx < bc_right && g_mouse_x < bc_right;
                 int hovA  = in_y && g_mouse_x >= bcx && g_mouse_x < bcx + pw;
                 int hovB  = in_y && has_next && g_mouse_x >= bcx + pw && g_mouse_x < bcx + pw + chevw;
                 // Dropdown OUVERT pour CE segment : pastille ACCENT pleine (texte + chevron blancs).
@@ -13016,8 +13016,14 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             if (c != 0 && c != '\\') continue;                // doit finir la, ou continuer par un separateur
             if (lp > cur_len) { cur_len = lp; cur_idx = i; }
         }
-        float sx = sidebar->x + 8;
-        float sw = sidebar->w - 16;
+        // Les lignes s'arretent AVANT la gouttiere de la barre de defilement quand elle est la,
+        // comme dans les autres listes : posee par-dessus, elle captait les clics de la
+        // corbeille des marque-pages et des chevrons de section (choix user). Le survol
+        // s'arrete au meme bord (sb_r).
+        float sb_gut = g_sb_sv.has_bar ? scroll_gutter(&SCROLL_CARD) : 0.0f;
+        float sx = sidebar->x + 8.0f * g_dpi_scale;
+        float sw = sidebar->w - 16.0f * g_dpi_scale - sb_gut;
+        float sb_r = sidebar->x + sidebar->w - sb_gut;
         // Origine du contenu, DECALEE du defilement. Tout le bloc ci-dessous fait avancer `sy` ;
         // en decalant ici, dessin ET hit-tests suivent sans qu'aucun site n'ait a le savoir.
         float sy = sidebar->y + 14.0f * g_dpi_scale - g_sb_scroll;
@@ -13042,7 +13048,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         // marque-pages). Repliable via g_recents_collapsed. ===
         if (g_recents_n > 0) {
             float rhrh = g_font.line_height + 4.0f;
-            int rchov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
+            int rchov = g_mouse_x >= sidebar->x && g_mouse_x < sb_r &&
                         g_mouse_y >= sy && g_mouse_y < sy + rhrh &&
                         !fc_hover_blocked();
             if (rchov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
@@ -13067,7 +13073,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     int rtp = (_stricmp(p, THISPC_PATH) == 0);          // recent "Ce PC" : glyphe dedie
                     char klb[80];
                     const char *label = recent_label(ri, klb, sizeof(klb));
-                    int rhov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
+                    int rhov = g_mouse_x >= sidebar->x && g_mouse_x < sb_r &&
                                g_mouse_y >= sy && g_mouse_y < sy + row_h &&
                                !fc_hover_blocked();
                     if (rhov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
@@ -13118,7 +13124,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         // d'"Emplacements"). Repliable via g_bm_collapsed. ===
         {
             float bhrh = g_font.line_height + 4.0f;
-            int bmhov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
+            int bmhov = g_mouse_x >= sidebar->x && g_mouse_x < sb_r &&
                         g_mouse_y >= sy && g_mouse_y < sy + bhrh &&
                         !fc_hover_blocked();
             if (bmhov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
@@ -13143,7 +13149,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             if (!g_bm_collapsed) {
                 for (int bi = 0; bi < g_bm_n; bi++) {
                     Bookmark *b = &g_bm[bi];
-                    int rhov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
+                    int rhov = g_mouse_x >= sidebar->x && g_mouse_x < sb_r &&
                                g_mouse_y >= sy && g_mouse_y < sy + row_h &&
                                !fc_hover_blocked();
                     if (rhov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
@@ -13198,7 +13204,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 sy += 8.0f;
                 float hrh = g_font.line_height + 4.0f;     // hauteur de la ligne d'en-tete
                 int collapsed = (hdr_idx < 8) ? g_sb_collapsed[hdr_idx] : 0;
-                int hhov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
+                int hhov = g_mouse_x >= sidebar->x && g_mouse_x < sb_r &&
                            g_mouse_y >= sy && g_mouse_y < sy + hrh;
                 if (hhov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
                 // En-tete de section : simple bascule de pli -> curseur NORMAL (pas de main).
@@ -13252,7 +13258,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 // Les lecteurs sont un peu plus hauts : ils logent une fine barre de remplissage
                 // sous leur nom. L'icone et le nom restent dans le haut (row_h).
                 float rh = e->is_drive ? row_h + 10.0f : row_h;
-                int hov = g_mouse_x >= sidebar->x && g_mouse_x < sidebar->x + sidebar->w &&
+                int hov = g_mouse_x >= sidebar->x && g_mouse_x < sb_r &&
                           g_mouse_y >= sy && g_mouse_y < sy + rh && !fc_hover_blocked();
                 if (hov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
                 int current  = (i == cur_idx);
