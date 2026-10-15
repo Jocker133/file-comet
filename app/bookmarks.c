@@ -1,5 +1,6 @@
 #include "bookmarks.h"
 #include "popup.h"     // popup_place
+#include "ui_frame.h"  // g_dpi_scale
 #include "places.h"    // THISPC_PATH
 #include "i18n.h"      // tr, STR_SIDEBAR_DRIVES, STR_DRIVE_GENERIC
 #include "icons.h"     // icons_get_path
@@ -61,11 +62,12 @@ void bookmark_toggle(const char *path) {
 void bm_confirm_geom(int w, int h, float *px, float *py, float *pw, float *ph,
                      float *ox, float *oy, float *ow, float *oh,
                      float *ax, float *ay, float *aw, float *ah) {
-    float W = 230.0f, H = 86.0f;
-    float x = g_bm_confirm_x - W + 20.0f, y = g_bm_confirm_y + 2.0f;   // s'ouvre vers la gauche du bouton
+    float k = g_dpi_scale;   // tout suit l'echelle de l'ecran
+    float W = 230.0f * k, H = 86.0f * k;
+    float x = g_bm_confirm_x - W + 20.0f * k, y = g_bm_confirm_y + 2.0f * k;   // s'ouvre vers la gauche du bouton
     popup_place(&x, &y, W, H, (float)w, (float)h, -1.0f);
     *px = x; *py = y; *pw = W; *ph = H;
-    float bw = 92.0f, bh = 27.0f, pad = 12.0f, gap = 10.0f;
+    float bw = 92.0f * k, bh = 27.0f * k, pad = 12.0f * k, gap = 10.0f * k;
     float byb = y + H - pad - bh;
     *ax = x + W - pad - bw; *ay = byb; *aw = bw; *ah = bh;   // Annuler a droite
     *ox = *ax - gap - bw;   *oy = byb; *ow = bw; *oh = bh;   // Oui a gauche

@@ -4847,8 +4847,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
             // Meme decoupage que l'emission : marge haute, titre de section, puis les tuiles.
             float tp_content = 6.0f * g_dpi_scale
                              + g_menu_font.line_height + 10.0f * g_dpi_scale
-                             + (float)ndrv * THISPC_TILE_H
-                             + 8.0f * g_dpi_scale;
+                             + (float)ndrv * (THISPC_TILE_H + 8.0f * g_dpi_scale);   // chaque tuile + son ecart
             // Barre (style CARTE, comme la barre laterale : posee sur les tuiles, sans piste) :
             // bornes, glisser, clic sur la piste.
             scroll_layout(&pane->sv, &SCROLL_CARD, &pane->scroll_y, list_x, v->list_y, inner_w, v->list_h, tp_content);
@@ -7937,12 +7936,13 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         float clx = v->list_x, cly = v->list_y, clw = v->inner_w, clh = v->list_h;
         // Largeur de tuile FIXE (icone + nom + barre + texte), pas toute la largeur du panneau :
         // la zone de survol/clic colle ainsi a l'apparence visuelle (facon natif).
-        float x = v->list_x + 4.0f * g_dpi_scale, tile_w = THISPC_TILE_W, tile_h = THISPC_TILE_H;
+        const float k = g_dpi_scale;
+        float x = v->list_x + 4.0f * k, tile_w = THISPC_TILE_W, tile_h = THISPC_TILE_H;
         if (tile_w > v->inner_w - 10.0f * g_dpi_scale) tile_w = v->inner_w - 10.0f * g_dpi_scale;
         float y = v->list_y + 6.0f * g_dpi_scale - pane->scroll_y;
         // Titre de section.
         font_emit_text(&g_small_arena, &g_menu_font, "Périphériques et lecteurs",
-                       x + 8.0f, y, COL(th->text_dim), clx, cly, clw, clh);
+                       x + 8.0f * k, y, COL(th->text_dim), clx, cly, clw, clh);
         y += g_menu_font.line_height + 10.0f * g_dpi_scale;
 
         // Barre de defilement, meme traitement que la barre laterale (style CARTE, posee sur les
@@ -7964,7 +7964,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             if (hov && g_rclick)   { pane->selected = di; pane->anchor = di;                  // clic droit -> selectionne + menu du lecteur
                                      menu_open_for_drive(e->path, 1, w, h); rclick_done = 1; }
             if (hov && g_dblclick) snprintf(g_nav_path, sizeof(g_nav_path), "%s", e->path);
-            float rr = 8.0f;
+            float rr = 8.0f * k;
             if (is_sel) {                       // carte pleine bleue : plus soutenue que le survol, sans etre agressive
                 float m = 0.45f;                // melange accent -> blanc (0 = accent pur, 1 = blanc)
                 Color fill = { th->accent.r + (1.0f - th->accent.r) * m,
@@ -7986,18 +7986,18 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                                    COL(th->panel), rr - 1.0f, clx, cly, clw, clh);
             }
             // Icone du lecteur.
-            float isz = 28.0f, iy = y + (tile_h - isz) * 0.5f;
-            count += push_icon(&g_frame_arena, x + 10.0f, iy, isz, e->u0, e->v0, e->u1, e->v1, clx, cly, clw, clh);
-            float tx = x + 10.0f + isz + 12.0f;
+            float isz = 28.0f * k, iy = y + (tile_h - isz) * 0.5f;
+            count += push_icon(&g_frame_arena, x + 10.0f * k, iy, isz, e->u0, e->v0, e->u1, e->v1, clx, cly, clw, clh);
+            float tx = x + 10.0f * k + isz + 12.0f * k;
             // Nom du lecteur : toujours noir.
-            font_emit_text(&g_small_arena, &g_menu_font, e->label, tx, y + 9.0f, COL(th->text), clx, cly, clw, clh);
+            font_emit_text(&g_small_arena, &g_menu_font, e->label, tx, y + 9.0f * k, COL(th->text), clx, cly, clw, clh);
             // Barre de remplissage (rouge si presque plein, facon Windows).
             // Largeur FIXE et courte, comme la vue native "Ce PC" (pas pleine largeur).
-            float bx = tx, bw = 160.0f, by = y + 26.0f, bh = 6.0f;
+            float bx = tx, bw = 160.0f * k, by = y + 26.0f * k, bh = 6.0f * k;
             Color trk = th->text_faint; trk.a = 0.22f;
             count += push_rect(&g_frame_arena, bx, by, bw, bh, COL(trk), bh * 0.5f, clx, cly, clw, clh);
             if (e->fill >= 0.0f) {
-                float fw = bw * e->fill; if (fw < 4.0f && e->fill > 0.0f) fw = 4.0f;
+                float fw = bw * e->fill; if (fw < 4.0f * k && e->fill > 0.0f) fw = 4.0f * k;
                 Color barc = (e->fill > 0.9f) ? (Color){ 0.85f, 0.30f, 0.25f, 1.0f } : th->accent;
                 count += push_rect(&g_frame_arena, bx, by, fw, bh, COL(barc), bh * 0.5f, clx, cly, clw, clh);
             }
@@ -8008,9 +8008,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 files_format_size(e->total_bytes, tb, sizeof(tb));
                 snprintf(ftxt, sizeof(ftxt), "%s libres sur %s", fb, tb);
                 Color szcol = is_sel ? th->text : th->text_faint;   // noir si selectionne, gris sinon
-                font_emit_text(&g_small_arena, &g_menu_font, ftxt, tx, y + 38.0f, COL(szcol), clx, cly, clw, clh);
+                font_emit_text(&g_small_arena, &g_menu_font, ftxt, tx, y + 38.0f * k, COL(szcol), clx, cly, clw, clh);
             }
-            y += tile_h + 8.0f;
+            y += tile_h + 8.0f * k;
             di++;
         }
         // Clic dans le vide (zone contenu, hors tuile) : on retire la SELECTION PLEINE (carte)
@@ -12499,6 +12499,28 @@ static int frame_count_at(int manual, int where) {
     return real;
 }
 
+// Geometrie de la ligne du haut du filtre par type (loupe, champ, cases "tout cocher" /
+// "tout decocher", croix), PARTAGEE par le dessin et le clic. Deux copies avaient diverge : le
+// clic placait le curseur d'apres une loupe de 12 px, le dessin en posait une de 14 -- le curseur
+// tombait 2 px a cote du point clique. Tout suit l'echelle de l'ecran.
+typedef struct { float bsz, closew, closex, desx, selx, btn_y, fld_x, fld_r, msz, tx, hpad; } TfHdr;
+static TfHdr tfpop_hdr(float px, float py, float pw) {
+    float k = g_dpi_scale;
+    TfHdr g;
+    g.bsz    = 15.0f * k;
+    g.closew = 13.0f * k;
+    g.closex = px + pw - TFPOP_PAD - g.closew;
+    g.desx   = g.closex - 11.0f * k - g.bsz;   // croix de fermeture un peu detachee
+    g.selx   = g.desx - 10.0f * k - g.bsz;     // assez d'ecart pour les fonds bleus de survol
+    g.btn_y  = py + TFPOP_PAD + (TFPOP_HDR_H - g.bsz) * 0.5f;
+    g.fld_x  = px + TFPOP_PAD + 2.0f * k;
+    g.fld_r  = g.selx - 8.0f * k;              // bord droit de la zone de saisie
+    g.msz    = 14.0f * k;                      // loupe
+    g.tx     = g.fld_x + g.msz + 7.0f * k;     // origine du texte
+    g.hpad   = 4.0f * k;                       // le fond bleu de survol DEBORDE le bouton
+    return g;
+}
+
 static Shape *build_frame_ui(int w, int h, int *out_count) {
     g_dnd_rects_n = 0; g_dnd_views_n = 0;   // cibles fines du drag : re-enregistrees par CETTE frame
     ui_frame_begin();              // kit : arenes videes, survols (lien, texte) et champ modal oublies
@@ -12805,13 +12827,11 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             g_tfpop_open = 0;
         } else {
             Pane *tp = &g_tabs[g_tfpop_pane];
-            float bsz = 15.0f, closew = 13.0f;                     // meme geometrie que le rendu
-            float closex = px + pw - TFPOP_PAD - closew;
-            float desx   = closex - 11.0f - bsz;
-            float selx   = desx - 10.0f - bsz;
-            float btn_y  = py + TFPOP_PAD + (TFPOP_HDR_H - bsz) * 0.5f;
-            int on_hdr   = g_mouse_y >= btn_y - 3.0f && g_mouse_y < btn_y + bsz + 3.0f;
-            if (on_hdr && g_mouse_x >= closex - 2.0f && g_mouse_x < closex + closew + 2.0f) {
+            TfHdr g = tfpop_hdr(px, py, pw);                        // meme geometrie que le rendu
+            float bsz = g.bsz, closew = g.closew, closex = g.closex, desx = g.desx, selx = g.selx;
+            float btn_y  = g.btn_y, s1 = g_dpi_scale;
+            int on_hdr   = g_mouse_y >= btn_y - 3.0f * s1 && g_mouse_y < btn_y + bsz + 3.0f * s1;
+            if (on_hdr && g_mouse_x >= closex - 2.0f * s1 && g_mouse_x < closex + closew + 2.0f * s1) {
                 g_tfpop_open = 0;                                   // fermer
             } else if (on_hdr && g_mouse_x >= selx && g_mouse_x < selx + bsz) {
                 if (tp->tfilter_shown_n < g_tfpop_n) {             // actif seulement si pas deja tout coche
@@ -12822,10 +12842,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             } else if (on_hdr && g_mouse_x >= desx && g_mouse_x < desx + bsz) {
                 if (tp->tfilter_shown_n > 0)                       // actif seulement si qqch est coche
                     { tfilter_reset(tp); tfilter_rebuild(tp); }    // tout decocher (= aucun filtre)
-            } else if (g_mouse_x >= px + TFPOP_PAD + 2.0f && g_mouse_x < selx - 8.0f &&
+            } else if (g_mouse_x >= g.fld_x && g_mouse_x < g.fld_r &&
                        g_mouse_y >= py + TFPOP_PAD && g_mouse_y < py + TFPOP_PAD + TFPOP_HDR_H) {
                 // Clic dans le champ : placer le curseur ; double-clic : selectionner le mot.
-                float tx = px + TFPOP_PAD + 2.0f + 12.0f + 7.0f;   // origine du texte (apres loupe msz=12 + gap)
+                float tx = g.tx;                                    // origine du texte (apres la loupe)
                 if (g_dblclick) ef_click_word(&g_tfpop_ef, &g_font, g_tfpop_search, (float)g_mouse_x - tx);
                 else            ef_click     (&g_tfpop_ef, &g_font, g_tfpop_search, (float)g_mouse_x - tx);
             } else {
@@ -13806,7 +13826,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         count += push_card(&g_frame_arena, th, &CARD_POPUP, px, py, pw, ph, th->menu_bg, 1.0f,
                            0, 0, (float)w, (float)h);
         // Question.
-        count += font_emit_text(&g_frame_arena, &g_font, tr(STR_BM_CONFIRM), px + 14.0f, py + 14.0f,
+        count += font_emit_text(&g_frame_arena, &g_font, tr(STR_BM_CONFIRM), px + 14.0f * g_dpi_scale, py + 14.0f * g_dpi_scale,
                                 COL(th->text), px, py, pw, ph);
         // Bouton "Oui" (action principale) + "Annuler". Le clic souris est traite plus haut,
         // avant l'emission ; ici n'arrive que l'activation au CLAVIER (Entree / Espace sur le
@@ -13848,23 +13868,20 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                        th->text.b * 0.55f + th->text_dim.b * 0.45f, 1.0f };
 
         // --- Ligne du haut : loupe + champ (fond blanc du popup, SANS cadre) + 2 cases + croix ---
-        float bsz    = 15.0f, closew = 13.0f;
-        float closex = px + pw - TFPOP_PAD - closew;
-        float desx   = closex - 11.0f - bsz;      // croix de fermeture un peu detachee
-        float selx   = desx - 10.0f - bsz;        // assez d'ecart pour les fonds bleus de survol
+        const float k = g_dpi_scale;
+        TfHdr hg = tfpop_hdr(px, py, pw);
+        float bsz = hg.bsz, closew = hg.closew, closex = hg.closex, desx = hg.desx, selx = hg.selx;
         float hdr_cy = py + TFPOP_PAD + TFPOP_HDR_H * 0.5f;
-        float btn_y  = hdr_cy - bsz * 0.5f;
-        float fld_x  = px + TFPOP_PAD + 2.0f;
-        float fld_r  = selx - 8.0f;               // bord droit de la zone de saisie
+        float btn_y  = hg.btn_y, fld_x = hg.fld_x, fld_r = hg.fld_r;
         // Survol du champ -> curseur I-beam (signale une zone de saisie, sans cadre).
         if (g_mouse_x >= fld_x && g_mouse_x < fld_r &&
             g_mouse_y >= py + TFPOP_PAD && g_mouse_y < py + TFPOP_PAD + TFPOP_HDR_H)
             g_hover_text = 1;
         {
-            float msz = 14.0f, mx = fld_x, my = hdr_cy - TFPOP_HDR_H * 0.5f;
-            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_M_SEARCH, mx, my, msz + 4.0f, TFPOP_HDR_H, msz,
+            float msz = hg.msz, mx = fld_x, my = hdr_cy - TFPOP_HDR_H * 0.5f;
+            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_M_SEARCH, mx, my, msz + 4.0f * k, TFPOP_HDR_H, msz,
                                           COL(th->text_faint), px, py, pw, ph);
-            float tx = mx + msz + 7.0f;
+            float tx = hg.tx;
             // Glissement en cours (bouton maintenu apres un clic/double-clic dans le champ).
             if (g_tfpop_ef.drag) ef_drag_to(&g_tfpop_ef, &g_font, g_tfpop_search, (float)g_mouse_x - tx);
             // Texte (ou invite), selection et curseur : le champ est toujours actif tant que le
@@ -13878,7 +13895,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         // au repos, FOND BLEU au survol.
         int sel_en = tp->tfilter_shown_n < g_tfpop_n;   // reste des types a cocher
         int des_en = tp->tfilter_shown_n > 0;           // quelque chose a decocher
-        float hpad = 4.0f;                              // le fond bleu de survol DEBORDE le bouton
+        float hpad = hg.hpad;                           // le fond bleu de survol DEBORDE le bouton
         // Dessine un bouton d'en-tete (case ✓/✕) avec son etat : grise si !en, anneau au repos,
         // fond bleu agrandi au survol (si actif).
         #define TFPOP_HDR_BTN(BX, EN, CP)                                                          \
@@ -13887,17 +13904,17 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                            g_mouse_y >= btn_y - hpad && g_mouse_y < btn_y + bsz + hpad;            \
                 if (_hov) { g_hover_link = 1;                                                      \
                     count += push_rect(&g_frame_arena, (BX) - hpad, btn_y - hpad,                  \
-                                       bsz + 2.0f*hpad, bsz + 2.0f*hpad, COL(th->accent_dim), 6,   \
+                                       bsz + 2.0f*hpad, bsz + 2.0f*hpad, COL(th->accent_dim), 6 * k, \
                                        px, py, pw, ph);                                            \
                 } else {                                                                          \
                     Color _ring = th->text_faint; _ring.a = (EN) ? 0.55f : 0.20f;                 \
-                    count += push_rect(&g_frame_arena, (BX), btn_y, bsz, bsz, COL(_ring), 4, px, py, pw, ph); \
-                    count += push_rect(&g_frame_arena, (BX) + 1.5f, btn_y + 1.5f, bsz - 3.0f, bsz - 3.0f, \
-                                       COL(popbg), 3, px, py, pw, ph);                             \
+                    count += push_rect(&g_frame_arena, (BX), btn_y, bsz, bsz, COL(_ring), 4 * k, px, py, pw, ph); \
+                    count += push_rect(&g_frame_arena, (BX) + 1.5f * k, btn_y + 1.5f * k, bsz - 3.0f * k, bsz - 3.0f * k, \
+                                       COL(popbg), 3 * k, px, py, pw, ph);                             \
                 }                                                                                 \
                 Color _gl = (EN) ? th->text_dim : th->text_faint;                                 \
                 if (!(EN)) _gl.a = 0.40f;                                                          \
-                count += font_emit_icon_sized(&g_frame_arena, &g_font, (CP), (BX), btn_y, bsz, bsz, 9.0f, \
+                count += font_emit_icon_sized(&g_frame_arena, &g_font, (CP), (BX), btn_y, bsz, bsz, 9.0f * k, \
                                               COL(_gl), px, py, pw, ph);                           \
             } while (0)
         TFPOP_HDR_BTN(selx, sel_en, ICON_CHECK);    // tout cocher
@@ -13908,18 +13925,18 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     g_mouse_y >= btn_y - hpad && g_mouse_y < btn_y + bsz + hpad;
           if (hov) { g_hover_link = 1;
               count += push_rect(&g_frame_arena, closex - hpad, btn_y - hpad, closew + 2.0f*hpad, bsz + 2.0f*hpad,
-                                 COL(th->accent_dim), 6, px, py, pw, ph); }
-          count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_CLOSE, closex, btn_y, closew, bsz, 11.0f,
+                                 COL(th->accent_dim), 6 * k, px, py, pw, ph); }
+          count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_CLOSE, closex, btn_y, closew, bsz, 11.0f * k,
                                         COL(th->text_dim), px, py, pw, ph); }
 
         // Demarcation entre le champ et la liste.
         { Color sep = th->text_faint; sep.a = 0.20f;
-          count += push_rect(&g_frame_arena, px + 6.0f, py + TFPOP_PAD + TFPOP_HDR_H - 1.0f,
-                             pw - 12.0f, 1.0f, COL(sep), 0, 0, 0, (float)w, (float)h); }
+          count += push_rect(&g_frame_arena, px + 6.0f * k, py + TFPOP_PAD + TFPOP_HDR_H - 1.0f,
+                             pw - 12.0f * k, 1.0f, COL(sep), 0, 0, 0, (float)w, (float)h); }
 
         // --- Lignes de types ---
-        float cbx = px + pw - 14.0f - 16.0f - gut;   // case a cocher (16px), 14px de marge a droite
-        float lx  = px + 12.0f + 18.0f + 9.0f;   // debut du libelle (apres l'icone 18px)
+        float cbx = px + pw - 14.0f * k - 16.0f * k - gut;   // case a cocher (16 px), 14 px de marge a droite
+        float lx  = px + (12.0f + 18.0f + 9.0f) * k;   // debut du libelle (apres l'icone 18 px)
         int vis[TFPOP_MAX]; int vn = tfpop_visible(vis, TFPOP_MAX);
         for (int r = 0; r < vn; r++) {
             float ry = listtop - g_tfpop_scroll + (float)r * TFPOP_ROW_H;
@@ -13931,25 +13948,25 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                        g_mouse_y >= listtop && g_mouse_y < listbot;
             // Survol : bande bleu clair pleine largeur (comme la selection de la liste).
             if (rhov)
-                count += push_rect(&g_frame_arena, px + 3.0f, ry, pw - 6.0f - gut, TFPOP_ROW_H,
-                                   COL(th->accent_dim), 4, px, listtop, pw, listbot - listtop);
+                count += push_rect(&g_frame_arena, px + 3.0f * k, ry, pw - 6.0f * k - gut, TFPOP_ROW_H,
+                                   COL(th->accent_dim), 4 * k, px, listtop, pw, listbot - listtop);
             // Icone reelle du type.
             float u0, v0, u1, v1;
             icons_get(t->is_dir ? "" : t->repr, t->is_dir, 0, &u0, &v0, &u1, &v1);
-            count += push_icon(&g_frame_arena, px + 12.0f, ry + (TFPOP_ROW_H - 18.0f) * 0.5f, 18.0f,
+            count += push_icon(&g_frame_arena, px + 12.0f * k, ry + (TFPOP_ROW_H - 18.0f * k) * 0.5f, 18.0f * k,
                                u0, v0, u1, v1, px, listtop, pw, listbot - listtop);
             float lty = ry + (TFPOP_ROW_H - g_font.line_height) * 0.5f;
             // Compteur dans sa colonne (aligne a droite, ecart net avant la case).
             char cnt[16]; snprintf(cnt, sizeof(cnt), "%d", t->count);
             float cntw = font_text_width(&g_font, cnt);
-            float cnt_right = cbx - 16.0f;
-            float lblw = (cnt_right - cntw - 10.0f) - lx; if (lblw < 10.0f) lblw = 10.0f;
+            float cnt_right = cbx - 16.0f * k;
+            float lblw = (cnt_right - cntw - 10.0f * k) - lx; if (lblw < 10.0f * k) lblw = 10.0f * k;
             count += font_emit_text(&g_frame_arena, &g_font, t->label, lx, lty, COL(lblc),
                                     px, listtop, lblw, listbot - listtop);
             count += font_emit_text(&g_frame_arena, &g_font, cnt, cnt_right - cntw, lty, COL(th->text_faint),
                                     px, listtop, pw, listbot - listtop);
             // Case a cocher (cochee = type affiche).
-            count += push_checkbox(&g_font, cbx, ry + (TFPOP_ROW_H - 16.0f) * 0.5f, 16.0f,
+            count += push_checkbox(&g_font, cbx, ry + (TFPOP_ROW_H - 16.0f * k) * 0.5f, 16.0f * k,
                                    type_label_shown(tp, t->label), th, px, listtop, pw, listbot - listtop);
         }
         scroll_draw(&g_frame_arena, th, &SCROLL_CARD, &g_tfpop_sv, 1.0f, px, listtop, pw, listbot - listtop, &count);
