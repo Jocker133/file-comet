@@ -362,12 +362,12 @@ int push_search_icon(Arena *a, float x, float y, float sz, Color c, Color bg,
                             float cx, float cy, float cw, float ch) {
     int n = 0;
     float d = sz * 0.66f;     // diametre de la lentille
-    float t = 1.5f;           // epaisseur de l'anneau
+    float t = 1.5f * g_dpi_scale;   // epaisseur de l'anneau
     n += push_rect(a, x, y, d, d, COL(c), d * 0.5f, cx, cy, cw, ch);
     n += push_rect(a, x + t, y + t, d - 2 * t, d - 2 * t, COL(bg), (d - 2 * t) * 0.5f, cx, cy, cw, ch);
-    float hx = x + d - t, hy = y + d - t, step = sz * 0.14f, hs = 2.2f;
+    float hx = x + d - t, hy = y + d - t, step = sz * 0.14f, hs = 2.2f * g_dpi_scale;
     for (int i = 0; i < 3; i++)
-        n += push_rect(a, hx + i * step, hy + i * step, hs, hs, COL(c), 1.0f, cx, cy, cw, ch);
+        n += push_rect(a, hx + i * step, hy + i * step, hs, hs, COL(c), 1.0f * g_dpi_scale, cx, cy, cw, ch);
     return n;
 }
 

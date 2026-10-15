@@ -152,7 +152,7 @@ int menu_x_hit(void) {
     RECT rc; GetClientRect(g_hwnd, &rc);
     float cardw = g_menu_w + menu_bar_band(rc.bottom - rc.top);   // croix alignee sur le bord carte
     float xbtn = g_menu_x + cardw - MENU_X_X;
-    return (g_mouse_x >= xbtn - 10.0f && g_mouse_x <= xbtn + 10.0f &&
+    return (g_mouse_x >= xbtn - 10.0f * g_dpi_scale && g_mouse_x <= xbtn + 10.0f * g_dpi_scale &&
             g_mouse_y >= g_menu_y && g_mouse_y < g_menu_y + MENU_SEARCH_H);
 }
 
@@ -161,6 +161,7 @@ int menu_x_hit(void) {
 // Texte rendu avec g_menu_font (police plus petite) -> dessine dans une passe dediee.
 int draw_context_menu(const Theme *th, int w, int h) {
     int cnt = 0;
+    const float ds = g_dpi_scale;   // echelle de l'ecran (les macros MENU_* la portent deja)
     int hs = menu_viewport(h);
     // mw = largeur du CONTENU ; la CARTE s'elargit d'une bande a droite quand une barre apparait
     // (le contenu ne bouge pas, la barre vit dans la bande, separee par un espace).
@@ -185,33 +186,33 @@ int draw_context_menu(const Theme *th, int w, int h) {
         float rtop = MENU_RADIUS - 1.0f;
         cnt += push_rect4(&g_frame_arena, mx + 1, my + 1, mwc - 2, sh - 1,
                           COL(th->base), rtop, rtop, 0, 0, mx, my, mwc, sh);
-        float icx = mx + 12.0f;
+        float icx = mx + 12.0f * ds;
         cnt += font_emit_icon_sized(&g_frame_arena, &g_menu_font, ICON_M_SEARCH,
-                    icx, my, 16.0f, sh, 13.0f, COL(th->text_dim), mx, my, mwc, sh);
-        float tx  = icx + 22.0f;
+                    icx, my, 16.0f * ds, sh, 13.0f * ds, COL(th->text_dim), mx, my, mwc, sh);
+        float tx  = icx + 22.0f * ds;
         float tcy = my + (sh - g_menu_font.line_height) * 0.5f;
         // Croix alignee sur le bord de la CARTE (contenu + bande) : quand la barre apparait, la
         // carte s'elargit et la croix SUIT vers la droite ; quand la barre disparait, mwc == mw
         // et elle reprend sa position. (Elle est dans l'en-tete, au-dessus de la zone barre, donc
         // pas de conflit avec la barre elle-meme.)
         float xbtn = mx + mwc - MENU_X_X;
-        ui_modal_field(mx + 1, my + 1, xbtn - 12.0f - mx, sh - 1);   // -> I-beam au survol
+        ui_modal_field(mx + 1, my + 1, xbtn - 12.0f * ds - mx, sh - 1);   // -> I-beam au survol
         float crx;
         if (g_menu_search[0]) {
             cnt += font_emit_text(&g_frame_arena, &g_menu_font, g_menu_search, tx, tcy,
-                                  COL(th->text), mx, my, xbtn - 12.0f - tx, sh);
-            crx = tx + font_text_width(&g_menu_font, g_menu_search) + 1.0f;
+                                  COL(th->text), mx, my, xbtn - 12.0f * ds - tx, sh);
+            crx = tx + font_text_width(&g_menu_font, g_menu_search) + 1.0f * ds;
         } else {
             cnt += font_emit_text(&g_frame_arena, &g_menu_font, tr(STR_MENU_SEARCH), tx, tcy,
-                                  COL(th->text_faint), mx, my, xbtn - 12.0f - tx, sh);
+                                  COL(th->text_faint), mx, my, xbtn - 12.0f * ds - tx, sh);
             crx = tx;
         }
-        cnt += push_rect(&g_frame_arena, crx, tcy, 1.2f, g_menu_font.line_height, COL(th->text_dim), 0, mx, my, mwc, sh);
+        cnt += push_rect(&g_frame_arena, crx, tcy, 1.2f * ds, g_menu_font.line_height, COL(th->text_dim), 0, mx, my, mwc, sh);
         // Croix de fermeture : ferme la recherche si texte, sinon ferme le menu.
-        int xhov = (g_mouse_x >= xbtn - 10.0f && g_mouse_x <= xbtn + 10.0f &&
+        int xhov = (g_mouse_x >= xbtn - 10.0f * ds && g_mouse_x <= xbtn + 10.0f * ds &&
                     g_mouse_y >= my && g_mouse_y < my + sh);
         cnt += font_emit_icon_sized(&g_frame_arena, &g_menu_font, ICON_CLOSE,
-                    xbtn - 8.0f, my, 16.0f, sh, 9.0f,   // croix petite (~8 px)
+                    xbtn - 8.0f * ds, my, 16.0f * ds, sh, 9.0f * ds,   // croix petite (~8 px)
                     COL(xhov ? th->text : th->text_dim), mx, my, mwc, sh);
         Color sep0 = th->text_faint; sep0.a = 0.18f;
         cnt += push_rect(&g_frame_arena, mx + 1.0f, my + sh - 1.0f, mwc - 2.0f, 1.0f, COL(sep0), 0, mx, my, mwc, sh);
@@ -281,34 +282,34 @@ int draw_context_menu(const Theme *th, int w, int h) {
         cnt += font_emit_text(&g_frame_arena, &g_menu_font, mi->label,
                         mx + MENU_LABEL_X + indent, top + th_off, COL(fg), clx, cly, clw, clh);
 
-        float right = mx + row_w - 10.0f;
+        float right = mx + row_w - 10.0f * ds;
         if (mi->submenu) {   // fleche : bas si deplie, droite si replie
             cnt += font_emit_icon_sized(&g_frame_arena, &g_menu_font,
                         mi->expanded ? ICON_CHEVRON_DOWN : ICON_CHEVRON_RIGHT,
-                        right - 13.0f, top, 13.0f, MENU_ITEM_H, 9.0f, COL(fg), clx, cly, clw, clh);
-            right -= 17.0f;
+                        right - 13.0f * ds, top, 13.0f * ds, MENU_ITEM_H, 9.0f * ds, COL(fg), clx, cly, clw, clh);
+            right -= 17.0f * ds;
         }
         if (mi->check) {
             // CASE A COCHER carree, collee au bord droit : bascule independante.
-            float cs = 15.0f, cxb = right - cs, cyb = top + (MENU_ITEM_H - cs) * 0.5f;
+            float cs = 15.0f * ds, cxb = right - cs, cyb = top + (MENU_ITEM_H - cs) * 0.5f;
             if (ihov) {
                 // Ligne SURVOLEE : son fond est deja l'accent, une case pleine accent y
                 // disparaitrait. Contour BLANC au trait (l'interieur laisse voir le bleu) +
                 // coche blanche -- la case reste lisible, cochee comme decochee.
                 cnt += push_ring4(&g_frame_arena, cxb, cyb, cs, cs, 1.0f, 1.0f, 1.0f, 0.95f,
-                                  4.0f, 4.0f, 4.0f, 4.0f, 1.0f, clx, cly, clw, clh);
+                                  4.0f * ds, 4.0f * ds, 4.0f * ds, 4.0f * ds, 1.0f, clx, cly, clw, clh);
                 if (mi->check >= 2)
                     cnt += font_emit_icon(&g_frame_arena, &g_menu_font, ICON_CHECK, cxb, cyb, cs, cs,
                                           1.0f, 1.0f, 1.0f, 1.0f, clx, cly, clw, clh);
             } else {
                 cnt += push_checkbox(&g_menu_font, cxb, cyb, cs, mi->check >= 2, th, clx, cly, clw, clh);
             }
-            right -= cs + 4.0f;
+            right -= cs + 4.0f * ds;
         }
         if (mi->radio) {
             // PASTILLE radio : cercle a droite. Pleine = choix actif ; sur le TRI
             // actif elle porte une fleche de direction (asc/desc) -- re-cliquer inverse.
-            float rs = 14.0f, rxc = right - rs, ryc = top + (MENU_ITEM_H - rs) * 0.5f;
+            float rs = 14.0f * ds, rxc = right - rs, ryc = top + (MENU_ITEM_H - rs) * 0.5f;
             if (mi->radio >= 2) {
                 Color rf = ihov ? (Color){ 1, 1, 1, 1 } : th->accent;    // inversee sur fond accent
                 Color in = ihov ? th->accent : (Color){ 1, 1, 1, 1 };
@@ -316,17 +317,17 @@ int draw_context_menu(const Theme *th, int w, int h) {
                 if (mi->radio >= 3)
                     cnt += font_emit_icon_sized(&g_frame_arena, &g_menu_font,
                                 mi->radio == 3 ? ICON_CHEVRON_UP : ICON_CHEVRON_DOWN,
-                                rxc, ryc, rs, rs, 8.0f, COL(in), clx, cly, clw, clh);
+                                rxc, ryc, rs, rs, 8.0f * ds, COL(in), clx, cly, clw, clh);
                 else
-                    cnt += push_rect(&g_frame_arena, rxc + rs * 0.5f - 2.0f, ryc + rs * 0.5f - 2.0f,
-                                     4.0f, 4.0f, COL(in), 2.0f, clx, cly, clw, clh);
+                    cnt += push_rect(&g_frame_arena, rxc + rs * 0.5f - 2.0f * ds, ryc + rs * 0.5f - 2.0f * ds,
+                                     4.0f * ds, 4.0f * ds, COL(in), 2.0f * ds, clx, cly, clw, clh);
             } else {
                 Color ring = ihov ? (Color){ 1, 1, 1, 0.9f } : th->text_faint;
                 if (!ihov) ring.a = 0.55f;
                 cnt += push_ring4(&g_frame_arena, rxc, ryc, rs, rs, ring.r, ring.g, ring.b, ring.a,
                                   rs * 0.5f, rs * 0.5f, rs * 0.5f, rs * 0.5f, 1.2f, clx, cly, clw, clh);
             }
-            right = rxc - 8.0f;
+            right = rxc - 8.0f * ds;
         }
         // Raccourcis : texte gris aligne a droite, SANS pastille. Un item peut
         // en porter plusieurs (alternatives Windows : "Ctrl+V   Shift+Insert") ; ils sont
