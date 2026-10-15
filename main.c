@@ -11669,7 +11669,12 @@ static void draw_options_popup(const Theme *th, int w, int h) {
             char vals[24];
             if (r->wired) opt_stepper_value(r->id, vals, (int)sizeof(vals));
             else          snprintf(vals, sizeof(vals), "%s", r->nv ? r->nv : "");
+            // La case de la valeur garde sa largeur commune (les boutons s'alignent d'une ligne a
+            // l'autre), et s'elargit pour une valeur qui n'y tient pas -- "Auto (165)" passait
+            // sous le bouton -.
+            float vw = font_text_width(f, vals);
             float bsz = 22.0f * dpi, vw2 = 48.0f * dpi;
+            if (vw + 16.0f * dpi > vw2) vw2 = vw + 16.0f * dpi;
             float plusx = cxr - bsz, valx = plusx - vw2, minusx = valx - bsz;
             const float bf = 0.20f;
             Color border = { th->panel.r*(1-bf)+th->text.r*bf, th->panel.g*(1-bf)+th->text.g*bf, th->panel.b*(1-bf)+th->text.b*bf, 1.0f };
@@ -11682,7 +11687,6 @@ static void draw_options_popup(const Theme *th, int w, int h) {
             push_rect(&g_small_arena, minusx + 6.0f * dpi, ccy - 1.0f, bsz - 12.0f * dpi, 2.0f, COL(sg), 0, cx, cyv, cw, chv);
             push_rect(&g_small_arena, plusx + 6.0f * dpi, ccy - 1.0f, bsz - 12.0f * dpi, 2.0f, COL(sg), 0, cx, cyv, cw, chv);
             push_rect(&g_small_arena, plusx + bsz * 0.5f - 1.0f, ccy - (bsz - 12.0f * dpi) * 0.5f, 2.0f, bsz - 12.0f * dpi, COL(sg), 0, cx, cyv, cw, chv);
-            float vw = font_text_width(f, vals);
             font_emit_text(&g_small_arena, f, vals, valx + (vw2 - vw) * 0.5f, ccy - lh * 0.5f, COL(goa(th->text, ra)), cx, cyv, cw, chv);
             // Clic sur - / + (lignes branchees seulement ; le reste de la ligne ne fait que focaliser).
             if (r->wired && g_opt_drop < 0 && hov && g_click) {

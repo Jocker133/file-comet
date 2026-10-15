@@ -6,6 +6,7 @@
 #include <dwmapi.h>     // DwmExtendFrameIntoClientArea (ombre du cadre custom)
 #include <float.h>      // _controlfp_s
 #include <string.h>
+#include <stdlib.h>     // wcstod (UI_SCALE)
 #include "ui_frame.h"
 #include "renderer.h"
 #include "ime.h"
@@ -25,6 +26,12 @@ int g_fps_screen = 60;
 static AppWin s_app;
 static int    s_mouse_tracking = 0;   // TrackMouseEvent arme (WM_MOUSELEAVE le consomme)
 static int    s_down_double    = 0;   // le WM_LBUTTONDOWN courant complete un double-clic
+
+// Echelle FORCEE pour les essais : variable d'environnement UI_SCALE (ex. 1.5). L'interface se
+// dessine a cette echelle quel que soit l'ecran -- c'est ce qui permet de verifier un rendu a
+// 150 % sans toucher au reglage d'affichage de Windows. Absente ou hors [0,5 ; 4] : l'ecran decide.
+static float s_scale_force = 0.0f;
+static float scale_of(float dpi_scale) { return s_scale_force > 0.0f ? s_scale_force : dpi_scale; }
 
 double appwin_clock_ms(void) {
     static LARGE_INTEGER freq;
@@ -47,7 +54,7 @@ static LRESULT CALLBACK appwin_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         // physique qui garde la MEME taille apparente). On adopte les deux, puis on re-cree
         // les polices a la nouvelle taille (le texte est re-rasterise, jamais etire).
         case WM_DPICHANGED: {
-            g_dpi_scale = (float)HIWORD(wparam) / 96.0f;
+            g_dpi_scale = scale_of((float)HIWORD(wparam) / 96.0f);
             if (s_app.dpi_changed) s_app.dpi_changed();
             RECT *rc = (RECT *)lparam;
             SetWindowPos(hwnd, NULL, rc->left, rc->top, rc->right - rc->left, rc->bottom - rc->top,
@@ -233,7 +240,16 @@ HWND appwin_create(const AppWin *app) {
     HMODULE user32 = GetModuleHandleA("user32.dll");
     GetDpiForSystem_t pGetDpiForSystem = (GetDpiForSystem_t)(void *)GetProcAddress(user32, "GetDpiForSystem");
     GetDpiForWindow_t pGetDpiForWindow = (GetDpiForWindow_t)(void *)GetProcAddress(user32, "GetDpiForWindow");
+    {
+        wchar_t v[16];
+        DWORD n = GetEnvironmentVariableW(L"UI_SCALE", v, 16);
+        if (n > 0 && n < 16) {
+            float f = (float)wcstod(v, NULL);
+            if (f >= 0.5f && f <= 4.0f) s_scale_force = f;
+        }
+    }
     if (pGetDpiForSystem) g_dpi_scale = (float)pGetDpiForSystem() / 96.0f;
+    g_dpi_scale = scale_of(g_dpi_scale);
 
     // Fenetre UNICODE : en ANSI, WM_CHAR livre la page de code du systeme (cp1252) -- l'euro
     // arrive en 0x80, et tout ce qui en sort (grec, cyrillique, une saisie IME) en "?". Les
@@ -265,7 +281,8 @@ HWND appwin_create(const AppWin *app) {
     // Affine l'echelle avec le DPI du MONITEUR ou la fenetre est reellement apparue (peut
     // differer du DPI systeme en multi-ecrans).
     if (pGetDpiForWindow) g_dpi_scale = (float)pGetDpiForWindow(hwnd) / 96.0f;
-    KLOG("DPI scale initial : %.2f", g_dpi_scale);
+    g_dpi_scale = scale_of(g_dpi_scale);
+    KLOG("DPI scale initial : %.2f%s", g_dpi_scale, s_scale_force > 0.0f ? " (force par UI_SCALE)" : "");
     return hwnd;
 }
 
