@@ -5889,10 +5889,17 @@ static void bcpop_activate(int idx) {   // idx = index BRUT dans g_bcpop_names
 // Cadenas. `locked` : anse fermee ou ouverte. `sub` : ajoute la fleche de descendance, qui
 // fait partie du dessin -- accrocher un chevron a cote depuis l'appelant donnait une virgule
 // posee contre le cadenas, pas une icone.
+// Intersection de deux rectangles de decoupe (x, y, w, h) ; le resultat remplace le premier.
+static void clip_isect(float *x, float *y, float *w, float *h, float cx, float cy, float cw, float ch) {
+    float x0 = *x > cx ? *x : cx, y0 = *y > cy ? *y : cy;
+    float x1 = (*x + *w < cx + cw) ? *x + *w : cx + cw;
+    float y1 = (*y + *h < cy + ch) ? *y + *h : cy + ch;
+    *x = x0; *y = y0; *w = x1 > x0 ? x1 - x0 : 0.0f; *h = y1 > y0 ? y1 - y0 : 0.0f;
+}
+
 static int draw_lock_icon(float ccx, float ccy, int locked, int sub, Color ink,
                           float clx, float cly, float clw, float clh) {
     int count = 0;
-    (void)clx; (void)cly; (void)clw; (void)clh;
     // Traits FINS : a 0.7/0.8 le dessin etait deux fois trop epais,
     // et c'est ce qui l'alourdissait le plus.
     // Toutes les LONGUEURS suivent l'echelle de l'ecran (k) ; a k = 1, le dessin d'origine.
@@ -5901,6 +5908,7 @@ static int draw_lock_icon(float ccx, float ccy, int locked, int sub, Color ink,
     float ix = (float)(int)(ccx - iw * 0.5f + 0.5f);
     float iy = (float)(int)(ccy - ih * 0.5f + 0.5f);
     float cx0 = ix - 4.0f * k, cy0 = iy - 4.0f * k, cw0 = iw + 9.0f * k, ch0 = ih + 8.0f * k;   // clip large (AA libre)
+    clip_isect(&cx0, &cy0, &cw0, &ch0, clx, cly, clw, clh);   // ... et JAMAIS hors de celui de l'appelant
     float by0 = iy + 4.0f * k, byB = iy + ih;            // corps : 10 x 8
     float ncx = ix + iw * 0.5f;
 
@@ -6890,7 +6898,9 @@ static int draw_lockpop(const Theme *th, int w, int h) {
 static int draw_bookmark_ribbon(float ccx, float ccy, int filled, Color ink, Color bg,
                                 float clx, float cly, float clw, float clh) {
     int count = 0;
-    (void)clx; (void)cly; (void)clw; (void)clh;   // clips locaux (bases sur la cellule ancree)
+    // Decoupes LOCALES (calees sur la cellule ancree, pour laisser respirer l'AA), toujours
+    // bornees par celle de l'appelant : sans elle, le ruban de la section "Marque-pages"
+    // restait dessine quand la barre laterale etait repliee.
     // Toutes les LONGUEURS suivent l'echelle de l'ecran (k) ; les rapports et l'ancrage au pixel
     // entier, non. A k = 1, on retrouve exactement la geometrie de base.
     const float k = g_dpi_scale;
@@ -6901,20 +6911,27 @@ static int draw_bookmark_ribbon(float ccx, float ccy, int filled, Color ink, Col
     float vx0 = rx2 + 0.5f * k, vy0 = vbot - 1.0f * k;        // centre du trait au coin bas gauche
     float vax = ncx,            vay = vbot - vd + 0.8f * k;   // apex du V : nait en AA doux
     if (filled) {   // PLEIN (grille native) : corps plein + voile d'AA lateral + encoche courte
+        float ax = rx2 - 2.0f * k, ay = ry2 - 2.0f * k, aw = rw2 + 4.0f * k, ah = rh2 + 2.0f * k;
+        float lx = rx2 - 2.0f * k, ly = ry2, lw = rw2 + 4.0f * k, lh = rh2;
+        float nx = rx2, ny = ry2, nw = rw2, nh = rh2;
+        clip_isect(&ax, &ay, &aw, &ah, clx, cly, clw, clh);
+        clip_isect(&lx, &ly, &lw, &lh, clx, cly, clw, clh);
+        clip_isect(&nx, &ny, &nw, &nh, clx, cly, clw, clh);
         count += push_rect4(&g_frame_arena, rx2, ry2, rw2, rh2, COL(ink), 1.5f * k, 1.5f * k, 0.0f, 0.0f,
-                            rx2 - 2.0f * k, ry2 - 2.0f * k, rw2 + 4.0f * k, rh2 + 2.0f * k);
+                            ax, ay, aw, ah);
         count += push_line(&g_frame_arena, rx2 + 0.8f * k, ry2 + 1.5f * k, rx2 + 0.8f * k, vbot - 0.7f * k, 1.2f * k,
-                           COL(ink), rx2 - 2.0f * k, ry2, rw2 + 4.0f * k, rh2);
+                           COL(ink), lx, ly, lw, lh);
         count += push_line(&g_frame_arena, rx2 + rw2 - 0.8f * k, ry2 + 1.5f * k, rx2 + rw2 - 0.8f * k, vbot - 0.7f * k,
-                           1.2f * k, COL(ink), rx2 - 2.0f * k, ry2, rw2 + 4.0f * k, rh2);
+                           1.2f * k, COL(ink), lx, ly, lw, lh);
         float nx0 = rx2 + 1.0f * k, ny0 = vbot - 0.2f * k;    // encoche : base ~8px, profondeur ~3px
         float nax = ncx,            nay = vbot - 2.7f * k;
         float sg = 3.2f * k, shv = 0.625f * sg + 0.4f * k, f0 = 0.39f;
         float sx0 = nx0 + (nax - nx0) * f0, sy0 = ny0 + (nay - ny0) * f0 + shv;
-        count += push_line(&g_frame_arena, sx0, sy0, nax, nay + shv, sg, COL(bg), rx2, ry2, rw2, rh2);
-        count += push_line(&g_frame_arena, 2.0f * ncx - sx0, sy0, nax, nay + shv, sg, COL(bg), rx2, ry2, rw2, rh2);
+        count += push_line(&g_frame_arena, sx0, sy0, nax, nay + shv, sg, COL(bg), nx, ny, nw, nh);
+        count += push_line(&g_frame_arena, 2.0f * ncx - sx0, sy0, nax, nay + shv, sg, COL(bg), nx, ny, nw, nh);
     } else {        // CONTOUR : cadre en 3 segments + V en 2 segments (AA doux des deux cotes)
         float cx0 = rx2 - 2.0f * k, cy0 = ry2 - 2.0f * k, cw0 = rw2 + 4.0f * k, ch0 = rh2 + 2.0f * k;
+        clip_isect(&cx0, &cy0, &cw0, &ch0, clx, cly, clw, clh);
         float lxc = rx2 + 0.5f * k, rxc = rx2 + rw2 - 0.5f * k, tyc = ry2 + 0.7f * k;
         count += push_line(&g_frame_arena, lxc, tyc, rxc, tyc, t, COL(ink), cx0, cy0, cw0, ch0);
         count += push_line(&g_frame_arena, lxc, tyc, lxc, vbot - 1.0f * k, t, COL(ink), cx0, cy0, cw0, ch0);

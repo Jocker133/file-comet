@@ -1573,13 +1573,30 @@ static void info_row(const Theme *th, float x, float y, float w, float rh,
                      const char *label, const char *value,
                      float clx, float cly, float clw, float clh) {
     float ty = y + (rh - g_menu_font.line_height) * 0.5f;
-    font_emit_text(&g_small_arena, &g_menu_font, label, x, ty,
-                   COL(th->text_dim), clx, cly, clw, clh);
-    char val[192];
-    name_ellide(val, sizeof(val), value, w * 0.62f);
+    // La valeur prend au plus 62 % de la ligne ; le libelle, la place qui reste. Des libelles
+    // de Windows ("ID principal de la classe de media") passaient sinon sous la valeur.
+    char val[192], lab[192];
+    text_ellide(&g_menu_font, val, sizeof(val), value, w * 0.62f);
     float vw = font_text_width(&g_menu_font, val);
+    text_ellide(&g_menu_font, lab, sizeof(lab), label, w - vw - 12.0f * g_dpi_scale);
+    font_emit_text(&g_small_arena, &g_menu_font, lab, x, ty,
+                   COL(th->text_dim), clx, cly, clw, clh);
     font_emit_text(&g_small_arena, &g_menu_font, val, x + w - vw, ty,
                    COL(th->text), clx, cly, clw, clh);
+}
+
+// Ce qui occupe la DROITE de la barre du haut -- la pastille du nom (avec son chevron) ou la
+// carte d'infos -- et que la rangee de boutons ne doit pas atteindre. Une seule definition,
+// lue par la barre ET par leur dessin.
+static void name_pill(float bsz, char *nm, int cap, float *chx, float *nw) {
+    *chx = g_ix + g_iw - bsz - 6.0f;
+    name_ellide(nm, cap, g_name, g_iw * 0.45f);
+    *nw = font_text_width(&g_menu_font, nm);
+}
+static float info_card_w(float dpi) {
+    float cw2 = (g_info == 2 ? 360.0f : 320.0f) * dpi;
+    if (cw2 > g_iw - 16.0f * dpi) cw2 = g_iw - 16.0f * dpi;
+    return cw2;
 }
 
 int inspector_build_emit(const Theme *th, int w, int h) {
@@ -1611,6 +1628,17 @@ int inspector_build_emit(const Theme *th, int w, int h) {
     // boutons se touchent, et un groupe de trois ressemble a un bloc plutot qu'a un choix.
     float bcw   = 32.0f * dpi;          // largeur d'une cellule DANS un groupe
     float x     = g_ix + 8.0f * dpi;
+    // Limite droite de la rangee. Un groupe qui n'y tient pas ENTIER n'est ni dessine ni
+    // cliquable, ni ceux d'apres : dans un apercu etroit (grande echelle), les boutons passaient
+    // sous la pastille opaque du nom -- encore cliquables -- ou depassaient a cote de la carte.
+    float xlim;
+    if (g_sel_n > 1) xlim = g_ix + g_iw - 8.0f * dpi;
+    else if (g_info == 0) {
+        char nm0[768]; float chx0, nw0;
+        name_pill(bsz, nm0, (int)sizeof(nm0), &chx0, &nw0);
+        xlim = chx0 - nw0 - 10.0f - 8.0f * dpi;
+    } else xlim = g_ix + g_iw - info_card_w(dpi) - 6.0f - 8.0f * dpi;
+    int room = 1;
 
     // Croix : boite REDUITE en hauteur. toolbar_button dimensionne son glyphe a 65 % de la
     // hauteur recue -- a 24 px cela donnait une croix de 16, nettement plus grosse que le reste
@@ -1620,8 +1648,12 @@ int inspector_build_emit(const Theme *th, int w, int h) {
     x += bsz + 10.0f * dpi;
 
     {   // groupe placement
-        float gw = bcw * 3 + 8.0f;
-        group_frame(th, x - 4.0f, bar_y - 2.0f, gw, bsz + 4.0f, clx, cly, clw, clh, &cnt);
+        float gw = bcw * 3 + 8.0f * dpi;
+        if (x - 4.0f * dpi + gw > xlim) room = 0;
+    }
+    if (room) {
+        float gw = bcw * 3 + 8.0f * dpi;
+        group_frame(th, x - 4.0f * dpi, bar_y - 2.0f * dpi, gw, bsz + 4.0f * dpi, clx, cly, clw, clh, &cnt);
         if (icon_button(th, x, bar_y, bcw, bsz, ICON_I_AUTO, g_mode == 0, clx, cly, clw, clh, &cnt))
             { g_mode = 0; g_dirty = 1; }
         x += bcw;
@@ -1633,14 +1665,20 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         x += bcw + 16.0f * dpi;
     }
 
-    if (g_sel_n > 1) {
+    if (room && g_sel_n > 1) {
         // Critere de tri du recapitulatif. Deux cellules EXCLUSIVES plutot qu'un bouton dont
         // le libelle bascule : un tel bouton ne dit jamais s'il annonce l'etat courant ou
         // l'action a venir. Meme forme que les groupes placement et zoom de cette rangee.
         const char *l0 = tr(STR_SEL_SORT_COUNT), *l1 = tr(STR_SEL_SORT_SIZE);
         float w0 = font_text_width(&g_menu_font, l0) + 18.0f * dpi;
         float w1 = font_text_width(&g_menu_font, l1) + 18.0f * dpi;
-        group_frame(th, x - 4.0f, bar_y - 2.0f, w0 + w1 + 8.0f, bsz + 4.0f, clx, cly, clw, clh, &cnt);
+        if (x - 4.0f * dpi + w0 + w1 + 8.0f * dpi > xlim) room = 0;
+    }
+    if (room && g_sel_n > 1) {
+        const char *l0 = tr(STR_SEL_SORT_COUNT), *l1 = tr(STR_SEL_SORT_SIZE);
+        float w0 = font_text_width(&g_menu_font, l0) + 18.0f * dpi;
+        float w1 = font_text_width(&g_menu_font, l1) + 18.0f * dpi;
+        group_frame(th, x - 4.0f * dpi, bar_y - 2.0f * dpi, w0 + w1 + 8.0f * dpi, bsz + 4.0f * dpi, clx, cly, clw, clh, &cnt);
         if (text_button(th, x, bar_y, w0, bsz, l0, g_sel_sort == 0, &g_menu_font, clx, cly, clw, clh, &cnt))
             { g_sel_sort = 0; settings_mark_dirty(); g_dirty = 1; }
         x += w0;
@@ -1649,9 +1687,10 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         x += w1 + 16.0f * dpi;
     }
 
-    if (g_tex) {   // groupe zoom + habillage : seulement pour les images decodees
-        float gw = bcw * 3 + 8.0f;
-        group_frame(th, x - 4.0f, bar_y - 2.0f, gw, bsz + 4.0f, clx, cly, clw, clh, &cnt);
+    if (room && g_tex && x - 4.0f * dpi + bcw * 3 + 8.0f * dpi > xlim) room = 0;
+    if (room && g_tex) {   // groupe zoom + habillage : seulement pour les images decodees
+        float gw = bcw * 3 + 8.0f * dpi;
+        group_frame(th, x - 4.0f * dpi, bar_y - 2.0f * dpi, gw, bsz + 4.0f * dpi, clx, cly, clw, clh, &cnt);
         if (icon_button(th, x, bar_y, bcw, bsz, ICON_I_FIT, g_zoom_mode == 0, clx, cly, clw, clh, &cnt))
             { g_zoom_mode = 0; pan_reset(); g_dirty = 1; }
         x += bcw;
@@ -1662,16 +1701,19 @@ int inspector_build_emit(const Theme *th, int w, int h) {
             { g_zoom_mode = 2; g_ext_capture = 1; pan_reset(); g_dirty = 1; }   // fige la taille "ajuste" courante
         x += bcw + 16.0f * dpi;
 
-        if (toggle_button(th, x, bar_y, bsz, bsz, 0, g_checker, clx, cly, clw, clh, &cnt))
+        if (x + bsz > xlim) room = 0;
+        if (room && toggle_button(th, x, bar_y, bsz, bsz, 0, g_checker, clx, cly, clw, clh, &cnt))
             { g_checker = !g_checker; g_dirty = 1; }
-        x += bsz + 6.0f;
-        if (toggle_button(th, x, bar_y, bsz, bsz, 1, g_dark_bg, clx, cly, clw, clh, &cnt))
+        x += bsz + 6.0f * dpi;
+        if (x + bsz > xlim) room = 0;
+        if (room && toggle_button(th, x, bar_y, bsz, bsz, 1, g_dark_bg, clx, cly, clw, clh, &cnt))
             { g_dark_bg = !g_dark_bg; g_dirty = 1; }
-        x += bsz + 6.0f;
+        x += bsz + 6.0f * dpi;
+        if (x + bcw > xlim) room = 0;
         // Grille : le bouton n'apparait qu'au zoom ou elle se dessinerait. Ailleurs, le cliquer
         // ne changerait rien a l'ecran. L'echelle est celle de la frame d'avant -- la mise en
         // page de celle-ci vient apres la barre.
-        if (g_lay_scale * g_img_scale >= GRID_MIN_PX &&
+        if (room && g_lay_scale * g_img_scale >= GRID_MIN_PX &&
             icon_button(th, x, bar_y, bcw, bsz, ICON_I_GRID, g_grid, clx, cly, clw, clh, &cnt))
             { g_grid = !g_grid; g_dirty = 1; }
     }
@@ -2084,11 +2126,8 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         // Ni nom ni carte d'infos : les deux parlent d'UN fichier, et il n'y en a pas un.
         // Le compte est deja en tete du recapitulatif, inutile de le repeter ici.
     } else if (g_info == 0) {
-        float chx = g_ix + g_iw - bsz - 6.0f;
-        float max_nw = g_iw * 0.45f;
-        char nm[768];
-        name_ellide(nm, sizeof(nm), g_name, max_nw);
-        float nw = font_text_width(&g_menu_font, nm);
+        char nm[768]; float chx, nw;
+        name_pill(bsz, nm, (int)sizeof(nm), &chx, &nw);
         // pastille de fond opaque (lisible meme au-dessus du texte d'apercu)
         push_rect(&g_small_arena, chx - nw - 10.0f, bar_y, nw + 10.0f + bsz, bsz,
                   COL(th->panel), 6.0f, clx, cly, clw, clh);
@@ -2099,8 +2138,7 @@ int inspector_build_emit(const Theme *th, int w, int h) {
             { g_info = 1; g_dirty = 1; }
     } else {
         // Carte d'infos flottante (haut-droite, par-dessus l'apercu).
-        float cw2 = (g_info == 2 ? 360.0f : 320.0f) * dpi;
-        if (cw2 > g_iw - 16.0f * dpi) cw2 = g_iw - 16.0f * dpi;
+        float cw2 = info_card_w(dpi);
         float rh  = g_menu_font.line_height + 7.0f * dpi;       // hauteur d'une ligne
         int   rows = (g_info == 1) ? 5 : 5 + g_meta_n;
         float hd  = rh + 6.0f;                                   // en-tete de la carte

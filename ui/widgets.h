@@ -152,7 +152,10 @@ void toggle_switch(Arena *a, const Theme *th, float x, float y, int on, float *t
                    float clx, float cly, float clw, float clh, int *cnt);
 
 // Tronque `src` (UTF-8) pour tenir dans `maxw` px ; ajoute "..." si coupe. Ecrit dans out (cap octets).
+// name_ellide mesure dans la police principale (g_font), text_ellide dans la police `f` -- celle
+// qui dessinera le texte, sans quoi la coupe tombe a cote.
 void name_ellide(char *out, int cap, const char *src, float maxw);
+void text_ellide(Font *f, char *out, int cap, const char *src, float maxw);
 
 // Icone "loupe" (recherche) dessinee a la main (anneau + manche). Renvoie le nb de shapes.
 int push_search_icon(Arena *a, float x, float y, float sz, Color c, Color bg,

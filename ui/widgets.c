@@ -341,8 +341,12 @@ void toggle_switch(Arena *a, const Theme *th, float x, float y, int on, float *t
 
 // Tronque `src` (UTF-8) pour tenir dans `maxw` px ; ajoute "..." si coupe. Ecrit dans out (cap octets).
 void name_ellide(char *out, int cap, const char *src, float maxw) {
-    if (font_text_width(&g_font, src) <= maxw || cap < 8) { snprintf(out, (size_t)cap, "%s", src); return; }
-    float ew = font_text_width(&g_font, "...");
+    text_ellide(&g_font, out, cap, src, maxw);
+}
+
+void text_ellide(Font *f, char *out, int cap, const char *src, float maxw) {
+    if (font_text_width(f, src) <= maxw || cap < 8) { snprintf(out, (size_t)cap, "%s", src); return; }
+    float ew = font_text_width(f, "...");
     char tmp[512]; int len = 0;
     for (int i = 0; src[i] && len < (int)sizeof(tmp) - 6 && len < cap - 6; ) {
         int j = utf8_next(src, i);
@@ -350,7 +354,7 @@ void name_ellide(char *out, int cap, const char *src, float maxw) {
         int adv = j - i;
         memcpy(tmp + len, src + i, (size_t)adv);
         tmp[len + adv] = 0;
-        if (font_text_width(&g_font, tmp) > maxw - ew) { tmp[len] = 0; break; }
+        if (font_text_width(f, tmp) > maxw - ew) { tmp[len] = 0; break; }
         len += adv; i = j;
     }
     snprintf(out, (size_t)cap, "%s...", tmp);
