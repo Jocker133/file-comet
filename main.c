@@ -1592,6 +1592,9 @@ static DWORD g_drive_mask = 0;
 static int   g_drive_seen = 0;
 
 // =============================== § WindowProc =================================
+// WM_SYSKEYDOWN route vers WM_KEYDOWN (Alt lu dans le message) ; son WM_SYSCHAR a avaler.
+static int s_sys_alt = 0, s_sys_ate = 0;
+
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     switch (msg) {
         case WM_CLOSE:   settings_save(hwnd); DestroyWindow(hwnd); return 0;
@@ -2569,7 +2572,26 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             break;
 
+        // Alt enfonce, Windows n'envoie PAS WM_KEYDOWN mais WM_SYSKEYDOWN : les raccourcis Alt+...
+        // de la table (Alt+fleches : precedent, suivant, remonter) n'arrivaient donc jamais, au
+        // vrai clavier comme ailleurs -- et la capture d'un raccourci ne pouvait pas en enregistrer.
+        // On les fait passer par WM_KEYDOWN, Alt lu dans le MESSAGE (bit 29), mais SEULEMENT les
+        // combinaisons que la table connait, ou pendant une capture : Alt+F4, Alt+Espace (menu
+        // systeme) et Alt seul restent a Windows.
+        case WM_SYSKEYDOWN: {
+            s_sys_ate = 0;   // ne vaut que pour CETTE touche (Alt+Espace doit garder son menu)
+            int cm = ((GetKeyState(VK_CONTROL) & 0x8000) ? MODK_CTRL : 0) |
+                     ((GetKeyState(VK_SHIFT)   & 0x8000) ? MODK_SHIFT : 0) | MODK_ALT;
+            if (!(lparam & (1 << 29)) || wparam == VK_F4 || wparam == VK_MENU ||
+                !(g_rebind_cmd >= 0 || command_bound(cm, (int)wparam)))
+                break;
+            s_sys_alt = 1;
+            s_sys_ate = 1;   // le WM_SYSCHAR qui suit eventuellement n'est pas un menu a ouvrir
+        }
+        /* fall through */
         case WM_KEYDOWN: {
+            const int kalt = s_sys_alt || (GetKeyState(VK_MENU) & 0x8000) != 0;
+            s_sys_alt = 0;
             // Popups (cf. ui/popup.h) : Echap qui ferme un popup n'agit pas une seconde fois
             // derriere, et un petit menu au premier plan se ferme a Echap et avale les touches.
             if (popup_key_down((unsigned)wparam, VK_ESCAPE)) {
@@ -2863,7 +2885,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     wparam != VK_LWIN && wparam != VK_RWIN && wparam != VK_CAPITAL) {
                     int rmods = ((GetKeyState(VK_CONTROL) & 0x8000) ? MODK_CTRL : 0) |
                                 ((GetKeyState(VK_SHIFT)   & 0x8000) ? MODK_SHIFT : 0) |
-                                ((GetKeyState(VK_MENU)    & 0x8000) ? MODK_ALT : 0);
+                                (kalt ? MODK_ALT : 0);
                     // Un CONFLIT n'est plus resolu d'office : les deux commandes gardent la
                     // combinaison, la palette l'affiche en ROUGE avec une infobulle -- c'est
                     // l'utilisateur qui tranche (retablir ou rebinder l'une des deux).
@@ -2912,7 +2934,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 int sc = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
                 int ss = (GetKeyState(VK_SHIFT)   & 0x8000) != 0;
                 int smods = (sc ? MODK_CTRL : 0) | (ss ? MODK_SHIFT : 0) |
-                            ((GetKeyState(VK_MENU) & 0x8000) ? MODK_ALT : 0);
+                            (kalt ? MODK_ALT : 0);
                 if (g_cmd_open)  selfkey = command_is("ui.palette", smods, (int)wparam);
                 if (g_goto_open) selfkey = command_is("ui.goto", smods, (int)wparam) ||
                                            (!sc && !ss && wparam == VK_F4);   // alias historique
@@ -3154,7 +3176,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // (renommage, champs, popups) : un raccourci ne vole jamais une saisie.
             {
                 int mods = (ctrl ? MODK_CTRL : 0) | (shift ? MODK_SHIFT : 0) |
-                           ((GetKeyState(VK_MENU) & 0x8000) ? MODK_ALT : 0);
+                           (kalt ? MODK_ALT : 0);
                 if (command_dispatch(mods, (int)wparam)) {
                     g_dirty = 1;
                     if (g_ready) render_frame(hwnd);
@@ -3223,6 +3245,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             return 0;
         }
 
+        case WM_SYSCHAR:
+            // Caractere d'une combinaison Alt deja traitee comme raccourci : pas de "ding" de
+            // menu introuvable.
+            if (s_sys_ate) { s_sys_ate = 0; return 0; }
+            break;
         case WM_CHAR: {
             // Caractere Echap d'une touche qui a deja ferme un popup, ou frappe sous un petit menu.
             if (popup_char((unsigned)wparam)) return 0;

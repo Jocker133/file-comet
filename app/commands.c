@@ -101,6 +101,13 @@ int command_dispatch(int mods, int vk) {
         }
     return 0;
 }
+int command_bound(int mods, int vk) {
+    for (int i = 0; i < N_COMMANDS; i++)
+        if (g_commands[i].vk == vk && g_commands[i].mods == mods) return 1;
+    for (int i = 0; i < N_ALIASES; i++)
+        if (g_aliases[i].vk == vk && g_aliases[i].mods == mods) return 1;
+    return 0;
+}
 int command_count(void) { return N_COMMANDS; }
 
 // --- Raccourcis d'usine (pour "retablir") : copies AVANT que le JSON ne surcharge la table.
