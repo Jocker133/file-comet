@@ -1226,6 +1226,19 @@ static void recents_push(const char *path) {
     g_recents_n = n;
 }
 
+// Retire `path` des recents. 1 s'il y figurait.
+static int recents_remove(const char *path) {
+    for (int i = 0; i < g_recents_n; i++) {
+        if (_stricmp(g_recents[i], path) != 0) continue;
+        for (int k = i; k < g_recents_n - 1; k++) memcpy(g_recents[k], g_recents[k + 1], sizeof(g_recents[0]));
+        g_recents_n--;
+        settings_mark_dirty();
+        g_dirty = 1;
+        return 1;
+    }
+    return 0;
+}
+
 // Accesseurs partages avec la persistance (settings.c).
 int         recents_count(void)      { return g_recents_n; }
 const char *recents_at(int i)        { return (i >= 0 && i < g_recents_n) ? g_recents[i] : ""; }
@@ -3687,6 +3700,10 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
             prunegate_free(&pane->prune_gate);   // plus rien a proteger ici : on oublie
         }
     }
+    // Un dossier qui n'existe PLUS quitte les recents des que le scan le constate. La
+    // verification periodique le purgeait aussi, mais plus tard -- et un "Precedent" vers lui
+    // venait de l'y remettre en tete. Pas un support INDISPONIBLE : debranche, il reviendra.
+    if (nl.status == SCAN_GONE && pane->dir[0]) recents_remove(pane->dir);
 
     if (!pane->preserve_next) {                 // NAVIGATION : remise a zero complete
         pane->rename_from[0] = pane->rename_to[0] = 0;   // on change de dossier : sans objet
@@ -12721,15 +12738,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 SbCheckItem *it = &g_sbcheck_items[i];
                 if (!it->dead) continue;
                 if (it->kind == 0) {   // recent mort : PURGE silencieuse
-                    for (int r2 = 0; r2 < g_recents_n; r2++)
-                        if (_stricmp(g_recents[r2], it->path) == 0) {
-                            for (int k2 = r2; k2 < g_recents_n - 1; k2++)
-                                memcpy(g_recents[k2], g_recents[k2 + 1], sizeof(g_recents[0]));
-                            g_recents_n--;
-                            settings_mark_dirty();
-                            g_dirty = 1;
-                            break;
-                        }
+                    recents_remove(it->path);
                 } else {               // marque-page mort : retrouve par CHEMIN (les indices bougent)
                     int bi2 = bookmark_find(it->path);
                     if (bi2 >= 0) { g_bm_dead[bi2] = 1; g_dirty = 1; }
