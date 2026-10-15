@@ -48,8 +48,8 @@
 // Pendant ce temps le clic droit perd les verbes du shell, mais garde les notres. Degradation
 // visible, et de loin preferable a une fenetre qui ne repond plus.
 enum { SHOP_NONE = 0, SHOP_BUILD, SHOP_BUILD_BG, SHOP_EXPAND, SHOP_INVOKE, SHOP_FREE,
-       SHOP_PREWARM, SHOP_NEW_BUILD, SHOP_NEW_INVOKE, SHOP_NEW_PREWARM, SHOP_WARM_DIR,
-       SHOP_BUILD_MULTI, SHOP_QUIT };
+       SHOP_NEW_BUILD, SHOP_NEW_INVOKE, SHOP_WARM_DIR, SHOP_BUILD_MULTI, SHOP_STARTUP_WARM,
+       SHOP_QUIT };
 
 #define SH_TIMEOUT_MS   5000   // large : un premier chargement d'extensions sur disque lent tient dedans
 // Delai de garde d'une requete ASYNCHRONE. Personne ne l'attend : depasser 5 s ne fige rien, cela
@@ -98,6 +98,8 @@ static int       g_sh_async_ticket = 0;   // son numero (BUILD_MULTI)
 // Resultat d'un BUILD_MULTI, RECOPIE cote interface des que sa fin est constatee -- par n'importe
 // quel appel, pas seulement par celui qui l'attend : un appel synchrone qui passerait avant
 // reutiliserait le tampon du thread et effacerait ces verbes.
+// Prechauffage du demarrage : 0 jamais demande, 1 en vol, 2 termine (ou sans objet).
+static int           s_startup_warm = 0;
 static int           s_multi_seq = 0;
 static int           s_multi_done_ticket = 0;      // ticket dont le resultat est ci-dessous
 static int           s_multi_failed_ticket = 0;    // ticket abandonne (thread bloque)
@@ -168,16 +170,19 @@ static DWORD WINAPI shell_thread_run(void *arg) {
                 case SHOP_EXPAND:      r->result = shellmenu_expand_impl(r->hsub, r->pos, c->items, r->cap); break;
                 case SHOP_INVOKE:      shellmenu_invoke_impl(r->cmd, r->owner); break;
                 case SHOP_FREE:        shellmenu_free_impl(); break;
-                case SHOP_PREWARM:     shellmenu_prewarm_impl(c->path); break;
                 case SHOP_NEW_BUILD:   r->result = shellnew_build_impl(c->path, c->items, r->cap); break;
                 case SHOP_NEW_INVOKE:  shellnew_invoke_impl(r->cmd, r->owner); break;
-                case SHOP_NEW_PREWARM: shellnew_prewarm_impl(c->path); break;
                 case SHOP_WARM_DIR:    // resultats jetes : seuls comptent les caches ainsi remplis
                     shellmenu_build_bg_impl(c->path, c->items, r->cap);
                     shellnew_build_impl(c->path, c->items, r->cap);
                     r->result = 0;
                     break;
                 case SHOP_BUILD_MULTI: r->result = shellmenu_build_multi_impl(r->multi, r->multi_n, c->items, r->cap); break;
+                case SHOP_STARTUP_WARM:   // charge les DLL d'extensions ; resultats jetes
+                    shellmenu_prewarm_impl(c->path);
+                    shellnew_prewarm_impl(c->path);
+                    r->result = 0;
+                    break;
                 default: break;
             }
         } __except (shell_guard_filter(GetExceptionInformation())) {
@@ -195,7 +200,7 @@ static DWORD WINAPI shell_thread_run(void *arg) {
         }
         SetEvent(c->done);
         // Personne n'attend une requete asynchrone : on reveille la boucle, qui dort peut-etre.
-        if ((r->op == SHOP_WARM_DIR || r->op == SHOP_BUILD_MULTI) && r->owner)
+        if ((r->op == SHOP_WARM_DIR || r->op == SHOP_BUILD_MULTI || r->op == SHOP_STARTUP_WARM) && r->owner)
             PostMessageW(r->owner, WM_APP, 0, 0);
     }
     CoUninitialize();
@@ -269,13 +274,21 @@ static void shell_async_finished(ShellCtx *c) {
         s_multi_missing = (int)s_last_missing;
         s_multi_done_ticket = g_sh_async_ticket;
     }
+    if (g_sh_async_op == SHOP_STARTUP_WARM) s_startup_warm = 2;
+    g_sh_async = 0;
+}
+
+// Requete asynchrone perdue (thread disparu ou abandonne) : ceux qui l'attendaient le savent.
+static void shell_async_dropped(void) {
+    if (g_sh_async_op == SHOP_BUILD_MULTI)  s_multi_failed_ticket = g_sh_async_ticket;
+    if (g_sh_async_op == SHOP_STARTUP_WARM) s_startup_warm = 2;   // rien a attendre de plus
     g_sh_async = 0;
 }
 
 static int shell_async_settle(DWORD wait_ms) {
     if (!g_sh_async) return 1;
     ShellCtx *c = g_sh;
-    if (!c) { if (g_sh_async_op == SHOP_BUILD_MULTI) s_multi_failed_ticket = g_sh_async_ticket; g_sh_async = 0; return 1; }
+    if (!c) { shell_async_dropped(); return 1; }
     ULONGLONG el = GetTickCount64() - g_sh_async_t0;
     DWORD left = el >= SH_ASYNC_TIMEOUT_MS ? 0 : (DWORD)(SH_ASYNC_TIMEOUT_MS - el);
     if (wait_ms > left) wait_ms = left;
@@ -292,8 +305,7 @@ static int shell_async_settle(DWORD wait_ms) {
     if (ok) { shell_async_finished(c); return 1; }
     if (wait_ms < left) return 0;   // encore dans les temps
     if (!shell_abandon(c)) { shell_async_finished(c); return 1; }   // revenu de justesse
-    if (g_sh_async_op == SHOP_BUILD_MULTI) s_multi_failed_ticket = g_sh_async_ticket;
-    g_sh_async = 0;
+    shell_async_dropped();
     return 1;
 }
 
@@ -371,11 +383,6 @@ void shellmenu_free(void) {
     g_pending.op = SHOP_FREE;
     shell_call();
 }
-void shellmenu_prewarm(const char *path) {
-    memset(&g_pending, 0, sizeof(g_pending));
-    g_pending.op = SHOP_PREWARM; g_pending.path = path;
-    shell_call();
-}
 int shellnew_build(const char *folder, ShellMenuItem *items, int cap) {
     memset(&g_pending, 0, sizeof(g_pending));
     g_pending.op = SHOP_NEW_BUILD; g_pending.path = folder; g_pending.items = items; g_pending.cap = cap;
@@ -386,26 +393,36 @@ void shellnew_invoke(int cmd, HWND owner) {
     g_pending.op = SHOP_NEW_INVOKE; g_pending.cmd = cmd; g_pending.owner = owner;
     shell_call();
 }
-void shellnew_prewarm(const char *folder) {
-    memset(&g_pending, 0, sizeof(g_pending));
-    g_pending.op = SHOP_NEW_PREWARM; g_pending.path = folder;
-    shell_call();
-}
-int shellmenu_warm_dir_async(const char *folder, HWND notify) {
-    if (!shell_async_settle(0)) return 0;   // le precedent court encore : a retenter
-    if (!shell_thread_ready()) return 1;    // plus de thread shell : rien a faire, ne pas insister
+// Poste une requete ASYNCHRONE `op` sur `path` (resultats jetes : seuls comptent les caches et
+// les DLL chargees). 1 = postee ; 0 = une autre court encore (a retenter) ; -1 = plus de thread.
+static int shell_async_post(int op, const char *path, HWND notify) {
+    if (!shell_async_settle(0)) return 0;
+    if (!shell_thread_ready()) return -1;
     ShellCtx *c = g_sh;
     memset(&c->req, 0, sizeof(c->req));
-    c->req.op    = SHOP_WARM_DIR;
+    c->req.op    = op;
     c->req.cap   = SH_ITEMS_CAP;
     c->req.owner = notify;
-    snprintf(c->path, sizeof(c->path), "%s", folder);
+    snprintf(c->path, sizeof(c->path), "%s", path);
     InterlockedExchange(&c->state, 0);
     g_sh_async    = 1;
-    g_sh_async_op = SHOP_WARM_DIR;
+    g_sh_async_op = op;
     g_sh_async_t0 = GetTickCount64();
     SetEvent(c->go);
     return 1;
+}
+int shellmenu_warm_dir_async(const char *folder, HWND notify) {
+    return shell_async_post(SHOP_WARM_DIR, folder, notify) != 0;   // sans thread : ne pas insister
+}
+int shellmenu_startup_warm_async(const char *path, HWND notify) {
+    int r = shell_async_post(SHOP_STARTUP_WARM, path, notify);
+    if (r < 0) { s_startup_warm = 2; return 1; }   // pas de thread shell : rien a prechauffer
+    if (r > 0) s_startup_warm = 1;
+    return r;
+}
+int shellmenu_startup_warmed(void) {
+    if (s_startup_warm == 1) shell_async_settle(0);   // constate une fin eventuelle
+    return s_startup_warm == 2;
 }
 int shellmenu_async_busy(void) { return !shell_async_settle(0); }
 

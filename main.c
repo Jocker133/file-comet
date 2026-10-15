@@ -15278,22 +15278,6 @@ static HICON make_comet_icon(int sz) {
     return icon;
 }
 
-// Thread de PRE-CHAUFFAGE : charge en avance les DLL d'extensions shell (pour `path`) afin
-// que le 1er vrai clic droit ne gele pas l'UI. Son propre COM STA ; resultat jete.
-// 1 quand le prechauffage est termine : les DLL d'extensions du shell sont chargees et
-// declarent toutes leurs entrees. Lu par le main thread (pre-build du menu de fond).
-volatile LONG g_shell_prewarm_done = 0;
-
-static DWORD WINAPI shell_prewarm_thread(void *arg) {
-    char *path = (char *)arg;
-    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    shellmenu_prewarm(path);
-    shellnew_prewarm(path);   // rechauffe le cache libelle->extension (evite ~670 ms au 1er clic droit)
-    CoUninitialize();
-    free(path);
-    InterlockedExchange(&g_shell_prewarm_done, 1);
-    return 0;
-}
 
 // --- RATTACHEMENT a une instance deja lancee --------------------------------------------------
 // Quand le systeme nous lance pour montrer un dossier (Win+E, double-clic depuis l'Explorateur,
@@ -15496,7 +15480,7 @@ static void fc_idle(HWND hwnd) {
     // sa fin l'attend, lui seul.
     // (Jamais pendant qu'un menu est ouvert : le thread du shell sert alors ce menu -- sa
     // construction en fond, puis ses sous-menus et ses commandes.)
-    if (g_shell_prewarm_done && P && P->dir[0] && !P->search_mode && !g_menu_open) {
+    if (shellmenu_startup_warmed() && P && P->dir[0] && !P->search_mode && !g_menu_open) {
         static char   warmed[1024] = "";
         static double warm_t0 = 0.0;
         if (warm_t0 != 0.0 && !shellmenu_async_busy()) {
@@ -15758,15 +15742,12 @@ int main(int argc, char **argv) {
     // TOUT PREMIER clic droit dans le vide payait leur chargement -- popup lente + curseur
     // d'attente. Les DLL sont globales : rechauffer un seul dossier suffit pour tous.
     // Lance ICI (apres settings_load) car c'est seulement maintenant que P->dir est connu.
-    { char *pw = (char *)malloc(1024);
-      if (pw) {
-          if (P && P->dir[0]) snprintf(pw, 1024, "%s", P->dir);
-          else if (!GetModuleFileNameA(NULL, pw, 1024)) { free(pw); pw = NULL; }
-          if (pw) {
-              HANDLE t = CreateThread(NULL, 0, shell_prewarm_thread, pw, 0, NULL);
-              if (t) CloseHandle(t); else free(pw);
-          }
-      } }
+    // Poste sur le thread du SHELL, depuis celui-ci : tout l'etat du module appartient a
+    // l'interface (un thread a part, qui l'appelait jadis, croisait un clic droit precoce).
+    { char pw[1024];
+      if (P && P->dir[0]) snprintf(pw, sizeof(pw), "%s", P->dir);
+      else if (!GetModuleFileNameA(NULL, pw, sizeof(pw))) pw[0] = 0;
+      if (pw[0]) shellmenu_startup_warm_async(pw, hwnd); }
 
     appwin_run(hwnd);   // boucle du kit : rend sur g_dirty, plafonnee a la dalle, dort au repos
 

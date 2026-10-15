@@ -46,10 +46,16 @@ int  shellmenu_build_multi_poll(int ticket, ShellMenuItem *items, int cap, int *
 // "Ouvrir dans le Terminal", "Git Bash here", "Coller", etc. (via IShellFolder::CreateViewObject).
 int  shellmenu_build_bg(const char *folder, ShellMenuItem *items, int cap);
 
-// Charge en arriere-plan (sans rien afficher) les extensions shell pour `path`, afin que le
-// 1er vrai clic droit ne paie pas le cout de chargement des DLL. Auto-suffisant (n'utilise PAS
-// l'etat global) -> peut tourner sur un thread worker (qui doit avoir fait CoInitializeEx STA).
-void shellmenu_prewarm(const char *path);
+// Prechauffage du DEMARRAGE : charge en fond les DLL d'extensions du shell (menus du fichier et
+// du fond, sous-menu "Nouveau") pour `path`, afin que le premier vrai clic droit ne paie pas leur
+// chargement. Poste SANS ATTENDRE sur le thread du shell, comme shellmenu_warm_dir_async.
+// TOUTES les fonctions de ce module s'appellent depuis le thread de l'INTERFACE : leur etat
+// (requete en composition, thread courant, requete en vol) n'est pas protege. Un ancien
+// prechauffage les appelait d'un autre thread ; un clic droit pendant ce temps pouvait ecraser
+// la requete en cours. `notify` recoit WM_APP a la fin. 0 = a retenter (une requete court).
+int  shellmenu_startup_warm_async(const char *path, HWND notify);
+// 1 quand ce prechauffage est fini (ou sans objet). L'interroger fait respecter le delai de garde.
+int  shellmenu_startup_warmed(void);
 
 // Prepare EN FOND le menu du fond et le sous-menu "Nouveau" de `folder`, SANS ATTENDRE : les
 // extensions tierces y passent des centaines de ms au premier passage dans un dossier, et
@@ -79,7 +85,6 @@ void shellmenu_free(void);
 // Remplit items[] avec Dossier / Raccourci / separateur / modeles de fichiers, icones comprises.
 // Contexte COM independant de shellmenu_build* -> les deux menus coexistent.
 int  shellnew_build(const char *folder, ShellMenuItem *items, int cap);
-void shellnew_prewarm(const char *folder);   // rechauffe le cache libelle->ext (thread worker)
 void shellnew_invoke(int cmd, HWND owner);   // cmd = items[].cmd
 void shellnew_free(void);
 // Remplit items[].verb avec l'extension (".txt") deduite du libelle, pour les entrees du
