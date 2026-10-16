@@ -1279,27 +1279,42 @@ static int recent_hint(int i, char *hint, int cap) {
 // --- Validite des entrees de la SIDEBAR (recents / marque-pages), en ARRIERE-PLAN ---
 // Un job threadpool verifie periodiquement que chaque chemin existe encore (jamais sur
 // le thread UI : un chemin reseau mort peut bloquer GetFileAttributes des secondes).
-// Consommation en debut de frame : recents morts PURGES (simple historique), marque-pages
-// morts GRISES (epingles par le user : c'est lui qui decide, via la poubelle).
+// Consommation en debut de frame : recents SUPPRIMES purges (simple historique), marque-pages
+// morts GRISES (epingles par le user : c'est lui qui decide, via la poubelle), onglets poses
+// sur un partage reseau re-scannes quand il tombe ou revient (cf. sbcheck_pane).
 #define SBCHECK_PERIOD_MS 3000ULL
-#define SBCHECK_MAX (RECENTS_MAX + BOOKMARK_MAX)
-typedef struct { char path[1024]; unsigned char kind, dead; } SbCheckItem;   // kind : 0 recent, 1 marque-page
+#define SBCHECK_MAX (RECENTS_MAX + BOOKMARK_MAX + MAX_TABS)
+// kind : 0 recent, 1 marque-page, 2 onglet sur un partage (`tab` = son indice)
+typedef struct { char path[1024]; unsigned char kind, dead; int tab; } SbCheckItem;
 static SbCheckItem g_sbcheck_items[SBCHECK_MAX];
 static int  g_sbcheck_n = 0;
 static volatile LONG g_sbcheck_state = 0;   // 0 libre, 1 job en cours, 2 resultats prets
 static unsigned long long g_sbcheck_last = 0;
 static unsigned char g_bm_dead[BOOKMARK_MAX];   // marque-page introuvable (grise, clic bloque)
 
+// Chemin sur un PARTAGE reseau ("\\serveur\partage\..."). Ni un serveur seul (ce n'est pas un
+// dossier), ni les prefixes "\\?\" et "\\.\" (chemins longs, peripheriques).
+static int path_on_share(const char *p) {
+    return p[0] == '\\' && p[1] == '\\' && p[2] && p[2] != '?' && p[2] != '.' && !unc_is_server(p);
+}
+
 static void CALLBACK sbcheck_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
     (void)inst; (void)ctx; (void)work;
     for (int i = 0; i < g_sbcheck_n; i++) {
         SbCheckItem *it = &g_sbcheck_items[i];
-        wchar_t wp[1200];
-        DWORD at = INVALID_FILE_ATTRIBUTES;
-        if (files_long_wpath(it->path, wp, 1200) > 0) at = GetFileAttributesW(wp);
-        // Un recent est toujours un DOSSIER ; un marque-page peut viser un fichier.
-        it->dead = (unsigned char)((at == INVALID_FILE_ATTRIBUTES) ||
-                                   (it->kind == 0 && !(at & FILE_ATTRIBUTE_DIRECTORY)));
+        if (it->kind == 0) {
+            // Un recent ne quitte la liste que SUPPRIME : un ancetre repond, lui non (ou ce
+            // n'est plus un dossier). Injoignable -- partage eteint, cle debranchee -- il
+            // reviendra : le purger effacait l'historique d'un NAS a chaque coupure.
+            it->dead = (unsigned char)files_path_gone(it->path);
+        } else {
+            wchar_t wp[1200];
+            DWORD at = INVALID_FILE_ATTRIBUTES;
+            if (files_long_wpath(it->path, wp, 1200) > 0) at = GetFileAttributesW(wp);
+            // Un marque-page peut viser un fichier ; un onglet est toujours sur un DOSSIER.
+            it->dead = (unsigned char)((at == INVALID_FILE_ATTRIBUTES) ||
+                                       (it->kind == 2 && !(at & FILE_ATTRIBUTE_DIRECTORY)));
+        }
         if (it->dead) {   // chemin VIRTUEL dans une archive .zip (E4) : vivant si l'archive existe
             char zp[1024], zi[1024];
             if (zip_split_path(it->path, zp, sizeof(zp), zi, sizeof(zi))) it->dead = 0;
@@ -4002,6 +4017,29 @@ static void refresh_pane(int idx) {
     char tmp[1024];
     snprintf(tmp, sizeof(tmp), "%s", g_tabs[idx].dir);
     kick_scan(&g_tabs[idx], idx, tmp);
+}
+
+// Onglet pose sur un partage reseau, verdict de la sonde de fond. Une lettre de lecteur qui
+// disparait se voit sans I/O (masque des lettres, drives_evacuate) ; un partage n'a pas de
+// lettre, et son listing restait affiche -- fantome -- apres la chute du serveur. L'onglet
+// RESTE sur son chemin, qui garde son sens (une lettre, elle, peut etre reattribuee a un autre
+// support) :
+//  - ne repond plus, listing affiche -> re-scan, qui conclut "injoignable" (ou "supprime" si
+//    le partage, lui, repond encore) ;
+//  - repond de nouveau, onglet "injoignable" -> re-scan : le contenu revient tout seul.
+// Jamais pendant un scan en vol : contre un serveur mort, l'ouverture attend une vingtaine de
+// secondes avant d'echouer, et plusieurs sondes tombent pendant ce temps-la.
+static void sbcheck_pane(const SbCheckItem *it) {
+    int i = it->tab;
+    if (i < 0 || i >= MAX_TABS || !g_tab_used[i]) return;
+    Pane *tp = &g_tabs[i];
+    if (tp->scanning || tp->is_thispc || tp->search_mode || strcmp(tp->dir, it->path) != 0) return;
+    int lost = it->dead && tp->files.status == SCAN_OK;
+    int back = !it->dead && tp->files.status == SCAN_UNAVAILABLE;
+    if (!lost && !back) return;
+    LOG("reseau: onglet %d -- \"%s\" %s", i, tp->dir, lost ? "ne repond plus" : "repond de nouveau");
+    refresh_pane(i);
+    g_dirty = 1;
 }
 
 // --- Amortissement des rafraichissements -----------------------------------------------------
@@ -7289,7 +7327,7 @@ static void emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
             break;
         case EMPTY_UNAVAIL:
             icon = ICON_CANCEL;
-            snprintf(msg, sizeof(msg), "%s", tr(STR_EMPTY_UNAVAIL));
+            snprintf(msg, sizeof(msg), "%s", tr(path_on_share(pane->dir) ? STR_EMPTY_UNAVAIL_NET : STR_EMPTY_UNAVAIL));
             snprintf(act, sizeof(act), "%s", tr(STR_EMPTY_RETRY));
             break;
         case EMPTY_FILTER:
@@ -12763,8 +12801,9 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             memset(g_bm_dead, 0, sizeof(g_bm_dead));
             for (int i = 0; i < g_sbcheck_n; i++) {
                 SbCheckItem *it = &g_sbcheck_items[i];
+                if (it->kind == 2) { sbcheck_pane(it); continue; }
                 if (!it->dead) continue;
-                if (it->kind == 0) {   // recent mort : PURGE silencieuse
+                if (it->kind == 0) {   // recent supprime : PURGE silencieuse
                     recents_remove(it->path);
                 } else {               // marque-page mort : retrouve par CHEMIN (les indices bougent)
                     int bi2 = bookmark_find(it->path);
@@ -12774,8 +12813,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             InterlockedExchange(&g_sbcheck_state, 0);
         }
         unsigned long long nowt = GetTickCount64();
-        if (g_sbcheck_state == 0 && nowt - g_sbcheck_last >= SBCHECK_PERIOD_MS &&
-            (g_recents_n > 0 || g_bm_n > 0)) {
+        if (g_sbcheck_state == 0 && nowt - g_sbcheck_last >= SBCHECK_PERIOD_MS) {
             g_sbcheck_last = nowt;
             g_sbcheck_n = 0;
             for (int i = 0; i < g_recents_n && g_sbcheck_n < SBCHECK_MAX; i++) {
@@ -12787,6 +12825,12 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 if (g_bm[i].is_thispc) continue;
                 SbCheckItem *it = &g_sbcheck_items[g_sbcheck_n++];
                 snprintf(it->path, sizeof(it->path), "%s", g_bm[i].path); it->kind = 1; it->dead = 0;
+            }
+            for (int i = 0; i < MAX_TABS && g_sbcheck_n < SBCHECK_MAX; i++) {   // onglets de fond compris
+                if (!g_tab_used[i] || g_tabs[i].is_thispc || !path_on_share(g_tabs[i].dir)) continue;
+                SbCheckItem *it = &g_sbcheck_items[g_sbcheck_n++];
+                snprintf(it->path, sizeof(it->path), "%s", g_tabs[i].dir); it->kind = 2; it->dead = 0;
+                it->tab = i;
             }
             if (g_sbcheck_n > 0) { InterlockedExchange(&g_sbcheck_state, 1); pool_submit(sbcheck_work, NULL); }
         }
