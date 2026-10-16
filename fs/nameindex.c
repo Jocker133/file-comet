@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <intrin.h>   // _BitScanForward : parcours du bitmap de survivants
 #include "nameindex.h"
+#include "ntdll_dir.h" // NtQueryDirectoryFile (charge par main.c au demarrage)
 #include "query.h"
 #include "app.h"      // g_hwnd (reveil de la boucle UI : c'est elle qui ramasse)
 
@@ -347,41 +348,127 @@ static int idx_load(IdxGen *g) {
 }
 
 // ---------- Scan ----------
+// Chaque dossier est ouvert RELATIVEMENT a la poignee de son parent (NtOpenFile, RootDirectory)
+// puis lu par NtQueryDirectoryFile, 64 Ko d'entrees par appel. L'ancienne version passait le
+// chemin COMPLET a FindFirstFileExW : le noyau re-analysait tout le chemin, niveau par niveau,
+// pour chaque dossier. Mesure sur 370 859 dossiers : 16,3 s -> 14,7 s de CPU noyau.
+// Second effet, plus gros sur la machine de mesure : un pilote de filtrage qui virtualise un
+// dossier selon son CHEMIN (bac a sable d'antivirus) y presentait une vue fusionnee --
+// 452 670 entrees fantomes, 18 % de l'index, doublons des fichiers systeme dans les resultats.
+// Ouvert par la poignee de son parent, le dossier montre ce qu'il contient reellement (21).
+typedef struct {
+    ULONG                 Length;
+    HANDLE                RootDirectory;
+    UNICODE_STRING_LOCAL *ObjectName;
+    ULONG                 Attributes;
+    PVOID                 SecurityDescriptor;
+    PVOID                 SecurityQualityOfService;
+} IdxObjAttr;
+typedef NTSTATUS (NTAPI *IdxNtOpenFile_t)(HANDLE *, ACCESS_MASK, IdxObjAttr *, IO_STATUS_BLOCK_LOCAL *,
+                                          ULONG, ULONG);
+typedef NTSTATUS (NTAPI *IdxNtClose_t)(HANDLE);
+static IdxNtOpenFile_t pIdxNtOpenFile = NULL;
+static IdxNtClose_t    pIdxNtClose    = NULL;
 
-// Scan recursif. `wpath` = buffer PARTAGE ("\\?\C:\...") : on ajoute/tronque en place.
-static void idx_scan(IdxGen *g, wchar_t *wpath, int wlen, int parent, int depth) {
-    if (depth > 96) return;
-    wpath[wlen] = L'\\'; wpath[wlen + 1] = L'*'; wpath[wlen + 2] = 0;
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileExW(wpath, FindExInfoBasic, &fd, FindExSearchNameMatch,
-                                NULL, FIND_FIRST_EX_LARGE_FETCH);
-    wpath[wlen] = 0;
-    if (h == INVALID_HANDLE_VALUE) return;
-    do {
-        if (fd.cFileName[0] == L'.' && (fd.cFileName[1] == 0 ||
-            (fd.cFileName[1] == L'.' && fd.cFileName[2] == 0))) continue;
-        char name[520];
-        if (WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, name, sizeof(name), NULL, NULL) <= 0)
-            continue;
-        int isdir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
-        int id = idx_add(g, name, parent, isdir);
-        if (id < 0) { FindClose(h); return; }             // index plein : on s'arrete
-        if (isdir && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-            int nl = (int)wcslen(fd.cFileName);
-            if (wlen + 1 + nl + 3 < 32000) {
-                wpath[wlen] = L'\\';
-                memcpy(wpath + wlen + 1, fd.cFileName, (size_t)(nl + 1) * sizeof(wchar_t));
-                idx_scan(g, wpath, wlen + 1 + nl, id, depth + 1);
-                wpath[wlen] = 0;
-            }
-        }
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
+#define IDX_SCAN_DEPTH           96
+#define IDX_DIRBUF               (64 * 1024)
+#define IDX_OBJ_CASE_INSENSITIVE 0x40
+#define IDX_FILE_DIRECTORY_FILE  0x1
+#define IDX_FILE_SYNC_IO         0x20      // FILE_SYNCHRONOUS_IO_NONALERT
+#define IDX_FILE_BACKUP_INTENT   0x4000    // FILE_OPEN_FOR_BACKUP_INTENT
+
+// --- Rythme du re-scan ---
+// Au lancement, le cache sert deja les resultats : le re-scan ne fait que rattraper ce qui a
+// change pendant que l'application etait fermee. Rien ne presse -- et a pleine vitesse il
+// occupait un coeur entier une vingtaine de secondes, puis la moitie d'un : un pic visible
+// (ventilateur, batterie, gestionnaire des taches) pour un travail que personne n'attend. Il
+// est donc plafonne a un QUART de coeur : temps CPU consomme x 4 <= temps ecoule, sinon on dort
+// la difference. On compte le CPU du THREAD, pas l'horloge : un disque lent qui fait attendre ne
+// coute rien et ne fait pas dormir. Le premier lancement (sans cache) n'est PAS plafonne : la,
+// c'est l'index lui-meme qu'on attend.
+#define IDX_PACE_DIV   4      // un quart de coeur
+#define IDX_PACE_EVERY 32     // dossiers entre deux mesures (GetThreadTimes est un appel systeme)
+
+typedef struct {
+    void     *buf[IDX_SCAN_DEPTH + 1];   // un tampon par NIVEAU : on descend au milieu de la
+                                         // lecture du parent, son tampon doit rester intact
+    int       pace;                      // 1 = plafonne (cf. ci-dessus)
+    unsigned  dirs;                      // dossiers lus, pour espacer les mesures
+    ULONGLONG t0;                        // fenetre de mesure (~1 s) : debut...
+    double    c0;                        // ...et CPU du thread a ce moment (ms)
+} IdxScan;
+
+static double idx_thread_cpu_ms(void) {
+    FILETIME c, e, k, u;
+    if (!GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u)) return 0;
+    ULARGE_INTEGER kk, uu;
+    kk.LowPart = k.dwLowDateTime; kk.HighPart = k.dwHighDateTime;
+    uu.LowPart = u.dwLowDateTime; uu.HighPart = u.dwHighDateTime;
+    return (double)(kk.QuadPart + uu.QuadPart) / 10000.0;   // unites de 100 ns -> ms
 }
 
-static void idx_scan_drives(IdxGen *g) {
-    wchar_t *wpath = (wchar_t *)HeapAlloc(GetProcessHeap(), 0, 32768 * sizeof(wchar_t));
-    if (!wpath) return;
+// Un sommeil trop long (resolution de l'horloge) laisse de l'avance au lieu d'une dette : la
+// mesure suivante ne dort pas tant qu'elle n'est pas rattrapee. Le plafond tient en moyenne.
+static void idx_pace(IdxScan *s) {
+    if (!s->pace || (++s->dirs % IDX_PACE_EVERY) != 0) return;
+    double used = idx_thread_cpu_ms() - s->c0;
+    double wall = (double)(GetTickCount64() - s->t0);
+    if (used * IDX_PACE_DIV > wall) Sleep((DWORD)(used * IDX_PACE_DIV - wall));
+    if (wall >= 1000) { s->t0 = GetTickCount64(); s->c0 = idx_thread_cpu_ms(); }
+}
+
+// Lit le dossier ouvert `dir` et descend dans ses sous-dossiers.
+static void idx_scan(IdxGen *g, IdxScan *s, HANDLE dir, int parent, int depth) {
+    if (depth > IDX_SCAN_DEPTH) return;
+    if (!s->buf[depth]) s->buf[depth] = HeapAlloc(GetProcessHeap(), 0, IDX_DIRBUF);
+    const char *buf = (const char *)s->buf[depth];
+    if (!buf) return;
+    idx_pace(s);
+    IO_STATUS_BLOCK_LOCAL io;
+    for (BOOLEAN first = TRUE;; first = FALSE) {
+        NTSTATUS st = pNtQueryDirectoryFile(dir, NULL, NULL, NULL, &io, (PVOID)buf, IDX_DIRBUF,
+                                            FileDirectoryInformation, FALSE, NULL, first);
+        if (!NT_SUCCESS(st) || st == STATUS_NO_MORE_FILES) return;
+        for (const char *p = buf;;) {
+            const FILE_DIRECTORY_INFORMATION_LOCAL *e = (const FILE_DIRECTORY_INFORMATION_LOCAL *)p;
+            int wl = (int)(e->FileNameLength / sizeof(WCHAR));
+            int dots = e->FileName[0] == L'.' && (wl == 1 || (wl == 2 && e->FileName[1] == L'.'));
+            char name[520];
+            int n = dots ? 0 : WideCharToMultiByte(CP_UTF8, 0, e->FileName, wl, name, sizeof(name) - 1,
+                                                   NULL, NULL);
+            if (n > 0) {
+                name[n] = 0;
+                int isdir = (e->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+                int id = idx_add(g, name, parent, isdir);
+                if (id < 0) return;                       // index plein : on s'arrete
+                if (isdir && !(e->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                    UNICODE_STRING_LOCAL us = { (USHORT)e->FileNameLength, (USHORT)e->FileNameLength,
+                                                (PWSTR)e->FileName };
+                    IdxObjAttr oa = { sizeof(oa), dir, &us, IDX_OBJ_CASE_INSENSITIVE, NULL, NULL };
+                    HANDLE ch;
+                    IO_STATUS_BLOCK_LOCAL io2;
+                    if (NT_SUCCESS(pIdxNtOpenFile(&ch, FILE_LIST_DIRECTORY | SYNCHRONIZE, &oa, &io2,
+                                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                                  IDX_FILE_DIRECTORY_FILE | IDX_FILE_SYNC_IO |
+                                                  IDX_FILE_BACKUP_INTENT))) {
+                        idx_scan(g, s, ch, id, depth + 1);
+                        pIdxNtClose(ch);
+                    }
+                }
+            }
+            if (!e->NextEntryOffset) break;
+            p += e->NextEntryOffset;
+        }
+    }
+}
+
+static void idx_scan_drives(IdxGen *g, int pace) {
+    if (!pNtQueryDirectoryFile || !pIdxNtOpenFile || !pIdxNtClose) return;
+    IdxScan s;
+    memset(&s, 0, sizeof(s));
+    s.pace = pace;
+    s.t0 = GetTickCount64();
+    s.c0 = idx_thread_cpu_ms();
     DWORD drives = GetLogicalDrives();
     for (int d = 0; d < 26; d++) {
         if (!(drives & (1u << d))) continue;
@@ -390,11 +477,15 @@ static void idx_scan_drives(IdxGen *g) {
         char rootu[3] = { (char)('A' + d), ':', 0 };      // nom SANS '\' (chemin = "C:" + "\" + ...)
         int rid = idx_add(g, rootu, -1, 1);
         if (rid < 0) break;
-        wpath[0] = L'\\'; wpath[1] = L'\\'; wpath[2] = L'?'; wpath[3] = L'\\';   // \\?\C: (chemins longs)
-        wpath[4] = (wchar_t)(L'A' + d); wpath[5] = L':'; wpath[6] = 0;
-        idx_scan(g, wpath, 6, rid, 0);
+        wchar_t rp[8] = { L'\\', L'\\', L'?', L'\\', (wchar_t)(L'A' + d), L':', L'\\', 0 };
+        HANDLE h = CreateFileW(rp, FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        idx_scan(g, &s, h, rid, 0);
+        CloseHandle(h);
     }
-    HeapFree(GetProcessHeap(), 0, wpath);
+    for (int i = 0; i <= IDX_SCAN_DEPTH; i++)
+        if (s.buf[i]) HeapFree(GetProcessHeap(), 0, s.buf[i]);
 }
 
 // ============================== Synchronisation (surveillance) ==============================
@@ -565,7 +656,18 @@ static DWORD WINAPI idx_thread(void *arg) {
     // 2) Re-scan COMPLET : dans la gen 1 en silence si le cache a fourni la gen 0, sinon
     //    directement dans la gen 0 (les resultats poussent en direct, premier lancement).
     IdxGen *fresh = cached ? &g_gens[1] : &g_gens[0];
-    idx_scan_drives(fresh);
+    {   HMODULE nt = GetModuleHandleA("ntdll.dll");
+        if (nt) {
+            pIdxNtOpenFile = (IdxNtOpenFile_t)GetProcAddress(nt, "NtOpenFile");
+            pIdxNtClose    = (IdxNtClose_t)GetProcAddress(nt, "NtClose");
+        }
+    }
+    ULONGLONG t0 = GetTickCount64();
+    double    c0 = idx_thread_cpu_ms();
+    idx_scan_drives(fresh, cached);           // plafonne seulement si le cache sert deja
+    LOG("index: re-scan %d entrees en %.1f s, CPU %.1f s%s", (int)fresh->count,
+        (double)(GetTickCount64() - t0) / 1000.0, (idx_thread_cpu_ms() - c0) / 1000.0,
+        cached ? " (plafonne, le cache servait)" : "");
     idx_ntab_free(fresh);                    // generation complete : plus rien a interner
     if (cached && fresh->count > 0) {
         InterlockedExchange(&g_idx_active, 1);   // bascule vers l'index FRAIS
@@ -598,7 +700,7 @@ void nameindex_start(void) {
     InitializeCriticalSection(&g_sync_cs);
     g_sync_ev = CreateEventW(NULL, FALSE, FALSE, NULL);   // auto-reset
     InterlockedExchange(&g_busy, 1);
-    // Pile de 4 Mo : la recursion peut descendre a ~96 niveaux avec des buffers locaux.
+    // Pile de 4 Mo : la recursion peut descendre a ~96 niveaux (tampons de lecture sur le tas).
     HANDLE h = CreateThread(NULL, 4u * 1024 * 1024, idx_thread, NULL, 0, NULL);
     if (h) CloseHandle(h);
     else   InterlockedExchange(&g_busy, 0);
