@@ -272,7 +272,9 @@ int          g_show_ext        = 1;       // afficher l'extension des fichiers
 int          g_row_spacing     = 6;       // marge verticale d'une ligne (px de design) -> ROW_H
 int          g_inactive_opacity = 100;    // opacite du contenu des panneaux INACTIFS (%)
 int          g_round_corners   = 1;       // coins arrondis de l'interface (0 = angles vifs)
-int          g_calc_sizes      = 1;       // calculer la taille des dossiers
+int          g_calc_sizes      = 0;       // calculer la taille des dossiers : OFF par defaut,
+                                          // un parcours recursif de chaque dossier affiche coute du
+                                          // CPU et du disque a qui ne regarde pas ces chiffres
 int          g_calc_ssd        = 1;       // ...sur les SSD
 int          g_calc_hdd        = 1;       // ...sur les disques a plateaux
 int          g_calc_net        = 0;       // ...sur les emplacements reseau (lent : OFF par defaut)
@@ -4564,6 +4566,11 @@ static double volume_total_bytes(const char *dir) {
     return cache[slot].total;
 }
 
+// Taille / compteurs d'un dossier pas encore connus : "..." si le calcul recursif est EN ATTENTE,
+// rien du tout s'il n'aura pas lieu (reglage coupe, ou support exclu -- le reseau par defaut). Un
+// "..." permanent promettait un resultat qui ne viendrait jamais.
+static const char *dir_pending_mark(const Pane *pane) { return pane->sizes_off ? "" : "..."; }
+
 // "Ajuster au contenu" : largeur en PIXELS du plus large texte rendu dans la colonne `id`.
 // Borne a COLFIT_MAX_ROWS : sur un dossier de 200 000 entrees, tout mesurer figerait l'UI pour
 // un gain nul (au-dela, les valeurs se repetent). On mesure la MEME chaine que le rendu.
@@ -4586,17 +4593,17 @@ static float colfit_content_w(Pane *pane, ColId id) {
             // a parts egales, donc c'est la pire des deux qui dimensionne la colonne).
             if (e->is_dir) {
                 char b2[32];
-                if (!e->size_ready)        snprintf(buf, sizeof(buf), "...");
+                if (!e->size_ready)        snprintf(buf, sizeof(buf), "%s", dir_pending_mark(pane));
                 else if (e->nfolders == 0) snprintf(buf, sizeof(buf), "--");
                 else                       files_format_count(e->nfolders, buf, sizeof(buf));
-                if (!e->size_ready)      snprintf(b2, sizeof(b2), "...");
+                if (!e->size_ready)      snprintf(b2, sizeof(b2), "%s", dir_pending_mark(pane));
                 else if (e->nfiles == 0) snprintf(b2, sizeof(b2), "--");
                 else                     files_format_count(e->nfiles, b2, sizeof(b2));
                 if (font_text_width(&g_menu_font, b2) > font_text_width(&g_menu_font, buf))
                     snprintf(buf, sizeof(buf), "%s", b2);
             }
         } else if (id == COL_SIZE) {
-            if (e->is_dir && !e->size_ready)    snprintf(buf, sizeof(buf), "...");
+            if (e->is_dir && !e->size_ready)    snprintf(buf, sizeof(buf), "%s", dir_pending_mark(pane));
             else if (e->is_dir && e->size == 0) snprintf(buf, sizeof(buf), "--");
             else                                files_format_size(e->size, buf, sizeof(buf));
         } else if (id == COL_DATECREATED || id == COL_DATEACCESSED) {
@@ -8943,18 +8950,21 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 else          snprintf(buf, sizeof(buf), "--");
                 tooltip_row(tr(STR_TIP_CREATED), buf);
                 // "..." tant que le calcul recursif n'a pas rendu : une carte doit dire qu'elle
-                // ne sait pas encore, pas afficher un zero qui passerait pour une reponse.
-                if (!e->size_ready)      snprintf(buf, sizeof(buf), "...");
-                else if (!e->nfolders)   snprintf(buf, sizeof(buf), "--");
-                else                     files_format_count(e->nfolders, buf, sizeof(buf));
-                tooltip_row(tr(STR_TIP_SUBFOLDERS), buf);
-                if (!e->size_ready)      snprintf(buf, sizeof(buf), "...");
-                else if (!e->nfiles)     snprintf(buf, sizeof(buf), "--");
-                else                     files_format_count(e->nfiles, buf, sizeof(buf));
-                tooltip_row(tr(STR_TIP_SUBFILES), buf);
-                if (!e->size_ready)      snprintf(buf, sizeof(buf), "...");
-                else                     files_format_size(e->size, buf, sizeof(buf));
-                tooltip_row(tr(STR_TIP_SIZE), buf);
+                // ne sait pas encore, pas afficher un zero qui passerait pour une reponse. Et
+                // quand ce calcul n'aura pas lieu (dir_pending_mark), ces lignes n'ont rien a dire.
+                if (e->size_ready || !pane->sizes_off) {
+                    if (!e->size_ready)      snprintf(buf, sizeof(buf), "...");
+                    else if (!e->nfolders)   snprintf(buf, sizeof(buf), "--");
+                    else                     files_format_count(e->nfolders, buf, sizeof(buf));
+                    tooltip_row(tr(STR_TIP_SUBFOLDERS), buf);
+                    if (!e->size_ready)      snprintf(buf, sizeof(buf), "...");
+                    else if (!e->nfiles)     snprintf(buf, sizeof(buf), "--");
+                    else                     files_format_count(e->nfiles, buf, sizeof(buf));
+                    tooltip_row(tr(STR_TIP_SUBFILES), buf);
+                    if (!e->size_ready)      snprintf(buf, sizeof(buf), "...");
+                    else                     files_format_size(e->size, buf, sizeof(buf));
+                    tooltip_row(tr(STR_TIP_SIZE), buf);
+                }
             } else {
                 files_type_label(e, buf, sizeof(buf));
                 tooltip_row(tr(STR_TIP_TYPE), buf);
@@ -9019,18 +9029,18 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     if (e->is_dir) {
                         float half = cw * 0.5f;
                         char cnt[16];
-                        if (!e->size_ready)        snprintf(cnt, sizeof(cnt), "...");
+                        if (!e->size_ready)        snprintf(cnt, sizeof(cnt), "%s", dir_pending_mark(pane));
                         else if (e->nfolders == 0) snprintf(cnt, sizeof(cnt), "--");
                         else                       files_format_count(e->nfolders, cnt, sizeof(cnt));
                         font_emit_text(&g_small_arena, &g_menu_font, cnt, cx + 2, ty_s, COL(cfaint), cx, cy, half - 6, ch);
-                        if (!e->size_ready)      snprintf(cnt, sizeof(cnt), "...");
+                        if (!e->size_ready)      snprintf(cnt, sizeof(cnt), "%s", dir_pending_mark(pane));
                         else if (e->nfiles == 0) snprintf(cnt, sizeof(cnt), "--");
                         else                     files_format_count(e->nfiles, cnt, sizeof(cnt));
                         font_emit_text(&g_small_arena, &g_menu_font, cnt, cx + half + 2, ty_s, COL(cfaint), cx + half, cy, half - 6, ch);
                     }
                 } else if (id == COL_SIZE) {
                     char sz[32];
-                    if (e->is_dir && !e->size_ready) snprintf(sz, sizeof(sz), "...");
+                    if (e->is_dir && !e->size_ready) snprintf(sz, sizeof(sz), "%s", dir_pending_mark(pane));
                     else if (e->is_dir && e->size == 0) snprintf(sz, sizeof(sz), "--");
                     else files_format_size(e->size, sz, sizeof(sz));
                     float tw = font_text_width(&g_menu_font, sz);

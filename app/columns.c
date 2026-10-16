@@ -50,12 +50,17 @@ SortCol col_sortcol(ColId id, int *sortable) {
     return META[id].sort;
 }
 
-// Config par defaut = nos colonnes historiques visibles (Nom, Type, Date, Dossiers,
-// Fichiers, Taille), le reste masque ; ordre = ordre de l'enum.
+// Visible dans la config par defaut : Nom, Type, Date de modification, Taille. "Dossiers |
+// Fichiers" existe mais demarre MASQUEE : ses chiffres viennent du parcours recursif de chaque
+// dossier, desactive par defaut (g_calc_sizes) -- qui veut ces comptes coche la colonne et
+// l'option, et les garde.
+static int col_default_visible(int id) { return id <= COL_SIZE && id != COL_TOTALITEMS; }
+
+// Config par defaut = col_default_visible, le reste masque ; ordre = ordre de l'enum.
 void cols_default(void) {
     for (int i = 0; i < COL_COUNT; i++) {
         g_cols[i].id      = (ColId)i;
-        g_cols[i].visible = (i <= COL_SIZE) ? 1 : 0;   // COL_NAME..COL_SIZE visibles
+        g_cols[i].visible = (unsigned char)col_default_visible(i);
         g_cols[i].frac    = META[i].frac;
     }
 }
@@ -125,7 +130,7 @@ void cols_apply_saved(const ColId *ids, const unsigned char *vis, int n) {
     }
     for (int id = 0; id < COL_COUNT && k < COL_COUNT; id++) {
         if (placed[id]) continue;
-        nw[k].id = (ColId)id; nw[k].visible = (id <= COL_SIZE) ? 1 : 0; nw[k].frac = col_default_frac((ColId)id); k++;
+        nw[k].id = (ColId)id; nw[k].visible = (unsigned char)col_default_visible(id); nw[k].frac = col_default_frac((ColId)id); k++;
     }
     memcpy(g_cols, nw, sizeof(g_cols));
 }

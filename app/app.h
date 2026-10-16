@@ -129,6 +129,8 @@ typedef struct Pane {
     int      treemap;             // 1 = vue TREEMAP des tailles (remplace la liste)
     int      scan_gen;            // generation de scan (superseding)
     int      scanning;            // un scan est-il en cours ?
+    int      sizes_off;           // tailles de dossiers NON calculees ici (reglage, ou support
+                                  // exclu) : rien a attendre, donc rien a afficher (cf. kick_size_jobs)
     int      preserve_next;       // au prochain resultat : preserver la vue (refresh) ?
     PruneGate prune_gate;         // noms du dernier scan reussi : une marque ne part qu'apres DEUX
                                   // scans qui ne la voient pas (cf. prunegate.h)

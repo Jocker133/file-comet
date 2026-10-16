@@ -326,7 +326,8 @@ void kick_size_jobs(Pane *pane, int pane_idx, int force) {
     // Reglages "Calculer la taille des dossiers" (+ par type de support). L'increment de
     // size_gen ci-dessus reste FAIT : desactiver le calcul doit aussi annuler les jobs deja
     // en vol, sinon leurs resultats continueraient d'arriver apres coup.
-    if (!sizes_allowed(pane->dir)) return;
+    pane->sizes_off = !sizes_allowed(pane->dir);
+    if (pane->sizes_off) return;
 
     EnterCriticalSection(&g_size_lock);
     // Abandonner les requetes EN ATTENTE de ce panneau (re-navigation -> obsoletes).
