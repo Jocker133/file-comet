@@ -653,13 +653,14 @@ int menu_activate(int it, int w) {
 // d'un menu allemand. On les DEMANDE a la table des commandes par identifiant stable, et les noms
 // de touches en sortent traduits ("Strg + Entf" et non "Ctrl + Suppr").
 // Tampons statiques : MNode et MenuItem ne gardent qu'un pointeur, la chaine doit leur survivre.
-static char sc_cut[64], sc_copy[64], sc_paste[64], sc_ren[64], sc_del[64], sc_delperm[64];
+static char sc_cut[64], sc_copy[64], sc_paste[64], sc_ren[64], sc_del[64], sc_delperm[64], sc_saferen[64];
 static char sc_props[64], sc_refresh[64], sc_paste_bg[64], sc_newdir[64], sc_view[6][64];
 static void menu_fill_shortcuts(void) {
     command_shortcut_id("file.cut",    sc_cut,      sizeof(sc_cut));
     command_shortcut_id("file.copy",   sc_copy,     sizeof(sc_copy));
     command_shortcut_id("file.paste",  sc_paste,    sizeof(sc_paste));
     command_shortcut_id("file.rename", sc_ren,      sizeof(sc_ren));
+    command_shortcut_id("file.saferename", sc_saferen, sizeof(sc_saferen));
     command_shortcut_id("file.delete", sc_del,      sizeof(sc_del));
     command_shortcut_id("file.delete_perm", sc_delperm, sizeof(sc_delperm));
     command_shortcut_id("view.refresh", sc_refresh, sizeof(sc_refresh));
@@ -866,6 +867,10 @@ void menu_open_for_item(int ei, int w, int h) {
     // donc l'exclusion qui masquait l'entree au-dela de la racine n'a plus de raison d'etre.
     if (!P->search_mode)
         last = mroot_add(tr(STR_MENU_RENAME), ACT_RENAME, ICON_M_RENAME, sc_ren);
+    // Plusieurs elements : la version ou l'on voit l'avant/apres avant de valider -- y compris
+    // en recherche, ou chaque resultat garde son dossier.
+    if (pane_sel_count(P, 2) >= 2)
+        last = mroot_add(tr(STR_SR_TITLE), ACT_SAFERENAME, ICON_M_RENAME, sc_saferen);
     last->sep_after = 1;
     // Groupe 3 : Supprimer. La suppression DEFINITIVE est ecrite a cote plutot que cachee
     // derriere Maj : une action sans retour se choisit, elle ne se decouvre pas par hasard.

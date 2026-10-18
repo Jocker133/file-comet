@@ -35,6 +35,7 @@ Command g_commands[] = {
     // Les deux autres alias historiques restent : eux n'entrent en conflit avec rien.
     { "file.delete_perm", STR_DELPERM_TITLE, MODK_SHIFT, VK_DELETE,      cmd_app, CMDA_OP_DELETE_PERM },
     { "file.rename",  STR_MENU_RENAME,   0,         VK_F2,               cmd_app, CMDA_RENAME },
+    { "file.saferename", STR_SR_TITLE,   MODK_CTRL, VK_F2,               cmd_app, CMDA_SAFERENAME },
     { "file.newdir",  STR_MENU_NEWDIR,   MODK_CTRL | MODK_SHIFT, 'N',    cmd_app, CMDA_NEW_FOLDER },
     { "sel.all",      STR_CMDA_SELECTALL, MODK_CTRL, 'A',                cmd_app, CMDA_SELECT_ALL },
     // Annulation : Ctrl+Z / Ctrl+Y, comme partout ailleurs.

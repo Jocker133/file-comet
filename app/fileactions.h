@@ -16,6 +16,17 @@ void commit_rename(void);        // valide le renommage (applique + re-scanne)
 // Renommage de PLUSIEURS elements (defini dans main.c, qui tient l'etat des lignes) : 1 = fait,
 // 0 = refuse (nom invalide, doublon, deja pris) -- la saisie reste alors ouverte.
 int  multirename_commit(void);
+
+#include "renamebatch.h"
+// Renomme un LOT de noms edites (F2 multi-curseurs, ou renommage multiple securise). Tout ce qui
+// peut etre refuse l'est AVANT de toucher au disque -- nom que Windows refuse, doublon dans le
+// lot, nom deja pris HORS du lot -- et dit, avec le nom en cause (*bad = sa ligne). Un echange ou
+// un decalage de noms entre elements du lot passe en deux temps (fileops_rename_set). Les marques
+// suivent les elements ; un seul Ctrl+Z defait le lot. 1 = fait (ou rien a faire), 0 = refuse.
+int  rename_lines_commit(const RbLine *v, const char *const *paths, const char *const *dirs,
+                         const char *const *origs, int n, int *bad);
+// Raison lisible d'un code RB_* (rb_validate / rb_lines_check).
+const char *rb_why_str(int code);
 void create_new_entry(int is_dir);
 void create_new_from_template(int idx);   // "Nouveau > <modele>" (handler shell) // cree un dossier (1) ou un fichier vide (0), puis re-scanne
 

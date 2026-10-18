@@ -19,6 +19,7 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
        ACT_SHELL,        // verbe du shell Windows : invoque g_menu_items[it].shell_cmd
        ACT_NAV_RECENT,   // item d'historique : naviguer vers g_menu_paths[it]
        ACT_DELETE_PERM,  // Maj+Suppr : suppression DEFINITIVE, apres confirmation
+       ACT_SAFERENAME,   // renommage multiple securise (plusieurs elements pris)
        ACT_LANG_BASE = 100,     // selecteur de langue : action = ACT_LANG_BASE + index langue
        // Menu du FOND (structure) : items RADIO traites dans menu_activate (menu.c),
        // pas dans menu_action -- ils touchent l'etat de vue du panneau et GARDENT le menu ouvert.

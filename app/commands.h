@@ -58,6 +58,7 @@ enum {
     CMDA_UNDO, CMDA_REDO,               // journal d'annulation des operations sur fichiers
     CMDA_GREP_OPEN,                     // chercher dans le CONTENU des fichiers (le popup)
     CMDA_QUICKLOOK,                     // apercu QuickLook de l'element courant (app/quicklook.c)
+    CMDA_SAFERENAME,                    // renommage multiple securise (app/saferename.c)
 };
 void command_app_action(int what);   // definie dans main.c
 

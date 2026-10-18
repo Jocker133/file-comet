@@ -65,6 +65,7 @@
 #include "treefind.h"  // dossiers a deplier pour reveler les correspondances (fs/treefind.c)
 #include "netloc.h"    // emplacements reseau saisis a la main (app/netloc.c)     // enumeration des partages des serveurs reseau connus (fs/shares.c)
 #include "quicklook.h"  // apercu par l'application tierce QuickLook (Maj+Espace)
+#include "saferename.h" // renommage multiple securise (carte au centre)
 #include "unc.h"        // unc_split (decoupage "\\serveur\partage")
 #include "settings.h"   // persistance registre (theme/langue/fenetre/layout) (app/settings.c)
 #include <objbase.h>   // CoInitializeEx (COM sur le thread UI, pour le menu shell)
@@ -1611,7 +1612,7 @@ typedef struct {
 static RbLine        *g_mr = NULL;
 static MrInfo        *g_mr_info = NULL;
 static unsigned char *g_mr_bad = NULL;              // verdict du lot, recalcule apres chaque geste
-static const char   **g_mr_origp = NULL, **g_mr_dirp = NULL;
+static const char   **g_mr_origp = NULL, **g_mr_dirp = NULL, **g_mr_pathp = NULL;
 static int           *g_mr_of = NULL;               // indice d'entree (P->files) -> ligne, ou -1
 static int  g_mr_of_n = 0, g_mr_n = 0, g_mr_focus = 0, g_mr_last = 0;
 static int  g_mr_drag = -1;                         // ligne en cours de glissement souris
@@ -1619,8 +1620,8 @@ static EditField g_mr_drag_ef;
 
 static void mr_free(void) {
     free(g_mr); free(g_mr_info); free(g_mr_bad); free((void *)g_mr_origp); free((void *)g_mr_dirp);
-    free(g_mr_of);
-    g_mr = NULL; g_mr_info = NULL; g_mr_bad = NULL; g_mr_origp = NULL; g_mr_dirp = NULL; g_mr_of = NULL;
+    free((void *)g_mr_pathp); free(g_mr_of);
+    g_mr = NULL; g_mr_info = NULL; g_mr_bad = NULL; g_mr_origp = NULL; g_mr_dirp = NULL; g_mr_pathp = NULL; g_mr_of = NULL;
     g_mr_n = g_mr_of_n = g_mr_focus = g_mr_last = 0;
     g_mr_drag = -1;
 }
@@ -1649,8 +1650,9 @@ static void mr_open(void) {
     g_mr_bad   = (unsigned char *)calloc((size_t)n, 1);
     g_mr_origp = (const char **)calloc((size_t)n, sizeof(char *));
     g_mr_dirp  = (const char **)calloc((size_t)n, sizeof(char *));
+    g_mr_pathp = (const char **)calloc((size_t)n, sizeof(char *));
     g_mr_of    = (int *)malloc(sizeof(int) * (size_t)(fl->count > 0 ? fl->count : 1));
-    if (!g_mr || !g_mr_info || !g_mr_bad || !g_mr_origp || !g_mr_dirp || !g_mr_of) {
+    if (!g_mr || !g_mr_info || !g_mr_bad || !g_mr_origp || !g_mr_dirp || !g_mr_pathp || !g_mr_of) {
         mr_free(); g_rename_batch = 0; return;
     }
     g_mr_of_n = fl->count;
@@ -1670,6 +1672,7 @@ static void mr_open(void) {
         if (bs) { if (bs - mi->dir == 2) bs[1] = 0; else *bs = 0; }   // "C:\x" -> "C:\"
         g_mr_origp[w] = mi->orig;
         g_mr_dirp[w]  = mi->dir;
+        g_mr_pathp[w] = mi->path;
         g_mr_of[i]    = w;
         if (_stricmp(mi->path, g_rename_path) == 0) g_mr_focus = w;
         w++;
@@ -1731,77 +1734,14 @@ static void mr_mouse_down(int i, int word) {
     g_mr_drag = i;
 }
 
-static const char *mr_why(int code) {
-    switch (code) {
-        case RB_EMPTY:    return tr(STR_RB_EMPTY);
-        case RB_BADCHAR:  return tr(STR_RB_BADCHAR);
-        case RB_TRAILING: return tr(STR_RB_TRAILING);
-        case RB_RESERVED: return tr(STR_RB_RESERVED);
-        case RB_TOOLONG:  return tr(STR_RB_TOOLONG);
-        case RB_DUP:      return tr(STR_RB_DUP);
-        default:          return "";
-    }
-}
-
-// Validation. Tout ce qui peut etre refuse l'est AVANT de toucher au disque : noms que Windows
-// refuse, doublons dans le lot, noms deja pris par un element HORS du lot. Un echange de noms
-// entre elements du lot, lui, est permis (fileops_rename_set passe en deux temps).
+// Validation : la meme que celle du renommage multiple securise (rename_lines_commit).
 int multirename_commit(void) {
     if (g_mr_n <= 0) return 1;
     mr_after();
-    for (int i = 0; i < g_mr_n; i++)
-        if (g_mr_bad[i]) {
-            toast("%s \xC2\xAB\xC2\xA0%s\xC2\xA0\xC2\xBB : %s", tr(STR_RENAME_FAIL), g_mr[i].name,
-                  mr_why(g_mr_bad[i]));
-            g_mr_focus = i;
-            return 0;
-        }
-    int n = g_mr_n;
-    struct FopMove *pairs = (struct FopMove *)calloc((size_t)n, sizeof(struct FopMove));
-    int            *lof   = (int *)calloc((size_t)n, sizeof(int));
-    unsigned char  *ok    = (unsigned char *)calloc((size_t)n, 1);
-    if (!pairs || !lof || !ok) { free(pairs); free(lof); free(ok); return 1; }
-    int np = 0;
-    for (int i = 0; i < n; i++) {
-        if (strcmp(g_mr[i].name, g_mr_info[i].orig) == 0) continue;   // inchange
-        snprintf(pairs[np].src, sizeof(pairs[np].src), "%s", g_mr_info[i].path);
-        files_path_join(pairs[np].dst, sizeof(pairs[np].dst), g_mr_info[i].dir, g_mr[i].name);
-        int in_lot = 0;
-        for (int j = 0; j < n && !in_lot; j++)
-            if (_stricmp(pairs[np].dst, g_mr_info[j].path) == 0) in_lot = 1;
-        if (!in_lot && fileops_exists(pairs[np].dst)) {
-            toast("%s \xC2\xAB\xC2\xA0%s\xC2\xA0\xC2\xBB : %s", tr(STR_RENAME_FAIL), g_mr[i].name,
-                  tr(STR_RENAME_EXISTS));
-            g_mr_focus = i;
-            free(pairs); free(lof); free(ok);
-            return 0;
-        }
-        lof[np++] = i;
-    }
-    if (np == 0) { free(pairs); free(lof); free(ok); return 1; }
-    int done = fileops_rename_set(pairs, np, ok, g_hwnd);
-    if (done < 0) {
-        LOG("renommage multiple refuse au premier temps (code %lu)",
-            (unsigned long)fileops_rename_last_error());
-        toast("%s", tr(STR_RENAME_FAIL));
-        free(pairs); free(lof); free(ok);
-        return 0;
-    }
-    // Les marques posees par l'utilisateur suivent chaque element ; un seul Ctrl+Z defait le lot.
-    int w = 0;
-    for (int k = 0; k < np; k++) {
-        if (!ok[k]) continue;
-        const MrInfo *mi = &g_mr_info[lof[k]];
-        labelcolor_rename(pairs[k].src, pairs[k].dst);
-        itemorder_rename(mi->dir, mi->orig, g_mr[lof[k]].name);
-        if (w != k) pairs[w] = pairs[k];
-        w++;
-    }
-    if (w > 0) { undo_record(UNDO_RENAME, pairs, w, np - w); settings_mark_dirty(); }
-    if (w < np) toast("%s : %d / %d", tr(STR_RENAME_FAIL), np - w, np);
-    free(pairs); free(lof); free(ok);
-    refresh_current_dir();
-    return 1;
+    int bad = -1;
+    int r = rename_lines_commit(g_mr, g_mr_pathp, g_mr_dirp, g_mr_origp, g_mr_n, &bad);
+    if (!r && bad >= 0) { g_mr_focus = bad; mr_after(); }
+    return r;
 }
 
 // (selection/curseur du champ de filtre : via le widget partage EditField, voir editfield.h)
@@ -2049,6 +1989,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
         case WM_MOUSEWHEEL: {
             int delta = GET_WHEEL_DELTA_WPARAM(wparam);          // multiple de 120
+            if (g_sr_open) {            // renommage multiple securise : modal, sa liste et rien derriere
+                if (saferename_over()) { saferename_wheel(delta); if (g_ready) render_frame(hwnd); }
+                return 0;
+            }
             // Go To modal : la molette defile SA liste (et jamais rien derriere).
             if (g_goto_open) {
                 if (mouse_over_goto()) {
@@ -2839,6 +2783,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
+            // Renommage multiple securise : carte modale, elle prend TOUT le clavier.
+            if (saferename_key((unsigned)wparam, (GetKeyState(VK_CONTROL) & 0x8000) != 0,
+                               (GetKeyState(VK_SHIFT) & 0x8000) != 0, hwnd)) {
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             // Dialogue "retirer ce marque-page ?" : MODAL, il prend TOUT le clavier. Avant, il ne
             // repondait qu'a la souris -- ni Echap, ni Entree : on ne pouvait pas en sortir au clavier.
             if (g_bm_confirm) {
@@ -3561,6 +3511,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 c = 0x10000u + ((s_hi - 0xD800u) << 10) + (c - 0xDC00u);
             }
             s_hi = 0;   // toujours oublier un haut en attente (bas isole / caractere normal)
+            if (saferename_char(c)) { g_dirty = 1; if (g_ready) render_frame(hwnd); return 0; }
 
             // Caractere ESC (27) FANTOME : sur certaines dispositions (AZERTY), Ctrl+5 emet
             // le caractere de controle de '[' (qui vit sur la touche 5) = 27, SANS que la
@@ -4628,6 +4579,31 @@ static int current_item_path(char *ap, int cap) {
 
 void command_app_action(int what) {
     switch (what) {
+        case CMDA_SAFERENAME: {
+            // Les elements PRIS, d'ou qu'ils viennent : en recherche, chacun garde son dossier --
+            // c'est ici qu'on renomme des resultats, F2 ne le sait pas. Sans selection : la ligne
+            // courante, seule.
+            if (P->is_thispc || strcmp(P->dir, BIN_PATH) == 0) break;
+            FileList *fl = pane_list(P);
+            int *flt = pane_filt(P);
+            int  fc  = pane_fcount(P), n = 0;
+            for (int k = 0; k < fc; k++) if (fl->entries[flt[k]].selected) n++;
+            int one = -1;
+            if (n == 0 && !P->disp_active && P->selected >= 0 && P->selected < fc) { one = flt[P->selected]; n = 1; }
+            if (n == 0) break;
+            const char **paths = arena_push_array(&g_frame_arena, const char *, n);
+            int *isdir = arena_push_array(&g_frame_arena, int, n);
+            int w2 = 0;
+            for (int k = 0; k < fc && w2 < n; k++) {
+                int i = flt[k];
+                if (one >= 0 ? i != one : !fl->entries[i].selected) continue;
+                char *pth = arena_push_array(&g_frame_arena, char, 1024);
+                entry_abs_path(P, i, pth, 1024);
+                paths[w2] = pth; isdir[w2] = fl->entries[i].is_dir; w2++;
+            }
+            saferename_open(paths, isdir, w2);
+            break;
+        }
         case CMDA_QUICKLOOK: {
             char ap[1024];
             if (current_item_path(ap, sizeof(ap))) quicklook_toggle(ap);
@@ -11081,7 +11057,7 @@ enum {
     CA_COPY, CA_CUT, CA_PASTE, CA_DELETE, CA_NEWDIR, CA_REFRESH, CA_SELECTALL, CA_RENAME, CA_BOOKMARK,
     CA_INSPECTOR, CA_UNDO, CA_REDO, CA_SPLITV, CA_SPLITH, CA_CLOSEPANEL, CA_SAVELAYOUT, CA_NEWTAB, CA_CLOSETAB,
     CA_BACK, CA_FORWARD, CA_UP, CA_GOTO, CA_THEME, CA_COPYTEXT, CA_TIMELINE, CA_TREEMAP,
-    CA_COPYOTHER, CA_MOVEOTHER, CA_QUICKLOOK
+    CA_COPYOTHER, CA_MOVEOTHER, CA_QUICKLOOK, CA_SAFERENAME
 };
 
 // Action de palette -> ID STABLE de commande remappable (cle de g_commands). NULL = non
@@ -11113,6 +11089,7 @@ static const char *cmd_bind_id(int action) {
         case CA_COPYOTHER: return "file.copyother";
         case CA_MOVEOTHER: return "file.moveother";
         case CA_QUICKLOOK: return "file.quicklook";
+        case CA_SAFERENAME: return "file.saferename";
         default:           return NULL;
     }
 }
@@ -11172,6 +11149,7 @@ static const CmdEntry g_cmdlist[] = {
     { CC_GOTO, STR_HAM_GOTO, STR_CMDD_GOTO, "Ctrl+P", CA_GOTO },
     { CC_OPTIONS, STR_CMDA_THEME, STR_CMDD_THEME, "Ctrl+T", CA_THEME },
     { CC_RENAME, STR_MENU_RENAME, STR_CMDD_RENAME, "F2", CA_RENAME },
+    { CC_RENAME, STR_SR_TITLE, STR_CMDD_SAFERENAME, "Ctrl+F2", CA_SAFERENAME },
     { CC_TEXT, STR_CMDA_COPYTEXT, STR_CMDD_COPYTEXT, "", CA_COPYTEXT },
 
 };
@@ -11212,6 +11190,7 @@ static int cmd_run(int action, HWND hwnd) {
         case CA_COPYOTHER: command_app_action(CMDA_COPY_OTHER); break;
         case CA_MOVEOTHER: command_app_action(CMDA_MOVE_OTHER); break;
         case CA_QUICKLOOK: command_app_action(CMDA_QUICKLOOK); break;
+        case CA_SAFERENAME: command_app_action(CMDA_SAFERENAME); break;
         case CA_NEWDIR:  g_new_request = 1; break;
         case CA_SELECTALL: selection_all(P, 1); break;
         case CA_RENAME:
@@ -14246,6 +14225,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         count += font_emit_text(&g_frame_arena, nf, msg, tx, ty, COL(hint), px, py, pw, ph);
     }
 
+    count += saferename_draw(th, w, h);
     if (g_bm_confirm && g_bm_confirm_idx >= 0 && g_bm_confirm_idx < g_bm_n) {
         float px, py, pw, ph, ox, oy, ow, oh, ax, ay, aw, ah;
         bm_confirm_geom(w, h, &px, &py, &pw, &ph, &ox, &oy, &ow, &oh, &ax, &ay, &aw, &ah);
@@ -15766,6 +15746,7 @@ static Popup g_popups[] = {
     { &g_opt_open,        fc_over_opt,         fc_opt_close,        POPUP_MODAL },
     { &g_grepop_open,     mouse_over_grepop,   grepop_close,        POPUP_MODAL },
     { &g_bm_confirm,      fc_over_bm_confirm,  fc_bm_confirm_close, POPUP_MODAL },
+    { &g_sr_open,         saferename_over,     saferename_close_request, POPUP_MODAL },
 };
 
 static void fc_popups_register(void) {

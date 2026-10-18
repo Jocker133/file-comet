@@ -21,6 +21,8 @@
 #include "labelcolor.h"  // ACT_LABEL_* : couleur de reperage posee sur la selection
 #include "collections.h" // ACT_COL_*   : rangement de la selection dans une collection
 #include "itemorder.h"  // le rang suit l'element renomme
+#include "renamebatch.h" // RbLine, rb_lines_check, codes RB_*
+#include "commands.h"   // command_app_action (renommage multiple securise depuis le menu)
 #include "undo.h"       // journal d'annulation
 #include "settings.h"   // settings_mark_dirty (la couleur est persistee)
 #include "arena.h"
@@ -144,6 +146,78 @@ static void properties_reported(const char *path) {
     if (fileops_properties(path, g_hwnd)) return;
     if (files_name_shell_hostile(path)) app_toast("%s", tr(STR_NAME_BAD));
     LOG("proprietes indisponibles : \"%s\"", path);
+}
+
+const char *rb_why_str(int code) {
+    switch (code) {
+        case RB_EMPTY:    return tr(STR_RB_EMPTY);
+        case RB_BADCHAR:  return tr(STR_RB_BADCHAR);
+        case RB_TRAILING: return tr(STR_RB_TRAILING);
+        case RB_RESERVED: return tr(STR_RB_RESERVED);
+        case RB_TOOLONG:  return tr(STR_RB_TOOLONG);
+        case RB_DUP:      return tr(STR_RB_DUP);
+        default:          return "";
+    }
+}
+
+int rename_lines_commit(const RbLine *v, const char *const *paths, const char *const *dirs,
+                        const char *const *origs, int n, int *bad) {
+    if (bad) *bad = -1;
+    if (n <= 0) return 1;
+    unsigned char *verdict = (unsigned char *)calloc((size_t)n, 1);
+    struct FopMove *pairs  = (struct FopMove *)calloc((size_t)n, sizeof(struct FopMove));
+    int            *lof    = (int *)calloc((size_t)n, sizeof(int));
+    unsigned char  *ok     = (unsigned char *)calloc((size_t)n, 1);
+    int ret = 1;
+    if (!verdict || !pairs || !lof || !ok) goto done;
+    rb_lines_check(v, origs, dirs, n, verdict);
+    for (int i = 0; i < n; i++)
+        if (verdict[i]) {
+            app_toast("%s \xC2\xAB\xC2\xA0%s\xC2\xA0\xC2\xBB : %s", tr(STR_RENAME_FAIL), v[i].name,
+                      rb_why_str(verdict[i]));
+            if (bad) *bad = i;
+            ret = 0; goto done;
+        }
+    int np = 0;
+    for (int i = 0; i < n; i++) {
+        if (strcmp(v[i].name, origs[i]) == 0) continue;            // inchange
+        snprintf(pairs[np].src, sizeof(pairs[np].src), "%s", paths[i]);
+        files_path_join(pairs[np].dst, sizeof(pairs[np].dst), dirs[i], v[i].name);
+        int in_lot = 0;
+        for (int j = 0; j < n && !in_lot; j++)
+            if (_stricmp(pairs[np].dst, paths[j]) == 0) in_lot = 1;
+        if (!in_lot && fileops_exists(pairs[np].dst)) {
+            app_toast("%s \xC2\xAB\xC2\xA0%s\xC2\xA0\xC2\xBB : %s", tr(STR_RENAME_FAIL), v[i].name,
+                      tr(STR_RENAME_EXISTS));
+            if (bad) *bad = i;
+            ret = 0; goto done;
+        }
+        lof[np++] = i;
+    }
+    if (np == 0) goto done;
+    {
+        int r = fileops_rename_set(pairs, np, ok, g_hwnd);
+        if (r < 0) {
+            LOG("renommage multiple refuse au premier temps (code %lu)",
+                (unsigned long)fileops_rename_last_error());
+            app_toast("%s", tr(STR_RENAME_FAIL));
+            ret = 0; goto done;
+        }
+        int w = 0;
+        for (int k = 0; k < np; k++) {
+            if (!ok[k]) continue;
+            labelcolor_rename(pairs[k].src, pairs[k].dst);
+            itemorder_rename(dirs[lof[k]], origs[lof[k]], v[lof[k]].name);
+            if (w != k) pairs[w] = pairs[k];
+            w++;
+        }
+        if (w > 0) { undo_record(UNDO_RENAME, pairs, w, np - w); settings_mark_dirty(); }
+        if (w < np) app_toast("%s : %d / %d", tr(STR_RENAME_FAIL), np - w, np);
+        refresh_current_dir();
+    }
+done:
+    free(verdict); free(pairs); free(lof); free(ok);
+    return ret;
 }
 
 void commit_rename(void) {
@@ -482,6 +556,7 @@ void menu_action(int action) {
             if (g_menu_tree) start_rename_path(g_menu_path);
             else             start_rename(t);
             break;
+        case ACT_SAFERENAME: command_app_action(CMDA_SAFERENAME); break;
         case ACT_NEWDIR:  create_new_entry(1); break;
         case ACT_NEWFILE: create_new_entry(0); break;
         case ACT_REFRESH: refresh_current_dir(); break;
