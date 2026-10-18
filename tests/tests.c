@@ -1622,13 +1622,50 @@ static void test_i18n_langid(void) {
     CHECK_EQ(i18n_lang_from_langid(0x12), LANG_KO);
     CHECK_EQ(i18n_lang_from_langid(0x1F), LANG_TR);
     CHECK_EQ(i18n_lang_from_langid(0xFFFF), LANG_EN); // inconnu -> fallback EN
-    // Le zero est au PLURIEL partout sauf en francais : c'est ce qui distingue "0 element" de
-    // "0 elementos". Une langue ajoutee sans y penser tomberait dans la regle anglaise, qui est
-    // la bonne pour les quatre nouvelles -- ce test le fige.
+}
+
+// Pluriels : la regle de chaque langue, et des textes a formes coherents avec elle.
+static void test_i18n_plural(void) {
+    // Le zero est au PLURIEL partout sauf en francais ("0 element" / "0 elementos").
+    CHECK_EQ(i18n_plural_form(LANG_FR, 0), 0); CHECK_EQ(i18n_plural_form(LANG_FR, 1), 0);
+    CHECK_EQ(i18n_plural_form(LANG_FR, 2), 1);
+    CHECK_EQ(i18n_plural_form(LANG_EN, 0), 1); CHECK_EQ(i18n_plural_form(LANG_EN, 1), 0);
+    CHECK_EQ(i18n_plural_form(LANG_DE, 0), 1); CHECK_EQ(i18n_plural_form(LANG_PT, 1), 0);
+    // Russe / ukrainien : 1, 21, 101 -> un ; 2-4, 22 -> quelques ; 0, 5, 11-14, 111 -> beaucoup.
+    static const int ru[][2] = { {1,0},{21,0},{101,0},{2,1},{4,1},{22,1},{0,2},{5,2},{11,2},{12,2},{14,2},{111,2},{25,2} };
+    for (int i = 0; i < (int)(sizeof(ru) / sizeof(ru[0])); i++) {
+        CHECK_EQ(i18n_plural_form(LANG_RU, ru[i][0]), ru[i][1]);
+        CHECK_EQ(i18n_plural_form(LANG_UK, ru[i][0]), ru[i][1]);
+    }
+    // Polonais : SEUL 1 au singulier -- 21 se dit comme 5 ; 22-24 comme 2-4.
+    static const int pl[][2] = { {1,0},{2,1},{4,1},{22,1},{0,2},{5,2},{12,2},{21,2},{25,2} };
+    for (int i = 0; i < (int)(sizeof(pl) / sizeof(pl[0])); i++) CHECK_EQ(i18n_plural_form(LANG_PL, pl[i][0]), pl[i][1]);
+    CHECK_EQ(i18n_plural_form(LANG_JA, 5), 0); CHECK_EQ(i18n_plural_form(LANG_ZH, 1), 0);
+    CHECK_EQ(i18n_plural_form(LANG_TR, 5), 0);   // "5 dosya" : singulier apres un nombre
+
     Lang saved = i18n_get_lang();
-    i18n_set_lang(LANG_FR); CHECK(!i18n_is_plural(0)); CHECK(!i18n_is_plural(1)); CHECK(i18n_is_plural(2));
-    i18n_set_lang(LANG_DE); CHECK(i18n_is_plural(0));  CHECK(!i18n_is_plural(1));
-    i18n_set_lang(LANG_PT); CHECK(i18n_is_plural(0));  CHECK(!i18n_is_plural(1));
+    i18n_set_lang(LANG_RU);
+    CHECK_STR(trn(STR_SEL_FOLDERS, 1),  "%d \xD0\xBF\xD0\xB0\xD0\xBF\xD0\xBA\xD0\xB0");
+    CHECK_STR(trn(STR_SEL_FOLDERS, 3),  "%d \xD0\xBF\xD0\xB0\xD0\xBF\xD0\xBA\xD0\xB8");
+    CHECK_STR(trn(STR_SEL_FOLDERS, 11), "%d \xD0\xBF\xD0\xB0\xD0\xBF\xD0\xBE\xD0\xBA");
+    i18n_set_lang(LANG_EN);
+    CHECK_STR(trn(STR_SEL_FILES, 1), "%d file");
+    CHECK_STR(trn(STR_SEL_FILES, 0), "%d files");
+    // Chaque texte a formes : autant de formes que la langue en demande, et UN %d dans chacune.
+    static const StrId ids[] = { STR_EMPTY_HIDDEN, STR_SEL_ITEMS, STR_SEL_FOLDERS, STR_SEL_FILES, STR_SEL_MORE };
+    for (int l = 0; l < LANG_COUNT; l++) {
+        i18n_set_lang((Lang)l);
+        int want = (l == LANG_PL || l == LANG_RU || l == LANG_UK) ? 3
+                 : (l == LANG_ZH || l == LANG_JA || l == LANG_KO || l == LANG_TR) ? 1 : 2;
+        for (int k = 0; k < (int)(sizeof(ids) / sizeof(ids[0])); k++) {
+            const char *s = tr(ids[k]);
+            int forms = 1, pct = 0;
+            for (const char *q = s; *q; q++) { if (*q == '|') forms++; if (*q == '%') pct++; }
+            CHECK_EQ(forms, want);
+            CHECK_EQ(pct, forms);
+            for (int f = 0; f < forms; f++) CHECK(strstr(trn(ids[k], f == 0 ? 1 : f == 1 ? 2 : 5), "%d") != NULL);
+        }
+    }
     i18n_set_lang(saved);
 }
 
@@ -2835,6 +2872,7 @@ int main(void) {
     RUN_TEST(test_i18n_basic);
     RUN_TEST(test_i18n_completeness_en);
     RUN_TEST(test_i18n_langid);
+    RUN_TEST(test_i18n_plural);
     RUN_TEST(test_i18n_completeness_all);
 
     RUN_TEST(test_zip_inflate_stored);

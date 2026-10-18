@@ -1415,7 +1415,7 @@ static int draw_selection_summary(const Theme *th, float ax, float ay, float aw,
 
     // --- En-tete : "12 elements selectionnes" ---
     char buf[160];
-    snprintf(buf, sizeof(buf), "%d %s", g_sel_n, tr(STR_SEL_ITEMS));
+    snprintf(buf, sizeof(buf), trn(STR_SEL_ITEMS, g_sel_n), g_sel_n);
     float w = font_text_width(&g_font, buf);
     cnt += font_emit_text(&g_frame_arena, &g_font, buf, ax + (aw - w) * 0.5f, y,
                           COL(th->text), clx, cly, clw, clh);
@@ -1424,8 +1424,10 @@ static int draw_selection_summary(const Theme *th, float ax, float ay, float aw,
     // Ventilation dossiers / fichiers : seulement si les deux existent, sinon elle repete
     // l'evidence ("9 elements selectionnes / 9 fichiers").
     if (g_sel_dirs > 0 && g_sel_files > 0) {
-        snprintf(buf, sizeof(buf), "%d %s \xC2\xB7 %d %s",
-                 g_sel_dirs, tr(STR_SEL_FOLDERS), g_sel_files, tr(STR_SEL_FILES));
+        char nd[96], nf[96];
+        snprintf(nd, sizeof(nd), trn(STR_SEL_FOLDERS, g_sel_dirs), g_sel_dirs);
+        snprintf(nf, sizeof(nf), trn(STR_SEL_FILES, g_sel_files), g_sel_files);
+        snprintf(buf, sizeof(buf), "%s \xC2\xB7 %s", nd, nf);
         w = font_text_width(&g_menu_font, buf);
         font_emit_text(&g_small_arena, &g_menu_font, buf, ax + (aw - w) * 0.5f, y,
                        COL(th->text_dim), clx, cly, clw, clh);
@@ -1475,7 +1477,7 @@ static int draw_selection_summary(const Theme *th, float ax, float ay, float aw,
     // Ce qui ne tient pas est ANNONCE : une liste tronquee en silence se lit comme une liste
     // complete.
     if (hidden > 0) {
-        snprintf(buf, sizeof(buf), "+ %d %s", hidden, tr(STR_SEL_MORE));
+        snprintf(buf, sizeof(buf), trn(STR_SEL_MORE, hidden), hidden);
         float ry = y + (float)shown * rowh;
         font_emit_text(&g_small_arena, &g_menu_font, buf, tx + isz + 8.0f * dpi,
                        ry + (rowh - lh) * 0.5f, COL(th->text_faint), clx, cly, clw, clh);

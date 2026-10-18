@@ -7629,7 +7629,7 @@ static void emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
             break;
         case EMPTY_HIDDEN:
             icon = ICON_BFOLDER;
-            snprintf(msg, sizeof(msg), "%d %s", pane->files.count, tr(STR_EMPTY_HIDDEN));
+            snprintf(msg, sizeof(msg), trn(STR_EMPTY_HIDDEN, pane->files.count), pane->files.count);
             snprintf(act, sizeof(act), "%s", tr(STR_EMPTY_SHOWHIDDEN));
             break;
         default:

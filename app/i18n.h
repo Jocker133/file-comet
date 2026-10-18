@@ -245,10 +245,13 @@ const char *i18n_lang_name(Lang l);
 // traduire soi-meme n'apprend rien.
 const char *i18n_lang_label(Lang l);
 
-// Faut-il la forme plurielle pour `n` dans la langue active ? Les regles different :
-// anglais -> pluriel des que n != 1 ("0 items") ; francais -> pluriel si n > 1
-// ("0 élément", "1 élément", "2 éléments"). Sert a choisir entre STR_*_ONE/MANY.
-int i18n_is_plural(int n);
+// Forme plurielle de `n` dans la langue `l` (0, 1 ou 2 ; cf. i18n.c).
+int i18n_plural_form(Lang l, int n);
+// Texte a FORMES ("%d dossier|%d dossiers", trois en polonais/russe/ukrainien, une en CJK) :
+// la forme qui convient a `n` dans la langue courante. Le nombre est DANS la phrase traduite --
+// jamais colle par le code, l'accord et la place du nombre changent d'une langue a l'autre.
+// Tampon tournant (8) : valable le temps de quelques appels.
+const char *trn(StrId id, int n);
 
 // Mappe un PRIMARYLANGID Windows vers notre Lang. Pure (testable sans Win32).
 Lang i18n_lang_from_langid(unsigned short primary_langid);
