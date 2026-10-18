@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <intrin.h>   // _BitScanForward : parcours du bitmap de survivants
 #include "nameindex.h"
+#include "arena.h"   // mem_fatal
 #include "ntdll_dir.h" // NtQueryDirectoryFile (charge par main.c au demarrage)
 #include "query.h"
 #include "app.h"      // g_hwnd (reveil de la boucle UI : c'est elle qui ramasse)
@@ -184,12 +185,13 @@ static unsigned *idx_ntab_alloc(unsigned cap) {
     return t;
 }
 
-// Double la table et redistribue. Si l'agrandissement echoue on continue avec l'ancienne : une
-// table saturee degrade la deduplication, elle ne compromet jamais la correction.
+// Double la table et redistribue. Continuer avec l'ancienne quand l'agrandissement est refuse
+// ne tenait pas : la table se remplit, et la sonde lineaire d'une table PLEINE ne trouve jamais
+// de case vide -- le fil d'index tournait sans fin. Memoire refusee : arret par le rapport.
 static void idx_ntab_grow(IdxGen *g) {
     unsigned ncap = (g->ntab_mask + 1) * 2;
     unsigned *nt = idx_ntab_alloc(ncap);
-    if (!nt) return;
+    if (!nt) mem_fatal((size_t)ncap * sizeof(unsigned));
     unsigned nmask = ncap - 1;
     for (unsigned i = 0; i <= g->ntab_mask; i++) {
         unsigned v = g->ntab[i];

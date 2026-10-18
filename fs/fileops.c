@@ -1,4 +1,5 @@
 #include "fileops.h"
+#include "arena.h"     // mem_fatal (fil refuse au demarrage)
 #include "zipfmt.h"   // ouvrir un fichier situe DANS une archive .zip
 #include "files.h"    // files_long_wpath : chemin "\\?\" (renommage sans normalisation)
 #include "app.h"      // LOG
@@ -363,6 +364,7 @@ int fileops_clipboard_set(const char *const *paths, int count, int cut, HWND own
     if (!hdrop) return 0;
     {
         BYTE *p = (BYTE *)GlobalLock(hdrop);
+        if (!p) { GlobalFree(hdrop); return 0; }   // memoire refusee : la copie echoue, sans plus
         DROPFILES *df = (DROPFILES *)p;
         df->pFiles = sizeof(DROPFILES);   // offset ou commence la liste
         df->fWide  = TRUE;                // chemins en UTF-16
@@ -375,7 +377,9 @@ int fileops_clipboard_set(const char *const *paths, int count, int cut, HWND own
     // 2) Effet prefere : indique a l'Explorateur copie ou deplacement.
     HGLOBAL heffect = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
     if (!heffect) { GlobalFree(hdrop); return 0; }
-    *(DWORD *)GlobalLock(heffect) = cut ? FOP_DROPEFFECT_MOVE : FOP_DROPEFFECT_COPY;
+    DWORD *eff = (DWORD *)GlobalLock(heffect);
+    if (!eff) { GlobalFree(hdrop); GlobalFree(heffect); return 0; }
+    *eff = cut ? FOP_DROPEFFECT_MOVE : FOP_DROPEFFECT_COPY;
     GlobalUnlock(heffect);
 
     if (!OpenClipboard(owner)) { GlobalFree(hdrop); GlobalFree(heffect); return 0; }
@@ -1088,7 +1092,10 @@ void fileops_start(HWND wake) {
     InitializeCriticalSection(&g_fop_lock);
     InitializeConditionVariable(&g_fop_cv);
     HANDLE t = CreateThread(NULL, 0, fop_worker, NULL, 0, NULL);
-    if (t) CloseHandle(t);
+    // Sans ce fil, chaque copie ou suppression partirait en file pour toujours, rouet compris.
+    // Un fil refuse au demarrage = memoire deja epuisee : arret PAR LE RAPPORT.
+    if (!t) mem_fatal(0);
+    CloseHandle(t);
 }
 
 // --- Suppression DEFINITIVE, par l'API fichier ------------------------------------------------

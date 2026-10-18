@@ -3,6 +3,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <assert.h>
+#include <stdlib.h>   // malloc & co (xmalloc)
+#include <string.h>   // strlen, memcpy (xstrdup)
 
 // Une arena qui ne peut pas grandir arrete le processus -- un appelant ne sait rien faire d'un
 // pointeur nul, et continuer serait ecrire dans des pages qui n'existent pas (c'est ainsi que
@@ -24,6 +26,36 @@ __declspec(noreturn) static void arena__fatal(int why, size_t want, const Arena 
     } __except (UnhandledExceptionFilter(GetExceptionInformation())) {
     }
     TerminateProcess(GetCurrentProcess(), 3);
+}
+
+void mem_fatal(size_t want) { arena__fatal(ARENA_FAIL_HEAP, want, NULL); }
+
+void *xmalloc(size_t n) {
+    void *p = malloc(n ? n : 1);
+    if (!p) arena__fatal(ARENA_FAIL_HEAP, n, NULL);
+    return p;
+}
+
+void *xcalloc(size_t count, size_t size) {
+    // Le produit peut deborder : calloc le refuse alors (NULL), et le rapport dira count * size
+    // tel qu'il a ete demande -- une taille absurde se reconnaitra.
+    void *p = calloc(count ? count : 1, size ? size : 1);
+    if (!p) arena__fatal(ARENA_FAIL_HEAP, count * size, NULL);
+    return p;
+}
+
+void *xrealloc(void *p, size_t n) {
+    if (n == 0) { free(p); return NULL; }
+    void *q = realloc(p, n);
+    if (!q) arena__fatal(ARENA_FAIL_HEAP, n, NULL);
+    return q;
+}
+
+char *xstrdup(const char *s) {
+    size_t n = (s ? strlen(s) : 0) + 1;
+    char *d = (char *)xmalloc(n);
+    if (s) memcpy(d, s, n); else d[0] = 0;
+    return d;
 }
 
 // Taille d'une page memoire, demandee une seule fois. Quasi toujours 4096 sur x64.

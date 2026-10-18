@@ -843,7 +843,11 @@ void settings_save(HWND hwnd) {
 
     json_w_obj_end(&w);
 
-    write_atomic(settings_path(), json_w_cstr(&w), w.len);
+    // Texte incomplet (memoire refusee en cours d'ecriture) : on garde le fichier precedent
+    // plutot que d'enregistrer des reglages tronques, qui se reliraient comme des valeurs par
+    // defaut.
+    if (w.failed) LOG("reglages : memoire refusee pendant l'ecriture, fichier precedent conserve");
+    else          write_atomic(settings_path(), json_w_cstr(&w), w.len);
     json_w_free(&w);
 
     size_cache_save();   // tailles de dossiers (fichier separe)

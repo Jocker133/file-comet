@@ -248,7 +248,9 @@ void watcher_start(HWND hwnd, UINT notify_msg) {
     g_chfile_lost = 0;
     InitializeCriticalSection(&g_lock);
     g_wake   = CreateEventW(NULL, FALSE, FALSE, NULL);   // auto-reset
-    g_thread = CreateThread(NULL, 0, watcher_proc, NULL, 0, NULL);
+    // Refuse (memoire epuisee) : plus de rafraichissement automatique, mais rien ne casse --
+    // F5 rafraichit toujours, et watcher_stop ne doit pas attendre un fil qui n'existe pas.
+    g_thread = g_wake ? CreateThread(NULL, 0, watcher_proc, NULL, 0, NULL) : NULL;
 }
 
 void watcher_set_dirs(const char *const *dirs, int n) {
@@ -292,9 +294,8 @@ int watcher_take_gone(char (*out)[1024], int max) {
 
 void watcher_stop(void) {
     g_stop = 1;
-    SetEvent(g_wake);
-    WaitForSingleObject(g_thread, INFINITE);
-    CloseHandle(g_thread);
-    CloseHandle(g_wake);
+    if (g_wake) SetEvent(g_wake);
+    if (g_thread) { WaitForSingleObject(g_thread, INFINITE); CloseHandle(g_thread); }
+    if (g_wake) CloseHandle(g_wake);
     DeleteCriticalSection(&g_lock);
 }

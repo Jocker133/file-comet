@@ -202,16 +202,21 @@ int         json_get_bool(const JsonValue *o, const char *key, int def)         
 
 // =============================== § Writer =====================================
 
-static void jw_ensure(JsonW *w, int extra) {
-    if (w->len + extra + 1 <= w->cap) return;
+// Rend 1 si `extra` octets (et le 0 final) tiennent. Un refus marque le texte comme INCOMPLET
+// (w->failed) : l'ancien tampon reste en place, mais il est trop petit -- y ecrire quand meme
+// debordait du tas, et l'appelant enregistrait ensuite un fichier tronque.
+static int jw_ensure(JsonW *w, int extra) {
+    if (w->failed) return 0;
+    if (w->len + extra + 1 <= w->cap) return 1;
     int ncap = w->cap ? w->cap * 2 : 1024;
     while (w->len + extra + 1 > ncap) ncap *= 2;
     char *nb = (char *)realloc(w->buf, (size_t)ncap);
-    if (!nb) return;   // OOM : on laisse tomber silencieusement (config non ecrite > crash)
+    if (!nb) { w->failed = 1; return 0; }
     w->buf = nb; w->cap = ncap;
+    return 1;
 }
-static void jw_raw(JsonW *w, const char *s, int n) { jw_ensure(w, n); if (w->buf) { memcpy(w->buf + w->len, s, (size_t)n); w->len += n; } }
-static void jw_ch(JsonW *w, char c) { jw_ensure(w, 1); if (w->buf) w->buf[w->len++] = c; }
+static void jw_raw(JsonW *w, const char *s, int n) { if (jw_ensure(w, n)) { memcpy(w->buf + w->len, s, (size_t)n); w->len += n; } }
+static void jw_ch(JsonW *w, char c) { if (jw_ensure(w, 1)) w->buf[w->len++] = c; }
 static void jw_indent(JsonW *w) { jw_ch(w, '\n'); for (int i = 0; i < w->depth; i++) jw_raw(w, "  ", 2); }
 
 // Pose la virgule + l'indentation avant un nouvel element/membre -- SAUF si on vient d'ecrire

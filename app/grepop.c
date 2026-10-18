@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include "arena.h"     // xstrdup
 #include "grepop.h"
 #include "i18n.h"       // libelles des exclusions
 #include "ui_state.h"   // g_dirty
@@ -125,7 +126,7 @@ static void strs_copy(char ***arr, int *n, const char *const *src, int count) {
     if (count <= 0) return;
     *arr = (char **)calloc((size_t)count, sizeof(char *));
     if (!*arr) return;
-    for (int i = 0; i < count; i++) (*arr)[i] = _strdup(src[i]);
+    for (int i = 0; i < count; i++) (*arr)[i] = xstrdup(src[i]);   // jamais NULL (lu ensuite tel quel)
     *n = count;
 }
 

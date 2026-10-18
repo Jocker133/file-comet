@@ -304,23 +304,16 @@ void kick_scan(Pane *pane, int idx, const char *path) {
         if (cid >= 0) {
             int n = col_item_count(cid);
             if (n > 0) {
-                req->items = (char **)calloc((size_t)n, sizeof(char *));
-                if (req->items) {
-                    for (int k = 0; k < n; k++) {
-                        const char *s = col_item(cid, k);
-                        if (!s) continue;
-                        size_t len = strlen(s) + 1;
-                        char *cp = (char *)malloc(len);
-                        if (!cp) break;
-                        memcpy(cp, s, len);
-                        req->items[req->items_n++] = cp;
-                    }
+                req->items = (char **)xcalloc((size_t)n, sizeof(char *));
+                for (int k = 0; k < n; k++) {
+                    const char *s = col_item(cid, k);
+                    if (s) req->items[req->items_n++] = xstrdup(s);
                 }
             }
             // Une collection VIDE reste une collection : le producteur doit etre choisi malgre
             // tout, sans quoi l'adresse "::col:3" partirait au scan de dossier et rendrait
             // "introuvable" a la place d'un rangement encore vide.
-            if (!req->items) { req->items = (char **)calloc(1, sizeof(char *)); req->items_n = 0; }
+            if (!req->items) { req->items = (char **)xcalloc(1, sizeof(char *)); req->items_n = 0; }
         }
     }
 

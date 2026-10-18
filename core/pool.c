@@ -1,4 +1,5 @@
 #include "pool.h"
+#include "arena.h"   // xmalloc, mem_fatal
 #include <assert.h>
 #include <stdlib.h>   // malloc/free (contexte du trampoline)
 
@@ -68,18 +69,17 @@ static void CALLBACK pool_trampoline(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_
 
 static void submit_to(PoolSlot *ps, PTP_WORK_CALLBACK fn, void *context) {
     InitOnceExecuteOnce(&ps->once, pool_init_once, ps, NULL);
-    PoolJob *job = (PoolJob *)malloc(sizeof(PoolJob));
-    // Sans le wrapper on ne peut pas compter le job : plutot que de le lancer NON COMPTE
-    // (il echapperait a l'attente d'arret), on le soumet quand meme mais on n'a pas le choix
-    // -- une allocation de 16 octets qui rate signale une machine deja perdue.
-    assert(job != NULL && "allocation du job de pool");
-    if (!job) return;
+    // Un travail qu'on ne peut pas soumettre ne peut pas non plus etre abandonne en silence :
+    // l'appelant a deja pose son etat "en cours" (scan, recherche, construction...) et attend
+    // sa fin -- deux d'entre eux en bouclant sur le fil d'interface. Sans travail, plus de fin,
+    // et l'application se figeait. Une allocation de 16 octets refusee signale une machine
+    // deja a bout : on s'arrete PAR LE RAPPORT (cf. xmalloc).
+    PoolJob *job = (PoolJob *)xmalloc(sizeof(PoolJob));
     job->fn = fn; job->ctx = context;
     InterlockedIncrement(&s_inflight);   // AVANT la soumission : jamais de trou dans le compte
     // Environnement = notre pool plafonne (repli : pool par defaut si la creation a rate).
     PTP_WORK work = CreateThreadpoolWork(pool_trampoline, job, ps->pool ? &ps->env : NULL);
-    assert(work != NULL && "CreateThreadpoolWork a echoue");
-    if (!work) { InterlockedDecrement(&s_inflight); free(job); return; }
+    if (!work) mem_fatal(sizeof(PoolJob));   // meme raison : l'appelant attendrait sans fin
     SubmitThreadpoolWork(work);   // met le travail en file ; un thread du pool le prendra
 }
 

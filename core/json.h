@@ -54,6 +54,7 @@ typedef struct {
     int   depth;       // niveau d'indentation courant
     int   need_comma;  // une virgule est-elle requise avant le prochain element ?
     int   after_key;   // la derniere ecriture etait une cle -> la valeur suit sans virgule/saut
+    int   failed;      // un agrandissement a ete refuse : le texte est INCOMPLET, ne pas l'ecrire
 } JsonW;
 
 void  json_w_init(JsonW *w);

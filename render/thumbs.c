@@ -339,6 +339,9 @@ void thumbs_start(void *hwnd, unsigned int msg) {
     g_tex = renderer_texture_create(TH_ATLAS, TH_ATLAS, RTEX_BGRA_MIPS);
     HANDLE t = CreateThread(NULL, 0, th_worker, NULL, 0, NULL);
     if (t) CloseHandle(t);
+    // Pas de fil : pas de miniatures (les icones restent). Sans cela, chaque demande restait
+    // "en cours" pour toujours et la table finissait pleine.
+    else if (g_tex) { renderer_texture_destroy(g_tex); g_tex = 0; }
 }
 
 unsigned int thumbs_atlas_tex(void) { return g_tex; }

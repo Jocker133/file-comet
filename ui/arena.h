@@ -16,6 +16,7 @@ extern "C" {
 #define ARENA_FAIL_RESERVE   1   // VirtualAlloc(MEM_RESERVE) refuse
 #define ARENA_FAIL_OVERFLOW  2   // la reserve de l'arena est trop petite
 #define ARENA_FAIL_COMMIT    3   // le systeme refuse d'engager les pages
+#define ARENA_FAIL_HEAP      4   // une allocation sur le TAS (malloc...) refusee, cf. xmalloc
 
 // Une arena est un bloc d'adresses virtuelles reservees d'un coup.
 // Allouer = avancer un curseur. Liberer = ramener le curseur en arriere.
@@ -37,6 +38,26 @@ void arena_destroy(Arena *a);
 // Commit des pages a la demande. Retourne un pointeur dans l'arena, JAMAIS NULL : si la
 // memoire manque, le processus s'arrete par le rapport de plantage (ARENA_EXC_CODE).
 void *arena_push(Arena *a, size_t size, size_t align);
+
+// --- Allocations sur le tas qui ne rendent JAMAIS NULL ----------------------------------------
+// Un malloc refuse rend NULL ; ecrire dedans, c'est un acces illegal a l'adresse 0, ailleurs
+// que la ou la memoire a manque -- un rapport qui designe la mauvaise ligne, quand il y en a
+// un. Ces variantes arretent le processus PAR LE RAPPORT DE PLANTAGE, comme une arena qui ne
+// peut plus grandir (ARENA_EXC_CODE, motif ARENA_FAIL_HEAP), avec la taille demandee.
+//
+// A reserver aux blocs dont le code ne sait pas se passer. La ou un echec a un sens -- un
+// apercu trop gros, un fichier a lire en entier --, garder malloc et renoncer localement : une
+// application qui s'arrete parce qu'un apercu n'a pas pu se faire serait pire que le mal.
+void *xmalloc(size_t n);
+void *xcalloc(size_t count, size_t size);
+void *xrealloc(void *p, size_t n);   // n == 0 : libere et rend NULL, comme realloc
+char *xstrdup(const char *s);
+// Signale un manque de memoire hors arena (allocateur tiers, structure qui n'a pas d'autre
+// issue). Ne revient pas.
+#ifdef _MSC_VER
+__declspec(noreturn)
+#endif
+void mem_fatal(size_t want);
 
 // Ramene le curseur a 0. La RAM reste commitee (reutilisation rapide).
 // Toutes les allocations precedentes deviennent invalides en O(1).

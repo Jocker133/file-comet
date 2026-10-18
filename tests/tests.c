@@ -1643,6 +1643,25 @@ static size_t wchunk(unsigned char *d, const char *tag, const unsigned char *dat
 }
 static void w24(unsigned char *p, unsigned v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); p[2] = (unsigned char)(v >> 16); }
 
+// --- Allocations qui ne rendent jamais NULL (ui/arena.c) : les cas limites ---------------------
+static void test_xalloc(void) {
+    char *d = xstrdup("abc");
+    CHECK(d && strcmp(d, "abc") == 0);
+    free(d);
+    d = xstrdup(NULL);                       // NULL -> chaine vide, pas un plantage
+    CHECK(d && d[0] == 0);
+    free(d);
+    int *v = (int *)xcalloc(4, sizeof(int));
+    CHECK(v[0] == 0 && v[3] == 0);
+    v = (int *)xrealloc(v, 64 * sizeof(int)); // grandit, garde le debut
+    CHECK(v[0] == 0);
+    v[63] = 7;
+    CHECK(xrealloc(v, 0) == NULL);           // taille nulle : libere, comme realloc
+    void *z = xmalloc(0);                    // taille nulle : un bloc valide quand meme
+    CHECK(z != NULL);
+    free(z);
+}
+
 static void test_animframes(void) {
     // Delais : nul ou quasi nul -> 100 ms, comme les navigateurs.
     CHECK_EQ(anim_delay_ms(0), 100);
@@ -3029,6 +3048,7 @@ int main(void) {
     RUN_TEST(test_i18n_langid);
     RUN_TEST(test_i18n_plural);
     RUN_TEST(test_animframes);
+    RUN_TEST(test_xalloc);
     RUN_TEST(test_i18n_completeness_all);
 
     RUN_TEST(test_zip_inflate_stored);

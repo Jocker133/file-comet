@@ -16144,7 +16144,10 @@ int main(int argc, char **argv) {
         if (freopen_s(&errf, "fc_stderr.log", "w", stderr) == 0 && errf)
             setvbuf(errf, NULL, _IONBF, 0);
     }
-    CreateThread(NULL, 0, log_flush_run, NULL, 0, NULL);        // flush en arriere-plan
+    {   // flush en arriere-plan ; refuse, le journal se vide encore au rapport de plantage
+        HANDLE lt = CreateThread(NULL, 0, log_flush_run, NULL, 0, NULL);
+        if (lt) CloseHandle(lt);
+    }
     LOG("start (log file: fc_debug.log)");
 
     // Charge NtQueryDirectoryFile depuis ntdll. ntdll.dll est TOUJOURS deja chargee
