@@ -50,4 +50,10 @@
 #define ICON_I_ROT_R 0xE7A6   // quart de tour horaire
 #define ICON_I_ROT_L 0xE7A7   // quart de tour antihoraire
 
+// Lecture d'une animation / d'une video.
+#define ICON_I_PLAY  0xE768   // lecture
+#define ICON_I_PAUSE 0xE769   // pause
+#define ICON_I_PREV  0xE892   // image precedente
+#define ICON_I_NEXT  0xE893   // image suivante
+
 #endif // GLYPHS_H

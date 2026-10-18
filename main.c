@@ -15883,10 +15883,11 @@ static void fc_idle(HWND hwnd) {
 // Echeances que personne ne viendrait constater : chargement differe de l'apercu,
 // rafraichissement regroupe. La plus proche, ou -1.
 static double fc_deadline_ms(void) {
-    double a = insp_due_in_ms(), b = refresh_due_in_ms();
-    if (a < 0.0) return b;
-    if (b < 0.0) return a;
-    return a < b ? a : b;
+    double v[3] = { insp_due_in_ms(), refresh_due_in_ms(), inspector_due_in_ms() };
+    double best = -1.0;
+    for (int i = 0; i < 3; i++)
+        if (v[i] >= 0.0 && (best < 0.0 || v[i] < best)) best = v[i];
+    return best;
 }
 
 int main(int argc, char **argv) {

@@ -21,6 +21,9 @@ void inspector_gpu_reset(void);    // device GPU perdu : oublie la texture, rech
 void inspector_file_changed(const char *dir);   // le dossier du fichier affiche a change
 int  inspector_pump(void);   // (par frame) recharge quand le fichier s'est CALME ; 1 = redessiner
 int  inspector_reload_pending(void);   // 1 si un rechargement attend : garder la boucle eveillee
+// Delai avant la prochaine image d'une animation affichee (ms) ; -1 = rien a attendre (pas
+// d'animation, en pause, ou le fil de decodage reveillera lui-meme la boucle).
+double inspector_due_in_ms(void);
 void inspector_close(void);
 // Quart de tour de la VUE (dir > 0 : horaire). Ne touche PAS le fichier : c'est un etat
 // d'affichage, remis a zero au changement d'image.

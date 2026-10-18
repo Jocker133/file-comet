@@ -17,6 +17,7 @@
 
 #include "inspector.h"
 #include "zipfmt.h"   // preview des entrees d'archive .zip (copie extraite dans %TEMP%)
+#include "animimg.h"  // GIF / WebP animes : lecture dans un fil a part
 #include "app.h"
 #include "ui_state.h"
 #include "ui.h"           // push_rect, push_shadow, shape_clip_clamp
@@ -185,9 +186,28 @@ static float g_ccx, g_ccy, g_ccw, g_cch;   // zone de contenu COMPLETE (pour le 
 
 static IWICImagingFactory *g_wic = NULL;
 
+// --- Image ANIMEE (GIF, WebP) : cf. animimg.h ----------------------------------------------
+// La texture d'apercu est la meme que pour une image fixe ; seules ses donnees changent d'une
+// image a l'autre. Tout le reste de l'apercu (zoom, deplacement, damier) l'ignore.
+static AnimImg *g_anim = NULL;
+static int    g_anim_n       = 0;    // nombre d'images
+static int    g_anim_idx     = 0;    // image affichee
+static int    g_anim_loops   = 0;    // tours prevus par le fichier (0 = sans fin)
+static int    g_anim_turns   = 0;    // tours acheves
+static int    g_anim_paused  = 0;    // pause demandee (ne survit pas a un changement de fichier)
+static int    g_anim_over    = 0;    // tours epuises : arretee sur la derniere image
+static int    g_anim_want    = -1;   // image demandee pas a pas (-1 = aucune)
+static int    g_anim_waiting = 0;    // l'heure est passee avant que le fil ait fini : il reveillera
+static int    g_anim_start   = 0;    // image de reprise au prochain chargement (rotation)
+static double g_anim_due     = 0.0;  // heure de la prochaine image
+static HWND     g_prop_hwnd;         // (definis plus bas) : le message qui reveille la boucle
+static unsigned g_prop_msg;
+
 // ============================== Chargement ==============================
 
 static void drop_image(void) {
+    if (g_anim) { animimg_close(g_anim); g_anim = NULL; }
+    g_anim_n = 0; g_anim_want = -1; g_anim_waiting = 0;
     if (g_tex) { renderer_texture_destroy(g_tex); renderer_set_preview(0); g_tex = 0; }
     g_img_w = g_img_h = 0;
     g_img_scale = 1.0f;
@@ -234,8 +254,61 @@ static WICBitmapTransformOptions exif_transform(IWICBitmapFrameDecode *frame) {
     }
 }
 
+// Luminance moyenne, echantillonnee : ~4000 points suffisent a trancher clair / sombre, et
+// evitent de parcourir 12 megapixels pour une decision binaire.
+static float image_luma(const unsigned char *px, int w, int h) {
+    size_t total = (size_t)w * (size_t)h, step = total / 4096;
+    if (step < 1) step = 1;
+    double sum = 0.0; size_t n = 0;
+    for (size_t i = 0; i < total; i += step) {
+        const unsigned char *q = px + i * 4;   // BGRA
+        sum += 0.114 * q[0] + 0.587 * q[1] + 0.299 * q[2];
+        n++;
+    }
+    return n ? (float)(sum / (double)n / 255.0) : 0.5f;
+}
+
+static void anim_upload(const unsigned char *px) {
+    renderer_texture_update(g_tex, 0, 0, g_img_w, g_img_h, px);
+    renderer_texture_gen_mips(g_tex);
+}
+
+// Image animee ? La montre (premiere image) et lance la lecture ; 0 sinon -- une image fixe,
+// meme en .gif, garde le chemin ordinaire. L'extension ne sert qu'a ne pas sonder chaque
+// fichier : le CONTENU decide ensuite (cf. animimg.c).
+static int load_anim(const wchar_t *wpath) {
+    const wchar_t *dot = wcsrchr(wpath, L'.');
+    int start = g_anim_start;
+    g_anim_start = 0;
+    if (!dot || (_wcsicmp(dot, L".gif") != 0 && _wcsicmp(dot, L".webp") != 0)) return 0;
+    AnimImg *a = animimg_open(wpath, g_view_rot, start, g_prop_hwnd, g_prop_msg);
+    if (!a) return 0;
+    int w = 0, h = 0, idx = 0, d = 100;
+    animimg_size(a, &w, &h);
+    const unsigned char *px = animimg_take(a, &idx, &d);
+    if (px && w > 0 && h > 0) g_tex = renderer_texture_create(w, h, RTEX_BGRA_MIPS);
+    if (!g_tex) {
+        if (px) animimg_release(a);
+        animimg_close(a);
+        return 0;
+    }
+    g_img_w = w; g_img_h = h;
+    g_img_scale = 1.0f;
+    g_img_luma = image_luma(px, w, h);
+    anim_upload(px);
+    animimg_release(a);
+    g_anim = a;
+    g_anim_n = animimg_frames(a);
+    g_anim_loops = animimg_loops(a);
+    g_anim_idx = idx;
+    g_anim_turns = 0; g_anim_over = 0; g_anim_want = -1; g_anim_waiting = 0;
+    g_anim_due = now_ms() + d;
+    return 1;
+}
+
 static void load_image(const wchar_t *wpath) {
     drop_image();
+    if (load_anim(wpath)) return;
     if (!g_wic &&
         FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
                                 &IID_IWICImagingFactory, (void **)&g_wic))) return;
@@ -328,19 +401,7 @@ static void load_image(const wchar_t *wpath) {
     if (SUCCEEDED(WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, src, &conv)) && w > 0 && h > 0) {
         unsigned char *px = (unsigned char *)malloc((size_t)w * h * 4);
         if (px && SUCCEEDED(IWICBitmapSource_CopyPixels(conv, NULL, w * 4, w * h * 4, px))) {
-            // Luminance moyenne, echantillonnee : ~4000 points suffisent a trancher clair /
-            // sombre, et evitent de parcourir 12 megapixels pour une decision binaire.
-            {
-                size_t total = (size_t)w * (size_t)h, step = total / 4096;
-                if (step < 1) step = 1;
-                double sum = 0.0; size_t n = 0;
-                for (size_t i = 0; i < total; i += step) {
-                    const unsigned char *q = px + i * 4;   // BGRA
-                    sum += 0.114 * q[0] + 0.587 * q[1] + 0.299 * q[2];
-                    n++;
-                }
-                g_img_luma = n ? (float)(sum / (double)n / 255.0) : 0.5f;
-            }
+            g_img_luma = image_luma(px, (int)w, (int)h);
             g_tex = renderer_texture_create((int)w, (int)h, RTEX_BGRA_MIPS);
             if (g_tex) {
                 renderer_texture_update(g_tex, 0, 0, (int)w, (int)h, px);
@@ -370,6 +431,7 @@ static void reload_image(void) {
     if (!g_path[0]) return;
     wchar_t wp[1024];
     if (MultiByteToWideChar(CP_UTF8, 0, g_path, -1, wp, 1024) <= 0) return;
+    if (g_anim) g_anim_start = g_anim_idx;   // une animation reprend ou elle en etait
     drop_image();
     load_image(wp);
 }
@@ -950,6 +1012,43 @@ void inspector_file_changed(const char *dir) {
 // eveillee pendant l'attente, qui dure au plus RELOAD_MAX_MS.
 int inspector_reload_pending(void) { return g_reload_quiet != 0.0; }
 
+// Animation visible ? Fermee, ou remplacee par le recapitulatif d'une selection multiple, elle
+// ne doit couter ni decodage ni transfert vers le GPU.
+static int anim_visible(void) { return g_anim && g_tex && g_open && g_sel_n <= 1; }
+
+// Pose l'image suivante si son heure est venue (ou l'image demandee pas a pas). 1 = posee.
+static int anim_pump(void) {
+    if (!anim_visible()) return 0;
+    int step = g_anim_want >= 0;
+    double now = now_ms();
+    if (!step && (g_anim_paused || g_anim_over || now < g_anim_due)) return 0;
+    int idx = 0, d = 100;
+    const unsigned char *px = animimg_take(g_anim, &idx, &d);
+    if (!px) { g_anim_waiting = 1; return 0; }   // le fil postera son message une fois pret
+    g_anim_waiting = 0;
+    anim_upload(px);
+    animimg_release(g_anim);
+    g_anim_idx = idx;
+    if (step) { g_anim_want = -1; return 1; }
+    // L'heure de la suivante part de l'heure PREVUE de celle-ci, pas de maintenant : sinon chaque
+    // retard de la boucle s'ajouterait au suivant et l'animation deriverait. Un vrai retard
+    // (fenetre occupee) repart de maintenant, plutot que de rattraper en accelere.
+    g_anim_due += d;
+    if (g_anim_due < now) g_anim_due = now + d;
+    if (idx == g_anim_n - 1) {
+        g_anim_turns++;
+        if (g_anim_loops > 0 && g_anim_turns >= g_anim_loops) g_anim_over = 1;
+    }
+    return 1;
+}
+
+double inspector_due_in_ms(void) {
+    if (!anim_visible() || g_anim_waiting || g_anim_want >= 0 || g_anim_paused || g_anim_over)
+        return -1.0;
+    double d = g_anim_due - now_ms();
+    return d < 0.0 ? 0.0 : d;
+}
+
 // A appeler une fois par frame. Rend 1 si l'apercu doit etre redessine.
 int inspector_pump(void) {
     tile_pump();   // une tuile prete monte en texture (independant du rechargement)
@@ -966,6 +1065,7 @@ int inspector_pump(void) {
 // REUTILISE par les nouveaux atlas -- le garder afficherait l'atlas de glyphes en guise
 // d'image). On oublie tout ; g_path vide -> le prochain inspector_set_file recharge.
 void inspector_gpu_reset(void) {
+    if (g_anim) { animimg_close(g_anim); g_anim = NULL; }
     g_tex = 0;
     renderer_set_preview(0);
     g_path[0] = 0;
@@ -984,6 +1084,8 @@ void inspector_set_file(const char *abs_path, const char *name,
     g_ext_capture = 1;    // nouvelle image : la taille figee du mode "etendre" se recalcule
     g_view_rot = 0;       // la rotation de vue ne suit pas d'une image a l'autre
     if (g_zoom_mode == 3) g_zoom_mode = g_zoom_prev;   // le zoom libre non plus
+    g_anim_paused = 0;    // ni la pause d'une animation
+    g_anim_start = 0;
 
     wchar_t wpath[1024];
     {
@@ -1604,6 +1706,12 @@ static float info_card_w(float dpi) {
 int inspector_build_emit(const Theme *th, int w, int h) {
     props_pump();   // des proprietes sont peut-etre arrivees depuis la frame precedente
     if (!g_open) return 0;
+    // Image suivante d'une animation : posee ICI, avant que la pastille ecrive son numero. Posee
+    // dans inspector_pump -- qui tourne apres la construction de l'interface, juste avant le
+    // dessin -- l'ecran montrait l'image N+1 sous le numero N. Et sans redemander de frame : on
+    // est deja dans une frame qui dessine (redemander doublait les rendus : 24 par seconde
+    // mesures pour une animation a 12,5 images).
+    anim_pump();
     int cnt = 0;
     float fw = (float)w, fh = (float)h;
     float dpi = g_dpi_scale;
@@ -2080,12 +2188,34 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         //
         // Images seulement : pour un PDF la place est prise par le numero de page, et les deux
         // ne coexistent jamais.
-        if (g_tex && g_pdf_pages == 0 && g_img_aw > 120.0f * dpi) {
+        //
+        // Animation : lecture/pause, image precedente/suivante et numero d'image viennent DEVANT
+        // les rotations, separes par un filet. Faute de place, le numero cede d'abord, puis les
+        // rotations : la lecture est ce qu'on cherche en premier sur une image qui bouge.
+        if (g_tex && g_pdf_pages == 0 && (g_img_aw > 120.0f * dpi || g_anim)) {
             float ph2 = g_menu_font.line_height + 8.0f;   // meme hauteur que le badge de zoom
             float pd  = 2.0f * dpi;
             float bs  = ph2 - 2.0f * pd;
             float gp  = 2.0f * dpi;
-            float pw2 = bs * 2.0f + gp + pd * 2.0f;
+            float rotw = bs * 2.0f + gp;                  // les deux rotations
+            float playw = 0.0f, numw = 0.0f, sepw = 0.0f;
+            char num[32] = "", widest[32] = "";
+            if (g_anim) {
+                playw = bs * 3.0f + gp * 2.0f;
+                sepw  = 9.0f * dpi;
+                snprintf(num, sizeof(num), "%d/%d", g_anim_idx + 1, g_anim_n);
+                // Largeur FIXE, celle du numero le plus long : sans elle, la pastille
+                // changerait de largeur (et les boutons de place) au passage de 9 a 10.
+                snprintf(widest, sizeof(widest), "%d/%d", g_anim_n, g_anim_n);
+                for (char *c = widest; *c; c++) if (*c >= '0' && *c <= '9') *c = '0';
+                numw = font_text_width(&g_menu_font, widest) + 10.0f * dpi;
+            }
+            float avail = g_img_aw - 12.0f * dpi;
+            int show_num = g_anim != NULL, show_rot = 1;
+            if (g_anim && playw + numw + sepw + rotw + pd * 2.0f > avail) show_num = 0;
+            if (g_anim && playw + sepw + rotw + pd * 2.0f > avail) show_rot = 0;
+            float pw2 = pd * 2.0f + (g_anim ? playw + (show_num ? numw : 0.0f) : 0.0f)
+                      + (show_rot ? (g_anim ? sepw : 0.0f) + rotw : 0.0f);
             float pxp = (float)(int)(g_img_ax + (g_img_aw - pw2) * 0.5f + 0.5f);
             float pyp = (float)(int)(g_iy + g_ih - ph2 - 6.0f + 0.5f);   // meme ligne que le badge
 
@@ -2102,10 +2232,53 @@ int inspector_build_emit(const Theme *th, int w, int h) {
                               : (Color){ 1.0f, 1.0f, 1.0f, 1.0f };
             cnt += push_rect(&g_frame_arena, pxp, pyp, pw2, ph2, COL(pill), ph2 * 0.5f,
                              clx, cly, clw, clh);
-            if (float_button(pxp + pd, pyp + pd, bs, ICON_I_ROT_L, icc, clx, cly, clw, clh, &cnt))
-                inspector_rotate(-1);
-            if (float_button(pxp + pd + bs + gp, pyp + pd, bs, ICON_I_ROT_R, icc, clx, cly, clw, clh, &cnt))
-                inspector_rotate(+1);
+            float bx = pxp + pd;
+            if (g_anim) {
+                int playing = !g_anim_paused && !g_anim_over;
+                if (float_button(bx, pyp + pd, bs, playing ? ICON_I_PAUSE : ICON_I_PLAY, icc,
+                                 clx, cly, clw, clh, &cnt)) {
+                    if (g_anim_over) { g_anim_over = 0; g_anim_turns = 0; g_anim_paused = 0; }
+                    else g_anim_paused = !g_anim_paused;
+                    g_anim_due = now_ms();   // reprise : l'image d'avance est deja prete
+                    g_dirty = 1;
+                }
+                bx += bs + gp;
+                // Pas a pas : met en pause et demande l'image voisine. Des clics rapproches
+                // s'enchainent depuis la derniere DEMANDEE, pas depuis l'image encore affichee.
+                for (int k = 0; k < 2; k++) {
+                    if (float_button(bx, pyp + pd, bs, k ? ICON_I_NEXT : ICON_I_PREV, icc,
+                                     clx, cly, clw, clh, &cnt) && g_anim_n > 0) {
+                        int from = g_anim_want >= 0 ? g_anim_want : g_anim_idx;
+                        int to = (from + (k ? 1 : g_anim_n - 1)) % g_anim_n;
+                        g_anim_paused = 1;
+                        g_anim_over = 0;
+                        g_anim_want = to;
+                        animimg_seek(g_anim, to);
+                        g_dirty = 1;
+                    }
+                    bx += bs + (k ? 0.0f : gp);
+                }
+                if (show_num) {
+                    float tw = font_text_width(&g_menu_font, num);
+                    font_emit_text(&g_small_arena, &g_menu_font, num,
+                                   (float)(int)(bx + (numw - tw) * 0.5f + 0.5f),
+                                   pyp + (ph2 - g_menu_font.line_height) * 0.5f,
+                                   icc.r, icc.g, icc.b, icc.a, clx, cly, clw, clh);   // bande small : pas compte
+                    bx += numw;
+                }
+                if (show_rot) {
+                    Color sc = icc; sc.a = 0.30f;
+                    cnt += push_rect(&g_frame_arena, (float)(int)(bx + sepw * 0.5f), pyp + ph2 * 0.25f,
+                                     1.0f, ph2 * 0.5f, COL(sc), 0.0f, clx, cly, clw, clh);
+                    bx += sepw;
+                }
+            }
+            if (show_rot) {
+                if (float_button(bx, pyp + pd, bs, ICON_I_ROT_L, icc, clx, cly, clw, clh, &cnt))
+                    inspector_rotate(-1);
+                if (float_button(bx + bs + gp, pyp + pd, bs, ICON_I_ROT_R, icc, clx, cly, clw, clh, &cnt))
+                    inspector_rotate(+1);
+            }
         }
 
         if (g_pdf_pages > 0) {   // "Page x/N" (la molette tourne les pages)

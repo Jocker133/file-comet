@@ -27,6 +27,7 @@
 #include "itemorder.h"
 #include "prof.h"
 #include "pool.h"
+#include "animframes.h"
 #include <stdint.h>
 #include <wchar.h>
 #include <psapi.h>     // GetProcessMemoryInfo (pic de memoire engagee)
@@ -1625,6 +1626,160 @@ static void test_i18n_langid(void) {
 }
 
 // Pluriels : la regle de chaque langue, et des textes a formes coherents avec elle.
+// --- Images animees : composition (animframes.c) ----------------------------------------------
+static void px_set(unsigned char *p, int b, int g, int r, int a) {
+    p[0] = (unsigned char)b; p[1] = (unsigned char)g; p[2] = (unsigned char)r; p[3] = (unsigned char)a;
+}
+static int px_is(const unsigned char *p, int b, int g, int r, int a) {
+    return p[0] == b && p[1] == g && p[2] == r && p[3] == a;
+}
+// Ecrit un bloc RIFF dans `d` ; renvoie la taille ecrite (bourrage compris).
+static size_t wchunk(unsigned char *d, const char *tag, const unsigned char *data, unsigned n) {
+    memcpy(d, tag, 4);
+    d[4] = (unsigned char)n; d[5] = (unsigned char)(n >> 8); d[6] = (unsigned char)(n >> 16); d[7] = (unsigned char)(n >> 24);
+    memcpy(d + 8, data, n);
+    if (n & 1) d[8 + n] = 0;
+    return 8 + n + (n & 1);
+}
+static void w24(unsigned char *p, unsigned v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); p[2] = (unsigned char)(v >> 16); }
+
+static void test_animframes(void) {
+    // Delais : nul ou quasi nul -> 100 ms, comme les navigateurs.
+    CHECK_EQ(anim_delay_ms(0), 100);
+    CHECK_EQ(anim_delay_ms(10), 100);
+    CHECK_EQ(anim_delay_ms(20), 20);
+
+    // Toile 4x3 transparente ; une image 2x2 posee en (3, 2) deborde : seul (3, 2) est touche.
+    unsigned char cv[4 * 3 * 4], src[2 * 2 * 4];
+    memset(cv, 0, sizeof(cv));
+    for (int i = 0; i < 4; i++) px_set(src + i * 4, 10, 20, 30, 255);
+    anim_put(cv, 4, 3, src, 3, 2, 2, 2, ANIM_PUT_COPY);
+    CHECK(px_is(cv + (2 * 4 + 3) * 4, 10, 20, 30, 255));
+    CHECK(px_is(cv + (2 * 4 + 2) * 4, 0, 0, 0, 0));
+    CHECK(px_is(cv + (1 * 4 + 3) * 4, 0, 0, 0, 0));
+    // Hors toile (negatif) : seule la partie visible est posee.
+    anim_put(cv, 4, 3, src, -1, -1, 2, 2, ANIM_PUT_COPY);
+    CHECK(px_is(cv, 10, 20, 30, 255));
+    CHECK(px_is(cv + 4, 0, 0, 0, 0));
+
+    // GIF : un pixel transparent ne pose RIEN ; COPY : il perce la toile.
+    memset(cv, 0, sizeof(cv));
+    px_set(cv, 1, 2, 3, 255);
+    px_set(src, 0, 0, 0, 0);
+    anim_put(cv, 4, 3, src, 0, 0, 2, 2, ANIM_PUT_GIF);
+    CHECK(px_is(cv, 1, 2, 3, 255));
+    CHECK(px_is(cv + 4, 10, 20, 30, 255));
+    anim_put(cv, 4, 3, src, 0, 0, 2, 2, ANIM_PUT_COPY);
+    CHECK(px_is(cv, 0, 0, 0, 0));
+
+    // Melange : un rouge a demi transparent sur du TRANSPARENT reste rouge (pas a demi noir) ;
+    // sur du bleu opaque, il donne un violet opaque.
+    unsigned char one[4];
+    memset(cv, 0, sizeof(cv));
+    px_set(one, 0, 0, 255, 128);
+    anim_put(cv, 4, 3, one, 0, 0, 1, 1, ANIM_PUT_BLEND);
+    CHECK(px_is(cv, 0, 0, 255, 128));
+    px_set(cv, 255, 0, 0, 255);
+    anim_put(cv, 4, 3, one, 0, 0, 1, 1, ANIM_PUT_BLEND);
+    CHECK(cv[3] == 255 && cv[2] == 128 && cv[0] == 127 && cv[1] == 0);
+    // Melange d'un pixel transparent : rien ne change.
+    px_set(one, 9, 9, 9, 0);
+    anim_put(cv, 4, 3, one, 0, 0, 1, 1, ANIM_PUT_BLEND);
+    CHECK(cv[3] == 255 && cv[2] == 128);
+
+    // Effacement borne a la toile.
+    for (int i = 0; i < 12; i++) px_set(cv + i * 4, 5, 5, 5, 255);
+    anim_clear_rect(cv, 4, 3, 2, 1, 10, 10);
+    CHECK(px_is(cv + (1 * 4 + 2) * 4, 0, 0, 0, 0));
+    CHECK(px_is(cv + (2 * 4 + 3) * 4, 0, 0, 0, 0));
+    CHECK(px_is(cv + (1 * 4 + 1) * 4, 5, 5, 5, 255));
+    CHECK(px_is(cv + (0 * 4 + 3) * 4, 5, 5, 5, 255));
+
+    // Rotation d'une image 3x2 (pixel = numero) : horaire, demi-tour, antihoraire, et 4 quarts
+    // de tour ramenent l'image.
+    unsigned char im[3 * 2 * 4], r1[3 * 2 * 4], r2[3 * 2 * 4];
+    for (int i = 0; i < 6; i++) px_set(im + i * 4, i, 0, 0, 255);
+    anim_rotate(im, 3, 2, 1, r1);              // 2 x 3 : la colonne de gauche devient la ligne du haut, lue de bas en haut
+    CHECK(r1[0] == 3 && r1[4] == 0 && r1[8] == 4 && r1[12] == 1 && r1[16] == 5 && r1[20] == 2);
+    anim_rotate(im, 3, 2, 2, r2);
+    CHECK(r2[0] == 5 && r2[20] == 0 && r2[8] == 3);
+    anim_rotate(im, 3, 2, 3, r2);              // antihoraire : coin haut-gauche = haut-droit d'origine
+    CHECK(r2[0] == 2 && r2[4] == 5 && r2[20] == 3);
+    anim_rotate(r1, 2, 3, 1, r2);              // 2 quarts = demi-tour
+    CHECK(r2[0] == 5 && r2[20] == 0);
+    {
+        unsigned char a[24], b[24];
+        anim_rotate(r2, 3, 2, 1, a);
+        anim_rotate(a, 2, 3, 1, b);           // 4 quarts au total
+        CHECK(memcmp(b, im, 24) == 0);
+    }
+
+    // --- WebP anime : un fichier de deux images (VP8L factice, puis ALPH + VP8) ---
+    unsigned char f[512], tmp[64];
+    size_t o = 12;
+    memcpy(f, "RIFF", 4); memcpy(f + 8, "WEBP", 4);
+    memset(tmp, 0, sizeof(tmp));
+    tmp[0] = 0x12; w24(tmp + 4, 99); w24(tmp + 7, 49);           // anime + alpha, 100 x 50
+    o += wchunk(f + o, "VP8X", tmp, 10);
+    memset(tmp, 0, sizeof(tmp)); tmp[4] = 3;                      // 3 tours
+    o += wchunk(f + o, "ANIM", tmp, 6);
+    {   // image 1 : en (10, 20), 30 x 40, 70 ms, melange, effacee ensuite ; VP8L de 5 octets
+        unsigned char fr[64]; size_t n = 16;
+        memset(fr, 0, sizeof(fr));
+        w24(fr, 5); w24(fr + 3, 10); w24(fr + 6, 29); w24(fr + 9, 39); w24(fr + 12, 70); fr[15] = 0x01;
+        unsigned char l[5] = { 0x2f, 1, 2, 3, 4 };
+        n += wchunk(fr + n, "VP8L", l, 5);
+        o += wchunk(f + o, "ANMF", fr, (unsigned)n);
+    }
+    size_t second = o;
+    {   // image 2 : en (0, 0), 100 x 50, 0 ms, SANS melange ; un bloc inconnu, ALPH, puis VP8
+        unsigned char fr[96]; size_t n = 16;
+        memset(fr, 0, sizeof(fr));
+        w24(fr + 6, 99); w24(fr + 9, 49); fr[15] = 0x02;
+        unsigned char x[3] = { 7, 7, 7 }, al[3] = { 0xA1, 0xA2, 0xA3 }, vp[4] = { 0xB1, 0xB2, 0xB3, 0xB4 };
+        n += wchunk(fr + n, "XYZW", x, 3);
+        n += wchunk(fr + n, "ALPH", al, 3);
+        n += wchunk(fr + n, "VP8 ", vp, 4);
+        o += wchunk(f + o, "ANMF", fr, (unsigned)n);
+    }
+    f[4] = (unsigned char)(o - 8); f[5] = (unsigned char)((o - 8) >> 8); f[6] = 0; f[7] = 0;
+
+    WebpAnim wa; WebpFrame wf[4];
+    CHECK_EQ(webp_anim_parse(f, o, &wa, NULL, 0), 2);             // compter seulement
+    CHECK_EQ(webp_anim_parse(f, o, &wa, wf, 4), 2);
+    CHECK(wa.w == 100 && wa.h == 50 && wa.loops == 3 && wa.nframes == 2);
+    CHECK(wf[0].x == 10 && wf[0].y == 20 && wf[0].w == 30 && wf[0].h == 40);
+    CHECK(wf[0].dur_ms == 70 && wf[0].blend == 1 && wf[0].dispose == 1);
+    CHECK(wf[1].x == 0 && wf[1].w == 100 && wf[1].h == 50 && wf[1].blend == 0 && wf[1].dispose == 0);
+    // Fichier tronque au milieu de la 2e image : la 1re reste lisible.
+    CHECK_EQ(webp_anim_parse(f, second + 10, &wa, wf, 4), 1);
+    // Pas un WebP / pas anime.
+    CHECK_EQ(webp_anim_parse((const unsigned char *)"RIFF\0\0\0\0WEBQ", 12, &wa, NULL, 0), 0);
+    {
+        unsigned char g[64]; memcpy(g, f, 12);
+        memset(tmp, 0, sizeof(tmp)); tmp[0] = 0x10; w24(tmp + 4, 9); w24(tmp + 7, 9);   // alpha seul
+        size_t q = 12 + wchunk(g + 12, "VP8X", tmp, 10);
+        g[4] = (unsigned char)(q - 8);
+        CHECK_EQ(webp_anim_parse(g, q, &wa, NULL, 0), 0);
+    }
+
+    // Image fixe reconstituee.
+    webp_anim_parse(f, o, &wa, wf, 4);
+    unsigned char st[256];
+    size_t n1 = webp_frame_still(f, o, &wf[0], st, sizeof(st));   // VP8L : RIFF + VP8L seul
+    CHECK_EQ(n1, 12 + 8 + 6);
+    CHECK(memcmp(st, "RIFF", 4) == 0 && memcmp(st + 8, "WEBP", 4) == 0 && memcmp(st + 12, "VP8L", 4) == 0);
+    CHECK_EQ(st[4], n1 - 8);
+    CHECK(st[20] == 0x2f && st[24] == 4 && st[25] == 0);          // donnees puis bourrage nul
+    size_t n2 = webp_frame_still(f, o, &wf[1], st, sizeof(st));   // ALPH + VP8 : en-tete etendu
+    CHECK_EQ(n2, 12 + 18 + 12 + 12);
+    CHECK(memcmp(st + 12, "VP8X", 4) == 0 && st[20] == 0x10);
+    CHECK(st[24] == 99 && st[27] == 49);                          // 100 x 50 (moins un)
+    CHECK(memcmp(st + 30, "ALPH", 4) == 0 && memcmp(st + 42, "VP8 ", 4) == 0);
+    CHECK(st[50] == 0xB1 && st[53] == 0xB4);
+    CHECK_EQ(webp_frame_still(f, o, &wf[1], st, 20), 0);          // place insuffisante
+}
+
 static void test_i18n_plural(void) {
     // Le zero est au PLURIEL partout sauf en francais ("0 element" / "0 elementos").
     CHECK_EQ(i18n_plural_form(LANG_FR, 0), 0); CHECK_EQ(i18n_plural_form(LANG_FR, 1), 0);
@@ -2873,6 +3028,7 @@ int main(void) {
     RUN_TEST(test_i18n_completeness_en);
     RUN_TEST(test_i18n_langid);
     RUN_TEST(test_i18n_plural);
+    RUN_TEST(test_animframes);
     RUN_TEST(test_i18n_completeness_all);
 
     RUN_TEST(test_zip_inflate_stored);
