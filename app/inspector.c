@@ -18,6 +18,7 @@
 #include "inspector.h"
 #include "zipfmt.h"   // preview des entrees d'archive .zip (copie extraite dans %TEMP%)
 #include "animimg.h"  // GIF / WebP animes : lecture dans un fil a part
+#include "videoplay.h" // videos : Media Foundation
 #include "app.h"
 #include "ui_state.h"
 #include "ui.h"           // push_rect, push_shadow, shape_clip_clamp
@@ -200,6 +201,24 @@ static int    g_anim_want    = -1;   // image demandee pas a pas (-1 = aucune)
 static int    g_anim_waiting = 0;    // l'heure est passee avant que le fil ait fini : il reveillera
 static int    g_anim_start   = 0;    // image de reprise au prochain chargement (rotation)
 static double g_anim_due     = 0.0;  // heure de la prochaine image
+
+// --- VIDEO : cf. videoplay.h ---------------------------------------------------------------
+// Meme texture d'apercu que les images. Elle est a la taille AFFICHEE (g_vid_tw x g_vid_th),
+// pas a celle du fichier, qui reste dans g_img_w / g_img_h pour la mise en page et le zoom :
+// le dessin echantillonne la texture en coordonnees 0..1, sa resolution ne change rien a la
+// place qu'elle occupe.
+static VideoPlay *g_vid = NULL;
+static int    g_vid_error   = 0;     // lecture impossible : le dire sous l'icone
+static int    g_vid_started = 0;     // lancee au moins une fois : le grand bouton disparait
+static int    g_vid_tw = 0, g_vid_th = 0;
+static int    g_vid_seek_drag = 0;   // glissement sur la barre de temps
+static int    g_vid_resume = 0;      // relancer la lecture au lacher de la barre
+static double g_vid_drag_t = 0.0;    // position montree pendant le glissement
+static float  g_vid_bar_x, g_vid_bar_y, g_vid_bar_w, g_vid_bar_h;   // barre de temps (hit-test)
+// En lecture, la boucle se reveille a ce rythme pour demander au moteur s'il a une image
+// nouvelle ; elle ne dessine que s'il en a une. Un reveil sans rendu coute quelques
+// microsecondes ; dessiner a chaque reveil couterait une frame entiere.
+#define VIDEO_POLL_MS 4.0
 static HWND     g_prop_hwnd;         // (definis plus bas) : le message qui reveille la boucle
 static unsigned g_prop_msg;
 
@@ -207,6 +226,8 @@ static unsigned g_prop_msg;
 
 static void drop_image(void) {
     if (g_anim) { animimg_close(g_anim); g_anim = NULL; }
+    if (g_vid)  { video_close(g_vid); g_vid = NULL; }   // arrete aussi le son
+    g_vid_error = 0; g_vid_seek_drag = 0; g_vid_tw = g_vid_th = 0;
     g_anim_n = 0; g_anim_want = -1; g_anim_waiting = 0;
     if (g_tex) { renderer_texture_destroy(g_tex); renderer_set_preview(0); g_tex = 0; }
     g_img_w = g_img_h = 0;
@@ -938,6 +959,7 @@ static void props_pump(void) {
 void inspector_set_selection(int nsel, int ndirs, int nfiles,
                              unsigned long long total, int total_known,
                              const InspSelType *types, int ntypes) {
+    if (nsel > 1 && g_vid) video_pause(g_vid);   // le recapitulatif remplace la video
     if (ntypes < 0) ntypes = 0;
     if (ntypes > INSP_SEL_TYPES_MAX) ntypes = INSP_SEL_TYPES_MAX;
     // Rien de neuf : ne pas salir la frame. Le recapitulatif est recalcule par main.c des que
@@ -969,8 +991,9 @@ void inspector_set_sel_sort(int m) { g_sel_sort = (m == 1) ? 1 : 0; }
 
 
 int  inspector_is_open(void) { return g_open; }
-void inspector_close(void)   { g_open = 0; }
-void inspector_toggle(void)  { g_open = !g_open; }
+// Une video qui disparait de l'ecran s'arrete : on n'entend pas un apercu qu'on ne voit plus.
+void inspector_close(void)   { g_open = 0; if (g_vid) video_pause(g_vid); }
+void inspector_toggle(void)  { g_open = !g_open; if (!g_open && g_vid) video_pause(g_vid); }
 
 // Le watcher a vu `dir` changer : si le fichier AFFICHE est dedans, oublie le memo ->
 // inspector_set_file (appele chaque frame avec la selection courante) rechargera tout
@@ -992,6 +1015,14 @@ void inspector_toggle(void)  { g_open = !g_open; }
 static double g_reload_quiet    = 0.0;   // instant a partir duquel on peut relire (0 = rien en attente)
 static double g_reload_deadline = 0.0;
 
+static int g_reload_force = 0;   // recharger a la prochaine frame, sans attendre (perte du GPU)
+
+static void reload_arm(void) {
+    double now = now_ms();
+    g_reload_quiet = now + RELOAD_QUIET_MS;
+    if (g_reload_deadline == 0.0) g_reload_deadline = now + RELOAD_MAX_MS;
+}
+
 void inspector_file_changed(const char *dir) {
     if (!g_path[0] || !dir || !dir[0]) return;
     const char *bs = strrchr(g_path, '\\');
@@ -1000,10 +1031,18 @@ void inspector_file_changed(const char *dir) {
     size_t dl = strlen(dir);
     while (dl > 1 && (dir[dl - 1] == '\\' || dir[dl - 1] == '/')) dl--;   // normalise
     if (dl != pl || _strnicmp(g_path, dir, dl) != 0) return;   // pas notre dossier
+    reload_arm();
+}
 
-    double now = now_ms();
-    g_reload_quiet = now + RELOAD_QUIET_MS;
-    if (g_reload_deadline == 0.0) g_reload_deadline = now + RELOAD_MAX_MS;
+// Le fichier AFFICHE a change (ou l'archive qui le contient). Un voisin qui bouge -- un
+// telechargement en cours dans le meme dossier -- ne doit pas relire l'apercu : pour une video,
+// ce serait la ramener au debut toutes les deux secondes.
+void inspector_file_touched(const char *path) {
+    if (!g_path[0] || !path || !path[0]) return;
+    size_t n = strlen(path);
+    if (_stricmp(g_path, path) != 0 &&
+        !(_strnicmp(g_path, path, n) == 0 && g_path[n] == '\\')) return;
+    reload_arm();
 }
 
 // 1 tant qu'un rechargement attend son heure. Indispensable : sans frame, pas de pump, et le
@@ -1043,32 +1082,165 @@ static int anim_pump(void) {
 }
 
 double inspector_due_in_ms(void) {
+    if (g_vid && g_open && g_sel_n <= 1 && (video_playing(g_vid) || g_vid_seek_drag))
+        return video_frame_due(g_vid) ? 0.0 : VIDEO_POLL_MS;
     if (!anim_visible() || g_anim_waiting || g_anim_want >= 0 || g_anim_paused || g_anim_over)
         return -1.0;
     double d = g_anim_due - now_ms();
     return d < 0.0 ? 0.0 : d;
 }
 
+// --- Video ---------------------------------------------------------------------------------
+static int is_video_name(const char *name) {
+    static const char *const ext[] = { ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv",
+                                       ".asf", ".mpg", ".mpeg", ".mts", ".m2ts", ".ts", ".3gp", ".3g2" };
+    const char *dot = strrchr(name, '.');
+    if (!dot) return 0;
+    for (int i = 0; i < (int)(sizeof(ext) / sizeof(ext[0])); i++)
+        if (_stricmp(dot, ext[i]) == 0) return 1;
+    return 0;
+}
+
+// Lance le chargement ; l'image arrive plus tard (video_pump). Jusque-la, l'apercu montre
+// l'icone du fichier -- c'est aussi ce qui reste si la video ne peut pas etre lue.
+static void load_video(const wchar_t *wpath) {
+    g_vid_started = 0;
+    g_vid = video_open(wpath, g_prop_hwnd, g_prop_msg);
+    if (!g_vid) { g_vid_error = 1; return; }
+    video_set_muted(g_vid, g_video_muted);
+}
+
+// Taille de transfert : celle a laquelle la video est MONTREE (mesuree a la frame precedente),
+// jamais plus que le fichier. Arrondie a 32 px : redimensionner le panneau ne doit pas
+// recreer les textures a chaque pixel.
+static void video_target(int *tw, int *th) {
+    int w = g_img_w, h = g_img_h;
+    float sw = g_shown_w > 1.0f ? g_shown_w : 1280.0f;
+    int want = ((int)(sw + 31.0f) / 32) * 32;
+    if (want < w) w = want;
+    if (w < 16) w = 16;
+    h = (int)((double)w * g_img_h / g_img_w + 0.5);
+    if (h < 16) h = 16;
+    *tw = w; *th = h;
+}
+
+// Par frame, AVANT le dessin : etat du moteur, puis image nouvelle s'il y en a une.
+static void video_pump(void) {
+    if (!g_vid) return;
+    int st = video_state(g_vid);
+    if (st == VID_ERROR) {
+        video_close(g_vid); g_vid = NULL;
+        g_vid_error = 1;
+        if (g_tex) { renderer_texture_destroy(g_tex); renderer_set_preview(0); g_tex = 0; }
+        g_img_w = g_img_h = 0;
+        return;
+    }
+    if (st != VID_READY) return;
+    if (g_img_w == 0) {   // dimensions tout juste connues
+        int w = 0, h = 0;
+        if (!video_size(g_vid, &w, &h)) return;
+        g_img_w = w; g_img_h = h;
+        g_img_scale = 1.0f;
+        g_ext_capture = 1;
+        if (g_video_autoplay) { video_play(g_vid); g_vid_started = 1; }
+    }
+    int tw, th;
+    video_target(&tw, &th);
+    int resized = g_tex && (tw != g_vid_tw || th != g_vid_th);
+    if (!resized && !video_frame_due(g_vid)) return;
+    const unsigned char *px = video_grab(g_vid, tw, th);
+    if (!px) return;
+    if (!g_tex || resized) {
+        int first = !g_tex;
+        if (g_tex) { renderer_texture_destroy(g_tex); g_tex = 0; }
+        g_tex = renderer_texture_create(tw, th, RTEX_BGRA_MIPS);
+        if (!g_tex) return;
+        g_vid_tw = tw; g_vid_th = th;
+        if (first) g_img_luma = image_luma(px, tw, th);
+    }
+    renderer_texture_update(g_tex, 0, 0, tw, th, px);
+    renderer_texture_gen_mips(g_tex);
+}
+
+static void fmt_time(double s, int hours, char *o, size_t n) {
+    long t = (long)(s < 0.0 ? 0.0 : s);
+    if (hours) snprintf(o, n, "%ld:%02ld:%02ld", t / 3600, (t / 60) % 60, t % 60);
+    else       snprintf(o, n, "%ld:%02ld", t / 60, t % 60);
+}
+
+// --- Barre de temps : glissement relaye par main.c (capture de la souris) ---
+static double seek_t_at(int mx) {
+    double d = video_duration(g_vid);
+    if (d <= 0.0 || g_vid_bar_w <= 0.0f) return 0.0;
+    double f = ((double)mx - g_vid_bar_x) / g_vid_bar_w;
+    if (f < 0.0) f = 0.0;
+    if (f > 1.0) f = 1.0;
+    return f * d;
+}
+int inspector_seek_at(int mx, int my) {
+    return g_vid && g_tex && g_open && g_vid_bar_w > 0.0f && video_duration(g_vid) > 0.0 &&
+           mx >= g_vid_bar_x - 4.0f && mx < g_vid_bar_x + g_vid_bar_w + 4.0f &&
+           my >= g_vid_bar_y && my < g_vid_bar_y + g_vid_bar_h;
+}
+// La lecture se suspend pendant qu'on cherche : sinon la position avancerait sous la souris.
+void inspector_seek_down(int mx, int my) {
+    (void)my;
+    if (!g_vid) return;
+    g_vid_resume = video_playing(g_vid);
+    video_pause(g_vid);
+    g_vid_seek_drag = 1;
+    g_vid_drag_t = seek_t_at(mx);
+    video_seek(g_vid, g_vid_drag_t, 1);
+}
+void inspector_seek_move(int mx, int my) {
+    (void)my;
+    if (!g_vid || !g_vid_seek_drag) return;
+    double t = seek_t_at(mx);
+    if (t != g_vid_drag_t) { g_vid_drag_t = t; video_seek(g_vid, t, 1); }   // approche : suit la souris
+}
+void inspector_seek_up(void) {
+    if (!g_vid || !g_vid_seek_drag) { g_vid_seek_drag = 0; return; }
+    g_vid_seek_drag = 0;
+    video_seek(g_vid, g_vid_drag_t, 0);   // position exacte au lacher
+    if (g_vid_resume) { video_play(g_vid); g_vid_started = 1; }
+}
+
 // A appeler une fois par frame. Rend 1 si l'apercu doit etre redessine.
+// Relit le fichier affiche, EN PLACE. Vider la memoire du chemin en comptant sur le prochain
+// inspector_set_file ne marchait pas : main.c ne le rappelle qu'au CHANGEMENT de selection, et
+// l'apercu restait vide jusqu'au clic suivant.
+static void reload_in_place(void) {
+    char p[1024], n[768], t[48];
+    if (!g_path[0]) return;
+    snprintf(p, sizeof(p), "%s", g_path);
+    snprintf(n, sizeof(n), "%s", g_name);
+    snprintf(t, sizeof(t), "%s", g_type);
+    int d = g_is_dir;
+    unsigned long long sz = g_size;
+    g_path[0] = 0;   // sinon set_file reconnaitrait le meme fichier et ne ferait rien
+    inspector_set_file(p, n, t, d, sz);
+}
+
 int inspector_pump(void) {
     tile_pump();   // une tuile prete monte en texture (independant du rechargement)
+    if (g_reload_force) { g_reload_force = 0; reload_in_place(); return 1; }
     if (g_reload_quiet == 0.0) return 0;
     double now = now_ms();
     if (now < g_reload_quiet && now < g_reload_deadline) return 0;
     g_reload_quiet = g_reload_deadline = 0.0;
-    drop_image();
-    g_path[0] = 0;   // memo vide -> le prochain set_file recharge le fichier selectionne
+    reload_in_place();
     return 1;
 }
 
 // Apres une PERTE du device GPU : notre handle de texture est mort (et son slot sera
 // REUTILISE par les nouveaux atlas -- le garder afficherait l'atlas de glyphes en guise
-// d'image). On oublie tout ; g_path vide -> le prochain inspector_set_file recharge.
+// d'image). On oublie tout, et la frame suivante -- sur le nouveau device -- relit le fichier.
 void inspector_gpu_reset(void) {
     if (g_anim) { animimg_close(g_anim); g_anim = NULL; }
+    if (g_vid)  { video_close(g_vid); g_vid = NULL; }
     g_tex = 0;
     renderer_set_preview(0);
-    g_path[0] = 0;
+    g_reload_force = 1;
 }
 
 void inspector_set_file(const char *abs_path, const char *name,
@@ -1118,6 +1290,8 @@ void inspector_set_file(const char *abs_path, const char *name,
         const char *dot = strrchr(name, '.');
         if (dot && _stricmp(dot, ".pdf") == 0) {
             load_pdf_page(wpath, 0);
+        } else if (is_video_name(name)) {
+            load_video(wpath);
         } else {
             load_image(wpath);
             // Un fichier ou la recherche a trouve du texte EST du texte, quelle que soit son
@@ -1712,6 +1886,7 @@ int inspector_build_emit(const Theme *th, int w, int h) {
     // est deja dans une frame qui dessine (redemander doublait les rendus : 24 par seconde
     // mesures pour une animation a 12,5 images).
     anim_pump();
+    video_pump();
     int cnt = 0;
     float fw = (float)w, fh = (float)h;
     float dpi = g_dpi_scale;
@@ -2161,6 +2336,13 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         cnt += font_emit_text(&g_frame_arena, &g_font, g_name,
                               ax + (aw - nw) * 0.5f, ay + (ah - isz) * 0.42f + isz + 10.0f * dpi,
                               COL(th->text), clx, cly, clw, clh);
+        if (g_vid_error) {   // video illisible : le dire, plutot qu'une icone muette
+            const char *m = tr(STR_VID_UNSUPPORTED);
+            float mw = font_text_width(&g_font, m);
+            cnt += font_emit_text(&g_frame_arena, &g_font, m, ax + (aw - mw) * 0.5f,
+                                  ay + (ah - isz) * 0.42f + isz + 16.0f * dpi + g_font.line_height,
+                                  COL(th->text_dim), clx, cly, clw, clh);
+        }
     }
 
     // --- Badge de zoom (bas-droite), images seulement + numero de page pour un PDF ---
@@ -2192,7 +2374,112 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         // Animation : lecture/pause, image precedente/suivante et numero d'image viennent DEVANT
         // les rotations, separes par un filet. Faute de place, le numero cede d'abord, puis les
         // rotations : la lecture est ce qu'on cherche en premier sur une image qui bouge.
-        if (g_tex && g_pdf_pages == 0 && (g_img_aw > 120.0f * dpi || g_anim)) {
+        if (g_vid) {
+            float ph2 = g_menu_font.line_height + 8.0f;   // meme hauteur que le badge de zoom
+            float pd  = 2.0f * dpi;
+            float bs  = ph2 - 2.0f * pd;
+            float gp  = 6.0f * dpi;
+            double dur = video_duration(g_vid);
+            double cur = g_vid_seek_drag ? g_vid_drag_t : video_time(g_vid);
+            if (dur > 0.0 && cur > dur) cur = dur;
+            int hours = dur >= 3600.0;
+            char tc[24], td[24], tt[56], widest[56];
+            fmt_time(cur, hours, tc, sizeof(tc));
+            fmt_time(dur, hours, td, sizeof(td));
+            snprintf(tt, sizeof(tt), "%s / %s", tc, td);
+            // Largeur FIXE (chiffres les plus larges) : la barre ne doit pas bouger a chaque
+            // seconde qui passe.
+            snprintf(widest, sizeof(widest), "%s / %s", td, td);
+            for (char *c = widest; *c; c++) if (*c >= '0' && *c <= '9') *c = '0';
+            float tw = font_text_width(&g_menu_font, widest);
+            int audio = video_has_audio(g_vid);
+            // Centree, elle ne doit pas atteindre le badge de zoom (a droite) : on lui laisse la
+            // largeur du badge de CHAQUE cote.
+            float avail = g_img_aw - 2.0f * (zw + 12.0f * dpi);
+            float pw2 = avail < 560.0f * dpi ? avail : 560.0f * dpi;
+            float fixed = pd * 2.0f + bs + gp + tw + gp + (audio ? gp + bs : 0.0f);
+            int show_time = 1;
+            if (pw2 - fixed < 60.0f * dpi) { show_time = 0; fixed -= tw + gp; }   // le temps cede
+            float barw = pw2 - fixed;
+            if (barw < 24.0f * dpi) { barw = 24.0f * dpi; pw2 = fixed + barw; }
+            float pxp = (float)(int)(g_img_ax + (g_img_aw - pw2) * 0.5f + 0.5f);
+            float pyp = (float)(int)(g_iy + g_ih - ph2 - 6.0f + 0.5f);
+            float bcx = pxp + pw2 * 0.5f, bcy = pyp + ph2 * 0.5f;
+            int   over_img = (g_shown_w > 0.0f &&
+                              bcx >= g_shown_x && bcx < g_shown_x + g_shown_w &&
+                              bcy >= g_shown_y && bcy < g_shown_y + g_shown_h);
+            int   dark = over_img ? (g_img_luma < 0.5f) : g_dark_bg;
+            Color pill = dark ? (Color){ 1.0f, 1.0f, 1.0f, 0.88f } : (Color){ 0.0f, 0.0f, 0.0f, 0.96f };
+            Color icc  = dark ? (Color){ 0.11f, 0.11f, 0.12f, 1.0f } : (Color){ 1.0f, 1.0f, 1.0f, 1.0f };
+            cnt += push_rect(&g_frame_arena, pxp, pyp, pw2, ph2, COL(pill), ph2 * 0.5f,
+                             clx, cly, clw, clh);
+            float bx = pxp + pd;
+            int playing = video_playing(g_vid);
+            if (float_button(bx, pyp + pd, bs, playing ? ICON_I_PAUSE : ICON_I_PLAY, icc,
+                             clx, cly, clw, clh, &cnt)) {
+                if (playing) video_pause(g_vid);
+                else { video_play(g_vid); g_vid_started = 1; }
+                g_dirty = 1;
+            }
+            bx += bs + gp;
+            if (show_time) {
+                font_emit_text(&g_small_arena, &g_menu_font, tt, bx,
+                               pyp + (ph2 - g_menu_font.line_height) * 0.5f,
+                               icc.r, icc.g, icc.b, icc.a, clx, cly, clw, clh);   // bande small : pas compte
+                bx += tw + gp;
+            }
+            // Barre de temps : piste, partie lue (accent), poignee. La zone sensible prend toute
+            // la hauteur de la pastille -- une piste de 4 px se viserait mal.
+            g_vid_bar_x = bx; g_vid_bar_y = pyp; g_vid_bar_w = barw; g_vid_bar_h = ph2;
+            float trh = (float)(int)(4.0f * dpi + 0.5f);
+            float try_ = (float)(int)(pyp + (ph2 - trh) * 0.5f + 0.5f);
+            float frac = dur > 0.0 ? (float)(cur / dur) : 0.0f;
+            int bar_hov = inspector_seek_at(g_mouse_x, g_mouse_y);
+            Color trc = icc; trc.a = 0.30f;
+            cnt += push_rect(&g_frame_arena, bx, try_, barw, trh, COL(trc), trh * 0.5f, clx, cly, clw, clh);
+            if (frac > 0.0f)
+                cnt += push_rect(&g_frame_arena, bx, try_, barw * frac, trh, COL(th->accent), trh * 0.5f,
+                                 clx, cly, clw, clh);
+            float kr = (bar_hov || g_vid_seek_drag ? 6.0f : 5.0f) * dpi;
+            float kx = (float)(int)(bx + barw * frac + 0.5f), ky = pyp + ph2 * 0.5f;
+            cnt += push_rect(&g_frame_arena, kx - kr, ky - kr, kr * 2.0f, kr * 2.0f, COL(icc), kr,
+                             clx, cly, clw, clh);
+            if (bar_hov) g_hover_link = 1;
+            bx += barw + gp;
+            if (audio && float_button(bx, pyp + pd, bs, g_video_muted ? ICON_I_MUTE : ICON_I_VOLUME, icc,
+                                      clx, cly, clw, clh, &cnt)) {
+                g_video_muted = !g_video_muted;   // vaut pour les videos suivantes aussi
+                video_set_muted(g_vid, g_video_muted);
+                settings_mark_dirty();
+                g_dirty = 1;
+            }
+
+            // Grand bouton de lecture, au centre de la partie VISIBLE de l'image, tant que la
+            // video n'a pas ete lancee -- et de nouveau a la fin, pour la revoir.
+            if (!playing && !g_vid_seek_drag && (!g_vid_started || video_ended(g_vid)) && g_shown_w > 0.0f) {
+                float vx0 = g_shown_x > g_img_ax ? g_shown_x : g_img_ax;
+                float vy0 = g_shown_y > g_img_ay ? g_shown_y : g_img_ay;
+                float vx1 = g_shown_x + g_shown_w < g_img_ax + g_img_aw ? g_shown_x + g_shown_w : g_img_ax + g_img_aw;
+                float vy1 = g_shown_y + g_shown_h < g_img_ay + g_img_ah ? g_shown_y + g_shown_h : g_img_ay + g_img_ah;
+                float r = 32.0f * dpi;
+                if (vx1 - vx0 > r * 2.5f && vy1 - vy0 > r * 2.5f) {
+                    float cx = (float)(int)((vx0 + vx1) * 0.5f), cy = (float)(int)((vy0 + vy1) * 0.5f);
+                    float dx = (float)g_mouse_x - cx, dy = (float)g_mouse_y - cy;
+                    int hov = dx * dx + dy * dy <= r * r;
+                    Color bg = { 0.0f, 0.0f, 0.0f, hov ? 0.72f : 0.55f };
+                    cnt += push_rect(&g_frame_arena, cx - r, cy - r, r * 2.0f, r * 2.0f, COL(bg), r,
+                                     clx, cly, clw, clh);
+                    // Le triangle est decale vers la droite : centre sur sa boite, il parait
+                    // pousse a gauche (sa masse est a gauche, sa pointe a droite).
+                    cnt += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_I_PLAY, cx - r + 3.0f * dpi, cy - r,
+                                                r * 2.0f, r * 2.0f, r * 0.85f, 1.0f, 1.0f, 1.0f, 1.0f,
+                                                clx, cly, clw, clh);
+                    if (hov) g_hover_link = 1;
+                    if (hov && g_click) { video_play(g_vid); g_vid_started = 1; g_dirty = 1; }
+                }
+            }
+        }
+        if (g_tex && !g_vid && g_pdf_pages == 0 && (g_img_aw > 120.0f * dpi || g_anim)) {
             float ph2 = g_menu_font.line_height + 8.0f;   // meme hauteur que le badge de zoom
             float pd  = 2.0f * dpi;
             float bs  = ph2 - 2.0f * pd;

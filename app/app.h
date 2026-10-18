@@ -249,6 +249,8 @@ extern int       g_alt_rows;            // fond alterne une ligne sur deux
 extern int       g_hover_underline;     // souligne le nom de la ligne survolee
 extern int       g_overscroll;          // defilement au-dela du dernier element
 extern int       g_dblclick_parent;     // double-clic dans le vide = remonter au parent
+extern int       g_video_autoplay;      // apercu : une video demarre des sa selection
+extern int       g_video_muted;         // apercu : son des videos coupe (memorise)
 extern int       g_show_checkboxes;     // cases a cocher de selection
 extern int       g_show_tooltips;       // infobulles au survol
 extern int       g_lang_explicit;       // 1 = langue CHOISIE ; 0 = suit celle de Windows

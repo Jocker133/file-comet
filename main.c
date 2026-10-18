@@ -261,6 +261,8 @@ int          g_alt_rows       = 0;        // fond alterne une ligne sur deux (li
 int          g_hover_underline = 0;       // souligne le nom de la ligne survolee
 int          g_overscroll     = 0;        // autorise a defiler au-dela du dernier element
 int          g_dblclick_parent = 0;       // double-clic dans le vide = remonter au parent
+int          g_video_autoplay = 0;        // apercu : la video attend un clic sur Lecture
+int          g_video_muted = 0;           // apercu : son des videos actif
 int          g_show_checkboxes = 1;       // cases a cocher de selection (survol / multi-selection)
 int          g_show_tooltips   = 1;       // infobulles au survol des boutons
 // L'utilisateur a-t-il CHOISI sa langue ? Sinon l'application suit celle de Windows -- a chaque
@@ -357,6 +359,7 @@ static float     g_hdrag_pressx = 0;   // x du press (pour le seuil d'activation
 static float     g_hdrag_grab   = 0;   // x du press - x de la colonne (accroche DANS le titre)
 static int       g_hdrag_sort   = -1;  // SortCol a appliquer au relachement (-1 = non triable)
 static int       g_insp_pan_drag = 0;  // glissement DANS l'image de l'apercu (zoom 1:1)
+static int       g_insp_seek_drag = 0; // glissement sur la barre de temps d'une video
 static int       g_hsort_req    = -1;  // demande de tri differee (posee par WM_LBUTTONUP)
 static int       g_hsort_pane   = -1;
 // REDIMENSIONNEMENT de colonnes a la souris : saisir la BARRE entre deux titres et la glisser.
@@ -1938,6 +1941,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 if (g_ready) render_frame(hwnd);
                 return 0;
             }
+            if (g_insp_seek_drag) {  // barre de temps d'une video
+                inspector_seek_move(g_mouse_x, g_mouse_y);
+                g_dirty = 1;
+                if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             if (g_insp_txt_drag) {   // selection de texte dans l'inspector
                 inspector_text_move(g_mouse_x, g_mouse_y);
                 g_dirty = 1;
@@ -2316,6 +2325,13 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (inspector_divider_at(g_mouse_x, g_mouse_y)) {
                 g_insp_drag = 1; SetCapture(hwnd); return 0;
             }
+            // 0bis-) BARRE DE TEMPS d'une video : avant l'image, qu'elle recouvre.
+            if (inspector_seek_at(g_mouse_x, g_mouse_y)) {
+                inspector_seek_down(g_mouse_x, g_mouse_y);
+                g_insp_seek_drag = 1; SetCapture(hwnd);
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             // 0bis) IMAGE de l'inspector, quand elle deborde : la deplacer. Avant la zone de
             //       texte, qui ne se recouvrent pas mais dont l'ordre fixe la priorite.
             if (inspector_pan_at(g_mouse_x, g_mouse_y)) {
@@ -2516,6 +2532,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
+            if (g_insp_seek_drag) {  // lacher de la barre de temps
+                g_insp_seek_drag = 0; ReleaseCapture();
+                inspector_seek_up();
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             if (g_insp_txt_drag) {   // fin de la selection de texte dans l'inspector
                 g_insp_txt_drag = 0; ReleaseCapture();
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
@@ -2632,6 +2654,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             g_insp_drag    = 0;      // separateur de l'inspector
             g_insp_txt_drag = 0;     // selection de texte dans l'inspector
             inspector_pan_up(); g_insp_pan_drag = 0;   // deplacement dans l'image
+            if (g_insp_seek_drag) { g_insp_seek_drag = 0; inspector_seek_up(); }   // barre de temps
             g_drag_armed   = 0;      // onglet arme
             g_drag_tab     = -1;     // onglet en glissement
             g_pdrag_armed  = 0;      // panneau arme
@@ -11549,7 +11572,7 @@ enum {
     OPT_CALC_SSD, OPT_CALC_HDD, OPT_CALC_NET, OPT_TOOLTIPS, OPT_CHECKBOXES, OPT_SINGLECLICK,
     OPT_SINGLECLICK_DIRS, OPT_HOVER_SELECT, OPT_HOVER_UNDERLINE, OPT_DBLCLICK_PARENT,
     OPT_OVERSCROLL, OPT_REVERSE_SCROLL, OPT_CHARKEY, OPT_INSPECTOR_LAYOUT, OPT_STARTUP,
-    OPT_NEWTAB
+    OPT_NEWTAB, OPT_VIDEO_AUTOPLAY
 };
 
 typedef struct {
@@ -11627,6 +11650,7 @@ static const OptRow g_optrows[] = {
 
     // --- Démarrage, disposition, moteur graphique ---
     { OPT_INSPECTOR_LAYOUT, STR_OPTL_INSPECTOR_LAYOUT, STR_OPTD_INSPECTOR_LAYOUT, 1, 1, "Auto", 0, 0 },
+    { OPT_VIDEO_AUTOPLAY, STR_OPTL_VIDEO_AUTOPLAY, STR_OPTD_VIDEO_AUTOPLAY, 0, 1, 0, 0, 0 },
     { OPT_STARTUP, STR_OPTL_STARTUP, STR_OPTD_STARTUP, 1, 1, "Last Session", 0, 0 },
     { OPT_NEWTAB, STR_OPTL_NEWTAB, STR_OPTD_NEWTAB, 1, 1, "Home", 0, 0 },
     // Pas de reglage "moteur graphique" : le backend GPU est un choix de PLATEFORME fixe a la
@@ -11657,6 +11681,7 @@ static int opt_toggle_state(int id) {
         case OPT_HOVER_UNDERLINE:  return g_hover_underline;
         case OPT_OVERSCROLL:       return g_overscroll;
         case OPT_DBLCLICK_PARENT:  return g_dblclick_parent;
+        case OPT_VIDEO_AUTOPLAY:   return g_video_autoplay;
         case OPT_CHECKBOXES:       return g_show_checkboxes;
         case OPT_TOOLTIPS:         return g_show_tooltips;
         case OPT_SHOW_EXT:         return g_show_ext;
@@ -11802,6 +11827,7 @@ static void opt_activate_id(int id, int dir) {
         case OPT_HOVER_UNDERLINE: g_hover_underline  = !g_hover_underline;  settings_mark_dirty(); break;
         case OPT_OVERSCROLL:      g_overscroll       = !g_overscroll;       settings_mark_dirty(); break;
         case OPT_DBLCLICK_PARENT: g_dblclick_parent  = !g_dblclick_parent;  settings_mark_dirty(); break;
+        case OPT_VIDEO_AUTOPLAY:  g_video_autoplay   = !g_video_autoplay;   settings_mark_dirty(); break;
         case OPT_CHECKBOXES:      g_show_checkboxes  = !g_show_checkboxes;  settings_mark_dirty(); break;
         case OPT_TOOLTIPS:        g_show_tooltips    = !g_show_tooltips;    settings_mark_dirty(); break;
         case OPT_SHOW_EXT:        g_show_ext         = !g_show_ext;         settings_mark_dirty(); break;
@@ -15059,12 +15085,15 @@ static void watcher_drain(void) {
         static char chfile[WATCH_FILES_MAX][1024];
         int flost = 0;
         int nfl = watcher_take_files(chfile, WATCH_FILES_MAX, &flost);
-        for (int f = 0; f < nfl; f++) thumbs_invalidate_file(chfile[f]);
+        for (int f = 0; f < nfl; f++) {
+            thumbs_invalidate_file(chfile[f]);
+            inspector_file_touched(chfile[f]);   // l'apercu ne se relit que pour SON fichier
+        }
 
         for (int c = 0; c < nc; c++) {
             icons_invalidate_dir(changed[c]);   // exe/lnk/ico ecrases : re-interroger leur icone
             if (flost) thumbs_invalidate_dir(changed[c]);   // detail perdu : on repasse large
-            inspector_file_changed(changed[c]); // preview du fichier affiche perimee : recharger
+            if (flost) inspector_file_changed(changed[c]);   // detail perdu : tout le dossier
             nameindex_notify_dir(changed[c]);   // index global : reconcilier ce dossier
             for (int i = 0; i < MAX_TABS; i++)
                 if (g_tab_used[i] && strcmp(g_tabs[i].dir, changed[c]) == 0) refresh_request(i);

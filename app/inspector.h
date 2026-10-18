@@ -18,7 +18,8 @@ void inspector_set_layout(int mode);
 
 void inspector_toggle(void);       // barre Espace : ouvre/ferme
 void inspector_gpu_reset(void);    // device GPU perdu : oublie la texture, rechargera
-void inspector_file_changed(const char *dir);   // le dossier du fichier affiche a change
+void inspector_file_changed(const char *dir);   // le dossier du fichier affiche a change (F5, detail perdu)
+void inspector_file_touched(const char *path);  // ce fichier precis a change (detail du veilleur)
 int  inspector_pump(void);   // (par frame) recharge quand le fichier s'est CALME ; 1 = redessiner
 int  inspector_reload_pending(void);   // 1 si un rechargement attend : garder la boucle eveillee
 // Delai avant la prochaine image d'une animation affichee (ms) ; -1 = rien a attendre (pas
@@ -99,6 +100,12 @@ void inspector_divider_move(int mx, int my);
 // --- Apercu TEXTE : selection a la souris (pour copier, pas pour editer) ---
 int  inspector_text_at(int mx, int my);    // (mx,my) est-il sur la zone de texte ?
 int  inspector_image_at(int mx, int my);   // souris sur l'image affichee (clic droit)
+
+// Barre de temps d'une video : glissement relaye par main.c (comme le deplacement ci-dessous).
+int  inspector_seek_at(int mx, int my);    // souris sur la barre de temps ?
+void inspector_seek_down(int mx, int my);  // prise : la lecture se suspend
+void inspector_seek_move(int mx, int my);  // glissement : position approchee
+void inspector_seek_up(void);              // lacher : position exacte, reprise eventuelle
 
 // Deplacement dans l'image quand elle deborde de sa zone (zoom 1:1 sur une grande image).
 int  inspector_pan_at(int mx, int my);     // deplacable sous ce point ?

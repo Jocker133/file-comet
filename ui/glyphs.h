@@ -55,5 +55,7 @@
 #define ICON_I_PAUSE 0xE769   // pause
 #define ICON_I_PREV  0xE892   // image precedente
 #define ICON_I_NEXT  0xE893   // image suivante
+#define ICON_I_VOLUME 0xE767  // son actif
+#define ICON_I_MUTE   0xE74F  // son coupe
 
 #endif // GLYPHS_H
