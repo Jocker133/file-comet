@@ -17,6 +17,13 @@ void  tab_label(const char *dir, char *out, int cap);   // libelle d'onglet (der
 // 1 si une precision existe. tab_label_full = "nom · precision", ou le nom seul.
 int   tab_label_hint(int idx, char *hint, int cap);
 void  tab_label_full(int idx, char *out, int cap);
+// Nom donne a la main, s'il vaut pour le dossier courant de l'onglet ; NULL sinon.
+const char *tab_custom_name(int idx);
+// Libelle affiche : le nom donne s'il vaut ici, sinon le libelle automatique (tab_label).
+void  tab_display_label(int idx, char *out, int cap);
+// Pose le nom de l'onglet pour son dossier courant et ses sous-dossiers. Un nom vide, ou egal
+// au nom automatique, rend le nom automatique.
+void  tab_set_name(int idx, const char *name);
 void  tab_free(int idx);                                 // libere un onglet du pool (+ scan/recherche)
 
 PaneNode *leaf_with_tab(PaneNode *n, int tab);           // feuille contenant l'onglet `tab`

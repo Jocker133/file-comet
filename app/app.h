@@ -58,6 +58,12 @@ typedef struct TreeDir {
 // Etat d'UN onglet/panneau (tout ce qui differe d'un onglet a l'autre). P pointe l'actif.
 typedef struct Pane {
     char     dir[1024];           // dossier courant (UTF-8)
+    // Nom DONNE a la main a l'onglet (vide = nom automatique). Il vaut pour le dossier ou on l'a
+    // pose (tab_name_root) et ses sous-dossiers : en sortir rend le nom automatique, y revenir
+    // le fait reapparaitre. Un nom attache a l'onglet quel que soit son dossier mentirait des
+    // la premiere navigation ailleurs.
+    char     tab_name[128];
+    char     tab_name_root[1024];
     Arena    data_arena;          // arene des entrees (files) + de la liste filtree
     Arena    str_arena;           // arene des noms (longueur variable) du listing
     FileList files;               // contenu du dossier scanne

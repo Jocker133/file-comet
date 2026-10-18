@@ -329,6 +329,15 @@ static PaneNode *g_tabmenu_leaf = NULL;
 static int       g_tabmenu_tab  = -1;    // onglet vise (-1 = zone vide : seuls certains items)
 static float     g_tabmenu_x, g_tabmenu_y;
 static float     g_tabmenu_rx, g_tabmenu_ry, g_tabmenu_rw, g_tabmenu_rh;
+// Renommage d'un onglet, sur place (double-clic sur l'onglet, ou son menu).
+static int       g_tabren_tab = -1;     // onglet en cours de renommage (indice de pool), -1 = aucun
+static char      g_tabren_buf[128];
+static EditField g_tabren_ef;
+static float     g_tabren_x, g_tabren_y, g_tabren_w, g_tabren_h;   // champ (frame precedente)
+static float     g_tabren_tx;                                      // debut du texte (clic -> curseur)
+static void tabren_begin(int tab);   // cf. § Renommage d'un onglet
+static void tabren_commit(void);
+static void tabren_cancel(void);
 static int       mouse_over_tabmenu(void);           // defini pres de draw_tabmenu
 static int       mouse_over_rdmenu(void);            // defini pres de draw_rdropmenu
 
@@ -2102,6 +2111,17 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // fenetre, onglets) sans jamais poser g_click. Le clic est CONSOMME : refermer est une
             // action a soi seule. Sauf dans la bande de titre, ou il suit son cours (deplacer la
             // fenetre) et ne ferme qu'au relachement, si la fenetre n'a pas bouge (cf. popup.h).
+            // Renommage d'onglet en cours : un clic DANS le champ y pose le curseur, un clic
+            // ailleurs valide le nom (comme le renommage de l'Explorateur) puis suit son cours.
+            if (g_tabren_tab >= 0) {
+                if (g_tabren_w > 0.0f && g_mouse_x >= g_tabren_x && g_mouse_x < g_tabren_x + g_tabren_w &&
+                    g_mouse_y >= g_tabren_y && g_mouse_y < g_tabren_y + g_tabren_h) {
+                    ef_click(&g_tabren_ef, &g_font, g_tabren_buf, (float)g_mouse_x - g_tabren_tx);
+                    g_dirty = 1; if (g_ready) render_frame(hwnd);
+                    return 0;
+                }
+                tabren_commit();
+            }
             int pop;
             {
                 RECT rw; GetWindowRect(hwnd, &rw);
@@ -2362,6 +2382,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     float tx = strip->x + lr + ti * strip->tabw;
                     int on_close = (g_mouse_x >= tx + strip->tabw - 33.0f * g_dpi_scale &&
                                     g_mouse_x <  tx + strip->tabw - 15.0f * g_dpi_scale);   // zone croix (suit cxx)
+                    if (!on_close && is_dbl) {   // double-clic : renommer l'onglet sur place
+                        tabren_begin(strip->tabs[ti]);
+                        g_dirty = 1; if (g_ready) render_frame(hwnd);
+                        return 0;
+                    }
                     if (!on_close) {
                         g_drag_armed = 1; g_drag_arm_tab = strip->tabs[ti];
                         g_drag_x0 = g_mouse_x; g_drag_y0 = g_mouse_y;
@@ -2607,6 +2632,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             g_mouse_x = (int)(short)LOWORD(lparam);
             g_mouse_y = (int)(short)HIWORD(lparam);
             g_rdown_consumed = 0;
+            if (g_tabren_tab >= 0) tabren_commit();   // un clic droit ailleurs valide aussi
             {   // Popups : un clic droit DEHORS les ferme et agit la ou il tombe (il ouvre au
                 // relachement le menu de ce qu'il vise : d'un menu a l'autre en un geste).
                 RECT rw; GetWindowRect(hwnd, &rw);
@@ -2837,6 +2863,30 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (popup_key_down((unsigned)wparam, VK_ESCAPE)) {
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
+            }
+            // Renommage d'un ONGLET : le champ prend la frappe. Entree valide, Echap annule ; leur
+            // caractere (13 / 27) est avale ensuite (s_cmd_ate), sinon Echap repartirait fermer
+            // l'apercu ou vider la selection derriere.
+            if (g_tabren_tab >= 0) {
+                if (!g_tab_used[g_tabren_tab]) { tabren_cancel(); }
+                else {
+                    int rc = (GetKeyState(VK_CONTROL) & 0x8000) ? 1 : 0;
+                    int rs = (GetKeyState(VK_SHIFT)   & 0x8000) ? 1 : 0;
+                    switch (wparam) {
+                        case VK_RETURN: tabren_commit(); s_cmd_ate = 1; break;
+                        case VK_ESCAPE: tabren_cancel(); s_cmd_ate = 1; break;
+                        case VK_LEFT:   ef_left (&g_tabren_ef, g_tabren_buf, rc, rs); break;
+                        case VK_RIGHT:  ef_right(&g_tabren_ef, g_tabren_buf, rc, rs); break;
+                        case VK_HOME:   ef_home (&g_tabren_ef, rs); break;
+                        case VK_END:    ef_end  (&g_tabren_ef, g_tabren_buf, rs); break;
+                        case VK_BACK:   ef_backspace(&g_tabren_ef, g_tabren_buf); s_cmd_ate = 1; break;
+                        case VK_DELETE: ef_delete   (&g_tabren_ef, g_tabren_buf); break;
+                        case 'A': if (rc) { ef_select_all(&g_tabren_ef, g_tabren_buf); s_cmd_ate = 1; } break;
+                        default: break;
+                    }
+                    g_dirty = 1; if (g_ready) render_frame(hwnd);
+                    return 0;
+                }
             }
             // Renommage multiple securise : carte modale, elle prend TOUT le clavier.
             if (saferename_key((unsigned)wparam, (GetKeyState(VK_CONTROL) & 0x8000) != 0,
@@ -3605,6 +3655,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 char *gb  = grepop_focus_buf(&gcap);
                 if (c == '\b') ef_backspace(ge, gb);
                 else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF)) ef_insert_cp(ge, gb, gcap, c);
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
+
+            // Renommage d'un onglet : la frappe va dans le champ (touches de service en WM_KEYDOWN).
+            if (g_tabren_tab >= 0) {
+                if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF))
+                    ef_insert_cp(&g_tabren_ef, g_tabren_buf, (int)sizeof(g_tabren_buf), c);
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
@@ -9670,7 +9728,8 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
             count += push_icon(&g_frame_arena, tx + 11.0f * k, iy, ic, u0, v0, u1, v1, tx, sy, tw, LEAF_TAB_H);
         }
 
-        char lbl[80]; tab_label(g_tabs[n->tabs[i]].dir, lbl, sizeof(lbl));
+        char lbl[128]; tab_display_label(n->tabs[i], lbl, sizeof(lbl));
+        int renaming = (n->tabs[i] == g_tabren_tab);
         float lx = tx + 11.0f * k + ic + 6.0f * k;
         float lmax = tx + tw - 35.0f * k - lx;   // largeur du titre (la croix garde sa place)
         // Titre MOINS epais que le quasi-noir : melange text/text_dim pour l'actif.
@@ -9683,20 +9742,36 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
         // qui distingue -- si tout ne tient pas, c'est le NOM qui se raccourcit, pas elle.
         char hint[80], hpart[96];
         float hw = 0.0f;
-        if (tab_label_hint(n->tabs[i], hint, sizeof(hint))) {
+        if (!renaming && tab_label_hint(n->tabs[i], hint, sizeof(hint))) {
             snprintf(hpart, sizeof(hpart), " \xC2\xB7 %s", hint);
             hw = font_text_width(&g_font, hpart);
             if (hw > lmax * 0.6f) hw = lmax * 0.6f;   // une precision demesuree laisse voir le nom
-            char lshort[80];
+            char lshort[128];
             name_ellide(lshort, sizeof(lshort), lbl, lmax - hw);
             snprintf(lbl, sizeof(lbl), "%s", lshort);
         }
         float lty = sy + (LEAF_TAB_H - lh) * 0.5f;
-        count += font_emit_text(&g_frame_arena, &g_font, lbl, lx, lty, COL(tcol), lx, sy, lmax, LEAF_TAB_H);
-        if (hw > 0.0f) {
-            float hx = lx + font_text_width(&g_font, lbl);
-            count += font_emit_text(&g_frame_arena, &g_font, hpart, hx, lty, COL(th->text_faint),
-                                    lx, sy, lmax, LEAF_TAB_H);
+        if (renaming) {
+            // Renommage sur place : le champ prend la place du titre. Son invite rappelle le nom
+            // automatique, celui qu'un champ vide rendra.
+            char autolbl[80];
+            tab_label(tp->dir, autolbl, sizeof(autolbl));
+            float fx = lx - 4.0f * k, fy = sy + 6.0f * k, fw = lmax + 8.0f * k, fh = LEAF_TAB_H - 12.0f * k;
+            g_tabren_x = fx; g_tabren_y = fy; g_tabren_w = fw; g_tabren_h = fh; g_tabren_tx = lx;
+            field_frame(&g_frame_arena, th, fx, fy, fw, fh, 1, 1.0f, tx, sy, tw, LEAF_TAB_H, &count);
+            field_text(&g_frame_arena, &g_font, th, &g_tabren_ef, g_tabren_buf, autolbl, lx, lty, lmax, lh,
+                       FIELD_FOCUS, 1.0f, tx, sy, tw, LEAF_TAB_H, &count);
+        } else {
+            count += font_emit_text(&g_frame_arena, &g_font, lbl, lx, lty, COL(tcol), lx, sy, lmax, LEAF_TAB_H);
+            if (hw > 0.0f) {
+                float hx = lx + font_text_width(&g_font, lbl);
+                count += font_emit_text(&g_frame_arena, &g_font, hpart, hx, lty, COL(th->text_faint),
+                                        lx, sy, lmax, LEAF_TAB_H);
+            }
+            // Onglet NOMME : son nom ne dit plus ou il est. Le chemin reel, au survol.
+            if (thov && !chov && tab_custom_name(n->tabs[i]) &&
+                tooltip_hover(tp->dir, tx, sy + LEAF_TAB_H + 4.0f * k, TT_BELOW))
+                tooltip_row("", tp->dir);
         }
 
         // Croix : sur l'onglet ACTIF toujours visible ; sur un inactif, SEULEMENT au survol de l'onglet.
@@ -12270,6 +12345,28 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     }
 }
 
+// ======================= § Renommage d'un onglet =======================
+// Le champ part du libelle affiche, tout selectionne : taper remplace, fleche garde. Champ VIDE
+// = nom automatique (rappele en invite).
+static void tabren_begin(int tab) {
+    if (tab < 0 || tab >= MAX_TABS || !g_tab_used[tab]) return;
+    g_tabren_tab = tab;
+    tab_display_label(tab, g_tabren_buf, sizeof(g_tabren_buf));
+    ef_reset(&g_tabren_ef);
+    ef_select_all(&g_tabren_ef, g_tabren_buf);
+    g_tabren_w = 0.0f;
+    g_dirty = 1;
+}
+static void tabren_commit(void) {
+    if (g_tabren_tab >= 0 && g_tab_used[g_tabren_tab]) {
+        tab_set_name(g_tabren_tab, g_tabren_buf);
+        settings_mark_dirty();
+    }
+    g_tabren_tab = -1;
+    g_dirty = 1;
+}
+static void tabren_cancel(void) { g_tabren_tab = -1; g_dirty = 1; }
+
 // ======================= § Menu contextuel des onglets =======================
 static int mouse_over_tabmenu(void) {
     return g_tabmenu_open && g_mouse_x >= g_tabmenu_rx && g_mouse_x < g_tabmenu_rx + g_tabmenu_rw &&
@@ -12284,14 +12381,16 @@ static void draw_tabmenu(const Theme *th, int w, int h) {
     if (!l || !l->used || l->kind != NODE_LEAF || l->ntabs <= 0) { g_tabmenu_open = 0; return; }
     int ti = g_tabmenu_tab;
     if (ti >= l->ntabs) ti = -1;
-    int fr = (i18n_get_lang() == LANG_FR);
-    struct { const char *lfr, *len; int enabled, act; } items[] = {
-        { "Nouvel onglet",       "New tab",                 l->ntabs < MAX_TABS,              1 },
-        { "Dupliquer l'onglet",  "Duplicate tab",           ti >= 0 && l->ntabs < MAX_TABS,   2 },
-        { "Fermer l'onglet",     "Close tab",               ti >= 0,                          3 },
-        { "Fermer les autres",   "Close other tabs",        ti >= 0 && l->ntabs > 1,          4 },
-        { "Fermer à gauche",     "Close tabs to the left",  ti > 0,                           5 },
-        { "Fermer à droite",     "Close tabs to the right", ti >= 0 && ti < l->ntabs - 1,     6 },
+    int named = ti >= 0 && g_tabs[l->tabs[ti]].tab_name[0];
+    struct { StrId label; int enabled, act; } items[] = {
+        { STR_TABM_NEW,         l->ntabs < MAX_TABS,              1 },
+        { STR_TABM_DUP,         ti >= 0 && l->ntabs < MAX_TABS,   2 },
+        { STR_TABM_RENAME,      ti >= 0,                          7 },
+        { STR_TABM_AUTONAME,    named,                            8 },
+        { STR_TABM_CLOSE,       ti >= 0,                          3 },
+        { STR_TABM_CLOSE_OTHERS, ti >= 0 && l->ntabs > 1,         4 },
+        { STR_TABM_CLOSE_LEFT,  ti > 0,                           5 },
+        { STR_TABM_CLOSE_RIGHT, ti >= 0 && ti < l->ntabs - 1,     6 },
     };
     int nit = (int)(sizeof(items) / sizeof(items[0]));
     Font *f = &g_menu_font;
@@ -12299,7 +12398,7 @@ static void draw_tabmenu(const Theme *th, int w, int h) {
     float irh = UI_H_MENU_ROW * dpi, padv = UI_PAD_MENU_V * dpi;
     float pw2 = 0.0f;
     for (int i = 0; i < nit; i++) {
-        float tw2 = font_text_width(f, fr ? items[i].lfr : items[i].len);
+        float tw2 = font_text_width(f, tr(items[i].label));
         if (tw2 > pw2) pw2 = tw2;
     }
     pw2 += 36.0f * dpi;
@@ -12316,7 +12415,7 @@ static void draw_tabmenu(const Theme *th, int w, int h) {
         Color tc = menu_row(&g_small_arena, th, px2, pw2, iy, irh,
                             !items[i].enabled ? MENU_DISABLED : hov ? MENU_LIT : 0, 1.0f,
                             px2, py2, pw2, ph2, NULL);
-        font_emit_text(&g_small_arena, f, fr ? items[i].lfr : items[i].len,
+        font_emit_text(&g_small_arena, f, tr(items[i].label),
                        menu_label_x(px2, 0), iy + (irh - lh) * 0.5f, COL(tc), px2, py2, pw2, ph2);
         if (hov && g_click) {
             switch (items[i].act) {
@@ -12326,6 +12425,8 @@ static void draw_tabmenu(const Theme *th, int w, int h) {
                 case 4: g_tabxclose_leaf = l; g_tabxclose_mode = 1; g_tabxclose_pivot = ti; break;
                 case 5: g_tabxclose_leaf = l; g_tabxclose_mode = 2; g_tabxclose_pivot = ti; break;
                 case 6: g_tabxclose_leaf = l; g_tabxclose_mode = 3; g_tabxclose_pivot = ti; break;
+                case 7: tabren_begin(l->tabs[ti]); break;
+                case 8: tab_set_name(l->tabs[ti], ""); settings_mark_dirty(); break;
             }
             g_tabmenu_open = 0;
             g_click = 0;

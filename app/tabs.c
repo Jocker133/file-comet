@@ -60,10 +60,44 @@ static int same_dir(const char *a, const char *b) {
 // Seuls les vrais chemins sont concernes : une adresse "::" (Ce PC, collection, corbeille) porte
 // un nom choisi, pas une feuille de chemin. Deux onglets sur le MEME dossier n'ont rien a
 // distinguer et ne s'en precisent pas l'un l'autre.
+const char *tab_custom_name(int idx) {
+    if (idx < 0 || idx >= MAX_TABS || !g_tab_used[idx]) return NULL;
+    const Pane *p = &g_tabs[idx];
+    if (!p->tab_name[0] || !p->tab_name_root[0]) return NULL;
+    return files_path_within(p->dir, p->tab_name_root) ? p->tab_name : NULL;
+}
+
+void tab_display_label(int idx, char *out, int cap) {
+    if (!out || cap <= 0) return;
+    out[0] = 0;
+    if (idx < 0 || idx >= MAX_TABS || !g_tab_used[idx]) return;
+    const char *nm = tab_custom_name(idx);
+    if (nm) snprintf(out, (size_t)cap, "%s", nm);
+    else    tab_label(g_tabs[idx].dir, out, cap);
+}
+
+void tab_set_name(int idx, const char *name) {
+    if (idx < 0 || idx >= MAX_TABS || !g_tab_used[idx]) return;
+    Pane *p = &g_tabs[idx];
+    // Espaces de tete et de fin retires : un nom fait de blancs n'est pas un nom.
+    while (name && (*name == ' ' || *name == '\t')) name++;
+    char nm[128];
+    snprintf(nm, sizeof(nm), "%s", name ? name : "");
+    size_t n = strlen(nm);
+    while (n > 0 && (nm[n - 1] == ' ' || nm[n - 1] == '\t')) nm[--n] = 0;
+    char autolbl[80];
+    tab_label(p->dir, autolbl, sizeof(autolbl));
+    if (!nm[0] || strcmp(nm, autolbl) == 0) { p->tab_name[0] = 0; p->tab_name_root[0] = 0; return; }
+    snprintf(p->tab_name, sizeof(p->tab_name), "%s", nm);
+    snprintf(p->tab_name_root, sizeof(p->tab_name_root), "%s", p->dir);
+}
+
 int tab_label_hint(int idx, char *hint, int cap) {
     if (!hint || cap <= 0) return 0;
     hint[0] = 0;
     if (idx < 0 || idx >= MAX_TABS || !g_tab_used[idx]) return 0;
+    // Un onglet NOMME se distingue deja par son nom : pas de precision.
+    if (tab_custom_name(idx)) return 0;
     const char *dir = g_tabs[idx].dir;
     if (!dir[0] || (dir[0] == ':' && dir[1] == ':')) return 0;
     char lbl[80];
@@ -71,7 +105,7 @@ int tab_label_hint(int idx, char *hint, int cap) {
     const char *others[MAX_TABS];
     int n = 0;
     for (int j = 0; j < MAX_TABS; j++) {
-        if (j == idx || !g_tab_used[j]) continue;
+        if (j == idx || !g_tab_used[j] || tab_custom_name(j)) continue;   // nomme : pas un homonyme
         const char *dj = g_tabs[j].dir;
         if (!dj[0] || (dj[0] == ':' && dj[1] == ':') || same_dir(dir, dj)) continue;
         char lj[80];
@@ -85,8 +119,8 @@ void tab_label_full(int idx, char *out, int cap) {
     if (!out || cap <= 0) return;
     out[0] = 0;
     if (idx < 0 || idx >= MAX_TABS || !g_tab_used[idx]) return;
-    char lbl[80], hint[80];
-    tab_label(g_tabs[idx].dir, lbl, sizeof(lbl));
+    char lbl[128], hint[80];
+    tab_display_label(idx, lbl, sizeof(lbl));
     if (tab_label_hint(idx, hint, sizeof(hint))) snprintf(out, (size_t)cap, "%s \xC2\xB7 %s", lbl, hint);
     else                                         snprintf(out, (size_t)cap, "%s", lbl);
 }

@@ -188,7 +188,17 @@ static void save_node_json(JsonW *w, PaneNode *n) {
         json_w_kv_int(w, "active", n->active);
         json_w_key(w, "tabs");
         json_w_arr_begin(w);
-        for (int i = 0; i < n->ntabs; i++) json_w_str(w, g_tabs[n->tabs[i]].dir);
+        // Un onglet sans nom reste une simple chaine : un fichier ecrit par cette version se
+        // relit tel quel par les precedentes tant qu'aucun onglet n'est nomme.
+        for (int i = 0; i < n->ntabs; i++) {
+            const Pane *tp = &g_tabs[n->tabs[i]];
+            if (!tp->tab_name[0]) { json_w_str(w, tp->dir); continue; }
+            json_w_obj_begin(w);
+            json_w_kv_str(w, "dir", tp->dir);
+            json_w_kv_str(w, "name", tp->tab_name);
+            json_w_kv_str(w, "root", tp->tab_name_root);
+            json_w_obj_end(w);
+        }
         json_w_arr_end(w);
     } else {
         json_w_kv_str(w, "kind", "split");
@@ -219,8 +229,24 @@ static PaneNode *load_node_json(JsonValue *o) {
         JsonValue *tabs = json_obj_get(o, "tabs");
         int tc = json_arr_count(tabs);
         for (int i = 0; i < tc && n->ntabs < MAX_TABS; i++) {
-            const char *d = json_str(json_arr_at(tabs, i), NULL);
-            if (d && d[0]) { int t = tab_alloc(d); if (t >= 0) n->tabs[n->ntabs++] = t; }
+            // Chaine = ancien format (et onglet sans nom) ; objet = onglet nomme.
+            JsonValue *el = json_arr_at(tabs, i);
+            const char *d = json_str(el, NULL);
+            const char *nm = NULL, *root = NULL;
+            if (!d && el && el->type == JSON_OBJ) {
+                d    = json_get_str(el, "dir", NULL);
+                nm   = json_get_str(el, "name", NULL);
+                root = json_get_str(el, "root", NULL);
+            }
+            if (d && d[0]) {
+                int t = tab_alloc(d);
+                if (t < 0) continue;
+                n->tabs[n->ntabs++] = t;
+                if (nm && nm[0] && root && root[0]) {
+                    snprintf(g_tabs[t].tab_name, sizeof(g_tabs[t].tab_name), "%s", nm);
+                    snprintf(g_tabs[t].tab_name_root, sizeof(g_tabs[t].tab_name_root), "%s", root);
+                }
+            }
         }
         if (n->ntabs == 0) { int t = tab_alloc("C:\\"); if (t >= 0) n->tabs[n->ntabs++] = t; }
         int act = json_get_int(o, "active", 0);
