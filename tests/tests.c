@@ -759,7 +759,7 @@ static void test_query_token(void) {
 // l'operation la plus dangereuse de l'application -- elle touche cent elements d'un coup, et
 // une regle fausse ne se voit qu'apres.
 static void test_rename_batch(void) {
-    char o[512], s[260], e[260];
+    char s[260], e[260];
 
     // Coupe nom/extension : le DERNIER point, et jamais celui de tete.
     rb_split_ext("lac.jpg", 0, s, sizeof(s), e, sizeof(e));
@@ -774,31 +774,86 @@ static void test_rename_batch(void) {
     rb_split_ext("mon.dossier", 1, s, sizeof(s), e, sizeof(e));
     CHECK_STR(s, "mon.dossier"); CHECK_STR(e, "");
 
-    // Numerotation : le premier porte (1), pas rien -- un lot ou un seul element ferait
-    // exception se relit mal une fois le dossier retrie.
-    rb_numbered("photo", "jpg", 0, o, sizeof(o));  CHECK_STR(o, "photo (1).jpg");
-    rb_numbered("photo", "jpg", 11, o, sizeof(o)); CHECK_STR(o, "photo (12).jpg");
-    // Sans extension (un dossier, par exemple) : pas de point orphelin.
-    rb_numbered("dossier", "", 0, o, sizeof(o));   CHECK_STR(o, "dossier (1)");
-    // Chaque fichier garde SON extension : un lot melange ne prend pas celle du premier.
-    rb_numbered("doc", "pdf", 0, o, sizeof(o));    CHECK_STR(o, "doc (1).pdf");
-    rb_numbered("doc", "txt", 1, o, sizeof(o));    CHECK_STR(o, "doc (2).txt");
+    // --- Multi-curseurs (F2 sur plusieurs elements) : chaque nom garde le sien, chaque geste
+    // s'applique a tous, a l'endroit ou se trouve SON curseur.
+    {
+        RbLine L[3];
+        memset(L, 0, sizeof(L));
+        snprintf(L[0].name, RB_EDIT_CAP, "IMG_4021.jpg");
+        snprintf(L[1].name, RB_EDIT_CAP, "photo.png");
+        snprintf(L[2].name, RB_EDIT_CAP, "mon.dossier"); L[2].is_dir = 1;
+        rb_lines_open(L, 3);
+        // Fin du RADICAL, rien de selectionne ; un dossier n'a pas d'extension : fin du nom.
+        CHECK_EQ(L[0].caret, 8); CHECK_EQ(L[0].sel, 8);
+        CHECK_EQ(L[1].caret, 5);
+        CHECK_EQ(L[2].caret, 11);
+        rb_lines_insert(L, 3, "_v2");
+        CHECK_STR(L[0].name, "IMG_4021_v2.jpg");
+        CHECK_STR(L[1].name, "photo_v2.png");
+        CHECK_STR(L[2].name, "mon.dossier_v2");
+        rb_lines_backspace(L, 3);
+        CHECK_STR(L[1].name, "photo_v.png");
+        rb_lines_move(L, 3, RB_HOME, 0, 0);
+        rb_lines_insert(L, 3, "2026-");
+        CHECK_STR(L[0].name, "2026-IMG_4021_v.jpg");
+        // Ctrl+Maj+Droite : le mot suivant de CHAQUE nom (separateurs compris) ; taper le remplace.
+        rb_lines_move(L, 3, RB_RIGHT, 1, 1);
+        rb_lines_insert(L, 3, "X");
+        CHECK_STR(L[0].name, "2026-X4021_v.jpg");
+        CHECK_STR(L[1].name, "2026-Xv.png");
+        // Suppr en fin de nom : rien a retirer.
+        rb_lines_move(L, 3, RB_END, 0, 0);
+        rb_lines_delete(L, 3);
+        CHECK_STR(L[0].name, "2026-X4021_v.jpg");
+        // Gauche avec une selection, sans Maj : replie sur le bord gauche, ne recule pas en plus.
+        rb_lines_select_all(L, 1);
+        rb_lines_move(L, 1, RB_LEFT, 0, 0);
+        CHECK_EQ(L[0].caret, 0); CHECK_EQ(L[0].sel, 0);
 
-    // --- Le nom COMMUN tire du champ. L'apercu affiche dans la liste et le renommage sur le
-    // disque passent par ici tous les deux : ils ne peuvent donc pas diverger.
-    // Le champ s'ouvre rempli du nom entier ; taper remplace le radical et laisse ".pdf".
-    rb_common_base("vacances.pdf", "gamma.pdf", o, sizeof(o));  CHECK_STR(o, "vacances");
-    // Seule l'extension D'ORIGINE est retiree : ce qu'on tape apres un point est un choix.
-    rb_common_base("notes.v2", "gamma.pdf", o, sizeof(o));      CHECK_STR(o, "notes.v2");
-    // Meme extension, casse differente : Windows ne les distingue pas, nous non plus.
-    rb_common_base("vacances.PDF", "gamma.pdf", o, sizeof(o));  CHECK_STR(o, "vacances");
-    // Un dossier n'a pas d'extension a retirer -- y compris quand son nom contient un point.
-    rb_common_base("mon.dossier", "undossier", o, sizeof(o));   CHECK_STR(o, "mon.dossier");
-    // Le nom entier efface : rien a proposer, et le renommage doit s'abstenir.
-    rb_common_base("", "gamma.pdf", o, sizeof(o));              CHECK_STR(o, "");
-    // L'extension seule, sans radical : ".pdf" n'est PAS "gamma.pdf" ampute, c'est un nom a
-    // point de tete. On ne le vide pas -- sinon taper ".config" ne renommerait rien.
-    rb_common_base(".pdf", "gamma.pdf", o, sizeof(o));          CHECK_STR(o, ".pdf");
+        // Un caractere accentue = deux octets, mais UN pas de curseur et UN Retour arriere.
+        snprintf(L[0].name, RB_EDIT_CAP, "\xC3\xA9t\xC3\xA9.txt");
+        rb_lines_open(L, 1);
+        CHECK_EQ(L[0].caret, 5);
+        rb_lines_backspace(L, 1);
+        CHECK_STR(L[0].name, "\xC3\xA9t.txt");
+        CHECK_EQ(rb_char_delta(L[0].name, 0, L[0].caret), 2);
+        CHECK_EQ(rb_char_delta(L[0].name, L[0].caret, 0), -2);
+
+        // Souris : la ligne cliquee a bouge de 4 caracteres ; les autres suivent, bornees a leur nom.
+        snprintf(L[0].name, RB_EDIT_CAP, "abcdef"); L[0].caret = L[0].sel = 4;
+        snprintf(L[1].name, RB_EDIT_CAP, "xy");     L[1].caret = L[1].sel = 0;
+        rb_lines_follow(L, 2, 0, 4, 4);
+        CHECK_EQ(L[0].caret, 4);
+        CHECK_EQ(L[1].caret, 2); CHECK_EQ(L[1].sel, 2);
+    }
+    // Collage : une ligne, sans caractere interdit, jamais un caractere coupe a la capacite.
+    {
+        char c[16];
+        rb_clean_text("a:b\r\nc", c, sizeof(c));          CHECK_STR(c, "ab");
+        rb_clean_text("abc\xC3\xA9", c, 5);               CHECK_STR(c, "abc");
+        rb_clean_text("abc\xC3\xA9", c, 6);               CHECK_STR(c, "abc\xC3\xA9");
+    }
+    // Verdict du lot : doublons (casse ignoree), noms refuses -- mais seulement sur ce qui CHANGE.
+    {
+        RbLine K[4];
+        memset(K, 0, sizeof(K));
+        const char *orig[4] = { "a.txt", "x.txt", "y.txt", "fini." };
+        snprintf(K[0].name, RB_EDIT_CAP, "a.txt");     // inchange
+        snprintf(K[1].name, RB_EDIT_CAP, "B.txt");
+        snprintf(K[2].name, RB_EDIT_CAP, "b.txt");     // meme nom que K[1] pour Windows
+        snprintf(K[3].name, RB_EDIT_CAP, "fini.");     // inchange : deja sur le disque, pas a juger
+        unsigned char bad[4];
+        CHECK_EQ(rb_lines_check(K, orig, NULL, 4, bad), 2);
+        CHECK_EQ(bad[0], RB_OK); CHECK_EQ(bad[1], RB_DUP); CHECK_EQ(bad[2], RB_DUP); CHECK_EQ(bad[3], RB_OK);
+        // Une ligne qui en REJOINT une inchangee : les deux sont signalees.
+        snprintf(K[1].name, RB_EDIT_CAP, "A.TXT");
+        snprintf(K[2].name, RB_EDIT_CAP, "con.txt");
+        CHECK_EQ(rb_lines_check(K, orig, NULL, 4, bad), 3);
+        CHECK_EQ(bad[0], RB_DUP); CHECK_EQ(bad[1], RB_DUP); CHECK_EQ(bad[2], RB_RESERVED);
+        // Deux dossiers differents (resultats de recherche) : meme nom permis.
+        const char *dirs[4] = { "C:\\a", "C:\\b", "C:\\c", "C:\\d" };
+        CHECK_EQ(rb_lines_check(K, orig, dirs, 4, bad), 1);
+    }
 
     // --- Ce que Windows refuse, et qu'on doit savoir AVANT de toucher au disque ---
     CHECK_EQ(rb_validate("normal.txt"), RB_OK);

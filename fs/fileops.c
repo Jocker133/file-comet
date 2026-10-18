@@ -430,6 +430,49 @@ int fileops_paste(const char *dest_dir, HWND owner, const FopCtx *ctx) {
 
 // Cause du dernier renommage refuse, pour que l'appelant puisse la DIRE.
 static DWORD g_ren_err = 0;
+// Nom de passage du renommage en deux temps : le DOSSIER de `src`, un nom court et propre au
+// processus. Court : greffe sur le nom d'origine, il pouvait depasser la capacite et etre tronque.
+static void rename_tmp(const char *src, int i, char *out, int cap) {
+    const char *leaf = src;
+    for (const char *p = src; *p; p++) if (*p == '\\') leaf = p + 1;
+    snprintf(out, (size_t)cap, "%.*s.fcren~%lu~%d", (int)(leaf - src), src,
+             (unsigned long)GetCurrentProcessId(), i);
+}
+
+int fileops_rename_set(const struct FopMove *pairs, int n, unsigned char *ok, HWND owner) {
+    if (n <= 0) return 0;
+    memset(ok, 0, (size_t)n);
+    int two = 0;
+    for (int i = 0; i < n && !two; i++)
+        for (int j = 0; j < n; j++)
+            if (j != i && _stricmp(pairs[i].dst, pairs[j].src) == 0) { two = 1; break; }
+    int done = 0;
+    if (!two) {
+        for (int i = 0; i < n; i++)
+            if (fileops_rename(pairs[i].src, pairs[i].dst, owner)) { ok[i] = 1; done++; }
+        return done;
+    }
+    char (*tmp)[1024] = (char (*)[1024])malloc((size_t)n * 1024);
+    if (!tmp) return -1;
+    for (int i = 0; i < n; i++) {
+        rename_tmp(pairs[i].src, i, tmp[i], 1024);
+        if (!fileops_rename(pairs[i].src, tmp[i], owner)) {
+            // Rien n'est encore a sa place definitive : on remet ceux deja partis, et on refuse.
+            DWORD e = g_ren_err;
+            for (int k = i - 1; k >= 0; k--) fileops_rename(tmp[k], pairs[k].src, owner);
+            g_ren_err = e;
+            free(tmp);
+            return -1;
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        if (fileops_rename(tmp[i], pairs[i].dst, owner)) { ok[i] = 1; done++; }
+        else fileops_rename(tmp[i], pairs[i].src, owner);   // son ancien nom, libere au 1er temps
+    }
+    free(tmp);
+    return done;
+}
+
 DWORD fileops_rename_last_error(void) { return g_ren_err; }
 
 int fileops_rename(const char *old_path, const char *new_path, HWND owner) {

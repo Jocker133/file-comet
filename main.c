@@ -13,7 +13,7 @@
 #include "files.h"
 #include "filter.h"
 #include "query.h"
-#include "renamebatch.h"     // rb_split_ext / rb_numbered / rb_validate
+#include "renamebatch.h"     // renommage de plusieurs elements : multi-curseurs (rb_lines_*)
 #include "search_match.h"
 #include "pool.h"
 #include "fileops.h"
@@ -1596,6 +1596,214 @@ static void rename_insert_text(const char *s) {
     g_rename_sel = g_rename_caret;
 }
 
+// --- Renommage de PLUSIEURS elements : multi-curseurs (cf. renamebatch.h) --------------------
+// F2 (ou le menu) sur une selection : chaque element garde SON nom et recoit son curseur, en fin
+// de radical ; chaque frappe, effacement ou deplacement s'applique a tous. La ligne "de depart"
+// (g_mr_focus) est recopiee dans g_rename_buf/caret/sel apres chaque geste : le reste du
+// renommage continue de la lire.
+typedef struct {
+    char  path[1024];           // chemin d'ORIGINE
+    char  dir[1024];            // son dossier
+    char  orig[RB_EDIT_CAP];    // nom d'origine
+    float scroll;               // decalage horizontal du champ (nom plus long que la colonne)
+    float gx, gy, gw, gh, gtx;  // champ dessine a la derniere frame (gw = 0 : pas dessine) -> souris
+} MrInfo;
+static RbLine        *g_mr = NULL;
+static MrInfo        *g_mr_info = NULL;
+static unsigned char *g_mr_bad = NULL;              // verdict du lot, recalcule apres chaque geste
+static const char   **g_mr_origp = NULL, **g_mr_dirp = NULL;
+static int           *g_mr_of = NULL;               // indice d'entree (P->files) -> ligne, ou -1
+static int  g_mr_of_n = 0, g_mr_n = 0, g_mr_focus = 0, g_mr_last = 0;
+static int  g_mr_drag = -1;                         // ligne en cours de glissement souris
+static EditField g_mr_drag_ef;
+
+static void mr_free(void) {
+    free(g_mr); free(g_mr_info); free(g_mr_bad); free((void *)g_mr_origp); free((void *)g_mr_dirp);
+    free(g_mr_of);
+    g_mr = NULL; g_mr_info = NULL; g_mr_bad = NULL; g_mr_origp = NULL; g_mr_dirp = NULL; g_mr_of = NULL;
+    g_mr_n = g_mr_of_n = g_mr_focus = g_mr_last = 0;
+    g_mr_drag = -1;
+}
+
+// Apres chaque geste : le verdict du lot (un nom refuse se cadre en rouge PENDANT la frappe), et la
+// ligne de depart recopiee la ou le reste du renommage la lit.
+static void mr_after(void) {
+    if (g_mr_n <= 0) return;
+    rb_lines_check(g_mr, g_mr_origp, g_mr_dirp, g_mr_n, g_mr_bad);
+    const RbLine *f = &g_mr[g_mr_focus];
+    snprintf(g_rename_buf, sizeof(g_rename_buf), "%s", f->name);
+    g_rename_caret = f->caret;
+    g_rename_sel   = f->sel;
+}
+
+static void mr_open(void) {
+    mr_free();
+    FileList *fl = pane_list(P);
+    int *flt = pane_filt(P);
+    int  fc  = pane_fcount(P);
+    int  n   = 0;
+    for (int k = 0; k < fc; k++) if (fl->entries[flt[k]].selected) n++;
+    if (n < 2) { g_rename_batch = 0; return; }
+    g_mr       = (RbLine *)calloc((size_t)n, sizeof(RbLine));
+    g_mr_info  = (MrInfo *)calloc((size_t)n, sizeof(MrInfo));
+    g_mr_bad   = (unsigned char *)calloc((size_t)n, 1);
+    g_mr_origp = (const char **)calloc((size_t)n, sizeof(char *));
+    g_mr_dirp  = (const char **)calloc((size_t)n, sizeof(char *));
+    g_mr_of    = (int *)malloc(sizeof(int) * (size_t)(fl->count > 0 ? fl->count : 1));
+    if (!g_mr || !g_mr_info || !g_mr_bad || !g_mr_origp || !g_mr_dirp || !g_mr_of) {
+        mr_free(); g_rename_batch = 0; return;
+    }
+    g_mr_of_n = fl->count;
+    for (int i = 0; i < fl->count; i++) g_mr_of[i] = -1;
+    int w = 0;
+    for (int k = 0; k < fc; k++) {
+        int i = flt[k];
+        const FileEntry *e = &fl->entries[i];
+        if (!e->selected) continue;
+        MrInfo *mi = &g_mr_info[w];
+        snprintf(g_mr[w].name, sizeof(g_mr[w].name), "%s", e->name);
+        g_mr[w].is_dir = e->is_dir;
+        snprintf(mi->orig, sizeof(mi->orig), "%s", e->name);
+        entry_abs_path(P, i, mi->path, (int)sizeof(mi->path));
+        snprintf(mi->dir, sizeof(mi->dir), "%s", mi->path);
+        char *bs = strrchr(mi->dir, '\\');
+        if (bs) { if (bs - mi->dir == 2) bs[1] = 0; else *bs = 0; }   // "C:\x" -> "C:\"
+        g_mr_origp[w] = mi->orig;
+        g_mr_dirp[w]  = mi->dir;
+        g_mr_of[i]    = w;
+        if (_stricmp(mi->path, g_rename_path) == 0) g_mr_focus = w;
+        w++;
+    }
+    g_mr_n = w;
+    rb_lines_open(g_mr, g_mr_n);
+    mr_after();
+}
+
+// Ligne d'edition d'une ligne AFFICHEE, ou -1. Liste plate : par indice d'entree ; arbre : par
+// chemin (en reprenant la ou la ligne precedente a ete trouvee -- les lignes visibles se suivent).
+// Le nom est reverifie : une liste re-lue entre-temps ne designe plus le meme element par indice.
+static int mr_row_line(const Pane *pane, int ridx, const char *r_path, const FileEntry *e) {
+    if (g_mr_n <= 0 || !e) return -1;
+    int li = -1;
+    if (!pane->disp_active) {
+        if (ridx >= 0 && ridx < g_mr_of_n) li = g_mr_of[ridx];
+    } else if (r_path) {
+        for (int k = 0; k < g_mr_n; k++) {
+            int j = (g_mr_last + k) % g_mr_n;
+            if (_stricmp(g_mr_info[j].path, r_path) == 0) { li = j; break; }
+        }
+    }
+    if (li >= 0 && strcmp(e->name, g_mr_info[li].orig) != 0) li = -1;
+    if (li >= 0) g_mr_last = li;
+    return li;
+}
+
+static int mr_hit_at(float x, float y) {
+    for (int i = 0; i < g_mr_n; i++) {
+        const MrInfo *m = &g_mr_info[i];
+        if (m->gw > 0.0f && x >= m->gx && x < m->gx + m->gw && y >= m->gy && y < m->gy + m->gh) return i;
+    }
+    return -1;
+}
+
+// La ligne `i` vient de recevoir un clic ou un glissement (g_mr_drag_ef) : elle prend son curseur
+// et son ancre, les autres bougent d'autant de caracteres -- ce que feraient les fleches.
+static void mr_apply_from(int i) {
+    RbLine *l = &g_mr[i];
+    int dc = rb_char_delta(l->name, l->caret, g_mr_drag_ef.caret);
+    int ds = rb_char_delta(l->name, l->sel,   g_mr_drag_ef.sel);
+    l->caret = g_mr_drag_ef.caret;
+    l->sel   = g_mr_drag_ef.sel;
+    rb_lines_follow(g_mr, g_mr_n, i, dc, ds);
+    g_mr_focus = i;
+    mr_after();
+}
+
+static void mr_mouse_down(int i, int word) {
+    memset(&g_mr_drag_ef, 0, sizeof(g_mr_drag_ef));
+    g_mr_drag_ef.caret    = g_mr[i].caret;
+    g_mr_drag_ef.sel      = g_mr[i].sel;
+    g_mr_drag_ef.scroll_x = g_mr_info[i].scroll;
+    float relx = (float)g_mouse_x - g_mr_info[i].gtx;
+    if (word) ef_click_word(&g_mr_drag_ef, &g_font, g_mr[i].name, relx);
+    else      ef_click     (&g_mr_drag_ef, &g_font, g_mr[i].name, relx);
+    mr_apply_from(i);
+    g_mr_drag = i;
+}
+
+static const char *mr_why(int code) {
+    switch (code) {
+        case RB_EMPTY:    return tr(STR_RB_EMPTY);
+        case RB_BADCHAR:  return tr(STR_RB_BADCHAR);
+        case RB_TRAILING: return tr(STR_RB_TRAILING);
+        case RB_RESERVED: return tr(STR_RB_RESERVED);
+        case RB_TOOLONG:  return tr(STR_RB_TOOLONG);
+        case RB_DUP:      return tr(STR_RB_DUP);
+        default:          return "";
+    }
+}
+
+// Validation. Tout ce qui peut etre refuse l'est AVANT de toucher au disque : noms que Windows
+// refuse, doublons dans le lot, noms deja pris par un element HORS du lot. Un echange de noms
+// entre elements du lot, lui, est permis (fileops_rename_set passe en deux temps).
+int multirename_commit(void) {
+    if (g_mr_n <= 0) return 1;
+    mr_after();
+    for (int i = 0; i < g_mr_n; i++)
+        if (g_mr_bad[i]) {
+            toast("%s \xC2\xAB\xC2\xA0%s\xC2\xA0\xC2\xBB : %s", tr(STR_RENAME_FAIL), g_mr[i].name,
+                  mr_why(g_mr_bad[i]));
+            g_mr_focus = i;
+            return 0;
+        }
+    int n = g_mr_n;
+    struct FopMove *pairs = (struct FopMove *)calloc((size_t)n, sizeof(struct FopMove));
+    int            *lof   = (int *)calloc((size_t)n, sizeof(int));
+    unsigned char  *ok    = (unsigned char *)calloc((size_t)n, 1);
+    if (!pairs || !lof || !ok) { free(pairs); free(lof); free(ok); return 1; }
+    int np = 0;
+    for (int i = 0; i < n; i++) {
+        if (strcmp(g_mr[i].name, g_mr_info[i].orig) == 0) continue;   // inchange
+        snprintf(pairs[np].src, sizeof(pairs[np].src), "%s", g_mr_info[i].path);
+        files_path_join(pairs[np].dst, sizeof(pairs[np].dst), g_mr_info[i].dir, g_mr[i].name);
+        int in_lot = 0;
+        for (int j = 0; j < n && !in_lot; j++)
+            if (_stricmp(pairs[np].dst, g_mr_info[j].path) == 0) in_lot = 1;
+        if (!in_lot && fileops_exists(pairs[np].dst)) {
+            toast("%s \xC2\xAB\xC2\xA0%s\xC2\xA0\xC2\xBB : %s", tr(STR_RENAME_FAIL), g_mr[i].name,
+                  tr(STR_RENAME_EXISTS));
+            g_mr_focus = i;
+            free(pairs); free(lof); free(ok);
+            return 0;
+        }
+        lof[np++] = i;
+    }
+    if (np == 0) { free(pairs); free(lof); free(ok); return 1; }
+    int done = fileops_rename_set(pairs, np, ok, g_hwnd);
+    if (done < 0) {
+        LOG("renommage multiple refuse au premier temps (code %lu)",
+            (unsigned long)fileops_rename_last_error());
+        toast("%s", tr(STR_RENAME_FAIL));
+        free(pairs); free(lof); free(ok);
+        return 0;
+    }
+    // Les marques posees par l'utilisateur suivent chaque element ; un seul Ctrl+Z defait le lot.
+    int w = 0;
+    for (int k = 0; k < np; k++) {
+        if (!ok[k]) continue;
+        const MrInfo *mi = &g_mr_info[lof[k]];
+        labelcolor_rename(pairs[k].src, pairs[k].dst);
+        itemorder_rename(mi->dir, mi->orig, g_mr[lof[k]].name);
+        if (w != k) pairs[w] = pairs[k];
+        w++;
+    }
+    if (w > 0) { undo_record(UNDO_RENAME, pairs, w, np - w); settings_mark_dirty(); }
+    if (w < np) toast("%s : %d / %d", tr(STR_RENAME_FAIL), np - w, np);
+    free(pairs); free(lof); free(ok);
+    refresh_current_dir();
+    return 1;
+}
+
 // (selection/curseur du champ de filtre : via le widget partage EditField, voir editfield.h)
 
 // Un volume est apparu ou a disparu : pose par WM_DEVICECHANGE (donc potentiellement hors
@@ -1670,6 +1878,15 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (g_marq_on    && !(wparam & MK_LBUTTON)) marq_end();   // bouton relache hors de nous
             // Glissement de selection DANS le champ de renommage. ef_drag_to garde l'ancre et
             // gere la granularite mot (double-clic puis glisser) : rien a redire ici.
+            if (g_rename_active && g_mr_drag >= 0 && g_mr_drag < g_mr_n) {   // plusieurs elements
+                if (!(wparam & MK_LBUTTON)) g_mr_drag = -1;
+                else {
+                    ef_drag_to(&g_mr_drag_ef, &g_font, g_mr[g_mr_drag].name,
+                               (float)g_mouse_x - g_mr_info[g_mr_drag].gtx);
+                    mr_apply_from(g_mr_drag);
+                    g_dirty = 1;
+                }
+            }
             if (g_rename_active && g_rename_ef.drag && g_rnfld_w > 0) {
                 if (!(wparam & MK_LBUTTON)) g_rename_ef.drag = 0;
                 else {
@@ -3072,6 +3289,52 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
             // En renommage : Entree valide, Echap annule, le reste est ignore
             // (pas de navigation). Le texte tape arrive via WM_CHAR.
+            if (g_rename_active && g_rename_batch && g_mr_n == 0) mr_open();
+            if (g_rename_active && g_rename_batch && g_mr_n > 0) {
+                int ms = (GetKeyState(VK_SHIFT)   & 0x8000) ? 1 : 0;
+                int mc = (GetKeyState(VK_CONTROL) & 0x8000) ? 1 : 0;
+                switch (wparam) {
+                    case VK_RETURN: g_rename_commit = 1; break;
+                    case VK_ESCAPE: g_rename_cancel = 1; break;
+                    case VK_LEFT:   rb_lines_move(g_mr, g_mr_n, RB_LEFT,  mc, ms); break;
+                    case VK_RIGHT:  rb_lines_move(g_mr, g_mr_n, RB_RIGHT, mc, ms); break;
+                    case VK_HOME:   rb_lines_move(g_mr, g_mr_n, RB_HOME,  0,  ms); break;
+                    case VK_END:    rb_lines_move(g_mr, g_mr_n, RB_END,   0,  ms); break;
+                    case VK_DELETE: rb_lines_delete(g_mr, g_mr_n); break;
+                    case 'A': if (mc) rb_lines_select_all(g_mr, g_mr_n); break;
+                    case 'C': case 'X':
+                        if (mc) {
+                            // Le presse-papiers ne tient qu'UN texte : celui de la ligne de
+                            // depart. Couper retire la selection de CHAQUE ligne.
+                            const RbLine *f = &g_mr[g_mr_focus];
+                            int lo = f->sel < f->caret ? f->sel : f->caret;
+                            int hi = f->sel < f->caret ? f->caret : f->sel;
+                            if (hi > lo) {
+                                char part[RB_EDIT_CAP];
+                                memcpy(part, f->name + lo, (size_t)(hi - lo));
+                                part[hi - lo] = 0;
+                                fileops_copy_text(part, hwnd);
+                            }
+                            if (wparam == 'X')
+                                for (int i = 0; i < g_mr_n; i++)
+                                    if (g_mr[i].sel != g_mr[i].caret) rb_lines_backspace(&g_mr[i], 1);
+                        }
+                        break;
+                    case 'V':
+                        if (mc) {
+                            char clip[768], cl[RB_EDIT_CAP];
+                            if (fileops_paste_text(clip, sizeof(clip))) {
+                                rb_clean_text(clip, cl, (int)sizeof(cl));
+                                rb_lines_insert(g_mr, g_mr_n, cl);
+                            }
+                        }
+                        break;
+                    default: break;
+                }
+                mr_after();
+                g_dirty = 1;
+                return 0;
+            }
             if (g_rename_active) {
                 int rshift  = (GetKeyState(VK_SHIFT) & 0x8000) ? 1 : 0;
                 int has_sel = (g_rename_sel != g_rename_caret);
@@ -3275,6 +3538,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // menu introuvable.
             if (s_sys_ate) { s_sys_ate = 0; return 0; }
             break;
+        case WM_KEYUP:
+            // Le caractere d'une touche arrive TOUJOURS avant son relachement : passe ce point,
+            // il n'y a plus rien a avaler (une commande sans caractere, comme F2, ne doit pas
+            // manger un caractere qui arriverait sans touche -- IME, saisie emulee).
+            s_cmd_ate = 0;
+            break;
         case WM_CHAR: {
             if (s_cmd_ate) { s_cmd_ate = 0; return 0; }   // caractere d'un raccourci deja execute
             // Caractere Echap d'une touche qui a deja ferme un popup, ou frappe sous un petit menu.
@@ -3451,6 +3720,18 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
 
             // En renommage : le texte edite le nom (au curseur), pas le filtre.
+            if (g_rename_active && g_rename_batch && g_mr_n == 0) mr_open();
+            if (g_rename_active && g_rename_batch && g_mr_n > 0) {
+                if (c == '\b') rb_lines_backspace(g_mr, g_mr_n);
+                else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF)) {
+                    char u[8] = { 0 };
+                    utf8_insert_cp(u, (int)sizeof(u), 0, c);
+                    rb_lines_insert(g_mr, g_mr_n, u);
+                }
+                mr_after();
+                g_dirty = 1;
+                return 0;
+            }
             if (g_rename_active) {
                 int has_sel = (g_rename_sel != g_rename_caret);
                 if (c == '\b') {
@@ -4382,9 +4663,9 @@ void command_app_action(int what) {
             // UNE SEULE commande : un element se renomme sur sa ligne, plusieurs ouvrent le
             // panneau. C'est ce qui fait de F2 la seule chose a savoir -- une entree de menu
             // separee "renommage multiple" ne serait jamais trouvee par qui ne la cherche pas.
-            // Plusieurs elements : MEME champ sur la ligne, mais le nom tape s'appliquera a
-            // TOUS, numerote. On le marque ICI, ou l'on sait combien sont pris ; la
-            // validation, elle, ne verra plus qu'un champ de texte.
+            // Plusieurs elements : chaque ligne prise devient un champ, avec SON nom et son
+            // curseur (multi-curseurs, mr_open). On le marque ICI, ou l'on sait combien sont
+            // pris.
             g_rename_batch = (pane_sel_count(P, 2) >= 2);
             int ar = pane_action_row(P);
             if (!P->search_mode && ar >= 0) {
@@ -7504,6 +7785,9 @@ static Color labelcolor_to_color(unsigned argb) {
 }
 
 static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
+    // Champs du renommage multiple : seuls ceux dessines CETTE frame recevront un clic -- une ligne
+    // sortie de la vue garderait sinon un rectangle perime, par-dessus une autre.
+    if (pane == P) for (int i = 0; i < g_mr_n; i++) g_mr_info[i].gw = 0.0f;
     (void)w; (void)h;
     int count = 0;
     Box  *header = v->header;
@@ -8585,14 +8869,12 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         int row_rename = active && !pane->search_mode && g_rename_active &&
             (pane->disp_active ? (g_rename_path[0] && r_path && strcmp(r_path, g_rename_path) == 0)
                                : (ridx == g_rename_index));
-        // Renommage par LOT : TOUTES les lignes prises entrent en edition en meme temps, pas
-        // seulement celle qui a le curseur. Chacune montre SON propre nom dans le meme champ,
-        // tige surlignee -- sans curseur : une seule recoit la frappe. Un champ solitaire au
-        // milieu d'une selection laissait croire qu'on ne renommait qu'un element, alors que la
-        // validation en renomme dix ; l'ecart entre ce qu'on voit et ce qui va arriver est
-        // precisement ce qu'une operation par lot ne peut pas se permettre.
-        int row_echo = g_rename_active && g_rename_batch && !row_rename &&
-                       active && !pane->search_mode && e && e->selected;
+        // Renommage de PLUSIEURS elements : TOUTES les lignes prises sont en edition en meme temps,
+        // chacune avec SON nom et SON curseur (multi-curseurs). Un champ solitaire au milieu d'une
+        // selection laissait croire qu'on ne renommait qu'un element.
+        int row_line = (g_rename_active && g_rename_batch && active && !pane->search_mode)
+                     ? mr_row_line(pane, ridx, r_path, e) : -1;
+        int row_echo = row_line >= 0 && !row_rename;
         // Pendant un RENOMMAGE, quelle qu'en soit l'origine : toutes les AUTRES lignes sont
         // grisees (voile en fin de bloc), pour que la ligne editee ressorte instantanement. Pas
         // de survol dessus. Le voile etait reserve a la creation ; renommer et creer sont pourtant
@@ -8859,62 +9141,32 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             float fw = (x_nameend - 6.0f) - fx;
             float fy = row->y + 1.0f, fh = row_h - 2.0f;
             // Le champ declare sa geometrie pour que le clic de la frame suivante sache s'il
-            // tombe dedans, et a quel caractere il correspond. Seul le champ ACTIF le fait :
-            // c'est lui qu'on clique, les echos ne recoivent rien.
+            // tombe dedans, et a quel caractere il correspond.
             if (row_rename) {
                 g_rnfld_x = fx; g_rnfld_y = fy; g_rnfld_w = fw; g_rnfld_h = fh; g_rnfld_tx = x_text_r;
             }
             // Champ d'edition = vrai input : cadre accent fin + fond clair (limite au nom). Plus de
             // fond bleu pleine ligne -> le neuf ressort par son champ, pas par un bandeau colore.
-            // L'ECHO porte le meme champ, cadre attenue : meme nature, pas le meme rang -- il faut
-            // pouvoir retrouver d'un coup d'oeil ou l'on tape au milieu de dix champs identiques.
-            Color frm = th->accent; if (row_echo) frm.a *= 0.50f;
+            // Plusieurs elements : un nom que le disque refuserait, ou que deux lignes viseraient,
+            // se cadre en ROUGE pendant qu'on tape -- pas apres.
+            Color frm = th->accent;
+            if (row_line >= 0 && g_mr_bad[row_line]) frm = (Color){ 0.85f, 0.30f, 0.25f, 1.0f };
             count += push_rect(&g_frame_arena, fx, fy, fw, fh,
                                COL(frm), 3.0f, fx, cy, fw, ch);
             count += push_rect(&g_frame_arena, fx + 1.0f, fy + 1.0f, fw - 2.0f, fh - 2.0f,
                                COL(th->panel), 2.5f, fx, cy, fw, ch);
-            if (row_echo) {
-                // Ce que CETTE ligne montre. Deux etats, et un seul suffit a les separer : le
-                // champ a-t-il ete touche depuis son ouverture ?
-                //   - intact  -> la ligne se montre telle qu'elle est, radical surligne. C'est
-                //                l'etat d'ouverture du renommage, applique a chacune.
-                //   - modifie -> la ligne montre ce qu'elle VA devenir : le nom commun tape,
-                //                suivi de SON extension a elle. Un lot melange ne recoit pas
-                //                l'extension du premier.
-                // Laisser les autres lignes figees sur leur ancien nom pendant qu'on tape aurait
-                // ete le defaut d'origine sous une autre forme : dix champs, un seul vivant.
-                const char *leaf0 = strrchr(g_rename_path, '\\');
-                leaf0 = leaf0 ? leaf0 + 1 : g_rename_path;
-                char rstem[RB_NAME_MAX], rext[RB_NAME_MAX], eb[RB_NAME_MAX];
-                rb_split_ext(e->name, e->is_dir, rstem, (int)sizeof(rstem),
-                             rext, (int)sizeof(rext));
-                int ecar;
-                if (strcmp(g_rename_buf, leaf0) == 0) {
-                    snprintf(eb, sizeof(eb), "%s", e->name);
-                    ecar = (int)strlen(rstem);
-                } else {
-                    char base[RB_NAME_MAX];
-                    rb_common_base(g_rename_buf, leaf0, base, (int)sizeof(base));
-                    if (rext[0]) snprintf(eb, sizeof(eb), "%s.%s", base, rext);
-                    else         snprintf(eb, sizeof(eb), "%s", base);
-                    ecar = (int)strlen(base);
-                }
-                // Le radical surligne ne subsiste que tant qu'on n'a rien tape -- une fois le nom
-                // saisi, il n'y a plus de texte "a remplacer" a montrer, seulement un curseur.
-                if (strcmp(g_rename_buf, leaf0) == 0) {
-                    Color sc = th->accent; sc.a *= 0.45f;
-                    float sx1 = x_text_r + prefix_width(eb, ecar);
-                    count += push_rect(&g_frame_arena, x_text_r, row->y + 2.0f, sx1 - x_text_r,
-                                       row_h - 4.0f, COL(sc), 0.0f, fx, cy, fw, ch);
-                }
-                count += font_emit_text(&g_frame_arena, &g_font, eb, x_text_r, ty,
-                                        COL(th->text), fx, cy, fw, ch);
-                // Curseur sur CHAQUE ligne : c'est ce qui dit "celle-ci aussi est en edition".
-                // Attenue, parce qu'une seule recoit la frappe et qu'il faut pouvoir retrouver
-                // laquelle d'un coup d'oeil.
-                Color ec = th->text; ec.a *= 0.45f;
-                count += push_rect(&g_frame_arena, x_text_r + prefix_width(eb, ecar), ty,
-                                   1.5f, g_font.line_height, COL(ec), 0.0f, fx, cy, fw, ch);
+            if (row_line >= 0) {
+                // Chaque ligne a son texte, son curseur, sa selection, son decalage.
+                MrInfo *mi = &g_mr_info[row_line];
+                const RbLine *ml = &g_mr[row_line];
+                mi->gx = fx; mi->gy = fy; mi->gw = fw; mi->gh = fh; mi->gtx = x_text_r;
+                EditField ef;
+                memset(&ef, 0, sizeof(ef));
+                ef.caret = ml->caret; ef.sel = ml->sel; ef.scroll_x = mi->scroll;
+                field_text(&g_frame_arena, &g_font, th, &ef, ml->name, NULL,
+                           x_text_r, ty, (fx + fw - 4.0f) - x_text_r, g_font.line_height,
+                           FIELD_FOCUS, 1.0f, fx, cy, fw, ch, &count);
+                mi->scroll = ef.scroll_x;
             } else {
                 // L'etat du clavier passe par l'EditField emprunte, qui garde aussi le decalage
                 // horizontal d'un nom plus long que la colonne.
@@ -12881,6 +13133,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // rectangle ne doit etre pris pour le sien -- surtout pas celui du renommage precedent.
     if (g_rename_start >= 0) { start_rename(g_rename_start); g_rename_start = -1; g_rnfld_w = 0; ef_reset(&g_rename_ef); }
     if (g_rename_start_path[0]) { start_rename_path(g_rename_start_path); g_rename_start_path[0] = 0; g_rnfld_w = 0; ef_reset(&g_rename_ef); }
+    // Renommage de plusieurs elements : ses lignes naissent avec lui (F2, palette ou menu -- ce
+    // dernier l'ouvre sans passer par ici) et meurent avec lui.
+    if (g_rename_active && g_rename_batch && g_mr_n == 0) mr_open();
+    if (!g_rename_active) { if (g_mr_n > 0) mr_free(); g_rename_batch = 0; }
     if (g_rename_active && (g_click || g_rclick || g_dblclick)) {
         // Un clic DANS le champ edite le texte -- poser le curseur, choisir un mot, commencer un
         // glissement -- au lieu de valider. Le test manquait : le code validait sur n'importe quel
@@ -12892,7 +13148,14 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         // trier/redimensionner sans annuler le fichier en cours) ; tout autre clic valide.
         int on_header = g_rename_creating &&
                         g_mouse_y >= g_colhead_y_active && g_mouse_y < g_colhead_y_active + ROW_H;
-        if (in_field && !g_rclick) {
+        // Plusieurs elements : CHAQUE champ se clique ; les autres curseurs suivent.
+        int mr_hit = (g_rename_batch && g_mr_n > 0) ? mr_hit_at((float)g_mouse_x, (float)g_mouse_y) : -1;
+        if (mr_hit >= 0 && !g_rclick) {
+            mr_mouse_down(mr_hit, g_dblclick);
+            g_click = g_dblclick = 0;
+            SetCapture(g_hwnd);
+            g_dirty = 1;
+        } else if (in_field && !g_rclick && !(g_rename_batch && g_mr_n > 0)) {
             float relx = (float)g_mouse_x - g_rnfld_tx;
             rnfld_pull();
             if (g_dblclick) ef_click_word(&g_rename_ef, &g_font, g_rename_buf, relx);
@@ -12907,7 +13170,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         }
     }
     if (g_rename_commit) { g_rename_commit = 0; commit_rename(); }
-    if (g_rename_cancel) { g_rename_cancel = 0; g_rename_active = 0; g_rename_creating = 0; }
+    if (g_rename_cancel) { g_rename_cancel = 0; g_rename_active = 0; g_rename_creating = 0; g_rename_batch = 0; }
 
     // Popup "retirer ce marque-page ?" : MODAL. Tout clic le ferme ; "Oui" supprime,
     // "Annuler"/ailleurs annule. On consomme le clic (la liste/sidebar ne reagit pas derriere).

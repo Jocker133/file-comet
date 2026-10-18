@@ -237,8 +237,20 @@ void undo_apply(HWND owner) {
             // annulation qui n'annule qu'un sixieme est pire que pas d'annulation du tout. A
             // rebours parce qu'un lot pose ses noms dans l'ordre : les defaire dans l'autre sens
             // libere chaque nom avant qu'un autre ne le reclame.
-            for (int i = e->n - 1; i >= 0; i--)
-                if (!fileops_rename(e->pairs[i].dst, e->pairs[i].src, owner)) keep_for_redo = 0;
+            // Un ECHANGE ("a" <-> "b") ne se defait pas paire par paire : le premier retour
+            // heurterait un nom encore pris. fileops_rename_set passe alors en deux temps.
+            {
+                struct FopMove *rv = (struct FopMove *)malloc(sizeof(struct FopMove) * (size_t)e->n);
+                unsigned char  *ok = (unsigned char *)malloc((size_t)e->n);
+                if (rv && ok) {
+                    for (int i = 0; i < e->n; i++) {
+                        snprintf(rv[i].src, sizeof(rv[i].src), "%s", e->pairs[e->n - 1 - i].dst);
+                        snprintf(rv[i].dst, sizeof(rv[i].dst), "%s", e->pairs[e->n - 1 - i].src);
+                    }
+                    if (fileops_rename_set(rv, e->n, ok, owner) != e->n) keep_for_redo = 0;
+                } else keep_for_redo = 0;
+                free(rv); free(ok);
+            }
             break;
         case UNDO_MOVE:
             move_back(e->pairs, e->n, 1, owner);   // de dst vers src
@@ -314,8 +326,11 @@ void redo_apply(HWND owner) {
         case UNDO_RENAME:
             // Meme raison qu'a l'annulation : un lot porte N paires. Ici dans l'ORDRE, puisqu'on
             // refait ce qui avait ete fait dans cet ordre-la.
-            for (int i = 0; i < e->n; i++)
-                if (!fileops_rename(e->pairs[i].src, e->pairs[i].dst, owner)) ok = 0;
+            {
+                unsigned char *dn = (unsigned char *)malloc((size_t)e->n);
+                if (!dn || fileops_rename_set(e->pairs, e->n, dn, owner) != e->n) ok = 0;
+                free(dn);
+            }
             break;
         case UNDO_MOVE:
             move_back(e->pairs, e->n, 0, owner);   // de src vers dst

@@ -123,6 +123,14 @@ int fileops_rename(const char *old_path, const char *new_path, HWND owner);
 // reussi. A lire IMMEDIATEMENT apres un fileops_rename qui a renvoye 0.
 DWORD fileops_rename_last_error(void);
 
+// Renomme un ENSEMBLE de paires (src -> dst). Quand une destination est la source d'une autre
+// paire (echange "a" <-> "b", decalage de numeros), un renommage direct heurterait un nom encore
+// pris : on passe alors en DEUX temps -- chaque element sous un nom de passage unique, ce qui
+// libere tous les anciens noms, puis chacun a sa place. ok[i] = 1 pour chaque paire faite.
+// Renvoie le nombre de paires faites, ou -1 si le premier temps a echoue : tout est alors remis
+// comme avant, et fileops_rename_last_error dit pourquoi.
+int fileops_rename_set(const struct FopMove *pairs, int n, unsigned char *ok, HWND owner);
+
 // Ouvre `path` (UTF-8) avec l'application par defaut (comme un double-clic dans
 // l'Explorateur) via ShellExecuteW. 1 si succes.
 // Sans association connue, bascule sur la boite "Ouvrir avec" de Windows plutot que d'echouer.
