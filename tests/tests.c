@@ -1611,6 +1611,16 @@ static void test_i18n_langid(void) {
     CHECK_EQ(i18n_lang_from_langid(0x10), LANG_IT);
     CHECK_EQ(i18n_lang_from_langid(0x0A), LANG_ES);
     CHECK_EQ(i18n_lang_from_langid(0x16), LANG_PT);
+    // DUTCH=0x13, POLISH=0x15, RUSSIAN=0x19, UKRAINIAN=0x22, CHINESE=0x04 (simplifie ET
+    // traditionnel : une seule variante traduite), JAPANESE=0x11, KOREAN=0x12, TURKISH=0x1F.
+    CHECK_EQ(i18n_lang_from_langid(0x13), LANG_NL);
+    CHECK_EQ(i18n_lang_from_langid(0x15), LANG_PL);
+    CHECK_EQ(i18n_lang_from_langid(0x19), LANG_RU);
+    CHECK_EQ(i18n_lang_from_langid(0x22), LANG_UK);
+    CHECK_EQ(i18n_lang_from_langid(0x04), LANG_ZH);
+    CHECK_EQ(i18n_lang_from_langid(0x11), LANG_JA);
+    CHECK_EQ(i18n_lang_from_langid(0x12), LANG_KO);
+    CHECK_EQ(i18n_lang_from_langid(0x1F), LANG_TR);
     CHECK_EQ(i18n_lang_from_langid(0xFFFF), LANG_EN); // inconnu -> fallback EN
     // Le zero est au PLURIEL partout sauf en francais : c'est ce qui distingue "0 element" de
     // "0 elementos". Une langue ajoutee sans y penser tomberait dans la regle anglaise, qui est

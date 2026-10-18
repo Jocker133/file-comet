@@ -9853,17 +9853,25 @@ static int emit_sidebar_buttons(const Theme *th, int w, int h) {
 // Actions :
 enum { HACT_GOTO = 1, HACT_GREP, HACT_COMMANDS, HACT_LOADLAYOUT, HACT_SAVELAYOUT, HACT_OPTIONS, HACT_SETUP };
 // `icon` = codepoint de glyphe Segoe a gauche du libelle ; 0 = dessiner notre logo COMETE.
-// shortcut / shortcut2 : jusqu'a DEUX keycaps a droite ("Ctrl+P" + "F4").
-typedef struct { int label_id; const char *shortcut; const char *shortcut2; int action; int enabled; int sep_before; unsigned icon; } HamItem;
+// cmd : COMMANDE dont le raccourci s'affiche (keycap de droite) -- lu dans la table des
+// commandes, donc traduit et a jour si l'utilisateur le remappe. Ecrit en dur ("Ctrl+Maj+F"),
+// il restait en francais dans toutes les langues. shortcut2 : un second keycap fixe ("F4").
+typedef struct { int label_id; const char *cmd; const char *shortcut2; int action; int enabled; int sep_before; unsigned icon; } HamItem;
 static const HamItem g_hamitems[] = {
-    { STR_HAM_GOTO,       "Ctrl+P",       "F4", HACT_GOTO,       1, 0, 2      },  // 2 -> composite page + loupe
-    { STR_HAM_GREP,       "Ctrl+Maj+F",   "",   HACT_GREP,       1, 0, ICON_M_SEARCH },  // loupe : recherche dans le contenu
-    { STR_HAM_COMMANDS,   "Ctrl+Maj+P",   "",   HACT_COMMANDS,   1, 0, 1      },  // 1 -> texte ">_" (invite terminal, lisible en petit)
-    { STR_HAM_LOADLAYOUT, "",             "",   HACT_LOADLAYOUT, 0, 1, 0xE896 },  // fleche bas (charger)
-    { STR_HAM_SAVELAYOUT, "",             "",   HACT_SAVELAYOUT, 1, 0, 0xE898 },  // fleche haut (enregistrer)
-    { STR_HAM_OPTIONS,    "Ctrl+,",       "",   HACT_OPTIONS,    1, 1, 0xE713 },  // engrenage (options)
-    { STR_HAM_SETUP,      "",             "",   HACT_SETUP,      1, 0, 0      },  // 0 -> logo comete (notre identite)
+    { STR_HAM_GOTO,       "ui.goto",        "F4", HACT_GOTO,       1, 0, 2      },  // 2 -> composite page + loupe
+    { STR_HAM_GREP,       "search.content", "",   HACT_GREP,       1, 0, ICON_M_SEARCH },  // loupe : recherche dans le contenu
+    { STR_HAM_COMMANDS,   "ui.palette",     "",   HACT_COMMANDS,   1, 0, 1      },  // 1 -> texte ">_" (invite terminal, lisible en petit)
+    { STR_HAM_LOADLAYOUT, "",               "",   HACT_LOADLAYOUT, 0, 1, 0xE896 },  // fleche bas (charger)
+    { STR_HAM_SAVELAYOUT, "",               "",   HACT_SAVELAYOUT, 1, 0, 0xE898 },  // fleche haut (enregistrer)
+    { STR_HAM_OPTIONS,    "ui.options",     "",   HACT_OPTIONS,    1, 1, 0xE713 },  // engrenage (options)
+    { STR_HAM_SETUP,      "",               "",   HACT_SETUP,      1, 0, 0      },  // 0 -> logo comete (notre identite)
 };
+// Raccourci affiche pour une ligne du menu ("" si aucun).
+static const char *ham_shortcut(const HamItem *it, char *buf, int cap) {
+    buf[0] = 0;
+    if (it->cmd[0]) command_shortcut_id(it->cmd, buf, cap);
+    return buf;
+}
 #define HAM_N ((int)(sizeof(g_hamitems) / sizeof(g_hamitems[0])))
 
 // Dessine NOTRE logo COMETE (4 disques bleus de marque en diagonale : tete brillante puis
@@ -10393,7 +10401,9 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
     for (int i = 0; i < HAM_N; i++) {
         const HamItem *it = &g_hamitems[i];
         float need = menu_label_x(0.0f, 1) + font_text_width(f, tr(it->label_id)) + 12.0f * dpi;
-        if (it->shortcut[0])  need += font_text_width(f, it->shortcut)  + 14.0f * dpi;
+        char scb[64];
+        const char *sc = ham_shortcut(it, scb, (int)sizeof(scb));
+        if (sc[0])            need += font_text_width(f, sc)            + 14.0f * dpi;
         if (it->shortcut2[0]) need += font_text_width(f, it->shortcut2) + 14.0f * dpi + 6.0f * dpi;
         need += UI_MENU_PAD_R * dpi;
         if (need > pw) pw = need;
@@ -10445,7 +10455,9 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
         // Raccourci(s) a DROITE : jusqu'a 2 keycaps (le 2e a l'extreme droite, cf. GoTo "Ctrl+P" "F4").
         float capright = menu_right_x(px, pw), capcy = y + rowh * 0.5f;
         if (it->shortcut2[0]) capright -= draw_keycap(f, it->shortcut2, capright, capcy, hov, th, px, py, pw, ph) + 6.0f * dpi;
-        if (it->shortcut[0])  draw_keycap(f, it->shortcut, capright, capcy, hov, th, px, py, pw, ph);
+        char scb[64];
+        const char *sc = ham_shortcut(it, scb, (int)sizeof(scb));
+        if (sc[0])            draw_keycap(f, sc, capright, capcy, hov, th, px, py, pw, ph);
         if (hov && g_click) clicked = it->action;
         y += rowh;
     }

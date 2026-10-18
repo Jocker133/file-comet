@@ -17,6 +17,15 @@ typedef enum {
     LANG_IT,
     LANG_ES,
     LANG_PT,
+    // Ajoutees a la FIN : la langue est persistee par son NUMERO (cle "lang" du JSON).
+    LANG_NL,
+    LANG_PL,
+    LANG_RU,
+    LANG_UK,
+    LANG_ZH,      // chinois SIMPLIFIE
+    LANG_JA,
+    LANG_KO,
+    LANG_TR,
     LANG_COUNT
 } Lang;
 
@@ -170,7 +179,7 @@ typedef enum {
     // Noms des langues DANS la langue courante (cf. i18n_lang_label). L'endonyme, lui, est en dur
     // dans i18n_lang_name : il ne se traduit pas, c'est tout son interet.
     STR_LANGNAME_EN, STR_LANGNAME_FR, STR_LANGNAME_DE,
-    STR_LANGNAME_IT, STR_LANGNAME_ES, STR_LANGNAME_PT,
+    STR_LANGNAME_IT, STR_LANGNAME_ES, STR_LANGNAME_PT, STR_LANGNAME_NL, STR_LANGNAME_PL, STR_LANGNAME_RU, STR_LANGNAME_UK, STR_LANGNAME_ZH, STR_LANGNAME_JA, STR_LANGNAME_KO, STR_LANGNAME_TR,
     // Libelles d'EN-TETE de colonne. Ils vivaient dans app/columns.c, anglais et francais
     // cote a cote -- la troisieme table qui ne pouvait pas contenir une langue de plus.
     STR_COLH_NAME, STR_COLH_TYPE, STR_COLH_DATEMODIFIED,
