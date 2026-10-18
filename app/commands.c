@@ -7,6 +7,8 @@
 #include "app.h"
 #include "ui_state.h"
 #include "i18n.h"
+#include "inspector.h"   // inspector_media_active : les raccourcis media ne prennent la touche
+                         // que s'il y a quelque chose a lire
 
 static void cmd_set_view_zoom(int pct);   // defini plus bas (a besoin de P / view_zoom)
 static void cmd_tree_toggle(int unused);  // plie/deplie le dossier focus (mode arbre Details)
@@ -52,6 +54,14 @@ Command g_commands[] = {
     // Espace seul reste a l'inspecteur (apercu integre) ; QuickLook, application tierce
     // optionnelle, prend Maj+Espace.
     { "file.quicklook", STR_CMD_QUICKLOOK, MODK_SHIFT, VK_SPACE,         cmd_app, CMDA_QUICKLOOK },
+    // Video / son de l'apercu. Ctrl+Maj : ces touches ne servent a rien d'autre, ni dans la
+    // liste ni dans un champ (les champs passent avant les commandes).
+    { "media.playpause", STR_CMD_MEDIA_PLAY,  MODK_CTRL | MODK_SHIFT, VK_SPACE, cmd_app, CMDA_MEDIA_PLAY },
+    { "media.back",      STR_CMD_MEDIA_BACK,  MODK_CTRL | MODK_SHIFT, VK_LEFT,  cmd_app, CMDA_MEDIA_BACK },
+    { "media.forward",   STR_CMD_MEDIA_FWD,   MODK_CTRL | MODK_SHIFT, VK_RIGHT, cmd_app, CMDA_MEDIA_FORWARD },
+    { "media.volup",     STR_CMD_MEDIA_VOLUP, MODK_CTRL | MODK_SHIFT, VK_UP,    cmd_app, CMDA_MEDIA_VOLUP },
+    { "media.voldown",   STR_CMD_MEDIA_VOLDN, MODK_CTRL | MODK_SHIFT, VK_DOWN,  cmd_app, CMDA_MEDIA_VOLDOWN },
+    { "media.mute",      STR_CMD_MEDIA_MUTE,  MODK_CTRL | MODK_SHIFT, 'M',      cmd_app, CMDA_MEDIA_MUTE },
     // Panneaux.
     { "panel.splitv", STR_CMDA_SPLITV,   0,          VK_F6,              cmd_app, CMDA_SPLIT_V },
     { "panel.splith", STR_CMDA_SPLITH,   MODK_SHIFT, VK_F6,              cmd_app, CMDA_SPLIT_H },
@@ -91,9 +101,15 @@ int command_is(const char *id, int mods, int vk) {
     return 0;
 }
 
+// Commande media sans rien a lire : la touche n'est pas prise, elle suit son chemin habituel.
+static int media_idle(const Command *c) {
+    return c->run == cmd_app && c->arg >= CMDA_MEDIA_PLAY && c->arg <= CMDA_MEDIA_MUTE &&
+           !inspector_media_active();
+}
+
 int command_dispatch(int mods, int vk) {
     for (int i = 0; i < N_COMMANDS; i++)
-        if (g_commands[i].vk == vk && g_commands[i].mods == mods) {
+        if (g_commands[i].vk == vk && g_commands[i].mods == mods && !media_idle(&g_commands[i])) {
             g_commands[i].run(g_commands[i].arg);
             return 1;
         }

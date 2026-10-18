@@ -266,7 +266,8 @@ Files that are **already self-contained** (one concept = one file):
 | `inspector.c/.h` | Preview pane (Space bar): WIC image decoding → preview texture (shape mode 4), procedural transparency checkerboard (mode 5), fit/1:1/fill zoom + % badge, auto/right/bottom placement with draggable divider, and a 2-level info card (basic + full shell property store). Plays animated images and videos (below). |
 | `animframes.c/.h` | Animated images, pure part (unit-tested): WebP animation container parsing, single-frame WebP rebuild, frame compositing (blend / replace / GIF binary transparency), disposal, rotation. |
 | `animimg.c/.h` | Animated GIF / WebP playback: one decoding thread per animation (WIC), always one frame ahead; wakes the UI only if it had to wait. |
-| `videoplay.c/.h` | Video playback (Media Foundation `IMFMediaEngine`, frame-server mode): hardware decoding on a private D3D11 device, frame read back at the displayed size; file opened with full sharing (rename/delete stay possible). |
+| `videoplay.c/.h` | Video playback (Media Foundation `IMFMediaEngine`, frame-server mode): hardware decoding on a private D3D11 device, frame read back at the displayed size; file opened with full sharing (rename/delete stay possible). Also plays audio-only files. |
+| `mediacover.c/.h` | Album art of an audio file, asked to the shell (`IShellItemImageFactory`, real thumbnails only) on a background thread. |
 | `bookmarks.c/.h` | **(extracted from `main.c`)** Bookmarks: store + helpers. |
 | `pool.c/.h` | Small thread-pool wrapper. |
 | `gl_loader.c/.h` | Loads OpenGL function pointers. |

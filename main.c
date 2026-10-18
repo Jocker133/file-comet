@@ -263,6 +263,7 @@ int          g_overscroll     = 0;        // autorise a defiler au-dela du derni
 int          g_dblclick_parent = 0;       // double-clic dans le vide = remonter au parent
 int          g_video_autoplay = 0;        // apercu : la video attend un clic sur Lecture
 int          g_video_muted = 0;           // apercu : son des videos actif
+int          g_video_volume = 100;        // apercu : volume (0..100)
 int          g_show_checkboxes = 1;       // cases a cocher de selection (survol / multi-selection)
 int          g_show_tooltips   = 1;       // infobulles au survol des boutons
 // L'utilisateur a-t-il CHOISI sa langue ? Sinon l'application suit celle de Windows -- a chaque
@@ -2786,6 +2787,23 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         // On les fait passer par WM_KEYDOWN, Alt lu dans le MESSAGE (bit 29), mais SEULEMENT les
         // combinaisons que la table connait, ou pendant une capture : Alt+F4, Alt+Espace (menu
         // systeme) et Alt seul restent a Windows.
+        // Commandes MULTIMEDIA (Lecture/Pause...) envoyees directement par certains appareils
+        // (casques, telecommandes), sans touche clavier (cf. WM_KEYDOWN pour le clavier). On ne les prend que
+        // s'il y a une video ou un son dans l'apercu ; sinon elles remontent au systeme, qui les
+        // donne au lecteur de musique ouvert -- File Comet au premier plan ne doit pas le priver
+        // de sa touche.
+        case WM_APPCOMMAND: {
+            int ac = GET_APPCOMMAND_LPARAM(lparam);
+            int what = ac == APPCOMMAND_MEDIA_PLAY_PAUSE ? INSP_MEDIA_PLAYPAUSE
+                     : ac == APPCOMMAND_MEDIA_PLAY       ? INSP_MEDIA_PLAY
+                     : ac == APPCOMMAND_MEDIA_PAUSE      ? INSP_MEDIA_PAUSE : -1;
+            if (what >= 0 && inspector_media_active()) {
+                inspector_media_command(what);
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return TRUE;
+            }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
         case WM_SYSKEYDOWN: {
             s_sys_ate = 0;   // ne vaut que pour CETTE touche (Alt+Espace doit garder son menu)
             int cm = ((GetKeyState(VK_CONTROL) & 0x8000) ? MODK_CTRL : 0) |
@@ -2798,6 +2816,19 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         }
         /* fall through */
         case WM_KEYDOWN: {
+            // Touches navigateur / multimedia / volume (VK_BROWSER_BACK..VK_LAUNCH_APP2). La touche
+            // Lecture/Pause est prise ICI quand l'apercu a quelque chose a lire : compter sur la
+            // traduction en WM_APPCOMMAND ne suffit pas (une touche postee n'en produit aucune,
+            // mesure). Tout le reste va a DefWindowProc -- avalees ici, ces touches n'atteindraient
+            // plus le systeme, ni le lecteur de musique ouvert ni le volume du PC.
+            if (wparam >= VK_BROWSER_BACK && wparam <= VK_LAUNCH_APP2) {
+                if (wparam == VK_MEDIA_PLAY_PAUSE && inspector_media_active()) {
+                    inspector_media_command(INSP_MEDIA_PLAYPAUSE);
+                    g_dirty = 1; if (g_ready) render_frame(hwnd);
+                    return 0;
+                }
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
             const int kalt = s_sys_alt || (GetKeyState(VK_MENU) & 0x8000) != 0;
             s_sys_alt = 0;
             s_cmd_ate = 0;
@@ -4628,6 +4659,12 @@ void command_app_action(int what) {
             saferename_open(paths, isdir, w2);
             break;
         }
+        case CMDA_MEDIA_PLAY:    inspector_media_command(INSP_MEDIA_PLAYPAUSE); break;
+        case CMDA_MEDIA_BACK:    inspector_media_command(INSP_MEDIA_BACK);      break;
+        case CMDA_MEDIA_FORWARD: inspector_media_command(INSP_MEDIA_FORWARD);   break;
+        case CMDA_MEDIA_VOLUP:   inspector_media_command(INSP_MEDIA_VOLUP);     break;
+        case CMDA_MEDIA_VOLDOWN: inspector_media_command(INSP_MEDIA_VOLDOWN);   break;
+        case CMDA_MEDIA_MUTE:    inspector_media_command(INSP_MEDIA_MUTE);      break;
         case CMDA_QUICKLOOK: {
             char ap[1024];
             if (current_item_path(ap, sizeof(ap))) quicklook_toggle(ap);
@@ -11093,7 +11130,8 @@ enum {
     CA_COPY, CA_CUT, CA_PASTE, CA_DELETE, CA_NEWDIR, CA_REFRESH, CA_SELECTALL, CA_RENAME, CA_BOOKMARK,
     CA_INSPECTOR, CA_UNDO, CA_REDO, CA_SPLITV, CA_SPLITH, CA_CLOSEPANEL, CA_SAVELAYOUT, CA_NEWTAB, CA_CLOSETAB,
     CA_BACK, CA_FORWARD, CA_UP, CA_GOTO, CA_THEME, CA_COPYTEXT, CA_TIMELINE, CA_TREEMAP,
-    CA_COPYOTHER, CA_MOVEOTHER, CA_QUICKLOOK, CA_SAFERENAME
+    CA_COPYOTHER, CA_MOVEOTHER, CA_QUICKLOOK, CA_SAFERENAME,
+    CA_MEDIA_PLAY, CA_MEDIA_BACK, CA_MEDIA_FORWARD, CA_MEDIA_VOLUP, CA_MEDIA_VOLDOWN, CA_MEDIA_MUTE
 };
 
 // Action de palette -> ID STABLE de commande remappable (cle de g_commands). NULL = non
@@ -11126,6 +11164,12 @@ static const char *cmd_bind_id(int action) {
         case CA_MOVEOTHER: return "file.moveother";
         case CA_QUICKLOOK: return "file.quicklook";
         case CA_SAFERENAME: return "file.saferename";
+        case CA_MEDIA_PLAY:    return "media.playpause";
+        case CA_MEDIA_BACK:    return "media.back";
+        case CA_MEDIA_FORWARD: return "media.forward";
+        case CA_MEDIA_VOLUP:   return "media.volup";
+        case CA_MEDIA_VOLDOWN: return "media.voldown";
+        case CA_MEDIA_MUTE:    return "media.mute";
         default:           return NULL;
     }
 }
@@ -11171,6 +11215,12 @@ static const CmdEntry g_cmdlist[] = {
     { CC_SORT, STR_CMDA_DIRORDER, STR_CMDD_DIRORDER, "", CA_DIRORDER },
     { CC_INSPECTOR, STR_CMDA_INSPECTOR, STR_CMDD_INSPECTOR, "Espace", CA_INSPECTOR },
     { CC_INSPECTOR, STR_CMD_QUICKLOOK, STR_CMDD_QUICKLOOK, "Maj+Espace", CA_QUICKLOOK },
+    { CC_INSPECTOR, STR_CMD_MEDIA_PLAY,  STR_CMDD_MEDIA_PLAY,  "Ctrl+Maj+Espace", CA_MEDIA_PLAY },
+    { CC_INSPECTOR, STR_CMD_MEDIA_BACK,  STR_CMDD_MEDIA_BACK,  "Ctrl+Maj+Gauche", CA_MEDIA_BACK },
+    { CC_INSPECTOR, STR_CMD_MEDIA_FWD,   STR_CMDD_MEDIA_FWD,   "Ctrl+Maj+Droite", CA_MEDIA_FORWARD },
+    { CC_INSPECTOR, STR_CMD_MEDIA_VOLUP, STR_CMDD_MEDIA_VOLUP, "Ctrl+Maj+Haut",   CA_MEDIA_VOLUP },
+    { CC_INSPECTOR, STR_CMD_MEDIA_VOLDN, STR_CMDD_MEDIA_VOLDN, "Ctrl+Maj+Bas",    CA_MEDIA_VOLDOWN },
+    { CC_INSPECTOR, STR_CMD_MEDIA_MUTE,  STR_CMDD_MEDIA_MUTE,  "Ctrl+Maj+M",      CA_MEDIA_MUTE },
     { CC_QUICK, STR_CMDA_UNDO, STR_CMDD_UNDO, "Ctrl+Z", CA_UNDO },
     { CC_QUICK, STR_CMDA_REDO, STR_CMDD_REDO, "Ctrl+Y", CA_REDO },
     { CC_PANELS, STR_CMDA_SPLITV, STR_CMDD_SPLITV, "F6", CA_SPLITV },
@@ -11226,6 +11276,12 @@ static int cmd_run(int action, HWND hwnd) {
         case CA_COPYOTHER: command_app_action(CMDA_COPY_OTHER); break;
         case CA_MOVEOTHER: command_app_action(CMDA_MOVE_OTHER); break;
         case CA_QUICKLOOK: command_app_action(CMDA_QUICKLOOK); break;
+        case CA_MEDIA_PLAY:    command_app_action(CMDA_MEDIA_PLAY);    break;
+        case CA_MEDIA_BACK:    command_app_action(CMDA_MEDIA_BACK);    break;
+        case CA_MEDIA_FORWARD: command_app_action(CMDA_MEDIA_FORWARD); break;
+        case CA_MEDIA_VOLUP:   command_app_action(CMDA_MEDIA_VOLUP);   break;
+        case CA_MEDIA_VOLDOWN: command_app_action(CMDA_MEDIA_VOLDOWN); break;
+        case CA_MEDIA_MUTE:    command_app_action(CMDA_MEDIA_MUTE);    break;
         case CA_SAFERENAME: command_app_action(CMDA_SAFERENAME); break;
         case CA_NEWDIR:  g_new_request = 1; break;
         case CA_SELECTALL: selection_all(P, 1); break;

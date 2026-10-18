@@ -26,6 +26,10 @@ int  video_state(VideoPlay *v);
 // Taille d'affichage de la video (proportions de pixel appliquees). 0 tant qu'inconnue.
 int  video_size(VideoPlay *v, int *w, int *h);
 int  video_has_audio(VideoPlay *v);
+// Fichier SANS image (musique, ou video reduite a sa piste son) : lu quand meme ; video_size
+// rend alors 0 et il n'y a jamais d'image a prendre.
+int  video_is_audio(VideoPlay *v);
+int  video_ready(VideoPlay *v);          // VID_READY atteint (sans consommer les evenements)
 
 // Une nouvelle image est-elle a prendre ? (image suivante en lecture, premiere image prete,
 // fin d'un deplacement dans le temps). Sans effet de bord visible : se rappeler la reponse.
@@ -43,5 +47,6 @@ double video_duration(VideoPlay *v);   // duree (s), 0 si inconnue
 // suivre la souris sur la barre sans attendre le decodage exact de chaque position.
 void   video_seek(VideoPlay *v, double t, int fast);
 void   video_set_muted(VideoPlay *v, int muted);
+void   video_set_volume(VideoPlay *v, double gain);   // 0..1, en amplitude
 
 #endif // VIDEOPLAY_H

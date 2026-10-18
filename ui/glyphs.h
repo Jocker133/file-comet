@@ -57,5 +57,8 @@
 #define ICON_I_NEXT  0xE893   // image suivante
 #define ICON_I_VOLUME 0xE767  // son actif
 #define ICON_I_MUTE   0xE74F  // son coupe
+#define ICON_I_VOL1   0xE993  // haut-parleur, niveau bas
+#define ICON_I_VOL2   0xE994  //               niveau moyen
+#define ICON_I_VOL3   0xE995  //               niveau haut
 
 #endif // GLYPHS_H

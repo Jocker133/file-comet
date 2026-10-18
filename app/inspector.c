@@ -19,6 +19,7 @@
 #include "zipfmt.h"   // preview des entrees d'archive .zip (copie extraite dans %TEMP%)
 #include "animimg.h"  // GIF / WebP animes : lecture dans un fil a part
 #include "videoplay.h" // videos : Media Foundation
+#include "mediacover.h" // pochette d'un fichier audio
 #include "app.h"
 #include "ui_state.h"
 #include "ui.h"           // push_rect, push_shadow, shape_clip_clamp
@@ -219,6 +220,17 @@ static float  g_vid_bar_x, g_vid_bar_y, g_vid_bar_w, g_vid_bar_h;   // barre de 
 // nouvelle ; elle ne dessine que s'il en a une. Un reveil sans rendu coute quelques
 // microsecondes ; dessiner a chaque reveil couterait une frame entiere.
 #define VIDEO_POLL_MS 4.0
+// Un SON n'a pas d'images a attendre : on ne redessine que pour faire avancer le temps affiche.
+#define AUDIO_TICK_MS 250.0
+#define COVER_PX      512      // pochette demandee au shell (cote maximal)
+static int      g_vid_meta  = 0;       // dimensions / nature (image ou son) connues
+static int      g_vid_audio = 0;       // un son : pochette ou icone, pas d'images
+static wchar_t  g_vid_path[1024];      // pour demander la pochette une fois la nature connue
+static MediaCover *g_cover  = NULL;
+static double   g_aud_next  = 0.0;     // prochain rafraichissement du temps (son en lecture)
+static int      g_vid_vol_drag = 0;    // glissement sur le curseur de volume
+static float    g_vol_x, g_vol_w;      // curseur de volume (meme bande verticale que la barre)
+static float    g_vol_zone_x, g_vol_zone_w;   // haut-parleur + curseur : zone de la molette
 static HWND     g_prop_hwnd;         // (definis plus bas) : le message qui reveille la boucle
 static unsigned g_prop_msg;
 
@@ -227,7 +239,9 @@ static unsigned g_prop_msg;
 static void drop_image(void) {
     if (g_anim) { animimg_close(g_anim); g_anim = NULL; }
     if (g_vid)  { video_close(g_vid); g_vid = NULL; }   // arrete aussi le son
-    g_vid_error = 0; g_vid_seek_drag = 0; g_vid_tw = g_vid_th = 0;
+    if (g_cover) { cover_close(g_cover); g_cover = NULL; }
+    g_vid_error = 0; g_vid_seek_drag = 0; g_vid_vol_drag = 0; g_vid_tw = g_vid_th = 0;
+    g_vid_meta = 0; g_vid_audio = 0;
     g_anim_n = 0; g_anim_want = -1; g_anim_waiting = 0;
     if (g_tex) { renderer_texture_destroy(g_tex); renderer_set_preview(0); g_tex = 0; }
     g_img_w = g_img_h = 0;
@@ -1082,18 +1096,24 @@ static int anim_pump(void) {
 }
 
 double inspector_due_in_ms(void) {
-    if (g_vid && g_open && g_sel_n <= 1 && (video_playing(g_vid) || g_vid_seek_drag))
+    if (g_vid && g_open && g_sel_n <= 1 && (video_playing(g_vid) || g_vid_seek_drag)) {
+        if (g_vid_audio) { double d = g_aud_next - now_ms(); return d < 0.0 ? 0.0 : d; }
         return video_frame_due(g_vid) ? 0.0 : VIDEO_POLL_MS;
+    }
     if (!anim_visible() || g_anim_waiting || g_anim_want >= 0 || g_anim_paused || g_anim_over)
         return -1.0;
     double d = g_anim_due - now_ms();
     return d < 0.0 ? 0.0 : d;
 }
 
-// --- Video ---------------------------------------------------------------------------------
-static int is_video_name(const char *name) {
-    static const char *const ext[] = { ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv",
-                                       ".asf", ".mpg", ".mpeg", ".mts", ".m2ts", ".ts", ".3gp", ".3g2" };
+// --- Video et son --------------------------------------------------------------------------
+// L'extension ne fait que DESIGNER le fichier au moteur ; c'est lui qui dit ensuite s'il y a
+// une image (video) ou seulement du son -- un .mp4 peut ne contenir que de la musique.
+static int is_media_name(const char *name) {
+    static const char *const ext[] = {
+        ".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".wmv", ".asf", ".mpg", ".mpeg", ".mts",
+        ".m2ts", ".ts", ".3gp", ".3g2",                                              // video
+        ".mp3", ".m4a", ".aac", ".wav", ".flac", ".wma", ".ogg", ".opus", ".aiff", ".aif", ".mka" };   // son
     const char *dot = strrchr(name, '.');
     if (!dot) return 0;
     for (int i = 0; i < (int)(sizeof(ext) / sizeof(ext[0])); i++)
@@ -1101,13 +1121,46 @@ static int is_video_name(const char *name) {
     return 0;
 }
 
+// Volume 0..100 -> gain. Au CARRE : l'oreille juge le volume sur une echelle logarithmique ;
+// en lineaire, toute la moitie haute du curseur sonnerait pareil et tout se jouerait au bas.
+static double media_gain(int vol) { double g = vol / 100.0; return g * g; }
+
+static void media_apply(void) {
+    if (!g_vid) return;
+    video_set_volume(g_vid, media_gain(g_video_volume));
+    video_set_muted(g_vid, g_video_muted);
+}
+
+// Regler le volume RETABLIT le son s'il etait coupe : qui monte le volume veut entendre.
+static void media_set_volume(int v) {
+    if (v < 0) v = 0;
+    if (v > 100) v = 100;
+    g_video_volume = v;
+    if (v > 0) g_video_muted = 0;
+    media_apply();
+    settings_mark_dirty();
+    g_dirty = 1;
+}
+
+static void media_toggle_mute(void) {
+    g_video_muted = !g_video_muted;
+    // Retablir un son reste au volume ZERO serait un bouton sans effet : on rend un niveau audible.
+    if (!g_video_muted && g_video_volume == 0) g_video_volume = 50;
+    media_apply();
+    settings_mark_dirty();
+    g_dirty = 1;
+}
+
 // Lance le chargement ; l'image arrive plus tard (video_pump). Jusque-la, l'apercu montre
 // l'icone du fichier -- c'est aussi ce qui reste si la video ne peut pas etre lue.
 static void load_video(const wchar_t *wpath) {
     g_vid_started = 0;
+    g_vid_meta = 0;
+    g_vid_audio = 0;
+    wcsncpy_s(g_vid_path, 1024, wpath, _TRUNCATE);
     g_vid = video_open(wpath, g_prop_hwnd, g_prop_msg);
     if (!g_vid) { g_vid_error = 1; return; }
-    video_set_muted(g_vid, g_video_muted);
+    media_apply();
 }
 
 // Taille de transfert : celle a laquelle la video est MONTREE (mesuree a la frame precedente),
@@ -1124,26 +1177,61 @@ static void video_target(int *tw, int *th) {
     *tw = w; *th = h;
 }
 
+// Pochette arrivee : elle devient l'image de l'apercu (zoom, fond, grand bouton compris).
+static void cover_pump(void) {
+    if (!g_cover) return;
+    const unsigned char *px = NULL;
+    int w = 0, h = 0;
+    int r = cover_take(g_cover, &px, &w, &h);
+    if (r == 0) return;
+    if (r > 0 && !g_tex) {
+        g_tex = renderer_texture_create(w, h, RTEX_BGRA_MIPS);
+        if (g_tex) {
+            renderer_texture_update(g_tex, 0, 0, w, h, px);
+            renderer_texture_gen_mips(g_tex);
+            g_img_w = w; g_img_h = h;
+            g_img_scale = 1.0f;
+            g_ext_capture = 1;
+            g_img_luma = image_luma(px, w, h);
+        }
+    }
+    cover_close(g_cover);
+    g_cover = NULL;
+}
+
 // Par frame, AVANT le dessin : etat du moteur, puis image nouvelle s'il y en a une.
 static void video_pump(void) {
     if (!g_vid) return;
     int st = video_state(g_vid);
     if (st == VID_ERROR) {
         video_close(g_vid); g_vid = NULL;
+        if (g_cover) { cover_close(g_cover); g_cover = NULL; }
         g_vid_error = 1;
         if (g_tex) { renderer_texture_destroy(g_tex); renderer_set_preview(0); g_tex = 0; }
         g_img_w = g_img_h = 0;
         return;
     }
     if (st != VID_READY) return;
-    if (g_img_w == 0) {   // dimensions tout juste connues
-        int w = 0, h = 0;
-        if (!video_size(g_vid, &w, &h)) return;
-        g_img_w = w; g_img_h = h;
-        g_img_scale = 1.0f;
-        g_ext_capture = 1;
+    if (!g_vid_meta) {   // nature et dimensions tout juste connues
+        g_vid_meta = 1;
+        if (video_is_audio(g_vid)) {
+            g_vid_audio = 1;
+            g_cover = cover_request(g_vid_path, COVER_PX, g_prop_hwnd, g_prop_msg);
+        } else {
+            int w = 0, h = 0;
+            video_size(g_vid, &w, &h);
+            g_img_w = w; g_img_h = h;
+            g_img_scale = 1.0f;
+            g_ext_capture = 1;
+        }
         if (g_video_autoplay) { video_play(g_vid); g_vid_started = 1; }
     }
+    if (g_vid_audio) {
+        g_aud_next = now_ms() + AUDIO_TICK_MS;
+        cover_pump();
+        return;
+    }
+    if (g_img_w <= 0 || g_img_h <= 0) return;
     int tw, th;
     video_target(&tw, &th);
     int resized = g_tex && (tw != g_vid_tw || th != g_vid_th);
@@ -1168,7 +1256,7 @@ static void fmt_time(double s, int hours, char *o, size_t n) {
     else       snprintf(o, n, "%ld:%02ld", t / 60, t % 60);
 }
 
-// --- Barre de temps : glissement relaye par main.c (capture de la souris) ---
+// --- Barre de temps et curseur de volume : glissement relaye par main.c (capture) ---
 static double seek_t_at(int mx) {
     double d = video_duration(g_vid);
     if (d <= 0.0 || g_vid_bar_w <= 0.0f) return 0.0;
@@ -1177,15 +1265,25 @@ static double seek_t_at(int mx) {
     if (f > 1.0) f = 1.0;
     return f * d;
 }
+static int vol_at(int mx) {
+    if (g_vol_w <= 0.0f) return g_video_volume;
+    double f = ((double)mx - g_vol_x) / g_vol_w;
+    if (f < 0.0) f = 0.0;
+    if (f > 1.0) f = 1.0;
+    return (int)(f * 100.0 + 0.5);
+}
+// 1 = barre de temps, 2 = curseur de volume, 0 = ni l'un ni l'autre.
 int inspector_seek_at(int mx, int my) {
-    return g_vid && g_tex && g_open && g_vid_bar_w > 0.0f && video_duration(g_vid) > 0.0 &&
-           mx >= g_vid_bar_x - 4.0f && mx < g_vid_bar_x + g_vid_bar_w + 4.0f &&
-           my >= g_vid_bar_y && my < g_vid_bar_y + g_vid_bar_h;
+    if (!g_vid || !g_open || my < g_vid_bar_y || my >= g_vid_bar_y + g_vid_bar_h) return 0;
+    if (g_vid_bar_w > 0.0f && video_duration(g_vid) > 0.0 &&
+        mx >= g_vid_bar_x - 4.0f && mx < g_vid_bar_x + g_vid_bar_w + 4.0f) return 1;
+    if (g_vol_w > 0.0f && mx >= g_vol_x - 4.0f && mx < g_vol_x + g_vol_w + 4.0f) return 2;
+    return 0;
 }
 // La lecture se suspend pendant qu'on cherche : sinon la position avancerait sous la souris.
 void inspector_seek_down(int mx, int my) {
-    (void)my;
     if (!g_vid) return;
+    if (inspector_seek_at(mx, my) == 2) { g_vid_vol_drag = 1; media_set_volume(vol_at(mx)); return; }
     g_vid_resume = video_playing(g_vid);
     video_pause(g_vid);
     g_vid_seek_drag = 1;
@@ -1194,15 +1292,47 @@ void inspector_seek_down(int mx, int my) {
 }
 void inspector_seek_move(int mx, int my) {
     (void)my;
-    if (!g_vid || !g_vid_seek_drag) return;
+    if (!g_vid) return;
+    if (g_vid_vol_drag) { media_set_volume(vol_at(mx)); return; }
+    if (!g_vid_seek_drag) return;
     double t = seek_t_at(mx);
     if (t != g_vid_drag_t) { g_vid_drag_t = t; video_seek(g_vid, t, 1); }   // approche : suit la souris
 }
 void inspector_seek_up(void) {
+    if (g_vid_vol_drag) { g_vid_vol_drag = 0; return; }
     if (!g_vid || !g_vid_seek_drag) { g_vid_seek_drag = 0; return; }
     g_vid_seek_drag = 0;
     video_seek(g_vid, g_vid_drag_t, 0);   // position exacte au lacher
     if (g_vid_resume) { video_play(g_vid); g_vid_started = 1; }
+}
+
+// --- Raccourcis clavier (commandes media.*, touche Lecture/Pause du clavier) ---
+int inspector_media_active(void) { return g_vid && g_open && g_sel_n <= 1 && video_ready(g_vid); }
+
+void inspector_media_command(int what) {
+    if (!inspector_media_active()) return;
+    int playing = video_playing(g_vid);
+    double dur = video_duration(g_vid), t = video_time(g_vid);
+    switch (what) {
+        case INSP_MEDIA_PLAYPAUSE:
+        case INSP_MEDIA_PLAY:
+        case INSP_MEDIA_PAUSE:
+            if (playing && what != INSP_MEDIA_PLAY) video_pause(g_vid);
+            else if (!playing && what != INSP_MEDIA_PAUSE) { video_play(g_vid); g_vid_started = 1; }
+            break;
+        case INSP_MEDIA_BACK:
+        case INSP_MEDIA_FORWARD:
+            t += what == INSP_MEDIA_BACK ? -5.0 : 5.0;
+            if (t < 0.0) t = 0.0;
+            if (dur > 0.0 && t > dur) t = dur;
+            video_seek(g_vid, t, 0);
+            break;
+        case INSP_MEDIA_VOLUP:   media_set_volume(g_video_volume + 10); break;
+        case INSP_MEDIA_VOLDOWN: media_set_volume(g_video_volume - 10); break;
+        case INSP_MEDIA_MUTE:    media_toggle_mute(); break;
+        default: break;
+    }
+    g_dirty = 1;
 }
 
 // A appeler une fois par frame. Rend 1 si l'apercu doit etre redessine.
@@ -1238,6 +1368,7 @@ int inspector_pump(void) {
 void inspector_gpu_reset(void) {
     if (g_anim) { animimg_close(g_anim); g_anim = NULL; }
     if (g_vid)  { video_close(g_vid); g_vid = NULL; }
+    if (g_cover) { cover_close(g_cover); g_cover = NULL; }
     g_tex = 0;
     renderer_set_preview(0);
     g_reload_force = 1;
@@ -1290,7 +1421,7 @@ void inspector_set_file(const char *abs_path, const char *name,
         const char *dot = strrchr(name, '.');
         if (dot && _stricmp(dot, ".pdf") == 0) {
             load_pdf_page(wpath, 0);
-        } else if (is_video_name(name)) {
+        } else if (is_media_name(name)) {
             load_video(wpath);
         } else {
             load_image(wpath);
@@ -1877,6 +2008,132 @@ static float info_card_w(float dpi) {
     return cw2;
 }
 
+// --- Pastille de lecture d'une video ou d'un son ------------------------------------------
+// Lecture/pause, temps, barre de temps, haut-parleur et curseur de volume ; grand bouton de
+// lecture sur l'image tant que rien n'a ete lance. Centree sur la zone g_img_a*, sur la ligne du
+// badge de zoom, dont `zw` donne la largeur a eviter (0 sans badge). Faute de place, le temps
+// cede d'abord, puis le curseur de volume.
+static int media_pill(const Theme *th, float zw, float clx, float cly, float clw, float clh) {
+    int cnt = 0;
+    float dpi = g_dpi_scale;
+    float ph2 = g_menu_font.line_height + 8.0f;   // meme hauteur que le badge de zoom
+    float pd  = 2.0f * dpi;
+    float bs  = ph2 - 2.0f * pd;
+    float gp  = 6.0f * dpi;
+    double dur = video_duration(g_vid);
+    double cur = g_vid_seek_drag ? g_vid_drag_t : video_time(g_vid);
+    if (dur > 0.0 && cur > dur) cur = dur;
+    int hours = dur >= 3600.0;
+    char tc[24], td[24], tt[56], widest[56];
+    fmt_time(cur, hours, tc, sizeof(tc));
+    fmt_time(dur, hours, td, sizeof(td));
+    snprintf(tt, sizeof(tt), "%s / %s", tc, td);
+    // Largeur FIXE (chiffres les plus larges) : la barre ne doit pas bouger a chaque seconde.
+    snprintf(widest, sizeof(widest), "%s / %s", td, td);
+    for (char *c = widest; *c; c++) if (*c >= '0' && *c <= '9') *c = '0';
+    float tw = font_text_width(&g_menu_font, widest);
+    int audio = video_has_audio(g_vid);
+    float volw = 64.0f * dpi, volgap = 4.0f * dpi;
+    float avail = g_img_aw - 2.0f * (zw + 12.0f * dpi);
+    float pw2 = avail < 620.0f * dpi ? avail : 620.0f * dpi;
+    int show_time = 1, show_vol = audio;
+    float fixed = pd * 2.0f + bs + gp + tw + gp + (audio ? gp + bs + volgap + volw : 0.0f);
+    if (pw2 - fixed < 60.0f * dpi) { show_time = 0; fixed -= tw + gp; }
+    if (show_vol && pw2 - fixed < 60.0f * dpi) { show_vol = 0; fixed -= volgap + volw; }
+    float barw = pw2 - fixed;
+    if (barw < 24.0f * dpi) { barw = 24.0f * dpi; pw2 = fixed + barw; }
+    float pxp = (float)(int)(g_img_ax + (g_img_aw - pw2) * 0.5f + 0.5f);
+    float pyp = (float)(int)(g_iy + g_ih - ph2 - 6.0f + 0.5f);
+    float bcx = pxp + pw2 * 0.5f, bcy = pyp + ph2 * 0.5f;
+    int   over_img = (g_shown_w > 0.0f &&
+                      bcx >= g_shown_x && bcx < g_shown_x + g_shown_w &&
+                      bcy >= g_shown_y && bcy < g_shown_y + g_shown_h);
+    int   dark = over_img ? (g_img_luma < 0.5f) : g_dark_bg;
+    Color pill = dark ? (Color){ 1.0f, 1.0f, 1.0f, 0.88f } : (Color){ 0.0f, 0.0f, 0.0f, 0.96f };
+    Color icc  = dark ? (Color){ 0.11f, 0.11f, 0.12f, 1.0f } : (Color){ 1.0f, 1.0f, 1.0f, 1.0f };
+    cnt += push_rect(&g_frame_arena, pxp, pyp, pw2, ph2, COL(pill), ph2 * 0.5f, clx, cly, clw, clh);
+    float bx = pxp + pd;
+    int playing = video_playing(g_vid);
+    if (float_button(bx, pyp + pd, bs, playing ? ICON_I_PAUSE : ICON_I_PLAY, icc,
+                     clx, cly, clw, clh, &cnt)) {
+        if (playing) video_pause(g_vid);
+        else { video_play(g_vid); g_vid_started = 1; }
+        g_dirty = 1;
+    }
+    bx += bs + gp;
+    if (show_time) {
+        font_emit_text(&g_small_arena, &g_menu_font, tt, bx, pyp + (ph2 - g_menu_font.line_height) * 0.5f,
+                       icc.r, icc.g, icc.b, icc.a, clx, cly, clw, clh);   // bande small : pas compte
+        bx += tw + gp;
+    }
+    // Barre de temps : piste, partie lue (accent), poignee. La zone sensible prend toute la
+    // hauteur de la pastille -- une piste de 4 px se viserait mal.
+    g_vid_bar_x = bx; g_vid_bar_y = pyp; g_vid_bar_w = barw; g_vid_bar_h = ph2;
+    float trh = (float)(int)(4.0f * dpi + 0.5f);
+    float try_ = (float)(int)(pyp + (ph2 - trh) * 0.5f + 0.5f);
+    float frac = dur > 0.0 ? (float)(cur / dur) : 0.0f;
+    int hov_kind = inspector_seek_at(g_mouse_x, g_mouse_y);
+    Color trc = icc; trc.a = 0.30f;
+    cnt += push_rect(&g_frame_arena, bx, try_, barw, trh, COL(trc), trh * 0.5f, clx, cly, clw, clh);
+    if (frac > 0.0f)
+        cnt += push_rect(&g_frame_arena, bx, try_, barw * frac, trh, COL(th->accent), trh * 0.5f,
+                         clx, cly, clw, clh);
+    float kr = (hov_kind == 1 || g_vid_seek_drag ? 6.0f : 5.0f) * dpi;
+    float kx = (float)(int)(bx + barw * frac + 0.5f), ky = pyp + ph2 * 0.5f;
+    cnt += push_rect(&g_frame_arena, kx - kr, ky - kr, kr * 2.0f, kr * 2.0f, COL(icc), kr, clx, cly, clw, clh);
+    if (hov_kind) g_hover_link = 1;
+    bx += barw + gp;
+    if (audio) {
+        // Haut-parleur : coupe / retablit le son ; son icone suit le niveau.
+        unsigned spk = (g_video_muted || g_video_volume == 0) ? ICON_I_MUTE
+                     : g_video_volume < 34 ? ICON_I_VOL1 : g_video_volume < 67 ? ICON_I_VOL2 : ICON_I_VOL3;
+        g_vol_zone_x = bx;
+        if (float_button(bx, pyp + pd, bs, spk, icc, clx, cly, clw, clh, &cnt)) media_toggle_mute();
+        bx += bs;
+        if (show_vol) {
+            bx += volgap;
+            g_vol_x = bx; g_vol_w = volw;
+            float vf = g_video_volume / 100.0f;
+            Color vc = th->accent;
+            if (g_video_muted) vc.a = 0.35f;   // son coupe : le niveau reste lisible, eteint
+            cnt += push_rect(&g_frame_arena, bx, try_, volw, trh, COL(trc), trh * 0.5f, clx, cly, clw, clh);
+            if (vf > 0.0f)
+                cnt += push_rect(&g_frame_arena, bx, try_, volw * vf, trh, COL(vc), trh * 0.5f, clx, cly, clw, clh);
+            float vr = (hov_kind == 2 || g_vid_vol_drag ? 6.0f : 5.0f) * dpi;
+            float vx = (float)(int)(bx + volw * vf + 0.5f);
+            cnt += push_rect(&g_frame_arena, vx - vr, ky - vr, vr * 2.0f, vr * 2.0f, COL(icc), vr,
+                             clx, cly, clw, clh);
+            bx += volw;
+        }
+        g_vol_zone_w = bx - g_vol_zone_x;
+    }
+
+    // Grand bouton de lecture, au centre de la partie VISIBLE de l'image (video, ou pochette d'un
+    // son), tant que rien n'a ete lance -- et de nouveau a la fin, pour rejouer.
+    if (!playing && !g_vid_seek_drag && (!g_vid_started || video_ended(g_vid)) && g_shown_w > 0.0f) {
+        float vx0 = g_shown_x > g_img_ax ? g_shown_x : g_img_ax;
+        float vy0 = g_shown_y > g_img_ay ? g_shown_y : g_img_ay;
+        float vx1 = g_shown_x + g_shown_w < g_img_ax + g_img_aw ? g_shown_x + g_shown_w : g_img_ax + g_img_aw;
+        float vy1 = g_shown_y + g_shown_h < g_img_ay + g_img_ah ? g_shown_y + g_shown_h : g_img_ay + g_img_ah;
+        float r = 32.0f * dpi;
+        if (vx1 - vx0 > r * 2.5f && vy1 - vy0 > r * 2.5f) {
+            float cx = (float)(int)((vx0 + vx1) * 0.5f), cy = (float)(int)((vy0 + vy1) * 0.5f);
+            float dx = (float)g_mouse_x - cx, dy = (float)g_mouse_y - cy;
+            int hov = dx * dx + dy * dy <= r * r;
+            Color bg = { 0.0f, 0.0f, 0.0f, hov ? 0.72f : 0.55f };
+            cnt += push_rect(&g_frame_arena, cx - r, cy - r, r * 2.0f, r * 2.0f, COL(bg), r, clx, cly, clw, clh);
+            // Le triangle est decale vers la droite : centre sur sa boite, il parait pousse a
+            // gauche (sa masse est a gauche, sa pointe a droite).
+            cnt += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_I_PLAY, cx - r + 3.0f * dpi, cy - r,
+                                        r * 2.0f, r * 2.0f, r * 0.85f, 1.0f, 1.0f, 1.0f, 1.0f,
+                                        clx, cly, clw, clh);
+            if (hov) g_hover_link = 1;
+            if (hov && g_click) { video_play(g_vid); g_vid_started = 1; g_dirty = 1; }
+        }
+    }
+    return cnt;
+}
+
 int inspector_build_emit(const Theme *th, int w, int h) {
     props_pump();   // des proprietes sont peut-etre arrivees depuis la frame precedente
     if (!g_open) return 0;
@@ -2012,6 +2269,7 @@ int inspector_build_emit(const Theme *th, int w, int h) {
     g_tx_w = 0.0f;   // zone texte invalide par defaut (re-posee si on affiche du texte)
     g_img_aw = 0.0f; // idem pour la zone image
     g_shown_w = 0.0f;
+    g_vid_bar_w = g_vol_w = g_vol_zone_w = 0.0f;   // reposes par la pastille si elle est dessinee
 
     if (g_sel_n > 1) {
         cnt += draw_selection_summary(th, ax, ay, aw, ah, clx, cly, clw, clh);
@@ -2336,6 +2594,10 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         cnt += font_emit_text(&g_frame_arena, &g_font, g_name,
                               ax + (aw - nw) * 0.5f, ay + (ah - isz) * 0.42f + isz + 10.0f * dpi,
                               COL(th->text), clx, cly, clw, clh);
+        if (g_vid && g_vid_audio) {   // son sans pochette : la pastille de lecture, en bas
+            g_img_ax = ax; g_img_ay = ay; g_img_aw = aw; g_img_ah = ah;
+            cnt += media_pill(th, 0.0f, clx, cly, clw, clh);
+        }
         if (g_vid_error) {   // video illisible : le dire, plutot qu'une icone muette
             const char *m = tr(STR_VID_UNSUPPORTED);
             float mw = font_text_width(&g_font, m);
@@ -2374,111 +2636,7 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         // Animation : lecture/pause, image precedente/suivante et numero d'image viennent DEVANT
         // les rotations, separes par un filet. Faute de place, le numero cede d'abord, puis les
         // rotations : la lecture est ce qu'on cherche en premier sur une image qui bouge.
-        if (g_vid) {
-            float ph2 = g_menu_font.line_height + 8.0f;   // meme hauteur que le badge de zoom
-            float pd  = 2.0f * dpi;
-            float bs  = ph2 - 2.0f * pd;
-            float gp  = 6.0f * dpi;
-            double dur = video_duration(g_vid);
-            double cur = g_vid_seek_drag ? g_vid_drag_t : video_time(g_vid);
-            if (dur > 0.0 && cur > dur) cur = dur;
-            int hours = dur >= 3600.0;
-            char tc[24], td[24], tt[56], widest[56];
-            fmt_time(cur, hours, tc, sizeof(tc));
-            fmt_time(dur, hours, td, sizeof(td));
-            snprintf(tt, sizeof(tt), "%s / %s", tc, td);
-            // Largeur FIXE (chiffres les plus larges) : la barre ne doit pas bouger a chaque
-            // seconde qui passe.
-            snprintf(widest, sizeof(widest), "%s / %s", td, td);
-            for (char *c = widest; *c; c++) if (*c >= '0' && *c <= '9') *c = '0';
-            float tw = font_text_width(&g_menu_font, widest);
-            int audio = video_has_audio(g_vid);
-            // Centree, elle ne doit pas atteindre le badge de zoom (a droite) : on lui laisse la
-            // largeur du badge de CHAQUE cote.
-            float avail = g_img_aw - 2.0f * (zw + 12.0f * dpi);
-            float pw2 = avail < 560.0f * dpi ? avail : 560.0f * dpi;
-            float fixed = pd * 2.0f + bs + gp + tw + gp + (audio ? gp + bs : 0.0f);
-            int show_time = 1;
-            if (pw2 - fixed < 60.0f * dpi) { show_time = 0; fixed -= tw + gp; }   // le temps cede
-            float barw = pw2 - fixed;
-            if (barw < 24.0f * dpi) { barw = 24.0f * dpi; pw2 = fixed + barw; }
-            float pxp = (float)(int)(g_img_ax + (g_img_aw - pw2) * 0.5f + 0.5f);
-            float pyp = (float)(int)(g_iy + g_ih - ph2 - 6.0f + 0.5f);
-            float bcx = pxp + pw2 * 0.5f, bcy = pyp + ph2 * 0.5f;
-            int   over_img = (g_shown_w > 0.0f &&
-                              bcx >= g_shown_x && bcx < g_shown_x + g_shown_w &&
-                              bcy >= g_shown_y && bcy < g_shown_y + g_shown_h);
-            int   dark = over_img ? (g_img_luma < 0.5f) : g_dark_bg;
-            Color pill = dark ? (Color){ 1.0f, 1.0f, 1.0f, 0.88f } : (Color){ 0.0f, 0.0f, 0.0f, 0.96f };
-            Color icc  = dark ? (Color){ 0.11f, 0.11f, 0.12f, 1.0f } : (Color){ 1.0f, 1.0f, 1.0f, 1.0f };
-            cnt += push_rect(&g_frame_arena, pxp, pyp, pw2, ph2, COL(pill), ph2 * 0.5f,
-                             clx, cly, clw, clh);
-            float bx = pxp + pd;
-            int playing = video_playing(g_vid);
-            if (float_button(bx, pyp + pd, bs, playing ? ICON_I_PAUSE : ICON_I_PLAY, icc,
-                             clx, cly, clw, clh, &cnt)) {
-                if (playing) video_pause(g_vid);
-                else { video_play(g_vid); g_vid_started = 1; }
-                g_dirty = 1;
-            }
-            bx += bs + gp;
-            if (show_time) {
-                font_emit_text(&g_small_arena, &g_menu_font, tt, bx,
-                               pyp + (ph2 - g_menu_font.line_height) * 0.5f,
-                               icc.r, icc.g, icc.b, icc.a, clx, cly, clw, clh);   // bande small : pas compte
-                bx += tw + gp;
-            }
-            // Barre de temps : piste, partie lue (accent), poignee. La zone sensible prend toute
-            // la hauteur de la pastille -- une piste de 4 px se viserait mal.
-            g_vid_bar_x = bx; g_vid_bar_y = pyp; g_vid_bar_w = barw; g_vid_bar_h = ph2;
-            float trh = (float)(int)(4.0f * dpi + 0.5f);
-            float try_ = (float)(int)(pyp + (ph2 - trh) * 0.5f + 0.5f);
-            float frac = dur > 0.0 ? (float)(cur / dur) : 0.0f;
-            int bar_hov = inspector_seek_at(g_mouse_x, g_mouse_y);
-            Color trc = icc; trc.a = 0.30f;
-            cnt += push_rect(&g_frame_arena, bx, try_, barw, trh, COL(trc), trh * 0.5f, clx, cly, clw, clh);
-            if (frac > 0.0f)
-                cnt += push_rect(&g_frame_arena, bx, try_, barw * frac, trh, COL(th->accent), trh * 0.5f,
-                                 clx, cly, clw, clh);
-            float kr = (bar_hov || g_vid_seek_drag ? 6.0f : 5.0f) * dpi;
-            float kx = (float)(int)(bx + barw * frac + 0.5f), ky = pyp + ph2 * 0.5f;
-            cnt += push_rect(&g_frame_arena, kx - kr, ky - kr, kr * 2.0f, kr * 2.0f, COL(icc), kr,
-                             clx, cly, clw, clh);
-            if (bar_hov) g_hover_link = 1;
-            bx += barw + gp;
-            if (audio && float_button(bx, pyp + pd, bs, g_video_muted ? ICON_I_MUTE : ICON_I_VOLUME, icc,
-                                      clx, cly, clw, clh, &cnt)) {
-                g_video_muted = !g_video_muted;   // vaut pour les videos suivantes aussi
-                video_set_muted(g_vid, g_video_muted);
-                settings_mark_dirty();
-                g_dirty = 1;
-            }
-
-            // Grand bouton de lecture, au centre de la partie VISIBLE de l'image, tant que la
-            // video n'a pas ete lancee -- et de nouveau a la fin, pour la revoir.
-            if (!playing && !g_vid_seek_drag && (!g_vid_started || video_ended(g_vid)) && g_shown_w > 0.0f) {
-                float vx0 = g_shown_x > g_img_ax ? g_shown_x : g_img_ax;
-                float vy0 = g_shown_y > g_img_ay ? g_shown_y : g_img_ay;
-                float vx1 = g_shown_x + g_shown_w < g_img_ax + g_img_aw ? g_shown_x + g_shown_w : g_img_ax + g_img_aw;
-                float vy1 = g_shown_y + g_shown_h < g_img_ay + g_img_ah ? g_shown_y + g_shown_h : g_img_ay + g_img_ah;
-                float r = 32.0f * dpi;
-                if (vx1 - vx0 > r * 2.5f && vy1 - vy0 > r * 2.5f) {
-                    float cx = (float)(int)((vx0 + vx1) * 0.5f), cy = (float)(int)((vy0 + vy1) * 0.5f);
-                    float dx = (float)g_mouse_x - cx, dy = (float)g_mouse_y - cy;
-                    int hov = dx * dx + dy * dy <= r * r;
-                    Color bg = { 0.0f, 0.0f, 0.0f, hov ? 0.72f : 0.55f };
-                    cnt += push_rect(&g_frame_arena, cx - r, cy - r, r * 2.0f, r * 2.0f, COL(bg), r,
-                                     clx, cly, clw, clh);
-                    // Le triangle est decale vers la droite : centre sur sa boite, il parait
-                    // pousse a gauche (sa masse est a gauche, sa pointe a droite).
-                    cnt += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_I_PLAY, cx - r + 3.0f * dpi, cy - r,
-                                                r * 2.0f, r * 2.0f, r * 0.85f, 1.0f, 1.0f, 1.0f, 1.0f,
-                                                clx, cly, clw, clh);
-                    if (hov) g_hover_link = 1;
-                    if (hov && g_click) { video_play(g_vid); g_vid_started = 1; g_dirty = 1; }
-                }
-            }
-        }
+        if (g_vid) cnt += media_pill(th, zw, clx, cly, clw, clh);
         if (g_tex && !g_vid && g_pdf_pages == 0 && (g_img_aw > 120.0f * dpi || g_anim)) {
             float ph2 = g_menu_font.line_height + 8.0f;   // meme hauteur que le badge de zoom
             float pd  = 2.0f * dpi;
@@ -2780,6 +2938,13 @@ int inspector_wheel(int mx, int my, int delta) {
     if (!g_open) return 0;
     if ((float)mx < g_ix || (float)mx >= g_ix + g_iw ||
         (float)my < g_iy || (float)my >= g_iy + g_ih) return 0;
+    // Molette sur le haut-parleur ou le curseur de volume : le volume, par crans de 5.
+    if (g_vid && g_vol_zone_w > 0.0f &&
+        (float)mx >= g_vol_zone_x && (float)mx < g_vol_zone_x + g_vol_zone_w &&
+        (float)my >= g_vid_bar_y && (float)my < g_vid_bar_y + g_vid_bar_h) {
+        media_set_volume(g_video_volume + (delta > 0 ? 5 : -5));
+        return 1;
+    }
     if (g_txt_active) {   // texte : defilement (borne au rendu)
         float lh = g_menu_font.line_height + 4.0f * g_dpi_scale;
         scroll_wheel(&g_txt_sv, delta, lh * 3.0f);

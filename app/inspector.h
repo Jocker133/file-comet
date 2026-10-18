@@ -101,8 +101,16 @@ void inspector_divider_move(int mx, int my);
 int  inspector_text_at(int mx, int my);    // (mx,my) est-il sur la zone de texte ?
 int  inspector_image_at(int mx, int my);   // souris sur l'image affichee (clic droit)
 
-// Barre de temps d'une video : glissement relaye par main.c (comme le deplacement ci-dessous).
-int  inspector_seek_at(int mx, int my);    // souris sur la barre de temps ?
+// Video ou son affiche : raccourcis clavier. inspector_media_active() dit s'il y a quelque
+// chose a lire -- sinon la touche doit poursuivre son chemin (la liste, le lecteur de musique).
+enum { INSP_MEDIA_PLAYPAUSE = 0, INSP_MEDIA_PLAY, INSP_MEDIA_PAUSE, INSP_MEDIA_BACK,
+       INSP_MEDIA_FORWARD, INSP_MEDIA_VOLUP, INSP_MEDIA_VOLDOWN, INSP_MEDIA_MUTE };
+int  inspector_media_active(void);
+void inspector_media_command(int what);
+
+// Barre de temps et curseur de volume : glissement relaye par main.c (comme le deplacement
+// ci-dessous).
+int  inspector_seek_at(int mx, int my);    // 1 = barre de temps, 2 = volume, 0 = rien
 void inspector_seek_down(int mx, int my);  // prise : la lecture se suspend
 void inspector_seek_move(int mx, int my);  // glissement : position approchee
 void inspector_seek_up(void);              // lacher : position exacte, reprise eventuelle

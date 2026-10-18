@@ -218,7 +218,8 @@ struct VideoPlay {
     IMFMediaEngine *me;
     Notify *nt;
     int state;
-    int w, h;                    // taille d'affichage
+    int audio_only;              // pas d'image : un son
+    int w, h;                    // taille d'affichage (0 pour un son)
     int frame_due;               // une image attend d'etre prise
     // Destination de l'image (a la taille demandee par l'appelant).
     int tw, th;
@@ -301,7 +302,9 @@ int video_state(VideoPlay *v) {
         DWORD vw = 0, vh = 0, ax = 0, ay = 0;
         if (!IMFMediaEngine_HasVideo(v->me) ||
             FAILED(IMFMediaEngine_GetNativeVideoSize(v->me, &vw, &vh)) || vw == 0 || vh == 0) {
-            v->state = VID_ERROR;   // un fichier sans image n'a rien a montrer ici
+            // Pas d'image : un son se lit tout de meme ; un fichier ni image ni son, non.
+            if (IMFMediaEngine_HasAudio(v->me)) { v->audio_only = 1; v->state = VID_READY; }
+            else v->state = VID_ERROR;
             return v->state;
         }
         v->w = (int)vw; v->h = (int)vh;
@@ -323,9 +326,11 @@ int video_size(VideoPlay *v, int *w, int *h) {
 }
 
 int video_has_audio(VideoPlay *v) { return v && v->me && IMFMediaEngine_HasAudio(v->me); }
+int video_is_audio(VideoPlay *v)  { return v && v->audio_only; }
+int video_ready(VideoPlay *v)     { return v && v->state == VID_READY; }
 
 int video_frame_due(VideoPlay *v) {
-    if (!v || v->state != VID_READY) return 0;
+    if (!v || v->state != VID_READY || v->audio_only) return 0;
     if (!v->frame_due) {
         LONGLONG pts = 0;
         if (IMFMediaEngine_OnVideoStreamTick(v->me, &pts) == S_OK) v->frame_due = 1;
@@ -422,4 +427,11 @@ void video_seek(VideoPlay *v, double t, int fast) {
 
 void video_set_muted(VideoPlay *v, int muted) {
     if (v && v->me) IMFMediaEngine_SetMuted(v->me, muted ? TRUE : FALSE);
+}
+
+void video_set_volume(VideoPlay *v, double gain) {
+    if (!v || !v->me) return;
+    if (gain < 0.0) gain = 0.0;
+    if (gain > 1.0) gain = 1.0;
+    IMFMediaEngine_SetVolume(v->me, gain);
 }
