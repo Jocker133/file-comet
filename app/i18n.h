@@ -102,6 +102,9 @@ typedef enum {
     // Popup Options (titres de lignes ; les descriptions sont inline bilingues, comme la palette)
     STR_OPEN_FAIL, STR_OPEN_NOTFOUND, STR_OPEN_DENIED, STR_OPEN_INUSE, STR_OPEN_BADFILE,
     STR_RENAME_FAIL, STR_RENAME_EXISTS, STR_OP_SKIPPED, STR_NAME_BAD,
+    // Phrases avec le NOM a sa place (%s) et les guillemets de la langue -- jamais colles
+    // par le code : l'ordre des mots et les guillemets changent d'une langue a l'autre.
+    STR_RENAME_FAIL_NAMED, STR_QUOTE,
     STR_RB_EMPTY, STR_RB_BADCHAR, STR_RB_TRAILING, STR_RB_RESERVED, STR_RB_TOOLONG, STR_RB_DUP,
     STR_SR_TITLE, STR_SR_COL_OLD, STR_SR_COL_NEW, STR_SR_ITEMS, STR_SR_CHANGED, STR_SR_PROBLEMS, STR_SR_HINT, STR_SR_REVIEW, STR_SR_RECAP, STR_SR_BACK, STR_SR_DO, STR_SR_NOCHANGE, STR_CMDD_SAFERENAME,
     STR_DELPERM_TITLE, STR_DELPERM_ASK, STR_DELPERM_NOBIN, STR_DELPERM_WARN, STR_DELPERM_DONE,

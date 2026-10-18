@@ -173,7 +173,7 @@ int rename_lines_commit(const RbLine *v, const char *const *paths, const char *c
     rb_lines_check(v, origs, dirs, n, verdict);
     for (int i = 0; i < n; i++)
         if (verdict[i]) {
-            app_toast("%s \xC2\xAB\xC2\xA0%s\xC2\xA0\xC2\xBB : %s", tr(STR_RENAME_FAIL), v[i].name,
+            app_toast(tr(STR_RENAME_FAIL_NAMED), v[i].name,
                       rb_why_str(verdict[i]));
             if (bad) *bad = i;
             ret = 0; goto done;
@@ -187,7 +187,7 @@ int rename_lines_commit(const RbLine *v, const char *const *paths, const char *c
         for (int j = 0; j < n && !in_lot; j++)
             if (_stricmp(pairs[np].dst, paths[j]) == 0) in_lot = 1;
         if (!in_lot && fileops_exists(pairs[np].dst)) {
-            app_toast("%s \xC2\xAB\xC2\xA0%s\xC2\xA0\xC2\xBB : %s", tr(STR_RENAME_FAIL), v[i].name,
+            app_toast(tr(STR_RENAME_FAIL_NAMED), v[i].name,
                       tr(STR_RENAME_EXISTS));
             if (bad) *bad = i;
             ret = 0; goto done;
@@ -212,7 +212,7 @@ int rename_lines_commit(const RbLine *v, const char *const *paths, const char *c
             w++;
         }
         if (w > 0) { undo_record(UNDO_RENAME, pairs, w, np - w); settings_mark_dirty(); }
-        if (w < np) app_toast("%s : %d / %d", tr(STR_RENAME_FAIL), np - w, np);
+        if (w < np) app_toast("%s (%d / %d)", tr(STR_RENAME_FAIL), np - w, np);
         refresh_current_dir();
     }
 done:
@@ -256,7 +256,7 @@ void commit_rename(void) {
                         : (e == ERROR_ACCESS_DENIED)                            ? tr(STR_OPEN_DENIED)
                         : (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? tr(STR_OPEN_NOTFOUND)
                         : NULL;
-        if (why) app_toast("%s \xC2\xAB\xC2\xA0%s\xC2\xA0\xC2\xBB : %s", tr(STR_RENAME_FAIL),
+        if (why) app_toast(tr(STR_RENAME_FAIL_NAMED),
                            g_rename_buf, why);
         if (e) LOG("renommage refuse : \"%s\" -> \"%s\" (code %lu)", g_rename_path, newp, (unsigned long)e);
         return;

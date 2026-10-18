@@ -1138,8 +1138,9 @@ static void delperm_flush(HWND hwnd) {
     if (n == 1) {
         const char *nm = strrchr(paths[0], '\\');
         nm = nm ? nm + 1 : paths[0];
-        snprintf(body, sizeof(body), "%s\n\n\xC2\xAB\xC2\xA0%s\xC2\xA0\xC2\xBB\n\n%s",
-                 lead, nm, tr(STR_DELPERM_WARN));
+        char quoted[300];
+        snprintf(quoted, sizeof(quoted), tr(STR_QUOTE), nm);   // guillemets de la langue
+        snprintf(body, sizeof(body), "%s\n\n%s\n\n%s", lead, quoted, tr(STR_DELPERM_WARN));
     } else {
         snprintf(body, sizeof(body), "%s (%d)\n\n%s", lead, n, tr(STR_DELPERM_WARN));
     }
@@ -1198,7 +1199,7 @@ static void open_file_reported(const char *path) {
                                                          tr(STR_OPEN_BADFILE);
     const char *nm = strrchr(path, '\\');
     nm = nm ? nm + 1 : path;
-    toast("%s \xC2\xAB\xC2\xA0%s\xC2\xA0\xC2\xBB : %s", tr(STR_OPEN_FAIL), nm, why);
+    toast(tr(STR_OPEN_FAIL), nm, why);
     LOG("ouverture refusee : \"%s\" (code ShellExecute %d)", path, e);
 }
 
@@ -7565,7 +7566,7 @@ static void emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
         const char *leaf = pane->dir;
         for (const char *p = pane->dir; *p; p++) if ((*p == '\\' || *p == '/') && p[1]) leaf = p + 1;
         char msg[512], msgs[512], tbuf[32];
-        snprintf(msg, sizeof(msg), "%s « %s »", tr(STR_EMPTY_LOADING), leaf);
+        snprintf(msg, sizeof(msg), tr(STR_EMPTY_LOADING), leaf);
         ellide_menu(msgs, sizeof(msgs), msg, clw - 24.0f * g_dpi_scale);
         unsigned long long el = GetTickCount64() - pane->nav_t0;
         tbuf[0] = 0;
@@ -7623,7 +7624,7 @@ static void emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
             break;
         case EMPTY_FILTER:
             icon = ICON_FILTER;
-            snprintf(msg, sizeof(msg), "%s « %s »", tr(STR_EMPTY_FILTER), pane->filter);
+            snprintf(msg, sizeof(msg), tr(STR_EMPTY_FILTER), pane->filter);
             snprintf(act, sizeof(act), "%s", tr(STR_EMPTY_CLEARFILTER));
             break;
         case EMPTY_HIDDEN:

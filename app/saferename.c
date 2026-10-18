@@ -133,7 +133,7 @@ static void sr_goto_line(int to) {
 static void sr_review(void) {
     for (int i = 0; i < g_n; i++)
         if (g_bad[i]) {
-            app_toast("%s \xC2\xAB\xC2\xA0%s\xC2\xA0\xC2\xBB : %s", tr(STR_RENAME_FAIL), g_ln[i].name,
+            app_toast(tr(STR_RENAME_FAIL_NAMED), g_ln[i].name,
                       rb_why_str(g_bad[i]));
             g_cur = i; g_reveal = 1;
             return;
