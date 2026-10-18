@@ -64,6 +64,7 @@
 #include "shares.h"
 #include "treefind.h"  // dossiers a deplier pour reveler les correspondances (fs/treefind.c)
 #include "netloc.h"    // emplacements reseau saisis a la main (app/netloc.c)     // enumeration des partages des serveurs reseau connus (fs/shares.c)
+#include "quicklook.h"  // apercu par l'application tierce QuickLook (Maj+Espace)
 #include "unc.h"        // unc_split (decoupage "\\serveur\partage")
 #include "settings.h"   // persistance registre (theme/langue/fenetre/layout) (app/settings.c)
 #include <objbase.h>   // CoInitializeEx (COM sur le thread UI, pour le menu shell)
@@ -1611,6 +1612,11 @@ static int   g_drive_seen = 0;
 // =============================== § WindowProc =================================
 // WM_SYSKEYDOWN route vers WM_KEYDOWN (Alt lu dans le message) ; son WM_SYSCHAR a avaler.
 static int s_sys_alt = 0, s_sys_ate = 0;
+// Touche prise par une commande remappable : le WM_CHAR qu'elle produit ensuite ne doit rien
+// declencher. Sans ca, Maj+Espace (QuickLook) ouvrait AUSSI l'inspecteur -- Espace, en
+// caractere, n'a pas de modificateur. Remis a zero a chaque touche : une commande sans
+// caractere (F5, Suppr) n'avale pas la frappe suivante.
+static int s_cmd_ate = 0;
 
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     switch (msg) {
@@ -2609,6 +2615,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         case WM_KEYDOWN: {
             const int kalt = s_sys_alt || (GetKeyState(VK_MENU) & 0x8000) != 0;
             s_sys_alt = 0;
+            s_cmd_ate = 0;
             // Popups (cf. ui/popup.h) : Echap qui ferme un popup n'agit pas une seconde fois
             // derriere, et un petit menu au premier plan se ferme a Echap et avale les touches.
             if (popup_key_down((unsigned)wparam, VK_ESCAPE)) {
@@ -3195,6 +3202,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 int mods = (ctrl ? MODK_CTRL : 0) | (shift ? MODK_SHIFT : 0) |
                            (kalt ? MODK_ALT : 0);
                 if (command_dispatch(mods, (int)wparam)) {
+                    s_cmd_ate = 1;
                     g_dirty = 1;
                     if (g_ready) render_frame(hwnd);
                     return 0;
@@ -3268,6 +3276,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (s_sys_ate) { s_sys_ate = 0; return 0; }
             break;
         case WM_CHAR: {
+            if (s_cmd_ate) { s_cmd_ate = 0; return 0; }   // caractere d'un raccourci deja execute
             // Caractere Echap d'une touche qui a deja ferme un popup, ou frappe sous un petit menu.
             if (popup_char((unsigned)wparam)) return 0;
             if (g_bm_confirm) return 0;   // dialogue modal : ses touches sont deja traitees (WM_KEYDOWN)
@@ -4323,8 +4332,26 @@ static int order_move(int dir) {
     return 1;
 }
 
+// Chemin ABSOLU de l'element courant du panneau actif, s'il designe un vrai fichier ou dossier :
+// ni "Ce PC", ni l'interieur d'une archive (chemin virtuel qu'aucune autre application ne sait
+// ouvrir). 0 sinon.
+static int current_item_path(char *ap, int cap) {
+    ap[0] = 0;
+    if (P->is_thispc || P->selected < 0 || !pane_disp_entry(P, P->selected)) return 0;
+    if (P->disp_active) snprintf(ap, (size_t)cap, "%s", P->disp[P->selected].path);
+    else                entry_abs_path(P, pane_filt(P)[P->selected], ap, cap);
+    char zp[1024], zi[1024];
+    if (!ap[0] || zip_split_path(ap, zp, sizeof(zp), zi, sizeof(zi))) { ap[0] = 0; return 0; }
+    return 1;
+}
+
 void command_app_action(int what) {
     switch (what) {
+        case CMDA_QUICKLOOK: {
+            char ap[1024];
+            if (current_item_path(ap, sizeof(ap))) quicklook_toggle(ap);
+            break;
+        }
         case CMDA_ORDER_UP:   order_move(-1); break;
         case CMDA_ORDER_DOWN: order_move(+1); break;
         case CMDA_OP_COPY:
@@ -10802,7 +10829,7 @@ enum {
     CA_COPY, CA_CUT, CA_PASTE, CA_DELETE, CA_NEWDIR, CA_REFRESH, CA_SELECTALL, CA_RENAME, CA_BOOKMARK,
     CA_INSPECTOR, CA_UNDO, CA_REDO, CA_SPLITV, CA_SPLITH, CA_CLOSEPANEL, CA_SAVELAYOUT, CA_NEWTAB, CA_CLOSETAB,
     CA_BACK, CA_FORWARD, CA_UP, CA_GOTO, CA_THEME, CA_COPYTEXT, CA_TIMELINE, CA_TREEMAP,
-    CA_COPYOTHER, CA_MOVEOTHER
+    CA_COPYOTHER, CA_MOVEOTHER, CA_QUICKLOOK
 };
 
 // Action de palette -> ID STABLE de commande remappable (cle de g_commands). NULL = non
@@ -10833,6 +10860,7 @@ static const char *cmd_bind_id(int action) {
         case CA_UP:        return "nav.up";
         case CA_COPYOTHER: return "file.copyother";
         case CA_MOVEOTHER: return "file.moveother";
+        case CA_QUICKLOOK: return "file.quicklook";
         default:           return NULL;
     }
 }
@@ -10877,6 +10905,7 @@ static const CmdEntry g_cmdlist[] = {
     { CC_SORT, STR_CMDA_SORTREV, STR_CMDD_SORT_REV, "", CA_SORT_REV },
     { CC_SORT, STR_CMDA_DIRORDER, STR_CMDD_DIRORDER, "", CA_DIRORDER },
     { CC_INSPECTOR, STR_CMDA_INSPECTOR, STR_CMDD_INSPECTOR, "Espace", CA_INSPECTOR },
+    { CC_INSPECTOR, STR_CMD_QUICKLOOK, STR_CMDD_QUICKLOOK, "Maj+Espace", CA_QUICKLOOK },
     { CC_QUICK, STR_CMDA_UNDO, STR_CMDD_UNDO, "Ctrl+Z", CA_UNDO },
     { CC_QUICK, STR_CMDA_REDO, STR_CMDD_REDO, "Ctrl+Y", CA_REDO },
     { CC_PANELS, STR_CMDA_SPLITV, STR_CMDD_SPLITV, "F6", CA_SPLITV },
@@ -10930,6 +10959,7 @@ static int cmd_run(int action, HWND hwnd) {
         case CA_TREEMAP:  P->treemap    = !P->treemap;    break;
         case CA_COPYOTHER: command_app_action(CMDA_COPY_OTHER); break;
         case CA_MOVEOTHER: command_app_action(CMDA_MOVE_OTHER); break;
+        case CA_QUICKLOOK: command_app_action(CMDA_QUICKLOOK); break;
         case CA_NEWDIR:  g_new_request = 1; break;
         case CA_SELECTALL: selection_all(P, 1); break;
         case CA_RENAME:
@@ -14981,6 +15011,15 @@ static void render_frame(HWND hwnd) {
     // attente n'aurait plus personne pour la consommer, et la boucle principale -- qui borne son
     // sommeil dessus -- se reveillerait sans fin pour rien. On la jette ici.
     if (!inspector_is_open() || P->selected < 0) { g_insp_due = 0.0; g_insp_want[0] = 0; }
+
+    // QuickLook suit l'element courant, comme dans l'Explorateur (rien n'est envoye tant qu'il ne
+    // change pas). Et une demande restee sans destinataire le dit : sinon Maj+Espace ne
+    // ferait rien, sans un mot.
+    if (quicklook_following()) {
+        char ap[1024];
+        if (current_item_path(ap, sizeof(ap))) quicklook_follow(ap);
+    }
+    if (quicklook_take_missing()) toast("%s", tr(STR_QL_MISSING));
 
     // L'inspector suit la SELECTION du panneau actif (ne recharge que si le chemin change).
     if (inspector_is_open() && P->selected >= 0) {
