@@ -53,6 +53,7 @@ typedef struct FopDone {
     // `moves` EST A LIBERER par l'appelant, comme `sel`.
     struct FopMove { char src[1024]; char dst[1024]; } *moves;
     int  moves_n;
+    struct FopZip  *zip;    // kind 9 (archive) : le travail, rendu a l'appelant -- fileops_zip_free
     struct FopDone *next;   // usage interne
 } FopDone;
 
@@ -78,6 +79,38 @@ int fileops_consume_done(FopDone *out);
 // 1 si une operation est en cours ou en attente.
 int fileops_busy(void);
 
+// === Archives zip ===========================================================================
+// Ecrire dans une archive (fs/zipwrite.c) passe par le MEME worker que les copies : en serie,
+// hors du fil d'interface, resultat par FopDone (kind 9, FopDone.zip). L'appelant remplit un
+// FopZip alloue par fileops_zip_new ; la file en prend possession et le rend avec le resultat
+// (a liberer par fileops_zip_free).
+typedef struct { char **v; int n, cap; } FopStrs;
+int fileops_strs_add(FopStrs *s, const char *str);   // copie ; `str` NULL est garde tel quel
+
+typedef struct FopZip {
+    char    zip[1024];          // archive visee
+    int     create;             // 1 = nouvelle archive
+    int     restore;            // 1 = annulation : remettre `backup` a la place de `zip`
+    FopStrs add_src, add_dest;  // ajouts : chemin disque (NULL = dossier vide) -> chemin interne
+    FopStrs del;                // chemins internes retires
+    FopStrs ren_from, ren_to;   // renommages internes
+    FopStrs move_src;           // "couper-coller" : originaux a envoyer a la Corbeille apres reussite
+    char    rename_dir[1024];   // apres reussite : ouvrir l'edition du nom `rename_name` dans ce
+    char    rename_name[768];   //   dossier (nouveau dossier, archive tout juste creee)
+    // Resultat
+    char    backup[1024];       // ancienne version, gardee pour l'annulation ("" = aucune)
+    int     err;                // ZW_* (fs/zipwrite.h)
+    char    errpath[512];       // fichier en cause, s'il y en a un
+} FopZip;
+
+FopZip *fileops_zip_new(void);
+void    fileops_zip_free(FopZip *z);
+void    fileops_zip(FopZip *z, HWND owner, const FopCtx *ctx);
+// Sauvegardes d'annulation (%TEMP%\FileComet-ZipUndo) : au lancement, celles de plus de trois
+// jours ; a la fermeture, celles de ce processus.
+void    fileops_zip_cleanup(int at_exit);
+
+
 // Place `count` fichiers (chemins UTF-8) dans le presse-papier (format CF_HDROP),
 // en mode copie (cut=0) ou deplacement (cut=1, comme Couper dans l'Explorateur).
 int fileops_clipboard_set(const char *const *paths, int count, int cut, HWND owner);
@@ -87,6 +120,10 @@ int fileops_clipboard_set(const char *const *paths, int count, int cut, HWND own
 // SUITE (le differer verrait ce que l'utilisateur aura copie entre-temps), l'operation part au
 // worker. 1 = accepte, 0 = rien a coller.
 int fileops_paste(const char *dest_dir, HWND owner, const FopCtx *ctx);
+// Lit les fichiers du presse-papier SANS rien coller : *paths = tableau de chemins UTF-8
+// (tout est a liberer par fileops_paths_free), *move = 1 pour un "couper". Renvoie le nombre.
+int  fileops_clipboard_get(HWND owner, char ***paths, int *move);
+void fileops_paths_free(char **paths, int n);
 
 // Ramene depuis la CORBEILLE les elements dont le chemin d'ORIGINE est donne. Le shell est
 // seul a savoir le faire : dans la corbeille, l'element porte un nom interne et son chemin

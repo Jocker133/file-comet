@@ -69,6 +69,7 @@
 #include "unc.h"        // unc_split (decoupage "\\serveur\partage")
 #include "settings.h"   // persistance registre (theme/langue/fenetre/layout) (app/settings.c)
 #include "gitstat.h"    // statut Git des fichiers, sans lancer git (fs/gitstat.c)
+#include "zipops.h"     // ecrire dans les archives .zip (app/zipops.c)
 #include <objbase.h>   // CoInitializeEx (COM sur le thread UI, pour le menu shell)
 
 // Message poste par le file watcher quand le dossier courant change sur le disque.
@@ -2901,6 +2902,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
+            // Conflit de noms dans une archive : carte MODALE, elle prend tout le clavier.
+            if (zipops_card_key((unsigned)wparam)) { if (g_ready) render_frame(hwnd); return 0; }
             // Dialogue "retirer ce marque-page ?" : MODAL, il prend TOUT le clavier. Avant, il ne
             // repondait qu'a la souris -- ni Echap, ni Entree : on ne pouvait pas en sortir au clavier.
             if (g_bm_confirm) {
@@ -3624,6 +3627,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             s_hi = 0;   // toujours oublier un haut en attente (bas isole / caractere normal)
             if (saferename_char(c)) { g_dirty = 1; if (g_ready) render_frame(hwnd); return 0; }
+            if (g_zc_open) return 0;   // carte de conflit : ses touches sont prises en WM_KEYDOWN
 
             // Caractere ESC (27) FANTOME : sur certaines dispositions (AZERTY), Ctrl+5 emet
             // le caractere de controle de '[' (qui vit sur la touche 5) = 27, SANS que la
@@ -5051,10 +5055,12 @@ static int colseg_at(int n, const int *ids, const float *xs,
 static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *leaf, int active,
                        float cx, float cy, float cw, float ch, int w, int h,
                        PaneView *v) {
-    // Cliquer dans un panneau non focus demande le focus (applique avant la nav).
+    // Cliquer dans un panneau non focus demande le focus (applique avant la nav). Pas quand le
+    // clic tombe sur un popup pose par-dessus (une carte de choix, une palette) : c'est a lui
+    // qu'il s'adresse, et le panneau du dessous changeait de focus sous la carte.
     if (!active && (g_click || g_dblclick || g_rclick) &&
         g_mouse_x >= cx && g_mouse_x < cx + cw &&
-        g_mouse_y >= cy && g_mouse_y < cy + ch)
+        g_mouse_y >= cy && g_mouse_y < cy + ch && !fc_hover_blocked())
         g_focus_req = leaf;
 
     // Source d'affichage : listing normal ou resultats de recherche.
@@ -8720,7 +8726,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 }
             }
             float u0, v0, u1, v1;
-            if (e->is_dir) dnd_reg_rect(cardx, cardy, cardw, cardh, 0, gpath);   // cellule dossier = cible du drag
+            if (e->is_dir || zip_is_archive_name(e->name))   // cellule dossier (ou archive .zip) = cible du drag
+                dnd_reg_rect(cardx, cardy, cardw, cardh, 0, gpath);
             icons_get_file(gpath, e->name, e->is_dir, gicon > 40.0f, &u0, &v0, &u1, &v1);
             char disp[256];
             if (v->cell_style == 1) {
@@ -9275,7 +9282,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         {
             float u0, v0, u1, v1;
             int big = ICON_W > 40.0f;
-            if (e->is_dir)   // ligne de dossier = cible fine du drag-and-drop
+            if (e->is_dir || zip_is_archive_name(e->name))   // ligne de dossier (ou d'archive .zip) = cible fine du drag-and-drop
                 dnd_reg_rect(v->list_x, row->y, v->inner_w - (v->has_bar ? SBAR_W : 0.0f), row_h, 0, rowpath);
             // Case a cocher a la place de l'icone : TOUJOURS visible (cochee) sur
             // une ligne selectionnee ; vide au survol de la zone icone sinon (cliquable =
@@ -10931,9 +10938,10 @@ static void hist_phrase(const UndoInfo *u, char *out, int cap) {
     const char *verb = u->kind == UNDO_RENAME ? tr(STR_HIST_RENAMED)
                      : u->kind == UNDO_MOVE   ? tr(STR_HIST_MOVED)
                      : u->kind == UNDO_COPY   ? tr(STR_HIST_COPIED)
+                     : u->kind == UNDO_ZIP    ? tr(STR_HIST_ZIP)
                                               : tr(STR_HIST_DELETED);
     char what[280];
-    if (u->n == 1 && u->leaf[0]) snprintf(what, sizeof(what), "%s", u->leaf);
+    if ((u->n == 1 || u->kind == UNDO_ZIP) && u->leaf[0]) snprintf(what, sizeof(what), "%s", u->leaf);
     else                         snprintf(what, sizeof(what), tr(STR_HIST_ITEMS), u->n);
 
     int k = snprintf(out, (size_t)cap, "%s %s", verb, what);
@@ -13355,7 +13363,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                              mv ? (fr3 ? "%d élément(s) déplacé(s) vers %s" : "%d item(s) moved to %s")
                                 : (fr3 ? "%d élément(s) copié(s) vers %s"  : "%d item(s) copied to %s"),
                              n2, nm3);
-                    fileops_copy_move(paths, n2, dp->dir, mv, g_hwnd, &c);
+                    if (!zipops_add(dp->dir, paths, n2, mv))   // autre panneau DANS une archive : on l'ecrit
+                        fileops_copy_move(paths, n2, dp->dir, mv, g_hwnd, &c);
                 }
                 // Les vues source/cible se rafraichissent via le watcher (dossiers visibles).
             }
@@ -14582,6 +14591,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     }
 
     count += saferename_draw(th, w, h);
+    count += zipops_card_draw(th, w, h);
     if (g_bm_confirm && g_bm_confirm_idx >= 0 && g_bm_confirm_idx < g_bm_n) {
         float px, py, pw, ph, ox, oy, ow, oh, ax, ay, aw, ah;
         bm_confirm_geom(w, h, &px, &py, &pw, &ph, &ox, &oy, &ow, &oh, &ax, &ay, &aw, &ah);
@@ -15153,6 +15163,16 @@ static void fileops_pump(void) {
         // Restauration terminee : les fichiers sont revenus, leurs couleurs peuvent l'etre
         // aussi. Pas plus tot -- le re-scan suivant elaguerait ce qui ne serait pas encore la.
         if (d.kind == 5 && d.ok) undo_restore_colors();
+        // Archive ecrite (kind 9) : journal, messages, puis TOUT panneau qui montre son contenu --
+        // aucun veilleur ne voit l'interieur d'un zip, c'est donc ici qu'il se relit.
+        if (d.kind == 9 && d.zip) {
+            zipops_done(&d);
+            for (int t = 0; t < MAX_TABS; t++)
+                if (g_tab_used[t] && zipops_inside(g_tabs[t].dir, d.zip->zip) && !(t == g_active && d.ok && d.pane == g_active))
+                    refresh_pane(t);
+            fileops_zip_free(d.zip);
+            d.zip = NULL;
+        }
         if (!d.no_journal && d.moves_n > 0) {
             if      (d.kind == 3)                 undo_record(UNDO_MOVE, d.moves, d.moves_n, d.skipped);
             else if (d.kind == 2 || d.kind == 4)  undo_record(UNDO_COPY, d.moves, d.moves_n, d.skipped);
@@ -16108,6 +16128,7 @@ static Popup g_popups[] = {
     { &g_grepop_open,     mouse_over_grepop,   grepop_close,        POPUP_MODAL },
     { &g_bm_confirm,      fc_over_bm_confirm,  fc_bm_confirm_close, POPUP_MODAL },
     { &g_sr_open,         saferename_over,     saferename_close_request, POPUP_MODAL },
+    { &g_zc_open,         zipops_card_over,    zipops_card_close,   POPUP_MODAL },
 };
 
 static void fc_popups_register(void) {
@@ -16467,6 +16488,7 @@ int main(int argc, char **argv) {
 
     watcher_start(hwnd, WM_FSCHANGE);   // l'ensemble surveille est etabli a la 1re frame
     fileops_start(hwnd);                // worker des operations longues (copie, suppression)
+    fileops_zip_cleanup(0);             // sauvegardes d'archives oubliees depuis plus de trois jours
     gitstat_start(hwnd, WM_GITSTAT);    // fil du statut Git (ses depots suivront update_watcher_set)
     gitstat_enable(g_git_status);
     BOOT_STEP("surveillance");
@@ -16493,6 +16515,7 @@ int main(int argc, char **argv) {
 
     watcher_stop();
     gitstat_stop();
+    fileops_zip_cleanup(1);   // les sauvegardes d'annulation de CE processus n'ont plus d'usage
     // Les jobs du pool (listing, tailles, recherche) ecrivent dans g_size_queue et la boite
     // aux lettres du scan, sous les sections critiques ci-dessous. Les detruire pendant qu'un
     // job tourne encore = EnterCriticalSection sur une section liberee -> plantage a la

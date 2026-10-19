@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include "zipops.h"   // zipops_item : "Compresser en zip" hors des archives
 #include "menu.h"
 #include "inspector.h"   // inspector_is_open (etat de la case "Inspecteur")
 #include "tfpop.h"       // tfilter_rebuild (bascule caches/systeme -> revoir la visibilite)
@@ -932,6 +933,13 @@ void menu_open_for_item(int ei, int w, int h) {
     }
     // Groupe 4 : chemin.
     mroot_add(tr(STR_MENU_COPYPATH), ACT_COPYPATH, ICON_M_COPYPATH, NULL);
+    // Compresser en zip : sur des elements du DISQUE seulement (copier depuis une archive vers une
+    // autre demanderait d'extraire d'abord).
+    {
+        char zp[1024], zi[1024];
+        if (!zipops_item(g_menu_path, zp, sizeof(zp), zi, sizeof(zi)) && g_menu_path[0] && g_menu_path[0] != ':')
+            mroot_add(tr(STR_MENU_ZIP_COMPRESS), ACT_ZIP_COMPRESS, ICON_M_ZIP, NULL);
+    }
     // Raccourci .lnk : ouvrir le dossier de sa CIBLE (facon "Ouvrir l'emplacement du fichier").
     {
         size_t pl3 = strlen(g_menu_path);

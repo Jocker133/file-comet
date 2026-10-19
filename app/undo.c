@@ -120,7 +120,10 @@ int undo_history_get(int i, UndoInfo *out) {
     out->failed   = e->failed;
     out->when     = e->when;
     out->undoable = (i == 0);
-    if (e->n > 0 && e->pairs) {
+    if (e->kind == UNDO_ZIP && e->n > 0 && e->pairs) {
+        // L'archive est dans `dst` ; `src` n'est que sa sauvegarde, sans interet a montrer.
+        split_path(e->pairs[0].dst, out->dir, (int)sizeof(out->dir), out->leaf, (int)sizeof(out->leaf));
+    } else if (e->n > 0 && e->pairs) {
         split_path(e->pairs[0].src, out->dir,  (int)sizeof(out->dir),  out->leaf,  (int)sizeof(out->leaf));
         char d2[512];
         split_path(e->pairs[0].dst, d2, (int)sizeof(d2), out->leaf2, (int)sizeof(out->leaf2));
@@ -302,13 +305,43 @@ void undo_apply(HWND owner) {
             keep_for_redo = 0;   // cf. undo.h : resupprimer creerait une autre entree
             break;
         }
+        case UNDO_ZIP: {
+            FopCtx ctx;
+            memset(&ctx, 0, sizeof(ctx));
+            ctx.pane = -1;
+            ctx.no_journal = 1;
+            path_parent(e->pairs[0].dst, ctx.dir, sizeof(ctx.dir));
+            if (e->pairs[0].src[0]) {
+                FopZip *z = fileops_zip_new();
+                if (z) {
+                    z->restore = 1;
+                    snprintf(z->zip, sizeof(z->zip), "%s", e->pairs[0].dst);
+                    snprintf(z->backup, sizeof(z->backup), "%s", e->pairs[0].src);
+                    fileops_zip(z, owner, &ctx);
+                }
+            } else {
+                // Archive CREEE : elle part a la Corbeille, comme les copies qu'on annule.
+                const char *zp = e->pairs[0].dst;
+                fileops_delete(&zp, 1, owner, &ctx, NULL, 0);
+            }
+            if (e->n > 1) {   // originaux d'un couper-coller : ils reviennent de la Corbeille
+                const char **orig = (const char **)malloc(sizeof(char *) * (size_t)(e->n - 1));
+                if (orig) {
+                    for (int i = 1; i < e->n; i++) orig[i - 1] = e->pairs[i].src;
+                    fileops_restore(orig, e->n - 1, owner, &ctx);
+                    free(orig);
+                }
+            }
+            keep_for_redo = 0;
+            break;
+        }
         default: keep_for_redo = 0; break;
     }
     g_applying = 0;
 
     LOG("undo: %s de %d element(s)%s",
         e->kind == UNDO_RENAME ? "renommage" : e->kind == UNDO_MOVE ? "deplacement" :
-        e->kind == UNDO_COPY   ? "copie"     : "suppression",
+        e->kind == UNDO_COPY   ? "copie"     : e->kind == UNDO_ZIP  ? "archive"     : "suppression",
         e->n, keep_for_redo ? "" : " (sans retablissement)");
 
     if (keep_for_redo && stack_push(&g_redo, e->kind, e->pairs, e->n, e->failed)) { /* transfere */ }

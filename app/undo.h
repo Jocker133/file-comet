@@ -27,7 +27,12 @@
 //                  et le journal ne saurait plus laquelle il designe. Ce qui est parti d'un
 //                  Maj+Suppr, ou d'un fichier trop gros pour la corbeille, n'y est jamais
 //                  entre : rien ne peut le rendre, et l'annulation ne fera simplement rien.
-typedef enum { UNDO_NONE = 0, UNDO_RENAME, UNDO_MOVE, UNDO_COPY, UNDO_DELETE } UndoKind;
+//   - ARCHIVE    : une archive zip modifiee (app/zipops.c). pairs[0] = { ancienne version gardee
+//                  -- "" pour une archive CREEE --, archive } ; les paires suivantes portent dans
+//                  `src` les originaux d'un couper-coller, partis a la Corbeille. Annuler remet
+//                  l'ancienne version (ou envoie l'archive creee a la Corbeille) et ramene les
+//                  originaux. Pas de retablissement, pour la meme raison que la copie.
+typedef enum { UNDO_NONE = 0, UNDO_RENAME, UNDO_MOVE, UNDO_COPY, UNDO_DELETE, UNDO_ZIP } UndoKind;
 
 // Enregistre une operation reussie. `pairs[i].src` = etat AVANT, `.dst` = etat APRES.
 // `failed` = elements que le shell n'a pas su traiter (0 = tout est passe).

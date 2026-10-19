@@ -3270,6 +3270,152 @@ static void test_git_pack_formats(void) {
     CHECK(ct[0] == 0x4b && ct[19] == 0x04);
 }
 
+// --- Compresseur deflate (fs/deflate.c), relu par l'inflate maison ---
+#include "deflate.h"
+
+static int deflate_roundtrip(const unsigned char *src, size_t n, int level, size_t *zn_out) {
+    unsigned char *z = NULL; size_t zn = 0;
+    if (!deflate_mem(src, n, level, &z, &zn)) return 0;
+    unsigned char *back = (unsigned char *)malloc(n + 1);
+    long long r = back ? zip_inflate(z, zn, back, n) : -1;
+    int ok = r == (long long)n && (n == 0 || memcmp(back, src, n) == 0);
+    if (zn_out) *zn_out = zn;
+    free(back); free(z);
+    return ok;
+}
+
+static void test_deflate(void) {
+    // Generateur reproductible (pas de rand() : le resultat ne doit pas dependre de la CRT).
+    unsigned st = 12345u;
+    size_t n = 300000;
+    unsigned char *buf = (unsigned char *)malloc(n);
+    CHECK(buf != NULL);
+    if (!buf) return;
+    size_t zn = 0;
+    CHECK(deflate_roundtrip(buf, 0, 6, &zn));                 // vide : un bloc final seul
+    CHECK(zn > 0 && zn <= 5);
+    buf[0] = 'A';
+    CHECK(deflate_roundtrip(buf, 1, 6, NULL));
+    // Aleatoire : incompressible, le repli stocke borne l'enflure.
+    for (size_t i = 0; i < n; i++) { st = st * 1664525u + 1013904223u; buf[i] = (unsigned char)(st >> 24); }
+    CHECK(deflate_roundtrip(buf, n, 6, &zn));
+    CHECK(zn <= n + n / 1000 + 64);
+    // Repetitif : tres compressible, longues correspondances (258) et distances lointaines.
+    for (size_t i = 0; i < n; i++) buf[i] = (unsigned char)("File Comet compresse ses zip. "[i % 30]);
+    CHECK(deflate_roundtrip(buf, n, 6, &zn));
+    CHECK(zn < n / 50);
+    // Zeros : glissements de fenetre repetes avec des correspondances maximales.
+    memset(buf, 0, n);
+    for (int lv = 1; lv <= 9; lv += 4) CHECK(deflate_roundtrip(buf, n, lv, NULL));
+    // Melange : des blocs qui changent de nature (stocke, fixe, dynamique) en cours de flux.
+    for (size_t i = 0; i < n; i++) {
+        if ((i / 40000) % 2) { st = st * 1664525u + 1013904223u; buf[i] = (unsigned char)(st >> 24); }
+        else buf[i] = (unsigned char)('a' + (i * 7 + (i >> 5)) % 23);
+    }
+    for (int lv = 1; lv <= 9; lv += 4) CHECK(deflate_roundtrip(buf, n, lv, NULL));
+    free(buf);
+}
+
+// --- Ecriture zip (fs/zipwrite.c), relue par le lecteur maison ---
+#include "zipwrite.h"
+
+static int zw_write_file(const char *path, const void *data, size_t n) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    int ok = fwrite(data, 1, n, f) == n;
+    fclose(f);
+    return ok;
+}
+
+// Contenu de l'entree `name` (insensible a la casse), ou -1 si absente / illisible.
+static long long zw_read_entry(const char *zip, const char *name, char *out, size_t cap) {
+    ZipArchive za;
+    if (!zip_open(zip, &za)) return -1;
+    long long r = -1;
+    for (int i = 0; i < za.count; i++) {
+        if (_stricmp(za.entries[i].name, name) != 0) continue;
+        void *d = NULL;
+        if (za.entries[i].is_dir) { r = 0; break; }
+        if (zip_extract(&za, i, &d)) {
+            size_t n = (size_t)za.entries[i].usize;
+            if (n <= cap) { memcpy(out, d, n); r = (long long)n; }
+            free(d);
+        }
+        break;
+    }
+    zip_close(&za);
+    return r;
+}
+
+static void test_zipwrite(void) {
+    char dir[MAX_PATH], a[MAX_PATH], b[MAX_PATH], sub[MAX_PATH], c[MAX_PATH], zip[MAX_PATH], bak[MAX_PATH];
+    if (!GetTempPathA(MAX_PATH, dir)) return;
+    strcat_s(dir, sizeof(dir), "fc_zipwrite");
+    CreateDirectoryA(dir, NULL);
+    snprintf(a, sizeof(a), "%s\\texte.txt", dir);
+    snprintf(b, sizeof(b), "%s\\vide.bin", dir);
+    snprintf(sub, sizeof(sub), "%s\\dossier", dir);
+    snprintf(c, sizeof(c), "%s\\dossier\\c.txt", dir);
+    snprintf(zip, sizeof(zip), "%s\\test.zip", dir);
+    snprintf(bak, sizeof(bak), "%s\\avant.zip", dir);
+    DeleteFileA(zip); DeleteFileA(bak);
+    CreateDirectoryA(sub, NULL);
+    static char big[60000];
+    for (size_t i = 0; i < sizeof(big); i++) big[i] = "File Comet ecrit ses zip. "[i % 26];
+    CHECK(zw_write_file(a, big, sizeof(big)));
+    CHECK(zw_write_file(b, "", 0));
+    CHECK(zw_write_file(c, "cccc", 4));
+
+    // Creation : un fichier compresse, un vide, un dossier et son contenu, un dossier vide.
+    ZipAdd add[4] = { { a, "texte.txt" }, { b, "vide.bin" }, { sub, "dossier" }, { NULL, "vide" } };
+    ZipEdit e;
+    memset(&e, 0, sizeof(e));
+    e.zip = zip; e.create = 1; e.add = add; e.nadd = 4;
+    char err[512];
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+    static char got[60000];
+    CHECK_EQ(zw_read_entry(zip, "texte.txt", got, sizeof(got)), sizeof(big));
+    CHECK(memcmp(got, big, sizeof(big)) == 0);
+    CHECK_EQ(zw_read_entry(zip, "vide.bin", got, sizeof(got)), 0);
+    CHECK_EQ(zw_read_entry(zip, "dossier/c.txt", got, sizeof(got)), 4);
+    int isd = 0;
+    CHECK(zipw_exists(zip, "vide", &isd) == 1 && isd == 1);
+    CHECK(zipw_exists(zip, "DOSSIER", &isd) == 1 && isd == 1);
+    CHECK(zipw_exists(zip, "absent", NULL) == 0);
+    // Creer par-dessus une archive existante : refuse, rien n'est ecrase.
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_ERR_REPLACE);
+
+    // Modification : retirer un fichier, renommer un dossier (son contenu suit), ajouter.
+    const char *del[1] = { "vide.bin" };
+    const char *rf[1] = { "dossier" }, *rt[1] = { "Renommé" };
+    ZipAdd add2[1] = { { c, "Renommé/d.txt" } };
+    memset(&e, 0, sizeof(e));
+    e.zip = zip; e.del = del; e.ndel = 1; e.ren_from = rf; e.ren_to = rt; e.nren = 1;
+    e.add = add2; e.nadd = 1; e.backup = bak;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+    CHECK_EQ(zw_read_entry(zip, "vide.bin", got, sizeof(got)), -1);
+    CHECK_EQ(zw_read_entry(zip, "Renommé/c.txt", got, sizeof(got)), 4);
+    CHECK_EQ(zw_read_entry(zip, "Renommé/d.txt", got, sizeof(got)), 4);
+    CHECK_EQ(zw_read_entry(zip, "dossier/c.txt", got, sizeof(got)), -1);
+    CHECK_EQ(zw_read_entry(zip, "texte.txt", got, sizeof(got)), sizeof(big));   // recopie brute intacte
+    // L'ancienne version est gardee, intacte, pour l'annulation.
+    CHECK_EQ(zw_read_entry(bak, "vide.bin", got, sizeof(got)), 0);
+    CHECK_EQ(zw_read_entry(bak, "dossier/c.txt", got, sizeof(got)), 4);
+    // Archive d'origine illisible : refus propre, aucun fichier temporaire laisse.
+    memset(&e, 0, sizeof(e));
+    char notzip[MAX_PATH];
+    snprintf(notzip, sizeof(notzip), "%s\\pas-un-zip.zip", dir);
+    CHECK(zw_write_file(notzip, "pas un zip", 10));
+    e.zip = notzip; e.del = del; e.ndel = 1;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_ERR_SRC);
+    char tmpn[MAX_PATH];
+    snprintf(tmpn, sizeof(tmpn), "%s.fctmp", notzip);
+    CHECK(GetFileAttributesA(tmpn) == INVALID_FILE_ATTRIBUTES);
+
+    DeleteFileA(a); DeleteFileA(b); DeleteFileA(c); DeleteFileA(zip); DeleteFileA(bak); DeleteFileA(notzip);
+    RemoveDirectoryA(sub); RemoveDirectoryA(dir);
+}
+
 int main(void) {
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
@@ -3348,6 +3494,8 @@ int main(void) {
     RUN_TEST(test_git_delta);
     RUN_TEST(test_git_index);
     RUN_TEST(test_git_pack_formats);
+    RUN_TEST(test_deflate);
+    RUN_TEST(test_zipwrite);
     RUN_TEST(test_i18n_completeness_all);
 
     RUN_TEST(test_zip_inflate_stored);

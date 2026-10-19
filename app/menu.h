@@ -20,6 +20,7 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
        ACT_NAV_RECENT,   // item d'historique : naviguer vers g_menu_paths[it]
        ACT_DELETE_PERM,  // Maj+Suppr : suppression DEFINITIVE, apres confirmation
        ACT_SAFERENAME,   // renommage multiple securise (plusieurs elements pris)
+       ACT_ZIP_COMPRESS, // "Compresser en zip" : nouvelle archive avec la selection (app/zipops.c)
        ACT_LANG_BASE = 100,     // selecteur de langue : action = ACT_LANG_BASE + index langue
        // Menu du FOND (structure) : items RADIO traites dans menu_activate (menu.c),
        // pas dans menu_action -- ils touchent l'etat de vue du panneau et GARDENT le menu ouvert.
@@ -97,6 +98,7 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
 #define ICON_M_PROPS    0xE946
 #define ICON_M_RESTORE  0xE7A7
 #define ICON_M_WARN     0xE7BA   // triangle d'avertissement
+#define ICON_M_ZIP      0xE7B8   // paquet (compresser en zip)
 // ICON_CHEVRON_RIGHT / ICON_CHEVRON_DOWN -> deplaces dans glyphs.h (partages avec l'inspector).
 #include "glyphs.h"
 

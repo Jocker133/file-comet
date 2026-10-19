@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "zipops.h"     // deposer DANS une archive .zip
 #include "dragdrop.h"
 #include "collections.h"   // une collection est une cible de depot
 #include "binview.h"       // BIN_PATH : la corbeille aussi -- y deposer, c'est supprimer
@@ -103,6 +104,9 @@ void dnd_rdrop_finish(int action) {
     g_rdrop_paths = NULL; g_rdrop_n = 0;
     g_rdrop_pending = 0; g_rdrop_dest[0] = 0;
 
+    if (action > 0 && n > 0 && dest[0] && zipops_add(dest, (const char *const *)paths, n, action == 2)) {
+        action = 0;   // archive : ecrite par app/zipops.c (la liberation des chemins suit)
+    }
     if (action > 0 && n > 0 && dest[0]) {
         int skip = 0;
         if (action == 2) {   // deplacer vers le dossier ou on est DEJA : rien a faire
@@ -327,7 +331,9 @@ static void dt_update(DropTarget *dt, POINTL pt, DWORD keys, DWORD *eff) {
         // dossier peut les recevoir (pas une collection, qui range des fichiers existants, ni la
         // corbeille), et l'effet est toujours COPIER -- "deplacer" un fichier qui n'est sur aucun
         // disque n'a pas de sens, et la source ne doit rien supprimer.
-        int folder = ok && dest[0] != ':';
+        // Ni dans une archive : ils n'ont pas de chemin sur disque a y ajouter.
+        char zp_[1024], zi_[1024];
+        int folder = ok && dest[0] != ':' && !zipops_split(dest, zp_, sizeof(zp_), zi_, sizeof(zi_));
         *eff = (folder && (*eff & DROPEFFECT_COPY)) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
     } else if (is_bin) {
         *eff = (*eff & DROPEFFECT_MOVE) ? DROPEFFECT_MOVE : DROPEFFECT_NONE;
@@ -338,7 +344,11 @@ static void dt_update(DropTarget *dt, POINTL pt, DWORD keys, DWORD *eff) {
         // (*eff est le masque de ce qu'elle accepte), copier reste sans danger : on ne copie rien.
         *eff = (*eff & DROPEFFECT_LINK) ? DROPEFFECT_LINK : DROPEFFECT_COPY;
     } else if (droppable) {
-        int same = dt->src_drive && dest[1] == ':' && towupper((wint_t)dest[0]) == dt->src_drive;
+        // Vers une ARCHIVE, COPIER par defaut meme sur le meme disque, comme l'Explorateur :
+        // deposer dans un zip, c'est en faire une copie compressee, pas deplacer l'original.
+        char zp_[1024], zi_[1024];
+        int same = dt->src_drive && dest[1] == ':' && towupper((wint_t)dest[0]) == dt->src_drive &&
+                   !zipops_split(dest, zp_, sizeof(zp_), zi_, sizeof(zi_));
         *eff = dt_choose_effect(keys, *eff, same);
     } else {
         *eff = DROPEFFECT_NONE;
@@ -488,6 +498,11 @@ static HRESULT STDMETHODCALLTYPE dt_Drop(IDropTarget *self, IDataObject *dobj, D
                     g_rdrop_pending = 1;
                     *eff = DROPEFFECT_COPY;   // jamais MOVE ici : la source ne doit rien supprimer
                     paths = NULL;             // possession transferee a l'attente
+                } else if (zipops_add(dest, (const char *const *)paths, (int)ok, *eff == DROPEFFECT_MOVE)) {
+                    // ARCHIVE : c'est nous qui ecrivons. On annonce COPIER a la source meme pour un
+                    // deplacement : sinon elle supprimerait les originaux tout de suite, avant que
+                    // l'archive ne les tienne. Les originaux partent a la Corbeille APRES (zipops_done).
+                    *eff = DROPEFFECT_COPY;
                 } else {
                     FopCtx c = {0};
                     c.pane = -1;

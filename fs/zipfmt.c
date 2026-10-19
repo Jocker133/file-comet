@@ -239,6 +239,24 @@ static int zip_read_at(HANDLE h, unsigned long long off, void *buf, unsigned int
     return ReadFile(h, buf, len, &got, NULL) && got == len;
 }
 
+// Nom : bit 11 des flags = UTF-8 ; sinon encodage OEM historique (CP437 de fait).
+void zip_name_utf8(const unsigned char *rawp, unsigned int nlen, unsigned int flags, char *out, size_t cap) {
+    char raw[520];
+    unsigned int cp = (nlen < sizeof(raw) - 1) ? nlen : (unsigned int)sizeof(raw) - 1;
+    memcpy(raw, rawp, cp);
+    raw[cp] = 0;
+    if (flags & (1u << 11)) {
+        snprintf(out, cap, "%s", raw);
+    } else {
+        wchar_t wn[520];
+        int wl = MultiByteToWideChar(437, 0, raw, -1, wn, 520);
+        if (wl <= 0) wl = MultiByteToWideChar(CP_OEMCP, 0, raw, -1, wn, 520);
+        if (wl > 0) WideCharToMultiByte(CP_UTF8, 0, wn, -1, out, (int)cap, NULL, NULL);
+        else snprintf(out, cap, "%s", raw);
+    }
+    for (char *q = out; *q; q++) if (*q == '\\') *q = '/';   // separateur unique
+}
+
 int zip_open(const char *path_utf8, ZipArchive *za) {
     memset(za, 0, sizeof(*za));
     wchar_t wp[1024];
@@ -288,23 +306,7 @@ int zip_open(const char *path_utf8, ZipArchive *za) {
         if (p + 46 + nlen > cd_size) break;
         ZipEntry *e = &ents[n];
 
-        // Nom : bit 11 des flags = UTF-8 ; sinon encodage OEM historique (CP437 de fait).
-        {
-            char raw[520];
-            unsigned int cp = (nlen < sizeof(raw) - 1) ? nlen : (unsigned int)sizeof(raw) - 1;
-            memcpy(raw, cd + p + 46, cp);
-            raw[cp] = 0;
-            if (flags & (1u << 11)) {
-                snprintf(e->name, sizeof(e->name), "%s", raw);
-            } else {
-                wchar_t wn[520];
-                int wl = MultiByteToWideChar(437, 0, raw, -1, wn, 520);
-                if (wl <= 0) wl = MultiByteToWideChar(CP_OEMCP, 0, raw, -1, wn, 520);
-                if (wl > 0) WideCharToMultiByte(CP_UTF8, 0, wn, -1, e->name, sizeof(e->name), NULL, NULL);
-                else snprintf(e->name, sizeof(e->name), "%s", raw);
-            }
-        }
-        for (char *q = e->name; *q; q++) if (*q == '\\') *q = '/';   // separateur unique
+        zip_name_utf8(cd + p + 46, nlen, flags, e->name, sizeof(e->name));
         size_t el = strlen(e->name);
         e->is_dir = (el > 0 && e->name[el - 1] == '/');
         if (e->is_dir) e->name[el - 1] = 0;
@@ -316,9 +318,31 @@ int zip_open(const char *path_utf8, ZipArchive *za) {
         e->encrypted = (flags & 1u) ? 1 : 0;
         e->crc32 = rd32(cd + p + 16);
         {
-            FILETIME ft;
-            if (DosDateTimeToFileTime((WORD)ddate, (WORD)dtime, &ft))
-                e->mtime = ((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+            // L'heure DOS est une heure LOCALE (celle de la machine qui a ecrit l'archive) : la
+            // prendre pour de l'UTC decalait tout de l'ecart horaire. Mieux encore, l'heure exacte
+            // en UTC quand un extra la porte : NTFS (0x000A, celui de l'Explorateur et du notre)
+            // ou "UT" (0x5455, secondes Unix, celui d'Info-ZIP et de 7-Zip).
+            FILETIME ft, utc;
+            if (DosDateTimeToFileTime((WORD)ddate, (WORD)dtime, &ft) && LocalFileTimeToFileTime(&ft, &utc))
+                e->mtime = ((unsigned long long)utc.dwHighDateTime << 32) | utc.dwLowDateTime;
+            const unsigned char *x = cd + p + 46 + nlen, *xe = x + xlen;
+            if (p + 46 + nlen + xlen <= cd_size) {
+                while (xe - x >= 4) {
+                    unsigned int tag = rd16(x), sz = rd16(x + 2);
+                    const unsigned char *d = x + 4;
+                    if ((unsigned long long)(xe - d) < sz) break;
+                    if (tag == 0x000A && sz >= 32 && rd16(d + 4) == 0x0001 && rd16(d + 6) >= 24) {
+                        unsigned long long t = (unsigned long long)rd32(d + 8) | ((unsigned long long)rd32(d + 12) << 32);
+                        if (t) e->mtime = t;
+                        break;
+                    }
+                    if (tag == 0x5455 && sz >= 5 && (d[0] & 1)) {
+                        unsigned long long t = (unsigned long long)rd32(d + 1);
+                        e->mtime = t * 10000000ull + 116444736000000000ull;
+                    }
+                    x = d + sz;
+                }
+            }
         }
         if (e->name[0]) n++;   // entree sans nom : ignoree
         p += 46 + nlen + xlen + clen;
@@ -340,14 +364,16 @@ void zip_close(ZipArchive *za) {
 // CRC-32 zip (reflechi, polynome 0xEDB88320). La table est construite LOCALEMENT a
 // chaque appel (2k operations, negligeable devant la boucle de donnees) : appelable de
 // n'importe quel thread sans lazy-init a proteger.
-unsigned int zip_crc32(const void *data, size_t n) {
+unsigned int zip_crc32(const void *data, size_t n) { return zip_crc32_update(0, data, n); }
+
+unsigned int zip_crc32_update(unsigned int crc0, const void *data, size_t n) {
     unsigned int table[256];
     for (unsigned int i = 0; i < 256; i++) {
         unsigned int c = i;
         for (int k = 0; k < 8; k++) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
         table[i] = c;
     }
-    unsigned int crc = 0xFFFFFFFFu;
+    unsigned int crc = crc0 ^ 0xFFFFFFFFu;
     const unsigned char *q = (const unsigned char *)data;
     for (size_t i = 0; i < n; i++) crc = table[(crc ^ q[i]) & 0xFFu] ^ (crc >> 8);
     return crc ^ 0xFFFFFFFFu;

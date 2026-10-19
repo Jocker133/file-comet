@@ -1,6 +1,7 @@
 #include "fileops.h"
 #include "arena.h"     // mem_fatal (fil refuse au demarrage)
 #include "zipfmt.h"   // ouvrir un fichier situe DANS une archive .zip
+#include "zipwrite.h" // ecrire dans une archive .zip (travail FOPJ_ZIP)
 #include "files.h"    // files_long_wpath : chemin "\\?\" (renommage sans normalisation)
 #include "app.h"      // LOG
 #include "binview.h"  // la corbeille du shell : ouverture, chemins d'origine, dates
@@ -203,7 +204,7 @@ static IFileOperationProgressSink *movesink_create(MoveLog *log) {
 // La file de travaux vit en BAS du fichier (elle a besoin des helpers definis entre-temps),
 // mais fileops_paste, plus haut, soumet deja. D'ou ces deux declarations avancees.
 typedef enum { FOPJ_DELETE = 1, FOPJ_COPY, FOPJ_MOVE, FOPJ_PASTE_COPY, FOPJ_RESTORE,
-               FOPJ_DELETE_PERM, FOPJ_BIN_PURGE, FOPJ_BIN_EMPTY } FopJobKind;
+               FOPJ_DELETE_PERM, FOPJ_BIN_PURGE, FOPJ_BIN_EMPTY, FOPJ_ZIP } FopJobKind;
 static void fop_submit(FopJobKind kind, wchar_t **src, wchar_t **names, int count,
                        const char *dest8,
                        HWND owner, const FopCtx *ctx, int *sel, int sel_n);
@@ -714,6 +715,7 @@ typedef struct FopJob {
     FopCtx          ctx;
     int            *sel;          // indices de resultats de recherche a retirer (peut etre NULL)
     int             sel_n;
+    FopZip         *zip;          // FOPJ_ZIP : le travail d'archive (rendu dans FopDone.zip)
     struct FopJob  *next;
 } FopJob;
 
@@ -730,6 +732,7 @@ static void fop_job_free(FopJob *j) {
     free(j->src);
     if (j->names) { for (int i = 0; i < j->count; i++) free(j->names[i]); free(j->names); }
     free(j->sel);
+    fileops_zip_free(j->zip);
     free(j);
 }
 
@@ -932,6 +935,7 @@ static int fop_paste_copy(FopJob *j, MoveLog *log, int *out_skipped) {
 
 // Definie plus bas, avec le reste de la suppression definitive.
 static int fop_delete_perm(FopJob *j, int *out_done);
+static int fop_zip(FopZip *z);   // plus bas, avec le reste des archives
 
 static DWORD WINAPI fop_worker(LPVOID arg) {
     (void)arg;
@@ -984,6 +988,9 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
                 // l'appelant n'enregistrera pas d'annulation -- et c'est la verite.
                 ok = fop_delete_perm(j, &done_perm);
                 break;
+            case FOPJ_ZIP:
+                ok = fop_zip(j->zip);
+                break;
         }
 
         FopDone *d = (FopDone *)calloc(1, sizeof(FopDone));
@@ -1004,6 +1011,7 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
             j->sel   = NULL;    j->sel_n = 0;   // possession transferee au resultat
             d->moves = mlog.v;  d->moves_n = mlog.n;
             mlog.v   = NULL;    mlog.n = 0;     // idem : le journal part avec le resultat
+            d->zip   = j->zip;  j->zip = NULL;  // idem : le travail d'archive revient a l'appelant
         }
         free(mlog.v);   // sans resultat a porter, le journal n'a plus de destinataire
 
@@ -1295,4 +1303,181 @@ int fileops_busy(void) {
     int busy = (g_fop_head != NULL) || g_fop_inflight;
     LeaveCriticalSection(&g_fop_lock);
     return busy;
+}
+
+// ============================== Archives zip ==============================
+
+int fileops_strs_add(FopStrs *s, const char *str) {
+    if (s->n == s->cap) {
+        int nc = s->cap ? s->cap * 2 : 8;
+        char **nv = (char **)realloc(s->v, sizeof(char *) * (size_t)nc);
+        if (!nv) return 0;
+        s->v = nv; s->cap = nc;
+    }
+    char *c = NULL;
+    if (str && !(c = _strdup(str))) return 0;
+    s->v[s->n++] = c;
+    return 1;
+}
+
+static void strs_free(FopStrs *s) {
+    for (int i = 0; i < s->n; i++) free(s->v[i]);
+    free(s->v);
+    memset(s, 0, sizeof(*s));
+}
+
+FopZip *fileops_zip_new(void) { return (FopZip *)calloc(1, sizeof(FopZip)); }
+
+void fileops_zip_free(FopZip *z) {
+    if (!z) return;
+    strs_free(&z->add_src); strs_free(&z->add_dest); strs_free(&z->del);
+    strs_free(&z->ren_from); strs_free(&z->ren_to); strs_free(&z->move_src);
+    free(z);
+}
+
+// "\\?\" devant un chemin de lecteur (longs chemins).
+static int zw_wide(const char *utf8, wchar_t *w, int cap) {
+    int off = 0;
+    if (utf8[0] && utf8[1] == ':') { wcscpy_s(w, (size_t)cap, L"\\\\?\\"); off = 4; }
+    return MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w + off, cap - off) > 0;
+}
+
+// Dossier des sauvegardes d'annulation, en UTF-8 (cree au besoin).
+static int zip_undo_dir(char *out, int cap) {
+    wchar_t t[MAX_PATH + 1];
+    DWORD n = GetTempPathW(MAX_PATH + 1, t);
+    if (!n || n > MAX_PATH) return 0;
+    wcscat_s(t, MAX_PATH + 1, L"FileComet-ZipUndo");
+    CreateDirectoryW(t, NULL);
+    return WideCharToMultiByte(CP_UTF8, 0, t, -1, out, cap, NULL, NULL) > 0;
+}
+
+static volatile LONG g_zip_seq;
+
+// Annulation : l'ancienne version reprend la place de l'archive. Elle peut vivre sur un autre
+// volume (%TEMP%) : on la rapproche d'abord (copie au besoin), puis un ReplaceFileW echange d'un
+// coup -- comme a l'ecriture, l'archive n'est jamais a moitie la.
+static int fop_zip_restore(FopZip *z) {
+    wchar_t wz[1100], wb[1100], wt[1100];
+    char tmp[1100];
+    snprintf(tmp, sizeof(tmp), "%s.fcrestore", z->zip);
+    if (!zw_wide(z->zip, wz, 1100) || !zw_wide(z->backup, wb, 1100) || !zw_wide(tmp, wt, 1100)) { z->err = ZW_ERR_REPLACE; return 0; }
+    if (!MoveFileExW(wb, wt, MOVEFILE_COPY_ALLOWED | MOVEFILE_REPLACE_EXISTING)) { z->err = ZW_ERR_REPLACE; return 0; }
+    BOOL ok = (GetFileAttributesW(wz) != INVALID_FILE_ATTRIBUTES)
+            ? ReplaceFileW(wz, wt, NULL, REPLACEFILE_IGNORE_MERGE_ERRORS, NULL, NULL)
+            : MoveFileExW(wt, wz, 0);
+    if (!ok) {
+        MoveFileExW(wt, wb, MOVEFILE_COPY_ALLOWED | MOVEFILE_REPLACE_EXISTING);   // sauvegarde gardee
+        z->err = ZW_ERR_REPLACE;
+        return 0;
+    }
+    z->backup[0] = 0;
+    return 1;
+}
+
+static int fop_zip(FopZip *z) {
+    if (z->restore) return fop_zip_restore(z);
+    ZipAdd *adds = (ZipAdd *)calloc((size_t)z->add_src.n + 1, sizeof(ZipAdd));
+    if (!adds) { z->err = ZW_ERR_MEM; return 0; }
+    for (int i = 0; i < z->add_src.n && i < z->add_dest.n; i++) { adds[i].src = z->add_src.v[i]; adds[i].dest = z->add_dest.v[i]; }
+    ZipEdit e;
+    memset(&e, 0, sizeof(e));
+    e.zip = z->zip;
+    e.create = z->create;
+    e.del = (const char *const *)z->del.v;           e.ndel = z->del.n;
+    e.ren_from = (const char *const *)z->ren_from.v; e.ren_to = (const char *const *)z->ren_to.v;
+    e.nren = z->ren_from.n < z->ren_to.n ? z->ren_from.n : z->ren_to.n;
+    e.add = adds;                                    e.nadd = z->add_src.n < z->add_dest.n ? z->add_src.n : z->add_dest.n;
+    char bak[1024] = "", dir[900];
+    if (!z->create && zip_undo_dir(dir, sizeof(dir))) {
+        snprintf(bak, sizeof(bak), "%s\\%lu-%ld.zip", dir, GetCurrentProcessId(), InterlockedIncrement(&g_zip_seq));
+        e.backup = bak;
+    }
+    z->err = zipw_apply(&e, z->errpath, sizeof(z->errpath));
+    free(adds);
+    if (z->err != ZW_OK) return 0;
+    if (bak[0]) {
+        wchar_t wb[1100];
+        if (zw_wide(bak, wb, 1100) && GetFileAttributesW(wb) != INVALID_FILE_ATTRIBUTES)
+            snprintf(z->backup, sizeof(z->backup), "%s", bak);
+    }
+    return 1;
+}
+
+void fileops_zip(FopZip *z, HWND owner, const FopCtx *ctx) {
+    if (!z) return;
+    FopJob *j = (FopJob *)calloc(1, sizeof(FopJob));
+    if (!j) { fileops_zip_free(z); return; }
+    j->kind  = FOPJ_ZIP;
+    j->zip   = z;
+    j->owner = owner;
+    if (ctx) j->ctx = *ctx;
+    if (owner) g_fop_wake = owner;
+    EnterCriticalSection(&g_fop_lock);
+    if (g_fop_tail) g_fop_tail->next = j; else g_fop_head = j;
+    g_fop_tail = j;
+    LeaveCriticalSection(&g_fop_lock);
+    WakeConditionVariable(&g_fop_cv);
+}
+
+void fileops_zip_cleanup(int at_exit) {
+    char dir[900];
+    if (!zip_undo_dir(dir, sizeof(dir))) return;
+    wchar_t pat[1000];
+    MultiByteToWideChar(CP_UTF8, 0, dir, -1, pat, 990);
+    size_t pl = wcslen(pat);
+    wcscat_s(pat, 1000, L"\\*.zip");
+    wchar_t mine[32];
+    swprintf(mine, 32, L"%lu-", GetCurrentProcessId());
+    FILETIME now; GetSystemTimeAsFileTime(&now);
+    unsigned long long tnow = ((unsigned long long)now.dwHighDateTime << 32) | now.dwLowDateTime;
+    WIN32_FIND_DATAW fd;
+    HANDLE fh = FindFirstFileW(pat, &fd);
+    if (fh == INVALID_HANDLE_VALUE) return;
+    do {
+        unsigned long long t = ((unsigned long long)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+        int drop = at_exit ? (wcsncmp(fd.cFileName, mine, wcslen(mine)) == 0)
+                           : (tnow > t && tnow - t > 3ull * 24 * 3600 * 10000000ull);
+        if (!drop) continue;
+        wchar_t full[1000];
+        wcsncpy_s(full, 1000, pat, pl);
+        wcscat_s(full, 1000, L"\\");
+        wcscat_s(full, 1000, fd.cFileName);
+        DeleteFileW(full);
+    } while (FindNextFileW(fh, &fd));
+    FindClose(fh);
+}
+
+int fileops_clipboard_get(HWND owner, char ***paths, int *move) {
+    *paths = NULL; *move = 0;
+    if (!OpenClipboard(owner)) return 0;
+    HDROP drop = (HDROP)GetClipboardData(CF_HDROP);
+    UINT n = drop ? DragQueryFileW(drop, 0xFFFFFFFF, NULL, 0) : 0;
+    if (!n) { CloseClipboard(); return 0; }
+    HANDLE he = GetClipboardData(RegisterClipboardFormatW(L"Preferred DropEffect"));
+    if (he) {
+        DWORD *pe = (DWORD *)GlobalLock(he);
+        if (pe) { *move = (*pe & FOP_DROPEFFECT_MOVE) != 0; GlobalUnlock(he); }
+    }
+    char **v = (char **)calloc(n, sizeof(char *));
+    int k = 0;
+    for (UINT i = 0; v && i < n; i++) {
+        UINT len = DragQueryFileW(drop, i, NULL, 0);
+        wchar_t *w = (wchar_t *)malloc((size_t)(len + 1) * sizeof(wchar_t));
+        if (!w) continue;
+        DragQueryFileW(drop, i, w, len + 1);
+        int need = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+        char *u = need > 0 ? (char *)malloc((size_t)need) : NULL;
+        if (u) { WideCharToMultiByte(CP_UTF8, 0, w, -1, u, need, NULL, NULL); v[k++] = u; }
+        free(w);
+    }
+    CloseClipboard();
+    *paths = v;
+    return k;
+}
+
+void fileops_paths_free(char **paths, int n) {
+    if (!paths) return;
+    for (int i = 0; i < n; i++) free(paths[i]);
+    free(paths);
 }

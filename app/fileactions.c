@@ -24,6 +24,7 @@
 #include "renamebatch.h" // RbLine, rb_lines_check, codes RB_*
 #include "commands.h"   // command_app_action (renommage multiple securise depuis le menu)
 #include "undo.h"       // journal d'annulation
+#include "zipops.h"     // ecrire DANS une archive .zip ouverte comme un dossier
 #include "settings.h"   // settings_mark_dirty (la couleur est persistee)
 #include "arena.h"
 
@@ -178,6 +179,27 @@ int rename_lines_commit(const RbLine *v, const char *const *paths, const char *c
             if (bad) *bad = i;
             ret = 0; goto done;
         }
+    {
+        // Elements d'ARCHIVE : un seul travail renomme tout le lot dans le zip.
+        char zp_[1024], zi_[1024];
+        if (zipops_item(paths[0], zp_, sizeof(zp_), zi_, sizeof(zi_))) {
+            const char **fr = (const char **)malloc(sizeof(char *) * (size_t)n);
+            const char **to = (const char **)malloc(sizeof(char *) * (size_t)n);
+            int k = 0;
+            if (fr && to) {
+                for (int i = 0; i < n; i++) {
+                    if (strcmp(v[i].name, origs[i]) == 0) continue;
+                    fr[k] = paths[i];
+                    files_path_join(pairs[k].dst, sizeof(pairs[k].dst), dirs[i], v[i].name);
+                    to[k] = pairs[k].dst;
+                    k++;
+                }
+                ret = k ? zipops_rename(fr, to, k) : 1;
+            }
+            free(fr); free(to);
+            goto done;
+        }
+    }
     int np = 0;
     for (int i = 0; i < n; i++) {
         if (strcmp(v[i].name, origs[i]) == 0) continue;            // inchange
@@ -248,6 +270,20 @@ void commit_rename(void) {
 
     char newp[1024];
     files_path_join(newp, sizeof(newp), dir, g_rename_buf);
+    {
+        // Element d'ARCHIVE : le zip est reecrit (en tache de fond) ; le re-scan qui suit le
+        // resultat montrera le nouveau nom.
+        char zp_[1024], zi_[1024];
+        if (zipops_item(g_rename_path, zp_, sizeof(zp_), zi_, sizeof(zi_))) {
+            const char *f1 = g_rename_path, *t1 = newp;
+            if (zipops_rename(&f1, &t1, 1) && strcmp(dir, P->dir) == 0) {
+                // Comme pour un fichier : le re-scan cherchera la ligne sous son nouveau nom.
+                snprintf(P->rename_from, sizeof(P->rename_from), "%s", leaf);
+                snprintf(P->rename_to,   sizeof(P->rename_to),   "%s", g_rename_buf);
+            }
+            return;
+        }
+    }
     if (!fileops_rename(g_rename_path, newp, g_hwnd)) {
         // DIRE pourquoi. Le shell affichait sa propre boite de dialogue ; en renommant nous-memes
         // c'est a nous de parler, sans quoi la touche Entree n'aurait tout simplement aucun effet.
@@ -298,6 +334,7 @@ void commit_rename(void) {
 // qu'on ne lui fournit pas un site IShellView. On produit le meme resultat que l'Explorateur :
 // "Nouveau <libelle><ext>" en nom unique, contenu issu du modele ShellNew, puis renommage inline.
 void create_new_from_template(int idx) {
+    if (zipops_new(P->dir, 0)) { (void)idx; return; }
     if (idx < 0 || idx >= g_shellnew_n || P->search_mode) return;
     const char *ext = g_shellnew_ext[idx];
     if (ext[0] != '.') {   // "Raccourci" & co : pas d'extension exploitable -> assistant du shell
@@ -328,6 +365,7 @@ void create_new_from_template(int idx) {
 // l'arrivee du scan (g_rename_pending, consomme dans consume_scan_result).
 void create_new_entry(int is_dir) {
     if (P->dir[0] == ':' && P->dir[1] == ':') return;   // "Ce PC", une collection, la corbeille : rien ne s'y cree
+    if (zipops_new(P->dir, is_dir)) return;             // dans une archive : ecrit dans le zip
     const char *stem = is_dir ? tr(STR_MENU_NEWDIR) : tr(STR_MENU_NEWFILE);
     const char *ext  = is_dir ? "" : ".txt";
 
@@ -468,6 +506,20 @@ void menu_action(int action) {
             if (n > 0) fileops_clipboard_set(paths, n, 1, g_hwnd);
             break;
         case ACT_PASTE: {
+            // Dossier d'ARCHIVE : c'est nous qui ecrivons dans le zip (app/zipops.c). Et des
+            // elements d'archive dans le presse-papier ne s'extraient pas encore : on le dit.
+            {
+                char zp_[1024], zi_[1024];
+                char **cp = NULL;
+                int cmove = 0, cn = fileops_clipboard_get(g_hwnd, &cp, &cmove);
+                int virt = 0;
+                for (int i = 0; i < cn && !virt; i++) virt = zipops_item(cp[i], zp_, sizeof(zp_), zi_, sizeof(zi_));
+                int into = cn > 0 && zipops_split(P->dir, zp_, sizeof(zp_), zi_, sizeof(zi_));
+                if (into) zipops_add(P->dir, (const char *const *)cp, cn, cmove);
+                fileops_paths_free(cp, cn);
+                if (into) break;
+                if (virt) { app_toast("%s", tr(STR_ZIP_NOEXTRACT)); break; }
+            }
             FopCtx c = {0};
             c.pane = g_active;
             snprintf(c.dir, sizeof(c.dir), "%s", P->dir);
@@ -488,6 +540,7 @@ void menu_action(int action) {
             // Maj+Suppr : tout part, sans corbeille. On ne fait que DEMANDER -- la question se
             // pose hors frame, et c'est elle qui soumettra.
             n = collect_selected_paths(&paths);
+            if (n > 0 && zipops_delete(paths, n)) break;   // dans une archive : annulable, sans question
             if (n > 0) {
                 int *sel = NULL, sel_n = 0;
                 if (P->search_mode) {
@@ -503,6 +556,7 @@ void menu_action(int action) {
             break;
         case ACT_DELETE:
             n = collect_selected_paths(&paths);
+            if (n > 0 && zipops_delete(paths, n)) break;   // dans une archive : retire du zip
             if (n > 0) {
                 FopCtx c = {0};
                 c.pane = g_active;
@@ -557,6 +611,11 @@ void menu_action(int action) {
             else             start_rename(t);
             break;
         case ACT_SAFERENAME: command_app_action(CMDA_SAFERENAME); break;
+        case ACT_ZIP_COMPRESS:
+            n = collect_selected_paths(&paths);
+            if (n > 0) zipops_compress(paths, n, g_menu_path);
+            else if (g_menu_path[0]) { const char *one = g_menu_path; zipops_compress(&one, 1, g_menu_path); }
+            break;
         case ACT_NEWDIR:  create_new_entry(1); break;
         case ACT_NEWFILE: create_new_entry(0); break;
         case ACT_REFRESH: refresh_current_dir(); break;

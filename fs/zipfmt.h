@@ -48,6 +48,12 @@ int zip_is_archive_name(const char *name);
 
 // CRC-32 (polynome 0xEDB88320, celui du format zip). Expose pour les tests.
 unsigned int zip_crc32(const void *data, size_t n);
+// Meme CRC, en plusieurs morceaux : crc = zip_crc32_update(0, ...) puis on enchaine.
+unsigned int zip_crc32_update(unsigned int crc, const void *data, size_t n);
+
+// Nom brut d'une entree -> UTF-8, separateurs '/' : bit 11 des flags = deja UTF-8, sinon
+// l'ancienne page OEM 437. Partage avec l'ecriture (fs/zipwrite.c).
+void zip_name_utf8(const unsigned char *raw, unsigned int len, unsigned int flags, char *out, size_t cap);
 
 // Extrait l'entree d'un chemin VIRTUEL vers %TEMP%\FileComet-Zip\<nom> (ecrase). 1 = OK
 // avec le chemin de la copie dans out (UTF-8) ; 0 = chemin non virtuel ou erreur.
