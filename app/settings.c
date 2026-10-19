@@ -365,6 +365,7 @@ void settings_load(void) {
         g_video_muted      = json_get_int(g_sroot, "video_muted", 0);
         g_video_volume     = json_get_int(g_sroot, "video_volume", 100);
         if (g_video_volume < 0 || g_video_volume > 100) g_video_volume = 100;
+        g_git_status       = json_get_int(g_sroot, "git_status", 1);
         g_show_checkboxes  = json_get_int(g_sroot, "show_checkboxes", 1);
         g_show_tooltips    = json_get_int(g_sroot, "show_tooltips", 1);
         g_show_hidden      = json_get_int(g_sroot, "show_hidden", 0);
@@ -664,6 +665,7 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "video_autoplay", g_video_autoplay);
     json_w_kv_int(&w, "video_muted", g_video_muted);
     json_w_kv_int(&w, "video_volume", g_video_volume);
+    json_w_kv_int(&w, "git_status", g_git_status);
     json_w_kv_int(&w, "show_checkboxes", g_show_checkboxes);
     json_w_kv_int(&w, "show_tooltips", g_show_tooltips);
     json_w_kv_int(&w, "show_hidden", g_show_hidden);

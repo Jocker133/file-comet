@@ -68,6 +68,7 @@
 #include "saferename.h" // renommage multiple securise (carte au centre)
 #include "unc.h"        // unc_split (decoupage "\\serveur\partage")
 #include "settings.h"   // persistance registre (theme/langue/fenetre/layout) (app/settings.c)
+#include "gitstat.h"    // statut Git des fichiers, sans lancer git (fs/gitstat.c)
 #include <objbase.h>   // CoInitializeEx (COM sur le thread UI, pour le menu shell)
 
 // Message poste par le file watcher quand le dossier courant change sur le disque.
@@ -75,6 +76,7 @@
 #define WM_THUMB    (WM_APP + 2)   // une miniature est prete -> redessiner la grille
 #define WM_ICON     (WM_APP + 3)   // une icone par-fichier est prete -> redessiner
 #define WM_PROPS    (WM_APP + 4)   // les proprietes shell d'un fichier sont lues
+#define WM_GITSTAT  (WM_APP + 5)   // un statut Git a ete recalcule
 
 // COL(c) -> deplace dans theme.h (macro couleur partagee).
 #include <assert.h>
@@ -264,6 +266,7 @@ int          g_dblclick_parent = 0;       // double-clic dans le vide = remonter
 int          g_video_autoplay = 0;        // apercu : la video attend un clic sur Lecture
 int          g_video_muted = 0;           // apercu : son des videos actif
 int          g_video_volume = 100;        // apercu : volume (0..100)
+int          g_git_status = 1;            // marques Git dans les listes + branche en bas
 int          g_show_checkboxes = 1;       // cases a cocher de selection (survol / multi-selection)
 int          g_show_tooltips   = 1;       // infobulles au survol des boutons
 // L'utilisateur a-t-il CHOISI sa langue ? Sinon l'application suit celle de Windows -- a chaque
@@ -2004,6 +2007,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         }
         case WM_ACTIVATE:   // focus fenetre : la bande titre change de gris
             g_win_active = (LOWORD(wparam) != WA_INACTIVE);
+            // Retour au premier plan : on revient souvent d'un terminal ou d'un `git init` a eu
+            // lieu, ou d'un depot que la surveillance ne couvre pas.
+            if (g_win_active) gitstat_poke();
             g_dirty = 1; if (g_ready) render_frame(hwnd);
             return DefWindowProcW(hwnd, msg, wparam, lparam);
 
@@ -2783,6 +2789,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         case WM_THUMB:               // une miniature de la grille est prete (upload au pump)
         case WM_ICON:                // idem pour une icone par-fichier (exe/lnk/ico)
         case WM_PROPS:               // idem pour les proprietes shell de la carte
+        case WM_GITSTAT:             // un statut Git recalcule (adopte par gitstat_pump)
             g_dirty = 1;
             return 0;
 
@@ -7879,6 +7886,95 @@ static Color labelcolor_to_color(unsigned argb) {
     return c;
 }
 
+// ---- Statut Git (cf. fs/gitstat.h) : marque en bout de colonne Nom, branche en bas ----
+
+// Teintes MOYENNES, lisibles sur fond clair comme sur fond sombre (meme regle que la palette
+// des couleurs de reperage). Le non-suivi n'est pas vert comme l'indexe : "nouveau, pas encore
+// ajoute" et "pret a partir dans le commit" ne disent pas la meme chose.
+static Color git_color(int gc) {
+    switch (gc) {
+        case GC_CONFLICT: return (Color){ 0.86f, 0.30f, 0.27f, 1.0f };
+        case GC_MODIFIED: return (Color){ 0.89f, 0.56f, 0.16f, 1.0f };
+        case GC_STAGED:   return (Color){ 0.27f, 0.66f, 0.36f, 1.0f };
+        default:          return (Color){ 0.22f, 0.60f, 0.66f, 1.0f };
+    }
+}
+
+static int git_counts_color(const GitCounts *g) {
+    return g->n_conflict ? GC_CONFLICT : (g->n_mod || g->n_del) ? GC_MODIFIED
+         : g->n_staged ? GC_STAGED : GC_UNTRACKED;
+}
+
+// Largeur reservee a la marque, la MEME pour toutes les lignes : les lettres s'alignent en
+// colonne quel que soit le nom qui les precede.
+static float git_mark_w(void) { return font_text_width(&g_menu_font, "M") + 10.0f * g_dpi_scale; }
+
+static StrId git_file_tip(const GitMark *m) {
+    unsigned f = m->flags;
+    if (f & GSF_CONFLICT)  return STR_GIT_CONFLICT;
+    if (f & GSF_WT_MOD)    return (f & GSF_IX_ADD) ? STR_GIT_ADDED_MOD : (f & GSF_IX_MOD) ? STR_GIT_PARTIAL : STR_GIT_MODIFIED;
+    if (f & GSF_WT_DEL)    return STR_GIT_DELETED;
+    if (f & GSF_IX_ADD)    return STR_GIT_ADDED;
+    if (f & GSF_IX_MOD)    return STR_GIT_STAGED;
+    if (f & GSF_UNTRACKED) return STR_GIT_UNTRACKED;
+    return STR_GIT_DELETED;   // retire de l'index
+}
+
+// Compteurs non nuls d'un dossier ou du depot, une ligne d'infobulle chacun.
+static void git_tip_counts(const GitCounts *g) {
+    char b[24];
+    if (g->n_conflict)  { snprintf(b, sizeof(b), "%u", g->n_conflict);  tooltip_row(tr(STR_GIT_N_CONFLICT), b); }
+    if (g->n_mod)       { snprintf(b, sizeof(b), "%u", g->n_mod);       tooltip_row(tr(STR_GIT_N_MODIFIED), b); }
+    if (g->n_del)       { snprintf(b, sizeof(b), "%u", g->n_del);       tooltip_row(tr(STR_GIT_N_DELETED), b); }
+    if (g->n_staged)    { snprintf(b, sizeof(b), "%u", g->n_staged);    tooltip_row(tr(STR_GIT_N_STAGED), b); }
+    if (g->n_untracked) { snprintf(b, sizeof(b), "%u", g->n_untracked); tooltip_row(tr(STR_GIT_N_UNTRACKED), b); }
+}
+
+// Marque d'une ligne dans [x, x + w) : lettre pour un fichier, point pour un dossier. Meme arene
+// que le nom (meme passe de rendu). L'infobulle dit en mots ce que la lettre abrege.
+static void emit_git_mark(const GitMark *m, const char *path, float x, float w, float y, float rh,
+                          float ty, float cx, float cy, float cw, float ch) {
+    Color c = git_color(m->color);
+    if (m->kind == GM_FILE) {
+        char s1[2] = { m->letter, 0 };
+        float lw = font_text_width(&g_menu_font, s1);
+        font_emit_text(&g_small_arena, &g_menu_font, s1, (float)(int)(x + (w - lw) * 0.5f + 0.5f), ty,
+                       COL(c), cx, cy, cw, ch);
+    } else {
+        // 8 px (pair) : le bord n'est adouci que vers l'exterieur ; a 6 px, seuls les quatre coins
+        // s'estompaient et le disque se lisait comme un carre.
+        float d = (float)(2 * (int)(4.0f * g_dpi_scale + 0.5f));
+        push_rect(&g_small_arena, (float)(int)(x + (w - d) * 0.5f + 0.5f), (float)(int)(y + (rh - d) * 0.5f + 0.5f),
+                  d, d, COL(c), d * 0.5f, cx, cy, cw, ch);
+    }
+    if (g_mouse_x >= (int)x && g_mouse_x < (int)(x + w) && g_mouse_y >= (int)y && g_mouse_y < (int)(y + rh) &&
+        !fc_hover_blocked()) {
+        char key[1100];
+        snprintf(key, sizeof(key), "git:%s", path);
+        if (tooltip_hover(key, x, y + rh + 4.0f, TT_BELOW)) {
+            if (m->kind == GM_FILE)            tooltip_row("Git", tr(git_file_tip(m)));
+            else if (m->flags & GSF_UNTRACKED) tooltip_row("Git", tr(STR_GIT_NESTED));
+            else                               git_tip_counts(&m->counts);
+        }
+    }
+}
+
+// Icone de branche dessinee en traits -- la police d'icones n'en a pas : un tronc portant deux
+// commits, et une branche qui s'en detache vers un troisieme.
+static int emit_branch_icon(float x, float y, float sz, Color c, float cw, float ch) {
+    int n = 0;
+    float s = sz / 16.0f, t = 1.3f * s, r = 2.1f * s;
+    float ax = x + 4.5f * s, ay = y + 3.5f * s, by = y + 12.5f * s;   // tronc
+    float bx = x + 11.5f * s, byy = y + 5.0f * s;                     // commit de la branche
+    n += push_line(&g_frame_arena, ax, ay + r, ax, by - r, t, COL(c), 0, 0, cw, ch);
+    n += push_line(&g_frame_arena, bx, byy + r, bx, byy + 3.2f * s, t, COL(c), 0, 0, cw, ch);
+    n += push_line(&g_frame_arena, bx, byy + 3.2f * s, ax + 0.9f * s, by - r - 1.2f * s, t, COL(c), 0, 0, cw, ch);
+    n += push_ring4(&g_frame_arena, ax - r, ay - r, 2.0f * r, 2.0f * r, COL(c), r, r, r, r, t, 0, 0, cw, ch);
+    n += push_ring4(&g_frame_arena, ax - r, by - r, 2.0f * r, 2.0f * r, COL(c), r, r, r, r, t, 0, 0, cw, ch);
+    n += push_ring4(&g_frame_arena, bx - r, byy - r, 2.0f * r, 2.0f * r, COL(c), r, r, r, r, t, 0, 0, cw, ch);
+    return n;
+}
+
 static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
     // Champs du renommage multiple : seuls ceux dessines CETTE frame recevront un clic -- une ligne
     // sortie de la vue garderait sinon un rectangle perime, par-dessus une autre.
@@ -9129,6 +9225,12 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         if (pane->disp_active && r_path) snprintf(rowpath, sizeof(rowpath), "%s", r_path);
         else                             entry_abs_path(pane, ridx, rowpath, sizeof(rowpath));
         unsigned lcol = labelcolor_get(rowpath);
+        // Statut Git : une recherche dans l'instantane deja calcule, aucun acces disque ici. La
+        // place de la marque est retiree au nom, qui s'elide plus tot plutot que de passer dessous.
+        GitMark gmk = {0};
+        int   gmk_on  = g_git_status && gitstat_mark(rowpath, e->is_dir, &gmk);
+        float gmk_w   = (gmk_on && gmk.kind != GM_IGNORED) ? git_mark_w() : 0.0f;
+        int   gmk_dim = gmk_on && gmk.kind == GM_IGNORED;
 
         // Texte BLANC sur une ligne SELECTIONNEE (fond accent plein), sinon couleurs normales.
         // La ligne en RENOMMAGE n'a plus de fond accent -> ses colonnes doivent rester en texte
@@ -9276,21 +9378,25 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             // Recherche : les lettres de la requete en BLEU dans le nom (Go To).
             // Ligne selectionnee (texte blanc sur accent) : voile clair, lisible sur le bleu.
             Color nc  = lcol ? labelcolor_to_color(lcol) : (e->is_dir ? th->dir : th->file);
+            if (gmk_dim && !rsel) nc.a *= 0.5f;   // ignore par Git : attenue
             Color hlc = rsel ? theme_hover_fill(th) : th->accent;
             emit_text_hl(&g_menu_font, e->name, x_text_r, ty_s, rsel ? sel_t : nc, hlc,
-                         pane->search_query, x_text_r, cy, x_nameend - x_text_r - 6, ch);
+                         pane->search_query, x_text_r, cy, x_nameend - x_text_r - 6 - gmk_w, ch);
         } else {
             Color nc = lcol ? labelcolor_to_color(lcol) : (e->is_dir ? th->dir : th->file);
             // Ancetre d'une correspondance : attenue. La hierarchie reste lisible sans que le
             // contexte se confonde avec les resultats. Jamais sur une ligne selectionnee, ou le
             // texte est deja blanc sur accent -- l'attenuer le rendrait illisible.
             if (r_dim && !rsel) nc.a *= 0.45f;
+            // Ignore par Git (.gitignore) : attenu lui aussi, plus legerement -- on voit d'un coup
+            // d'oeil ce qui ne partira jamais dans un commit, sans que ca se lise comme absent.
+            if (gmk_dim && !rsel) nc.a *= 0.5f;
             // Nom TRONQUE avec "..." s'il deborde de sa colonne (ecrasee par un redimensionnement,
             // ou nom tres long) --, au lieu d'une coupe seche par le clip.
             char nmbuf[512];
             char dnbuf[512];
             ellide_menu(nmbuf, sizeof(nmbuf), display_name(e, dnbuf, (int)sizeof(dnbuf)),
-                        x_nameend - x_text_r - 6.0f);
+                        x_nameend - x_text_r - 6.0f - gmk_w);
             name_hit_w = font_text_width(&g_menu_font, nmbuf);
             font_emit_text(&g_small_arena, &g_menu_font, nmbuf, x_text_r, ty_s, COL(rsel ? sel_t : nc),
                            x_text_r, cy, x_nameend - x_text_r - 6, ch);
@@ -9304,6 +9410,10 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                           0.0f, x_text_r, cy, x_nameend - x_text_r - 6, ch);
             }
         }
+
+        if (gmk_w > 0.0f && !row_rename && !row_echo)
+            emit_git_mark(&gmk, rowpath, x_nameend - 6.0f - gmk_w, gmk_w, row->y, row_h, ty_s,
+                          x_name, cy, x_nameend - x_name - 6, ch);
 
         // CARTE de survol de l'element. Attachee au TEXTE du nom, pas a la ligne ni meme a sa
         // colonne : la colonne du Nom est bien plus large que la plupart des noms, et viser le
@@ -11703,7 +11813,7 @@ enum {
     OPT_CALC_SSD, OPT_CALC_HDD, OPT_CALC_NET, OPT_TOOLTIPS, OPT_CHECKBOXES, OPT_SINGLECLICK,
     OPT_SINGLECLICK_DIRS, OPT_HOVER_SELECT, OPT_HOVER_UNDERLINE, OPT_DBLCLICK_PARENT,
     OPT_OVERSCROLL, OPT_REVERSE_SCROLL, OPT_CHARKEY, OPT_INSPECTOR_LAYOUT, OPT_STARTUP,
-    OPT_NEWTAB, OPT_VIDEO_AUTOPLAY
+    OPT_NEWTAB, OPT_VIDEO_AUTOPLAY, OPT_GIT_STATUS
 };
 
 typedef struct {
@@ -11757,6 +11867,7 @@ static const OptRow g_optrows[] = {
     { OPT_BREADCRUMBS, STR_OPTL_BREADCRUMBS, STR_OPTD_BREADCRUMBS, 0, 1, 0, 1, 0 },
     { OPT_HIDDEN_FILES, STR_OPTL_HIDDEN_FILES, STR_OPTD_HIDDEN_FILES, 0, 1, 0, 0, 0 },
     { OPT_SYSTEM_FILES, STR_OPTL_SYSTEM_FILES, STR_OPTD_SYSTEM_FILES, 0, 1, 0, 0, 0 },
+    { OPT_GIT_STATUS, STR_OPTL_GIT_STATUS, STR_OPTD_GIT_STATUS, 0, 1, 0, 0, 0 },
 
     // --- Récents ---
     { OPT_SORT_RECENTS, STR_OPTL_SORT_RECENTS, STR_OPTD_SORT_RECENTS, 0, 0, 0, 0, 0 },
@@ -11813,6 +11924,7 @@ static int opt_toggle_state(int id) {
         case OPT_OVERSCROLL:       return g_overscroll;
         case OPT_DBLCLICK_PARENT:  return g_dblclick_parent;
         case OPT_VIDEO_AUTOPLAY:   return g_video_autoplay;
+        case OPT_GIT_STATUS:       return g_git_status;
         case OPT_CHECKBOXES:       return g_show_checkboxes;
         case OPT_TOOLTIPS:         return g_show_tooltips;
         case OPT_SHOW_EXT:         return g_show_ext;
@@ -11959,6 +12071,8 @@ static void opt_activate_id(int id, int dir) {
         case OPT_OVERSCROLL:      g_overscroll       = !g_overscroll;       settings_mark_dirty(); break;
         case OPT_DBLCLICK_PARENT: g_dblclick_parent  = !g_dblclick_parent;  settings_mark_dirty(); break;
         case OPT_VIDEO_AUTOPLAY:  g_video_autoplay   = !g_video_autoplay;   settings_mark_dirty(); break;
+        case OPT_GIT_STATUS:      g_git_status       = !g_git_status;       gitstat_enable(g_git_status);
+                                  settings_mark_dirty(); break;
         case OPT_CHECKBOXES:      g_show_checkboxes  = !g_show_checkboxes;  settings_mark_dirty(); break;
         case OPT_TOOLTIPS:        g_show_tooltips    = !g_show_tooltips;    settings_mark_dirty(); break;
         case OPT_SHOW_EXT:        g_show_ext         = !g_show_ext;         settings_mark_dirty(); break;
@@ -14136,6 +14250,20 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         if (show_sel) group_w += wsel + GG + wsz + GG;
         int show_zoom = 1;
         if (group_w + 2.0f * EPAD > avail) { group_w -= GG + wp; show_zoom = 0; }
+        // Branche Git du dossier courant, en TETE de l'encadre. Elle cede sa place la PREMIERE
+        // quand le panneau est etroit : c'est un rappel du contexte, pas ce qu'on vient y lire.
+        GitRepoInfo gri = {0};
+        int show_git = g_git_status && !P->search_mode && P->dir[0] && gitstat_repo(P->dir, &gri);
+        char gbr[160] = "", gcnt[16] = "";
+        float wgit = 0.0f, gdot = (float)(2 * (int)(4.0f * sk + 0.5f));   // disque de 8 px (cf. emit_git_mark)
+        if (show_git) {
+            name_ellide(gbr, sizeof(gbr), gri.branch, 180.0f * sk);
+            if (gri.counts.n_any && !gri.busy) snprintf(gcnt, sizeof(gcnt), "%u", gri.counts.n_any);
+            wgit = ICN + GN + font_text_width(&g_font, gbr);
+            if (gcnt[0]) wgit += 3.0f * GN + gdot + GN + font_text_width(&g_font, gcnt);
+            if (group_w + wgit + GG + 2.0f * EPAD <= avail) group_w += wgit + GG;
+            else show_git = 0;
+        }
         float box_w = group_w + 2.0f * EPAD;
         float box_x = clu_right - box_w;                   // COLLE au bord droit des panneaux
         Color brd = th->text_faint; brd.a = 0.45f;
@@ -14148,6 +14276,38 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
         float cx = box_x + EPAD;
         float clusterx = cx;                                  // pour le texte de scan, a gauche
+        if (show_git) {
+            Color gc = th->text_dim;
+            count += emit_branch_icon(cx, cby + (CLH - ICN) * 0.5f, ICN, gc, (float)w, (float)h);
+            float tx = cx + ICN + GN;
+            count += font_emit_text(&g_frame_arena, &g_font, gbr, tx, sty, COL(gc), 0, cby, (float)w, CLH);
+            tx += font_text_width(&g_font, gbr);
+            if (gcnt[0]) {
+                // Point de la couleur du changement le plus important, puis le nombre d'elements.
+                Color dc = git_color(git_counts_color(&gri.counts));
+                tx += 3.0f * GN;
+                count += push_rect(&g_frame_arena, (float)(int)(tx + 0.5f), (float)(int)(cby + (CLH - gdot) * 0.5f + 0.5f),
+                                   gdot, gdot, COL(dc), gdot * 0.5f, 0, cby, (float)w, CLH);
+                tx += gdot + GN;
+                count += font_emit_text(&g_frame_arena, &g_font, gcnt, tx, sty, COL(gc), 0, cby, (float)w, CLH);
+            }
+            int ghov = g_mouse_x >= (int)cx && g_mouse_x < (int)(cx + wgit) &&
+                       g_mouse_y >= (int)cby && g_mouse_y < (int)(cby + CLH) && !fc_hover_blocked();
+            if (ghov && tooltip_hover("git:branch", cx, cby - 6.0f * sk, TT_ABOVE)) {
+                char bv[200];
+                if (gri.detached) snprintf(bv, sizeof(bv), "%s (%s)", gri.branch, tr(STR_GIT_DETACHED));
+                else              snprintf(bv, sizeof(bv), "%s", gri.branch);
+                tooltip_row(tr(STR_GIT_BRANCH), bv);
+                if (gri.unsupported)        tooltip_warn(tr(STR_GIT_UNSUPPORTED));
+                else if (gri.busy)          tooltip_row("Git", tr(STR_GIT_SCANNING));
+                else if (!gri.counts.n_any) tooltip_row("Git", tr(STR_GIT_CLEAN));
+                else                        git_tip_counts(&gri.counts);
+            }
+            cx += wgit + GG;
+            { Color sp = th->text_faint; sp.a = 0.32f;
+              count += push_rect(&g_frame_arena, cx - GG * 0.55f, cby + 8.0f * sk, 1.0f, CLH - 16.0f * sk,
+                                 COL(sp), 0, 0, cby, (float)w, CLH); }
+        }
         // selection : nombre d'elements + taille cumulee (en ACCENT, c'est l'info vivante du
         // groupe -- les compteurs de dossier/fichier, eux, decrivent le dossier et restent gris)
         if (show_sel) {
@@ -15138,6 +15298,7 @@ static void update_watcher_set(void) {
     const char *ptrs[WATCH_MAX];
     for (int i = 0; i < n; i++) ptrs[i] = g_watch_set[i];
     watcher_set_dirs(ptrs, n);
+    gitstat_set_dirs(ptrs, n);   // memes dossiers : le statut Git suit ce qui est affiche
 }
 
 // =============================== § render_frame & main ========================
@@ -15289,6 +15450,7 @@ static void render_frame(HWND hwnd) {
         dpi_rebuild_fonts();
     }
     thumbs_pump();   // miniatures arrivees du worker -> upload atlas (contexte D3D = thread UI)
+    gitstat_pump();  // statuts Git recalcules -> adoptes avant toute lecture de la frame
     nameindex_collect();   // generation d'index delaissee : ICI, avant toute lecture de la frame
 
     // On rend a la taille du BACKBUFFER (g_surf_w/h), maintenue au fil de l'eau par
@@ -16305,6 +16467,8 @@ int main(int argc, char **argv) {
 
     watcher_start(hwnd, WM_FSCHANGE);   // l'ensemble surveille est etabli a la 1re frame
     fileops_start(hwnd);                // worker des operations longues (copie, suppression)
+    gitstat_start(hwnd, WM_GITSTAT);    // fil du statut Git (ses depots suivront update_watcher_set)
+    gitstat_enable(g_git_status);
     BOOT_STEP("surveillance");
     LOG("boot: PRET en %.1f ms", now_ms() - _boot_t0);
                                         // (update_watcher_set, fin de render_frame)
@@ -16328,6 +16492,7 @@ int main(int argc, char **argv) {
     appwin_run(hwnd);   // boucle du kit : rend sur g_dirty, plafonnee a la dalle, dort au repos
 
     watcher_stop();
+    gitstat_stop();
     // Les jobs du pool (listing, tailles, recherche) ecrivent dans g_size_queue et la boite
     // aux lettres du scan, sous les sections critiques ci-dessous. Les detruire pendant qu'un
     // job tourne encore = EnterCriticalSection sur une section liberee -> plantage a la

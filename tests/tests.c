@@ -2979,6 +2979,297 @@ static void test_pool_interactive(void) {
     CloseHandle(s_pool_gate);
 }
 
+// --- Formats Git (fs/gitfmt.c) et SHA-1 (core/sha1.c) ---
+#include "gitfmt.h"
+#include "sha1.h"
+
+static void hex20(const unsigned char *h, char out[41]) { gitsha_to_hex(h, out); }
+
+static void test_sha1(void) {
+    unsigned char h[20]; char x[41];
+    sha1("abc", 3, h); hex20(h, x);
+    CHECK_STR(x, "a9993e364706816aba3e25717850c26c9cd0d89d");
+    sha1("", 0, h); hex20(h, x);
+    CHECK_STR(x, "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+    const char *two = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";   // 56 octets : bourrage sur 2 blocs
+    sha1(two, strlen(two), h); hex20(h, x);
+    CHECK_STR(x, "84983e441c3bd26ebaae4aa1f95129e5e54670f1");
+    // Incremental, par morceaux qui chevauchent les blocs de 64 octets : un million de 'a'.
+    Sha1 st; sha1_init(&st);
+    char a[1000]; memset(a, 'a', sizeof(a));
+    for (int i = 0; i < 1000; i++) {
+        if (i % 3) sha1_update(&st, a, 1000);
+        else { sha1_update(&st, a, 1); sha1_update(&st, a, 999); }   // coupe au milieu d'un bloc
+    }
+    sha1_final(&st, h); hex20(h, x);
+    CHECK_STR(x, "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
+}
+
+static void test_git_blob(void) {
+    unsigned char h[20]; char x[41];
+    gitblob_sha1("", 0, h); hex20(h, x);
+    CHECK_STR(x, "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");   // l'objet vide, connu de tout depot
+    gitblob_sha1("hello\n", 6, h); hex20(h, x);
+    CHECK_STR(x, "ce013625030ba8dba906f756967f9e9ca394464a");   // echo hello | git hash-object --stdin
+    // Fins de ligne normalisees : un fichier CRLF a l'empreinte de sa version LF.
+    gitblob_sha1_lf("hello\r\n", 7, h); hex20(h, x);
+    CHECK_STR(x, "ce013625030ba8dba906f756967f9e9ca394464a");
+    gitblob_sha1_lf("hello\n", 6, h); hex20(h, x);
+    CHECK_STR(x, "ce013625030ba8dba906f756967f9e9ca394464a");
+    // Un '\r' isole n'est PAS une fin de ligne : il reste.
+    unsigned char h2[20];
+    gitblob_sha1("a\rb", 3, h); gitblob_sha1_lf("a\rb", 3, h2);
+    CHECK(memcmp(h, h2, 20) == 0);
+    unsigned char s[20];
+    CHECK(githex_to_sha("ce013625030ba8dba906f756967f9e9ca394464a", s) == 1);
+    CHECK(githex_to_sha("zz013625030ba8dba906f756967f9e9ca394464a", s) == 0);
+}
+
+static void test_git_wildmatch(void) {
+    CHECK(gitwildmatch("*.c", "a.c", 0) == 1);
+    CHECK(gitwildmatch("*.c", "dir/a.c", 0) == 0);      // '*' ne franchit pas '/'
+    CHECK(gitwildmatch("a/*/c", "a/b/c", 0) == 1);
+    CHECK(gitwildmatch("a/*/c", "a/b/x/c", 0) == 0);
+    CHECK(gitwildmatch("a/**/c", "a/c", 0) == 1);       // zero dossier
+    CHECK(gitwildmatch("a/**/c", "a/b/x/c", 0) == 1);
+    CHECK(gitwildmatch("**/foo", "foo", 0) == 1);
+    CHECK(gitwildmatch("**/foo", "x/y/foo", 0) == 1);
+    CHECK(gitwildmatch("**/foo", "x/yfoo", 0) == 0);
+    CHECK(gitwildmatch("abc/**", "abc/x/y", 0) == 1);
+    CHECK(gitwildmatch("abc/**", "abc", 0) == 0);
+    CHECK(gitwildmatch("a**b", "axxb", 0) == 1);        // "**" colle a un nom : une etoile simple
+    CHECK(gitwildmatch("a**b", "ax/b", 0) == 0);
+    CHECK(gitwildmatch("?.txt", "a.txt", 0) == 1);
+    CHECK(gitwildmatch("a?b", "a/b", 0) == 0);
+    CHECK(gitwildmatch("[a-c]x", "bx", 0) == 1);
+    CHECK(gitwildmatch("[!a-c]x", "bx", 0) == 0);
+    CHECK(gitwildmatch("[!a-c]x", "dx", 0) == 1);
+    CHECK(gitwildmatch("[]a]", "]", 0) == 1);           // ']' en tete de classe = litteral
+    CHECK(gitwildmatch("[[:digit:]]z", "5z", 0) == 1);
+    CHECK(gitwildmatch("[[:digit:]]z", "az", 0) == 0);
+    CHECK(gitwildmatch("[abc", "a", 0) == 0);           // classe non fermee : ne correspond a rien
+    CHECK(gitwildmatch("\\*x", "*x", 0) == 1);
+    CHECK(gitwildmatch("\\*x", "ax", 0) == 0);
+    CHECK(gitwildmatch("*.TXT", "a.txt", 0) == 0);
+    CHECK(gitwildmatch("*.TXT", "a.txt", 1) == 1);
+    CHECK(gitwildmatch("[A-C]x", "bx", 1) == 1);
+    CHECK(gitwildmatch("", "", 0) == 1);
+}
+
+static void test_git_ignore(void) {
+    const char *t = "*.log\n!keep.log\nbuild/\n/root.txt\ndoc/**/*.tmp\n# commentaire\n\n   \r\nsp\\ \r\n";
+    GitIgnoreList l; memset(&l, 0, sizeof(l));
+    gitign_parse(&l, t, strlen(t), "");
+    CHECK_EQ(l.n, 6);
+    CHECK(gitign_match_list(&l, "x.log", 0, 0) == 1);
+    CHECK(gitign_match_list(&l, "keep.log", 0, 0) == 0);       // re-inclus
+    CHECK(gitign_match_list(&l, "a/keep.log", 0, 0) == 0);     // sans '/' : a toute profondeur
+    CHECK(gitign_match_list(&l, "a.txt", 0, 0) == -1);
+    CHECK(gitign_match_list(&l, "build", 1, 0) == 1);
+    CHECK(gitign_match_list(&l, "build", 0, 0) == -1);         // "build/" ne vise que les dossiers
+    CHECK(gitign_match_list(&l, "sub/build", 1, 0) == 1);
+    CHECK(gitign_match_list(&l, "root.txt", 0, 0) == 1);
+    CHECK(gitign_match_list(&l, "sub/root.txt", 0, 0) == -1);  // ancre a la racine
+    CHECK(gitign_match_list(&l, "doc/a.tmp", 0, 0) == 1);
+    CHECK(gitign_match_list(&l, "doc/x/y/a.tmp", 0, 0) == 1);
+    CHECK(gitign_match_list(&l, "other/a.tmp", 0, 0) == -1);
+    CHECK(gitign_match_list(&l, "sp ", 0, 0) == 1);            // espace final protege
+    CHECK(gitign_match_list(&l, "X.LOG", 0, 1) == 1);          // sans casse
+    gitign_free(&l);
+    // Un .gitignore de sous-dossier : ses motifs sont relatifs a SON dossier.
+    const char *u = "/only\n*.o\n";
+    memset(&l, 0, sizeof(l));
+    gitign_parse(&l, u, strlen(u), "sub");
+    CHECK(gitign_match_list(&l, "sub/only", 0, 0) == 1);
+    CHECK(gitign_match_list(&l, "only", 0, 0) == -1);
+    CHECK(gitign_match_list(&l, "sub/a/only", 0, 0) == -1);
+    CHECK(gitign_match_list(&l, "sub/a/x.o", 0, 0) == 1);
+    CHECK(gitign_match_list(&l, "subx/x.o", 0, 0) == -1);      // "sub" n'est pas un prefixe de "subx"
+    CHECK(gitign_match_list(&l, "SUB/x.o", 0, 1) == 1);
+    gitign_free(&l);
+}
+
+static void test_git_config(void) {
+    const char *t = "[core]\n\tautocrlf = true\n\tignoreCase = false ; commentaire\n\tbare\n"
+                    "[extensions]\n\tobjectformat = sha256\n"
+                    "[remote \"origin\"]\n\turl = \"x y\" # fin\n"
+                    "[core]\n\tautocrlf = input\n";
+    char v[64];
+    size_t n = strlen(t);
+    CHECK(gitcfg_get(t, n, "core", NULL, "autocrlf", v, sizeof(v)) == 1);
+    CHECK_STR(v, "input");                                  // la derniere occurrence gagne
+    CHECK(gitcfg_get(t, n, "CORE", NULL, "IGNORECASE", v, sizeof(v)) == 1);   // sans casse
+    CHECK_STR(v, "false");
+    CHECK(gitcfg_get(t, n, "core", NULL, "bare", v, sizeof(v)) == 1);
+    CHECK_STR(v, "true");                                   // cle seule = vrai
+    CHECK(gitcfg_get(t, n, "remote", "origin", "url", v, sizeof(v)) == 1);
+    CHECK_STR(v, "x y");
+    CHECK(gitcfg_get(t, n, "remote", NULL, "url", v, sizeof(v)) == 0);   // sous-section exigee
+    CHECK(gitcfg_get(t, n, "core", NULL, "absent", v, sizeof(v)) == 0);
+    CHECK(gitcfg_get(t, n, "extensions", NULL, "objectformat", v, sizeof(v)) == 1);
+    CHECK_STR(v, "sha256");
+    CHECK(gitcfg_bool("Yes", 0) == 1);
+    CHECK(gitcfg_bool("off", 1) == 0);
+    CHECK(gitcfg_bool("peut-etre", 7) == 7);
+}
+
+static void test_git_delta(void) {
+    const unsigned char base[] = "hello world";   // 11 octets
+    // Taille de la base 11, du resultat 8 ; COPIE (position 6, longueur 5) puis INSERTION de 3.
+    const unsigned char d[] = { 11, 8, 0x91, 6, 5, 3, ' ', 'h', 'i' };
+    unsigned char *out = NULL;
+    long long n = gitdelta_apply(base, 11, d, sizeof(d), &out);
+    CHECK_EQ(n, 8);
+    CHECK(out && memcmp(out, "world hi", 8) == 0);
+    free(out);
+    CHECK(gitdelta_apply(base, 10, d, sizeof(d), &out) == -1);                 // base de la mauvaise taille
+    const unsigned char beyond[] = { 11, 5, 0x91, 9, 5 };                       // copie au-dela de la base
+    CHECK(gitdelta_apply(base, 11, beyond, sizeof(beyond), &out) == -1);
+    const unsigned char shortr[] = { 11, 9, 0x91, 6, 5 };                       // resultat plus court qu'annonce
+    CHECK(gitdelta_apply(base, 11, shortr, sizeof(shortr), &out) == -1);
+    const unsigned char zero[] = { 11, 1, 0 };                                   // code 0 reserve
+    CHECK(gitdelta_apply(base, 11, zero, sizeof(zero), &out) == -1);
+}
+
+static void put32(unsigned char *p, unsigned v) { p[0] = (unsigned char)(v >> 24); p[1] = (unsigned char)(v >> 16); p[2] = (unsigned char)(v >> 8); p[3] = (unsigned char)v; }
+
+// Entree d'index v2 (taille 62 + chemin + bourrage a 8) ; renvoie sa longueur.
+static size_t idx_entry(unsigned char *p, const char *path, unsigned mtime, unsigned size, unsigned char fill) {
+    memset(p, 0, 62);
+    put32(p + 8, mtime);
+    put32(p + 24, 0100644);
+    put32(p + 36, size);
+    memset(p + 40, fill, 20);
+    size_t pl = strlen(path);
+    p[60] = (unsigned char)(pl >> 8); p[61] = (unsigned char)pl;
+    memcpy(p + 62, path, pl);
+    size_t e = (62 + pl + 8) & ~(size_t)7;
+    memset(p + 62 + pl, 0, e - 62 - pl);
+    return e;
+}
+
+static void test_git_index(void) {
+    unsigned char b[1024]; size_t n = 0;
+    memcpy(b, "DIRC", 4); put32(b + 4, 2); put32(b + 8, 3); n = 12;
+    n += idx_entry(b + n, "a.txt", 100, 5, 0x11);
+    n += idx_entry(b + n, "dir/b.txt", 200, 6, 0x22);
+    n += idx_entry(b + n, "dir/c.txt", 300, 7, 0x33);
+    // Extension TREE : racine (3 entrees, 1 sous-arbre) puis "dir" (2 entrees, invalide = -1).
+    unsigned char ext[128]; size_t en = 0;
+    memcpy(ext + en, "\0" "3 1\n", 5); en += 5;
+    memset(ext + en, 0xAA, 20); en += 20;
+    memcpy(ext + en, "dir\0" "-1 0\n", 9); en += 9;
+    memcpy(b + n, "TREE", 4); put32(b + n + 4, (unsigned)en); memcpy(b + n + 8, ext, en); n += 8 + en;
+    sha1(b, n, b + n); n += 20;
+    GitIndex ix;
+    CHECK(gitidx_parse(b, n, &ix) == 1);
+    CHECK_EQ(ix.count, 3);
+    CHECK_EQ(ix.version, 2);
+    CHECK_STR(ix.e[1].path, "dir/b.txt");
+    CHECK_EQ(ix.e[2].mtime_s, 300);
+    CHECK_EQ(ix.e[2].size, 7);
+    CHECK_EQ(ix.e[0].mode, 0100644);
+    CHECK_EQ(ix.e[1].sha[0], 0x22);
+    CHECK_EQ(gitidx_find(&ix, "dir/c.txt", 9), 2);
+    CHECK_EQ(gitidx_find(&ix, "dir", 3), -1);
+    int lo, hi;
+    gitidx_prefix_range(&ix, "dir/", 4, &lo, &hi);
+    CHECK_EQ(lo, 1); CHECK_EQ(hi, 3);
+    gitidx_prefix_range(&ix, "", 0, &lo, &hi);
+    CHECK_EQ(lo, 0); CHECK_EQ(hi, 3);
+    CHECK_EQ(ix.ntree, 2);
+    const GitCacheTree *rt = gitidx_tree_find(&ix, "", 0);
+    CHECK(rt && rt->entry_count == 3 && rt->sha[0] == 0xAA);
+    const GitCacheTree *dt = gitidx_tree_find(&ix, "dir/", 4);
+    CHECK(dt && dt->entry_count == -1);
+    gitidx_free(&ix);
+    // Un octet change : la somme de controle ne correspond plus -> refuse (lecture pendant une ecriture).
+    b[20] ^= 1;
+    CHECK(gitidx_parse(b, n, &ix) == 0);
+    b[20] ^= 1;
+    // Tronque : refuse aussi.
+    CHECK(gitidx_parse(b, 40, &ix) == 0);
+
+    // Version 4 : chemins compresses (on retire N octets a la fin du precedent, puis on ajoute).
+    unsigned char c[512]; size_t m = 0;
+    memcpy(c, "DIRC", 4); put32(c + 4, 4); put32(c + 8, 2); m = 12;
+    const char *paths[2] = { "dir/b.txt", "dir/c.txt" };
+    unsigned strips[2] = { 0, 5 };
+    const char *suffix[2] = { "dir/b.txt", "c.txt" };
+    for (int i = 0; i < 2; i++) {
+        memset(c + m, 0, 62);
+        put32(c + m + 24, 0100644);
+        size_t pl = strlen(paths[i]);
+        c[m + 60] = (unsigned char)(pl >> 8); c[m + 61] = (unsigned char)pl;
+        c[m + 62] = (unsigned char)strips[i];
+        size_t sl = strlen(suffix[i]);
+        memcpy(c + m + 63, suffix[i], sl + 1);
+        m += 63 + sl + 1;
+    }
+    memset(c + m, 0, 20); m += 20;   // somme desactivee (index.skipHash)
+    CHECK(gitidx_parse(c, m, &ix) == 1);
+    CHECK_EQ(ix.count, 2);
+    CHECK_STR(ix.e[0].path, "dir/b.txt");
+    CHECK_STR(ix.e[1].path, "dir/c.txt");
+    gitidx_free(&ix);
+}
+
+static void test_git_pack_formats(void) {
+    // .idx v2 : trois objets, dont un a position 64 bits.
+    unsigned char s1[20], s2[20], s3[20], miss[20];
+    memset(s1, 0x10, 20); memset(s2, 0x10, 20); s2[19] = 0x11; memset(s3, 0xF0, 20); memset(miss, 0x20, 20);
+    static unsigned char idx[8 + 1024 + 3 * 20 + 3 * 4 + 3 * 4 + 8 + 40];
+    memset(idx, 0, sizeof(idx));
+    idx[0] = 0xFF; idx[1] = 't'; idx[2] = 'O'; idx[3] = 'c'; put32(idx + 4, 2);
+    for (int b = 0; b < 256; b++) put32(idx + 8 + b * 4, (unsigned)(b < 0x10 ? 0 : b < 0xF0 ? 2 : 3));
+    unsigned char *sh = idx + 8 + 1024;
+    memcpy(sh, s1, 20); memcpy(sh + 20, s2, 20); memcpy(sh + 40, s3, 20);
+    unsigned char *of = sh + 60 + 12;
+    put32(of, 12); put32(of + 4, 345); put32(of + 8, 0x80000000u);
+    unsigned char *big = of + 12;
+    put32(big, 1); put32(big + 4, 7);   // 0x1_00000007
+    unsigned long long off = 0;
+    CHECK(gitpack_idx_find(idx, sizeof(idx), s1, &off) == 1); CHECK_EQ(off, 12);
+    CHECK(gitpack_idx_find(idx, sizeof(idx), s2, &off) == 1); CHECK_EQ(off, 345);
+    CHECK(gitpack_idx_find(idx, sizeof(idx), s3, &off) == 1); CHECK_EQ(off, 0x100000007ull);
+    CHECK(gitpack_idx_find(idx, sizeof(idx), miss, &off) == 0);
+    CHECK(gitpack_idx_find(idx, 100, s1, &off) == -1);
+
+    // En-tete d'entree : type 3 (blob), taille 300 = 12 + (18 << 4).
+    const unsigned char eh[] = { 0x80 | (3 << 4) | 12, 18 };
+    int ty; unsigned long long sz; size_t hl;
+    CHECK(gitpack_entry(eh, 2, &ty, &sz, &hl) == 1);
+    CHECK_EQ(ty, 3); CHECK_EQ(sz, 300); CHECK_EQ(hl, 2);
+    CHECK(gitpack_entry(eh, 1, &ty, &sz, &hl) == 0);   // tronque
+    // Distance d'un OFS_DELTA : 300 s'ecrit 0x81 0x2C (chaque octet suivant ajoute 1).
+    const unsigned char oh[] = { 0x81, 0x2C };
+    unsigned long long ofs; size_t ol;
+    CHECK(gitpack_ofs(oh, 2, &ofs, &ol) == 1);
+    CHECK_EQ(ofs, 300); CHECK_EQ(ol, 2);
+
+    // Objet libre et arbre.
+    int ot; size_t osz, ohl;
+    CHECK(gitobj_header((const unsigned char *)"blob 12\0hello world!", 20, &ot, &osz, &ohl) == 1);
+    CHECK_EQ(ot, GIT_OBJ_BLOB); CHECK_EQ(osz, 12); CHECK_EQ(ohl, 8);
+    CHECK(gitobj_header((const unsigned char *)"blub 12\0", 8, &ot, &osz, &ohl) == 0);
+    unsigned char tree[64]; size_t tn = 0;
+    memcpy(tree, "100644 a.txt\0", 13); tn = 13; memset(tree + tn, 0x01, 20); tn += 20;
+    memcpy(tree + tn, "40000 dir\0", 10); tn += 10; memset(tree + tn, 0x02, 20); tn += 20;
+    const unsigned char *tp = tree;
+    GitTreeEnt te;
+    CHECK(gittree_next(&tp, tree + tn, &te) == 1);
+    CHECK_EQ(te.mode, 0100644); CHECK_EQ(te.name_len, 5); CHECK(te.sha[0] == 0x01);
+    CHECK(gittree_next(&tp, tree + tn, &te) == 1);
+    CHECK_EQ(te.mode, 040000); CHECK(memcmp(te.name, "dir", 3) == 0); CHECK(te.sha[0] == 0x02);
+    CHECK(gittree_next(&tp, tree + tn, &te) == 0);
+    tp = tree;
+    CHECK(gittree_next(&tp, tree + 20, &te) == -1);   // coupe dans l'empreinte
+    unsigned char ct[20];
+    const char *cm = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor x\n";
+    CHECK(gitcommit_tree((const unsigned char *)cm, strlen(cm), ct) == 1);
+    CHECK(ct[0] == 0x4b && ct[19] == 0x04);
+}
+
 int main(void) {
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
@@ -3049,6 +3340,14 @@ int main(void) {
     RUN_TEST(test_i18n_plural);
     RUN_TEST(test_animframes);
     RUN_TEST(test_xalloc);
+    RUN_TEST(test_sha1);
+    RUN_TEST(test_git_blob);
+    RUN_TEST(test_git_wildmatch);
+    RUN_TEST(test_git_ignore);
+    RUN_TEST(test_git_config);
+    RUN_TEST(test_git_delta);
+    RUN_TEST(test_git_index);
+    RUN_TEST(test_git_pack_formats);
     RUN_TEST(test_i18n_completeness_all);
 
     RUN_TEST(test_zip_inflate_stored);

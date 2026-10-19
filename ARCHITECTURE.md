@@ -268,6 +268,9 @@ Files that are **already self-contained** (one concept = one file):
 | `animimg.c/.h` | Animated GIF / WebP playback: one decoding thread per animation (WIC), always one frame ahead; wakes the UI only if it had to wait. |
 | `videoplay.c/.h` | Video playback (Media Foundation `IMFMediaEngine`, frame-server mode): hardware decoding on a private D3D11 device, frame read back at the displayed size; file opened with full sharing (rename/delete stay possible). Also plays audio-only files. |
 | `mediacover.c/.h` | Album art of an audio file, asked to the shell (`IShellItemImageFactory`, real thumbnails only) on a background thread. |
+| `sha1.c/.h` | SHA-1 (FIPS 180-1), hand-written: the hash that names every object of a Git repository. |
+| `gitfmt.c/.h` | Git formats, pure part (unit-tested): index v2-v4 with its cache-tree, loose and packed objects, pack deltas, `.gitignore` rules (wildmatch), config files. Never touches the disk. |
+| `gitstat.c/.h` | Git status of the displayed files, **without running `git`**: one thread finds the repository, compares the index to the disk (date and size, then hash) and to HEAD (staged changes), applies `.gitignore`, watches the whole repository (`.git` included) and publishes an immutable snapshot that the list reads per row. Read-only: never writes into `.git`. Local drives only. |
 | `bookmarks.c/.h` | **(extracted from `main.c`)** Bookmarks: store + helpers. |
 | `pool.c/.h` | Small thread-pool wrapper. |
 | `gl_loader.c/.h` | Loads OpenGL function pointers. |

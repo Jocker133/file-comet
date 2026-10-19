@@ -258,6 +258,7 @@ extern int       g_dblclick_parent;     // double-clic dans le vide = remonter a
 extern int       g_video_autoplay;      // apercu : une video demarre des sa selection
 extern int       g_video_muted;         // apercu : son des videos coupe (memorise)
 extern int       g_video_volume;        // apercu : volume 0..100 (memorise)
+extern int       g_git_status;          // statut Git : marques dans les listes + branche
 extern int       g_show_checkboxes;     // cases a cocher de selection
 extern int       g_show_tooltips;       // infobulles au survol
 extern int       g_lang_explicit;       // 1 = langue CHOISIE ; 0 = suit celle de Windows
