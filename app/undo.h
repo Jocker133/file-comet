@@ -32,7 +32,11 @@
 //                  `src` les originaux d'un couper-coller, partis a la Corbeille. Annuler remet
 //                  l'ancienne version (ou envoie l'archive creee a la Corbeille) et ramene les
 //                  originaux. Pas de retablissement, pour la meme raison que la copie.
-typedef enum { UNDO_NONE = 0, UNDO_RENAME, UNDO_MOVE, UNDO_COPY, UNDO_DELETE, UNDO_ZIP } UndoKind;
+//   - EXTRACTION : des elements sortis d'une archive (app/zipops.c). pairs[0] comme pour ARCHIVE
+//                  (sauvegarde "" quand l'archive n'a pas change, c.-a-d. hors deplacement) ; puis
+//                  { "", element pose } et { element remplace, "" }. Annuler retire les elements
+//                  poses, ramene de la Corbeille ceux qu'ils avaient remplaces, et remet l'archive.
+typedef enum { UNDO_NONE = 0, UNDO_RENAME, UNDO_MOVE, UNDO_COPY, UNDO_DELETE, UNDO_ZIP, UNDO_EXTRACT } UndoKind;
 
 // Enregistre une operation reussie. `pairs[i].src` = etat AVANT, `.dst` = etat APRES.
 // `failed` = elements que le shell n'a pas su traiter (0 = tout est passe).

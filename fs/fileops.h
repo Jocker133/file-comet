@@ -97,10 +97,21 @@ typedef struct FopZip {
     FopStrs move_src;           // "couper-coller" : originaux a envoyer a la Corbeille apres reussite
     char    rename_dir[1024];   // apres reussite : ouvrir l'edition du nom `rename_name` dans ce
     char    rename_name[768];   //   dossier (nouveau dossier, archive tout juste creee)
+    // EXTRACTION (extract = 1) : des elements de `zip` vers le disque. Un DEPLACEMENT les retire
+    // ensuite de l'archive : ils sont alors aussi dans `del`, et `backup` garde l'ancienne version.
+    int     extract;
+    FopStrs ex_src, ex_dest;    // chemin interne -> chemin disque d'arrivee (dossier commun)
+    FopStrs ex_replace;         // "Remplacer" : elements deja presents, envoyes a la Corbeille
+                                //   seulement une fois l'extraction reussie
     // Resultat
     char    backup[1024];       // ancienne version, gardee pour l'annulation ("" = aucune)
     int     err;                // ZW_* (fs/zipwrite.h)
     char    errpath[512];       // fichier en cause, s'il y en a un
+    FopStrs ex_done;            // extraction : chemins REELLEMENT poses (journal d'annulation)
+    int     ex_skipped;         // extraction : entrees ecartees pour leur nom dangereux
+    int     ex_binned;          // extraction : `ex_replace` est bien parti a la Corbeille
+    int     ex_kept;            // deplacement : extrait, mais l'archive n'a pas pu etre modifiee
+                                //   (z->err dit pourquoi) -- c'est alors une copie
 } FopZip;
 
 FopZip *fileops_zip_new(void);

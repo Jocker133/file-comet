@@ -3416,6 +3416,137 @@ static void test_zipwrite(void) {
     RemoveDirectoryA(sub); RemoveDirectoryA(dir);
 }
 
+// --- Extraction (fs/zipwrite.c : zipw_extract, inflate en flux de fs/zipfmt.c) ---
+static long long zx_file(const char *path, char *out, size_t cap) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    size_t n = fread(out, 1, cap, f);
+    fclose(f);
+    return (long long)n;
+}
+
+static void test_zipextract(void) {
+    // Noms : ce qui passe, ce qui ne passe pas.
+    CHECK(zipw_name_safe("a.txt", 5));
+    CHECK(zipw_name_safe("console.txt", 11));
+    CHECK(zipw_name_safe("COM", 3));
+    CHECK(!zipw_name_safe("", 0));
+    CHECK(!zipw_name_safe("..", 2));
+    CHECK(!zipw_name_safe(".", 1));
+    CHECK(!zipw_name_safe("a:b", 3));
+    CHECK(!zipw_name_safe("CON", 3));
+    CHECK(!zipw_name_safe("nul.txt", 7));
+    CHECK(!zipw_name_safe("Com1", 4));
+    CHECK(!zipw_name_safe("lpt9.log", 8));
+    CHECK(!zipw_name_safe("fin.", 4));
+    CHECK(!zipw_name_safe("fin ", 4));
+    CHECK(!zipw_name_safe("a?", 2));
+
+    char dir[MAX_PATH], big[MAX_PATH], sub[MAX_PATH], c[MAX_PATH], zip[MAX_PATH], out[MAX_PATH], o2[MAX_PATH];
+    if (!GetTempPathA(MAX_PATH, dir)) return;
+    strcat_s(dir, sizeof(dir), "fc_zipextract");
+    CreateDirectoryA(dir, NULL);
+    snprintf(big, sizeof(big), "%s\\gros.bin", dir);
+    snprintf(sub, sizeof(sub), "%s\\dossier", dir);
+    snprintf(c, sizeof(c), "%s\\dossier\\c.txt", dir);
+    snprintf(zip, sizeof(zip), "%s\\x.zip", dir);
+    DeleteFileA(zip);
+    CreateDirectoryA(sub, NULL);
+    // 300 Kio : du texte qui se compresse (references en arriere, l'anneau tourne plusieurs
+    // fois) puis de l'aleatoire (blocs stockes).
+    static char data[300000], got[300000];
+    unsigned st = 12345;
+    for (size_t i = 0; i < sizeof(data); i++) {
+        st = st * 1103515245u + 12345u;
+        data[i] = i < sizeof(data) / 2 ? "abcdefgh ijklmnop\n"[(st >> 16) % 18] : (char)(st >> 16);
+    }
+    CHECK(zw_write_file(big, data, sizeof(data)));
+    CHECK(zw_write_file(c, "cccc", 4));
+    ZipAdd add[5] = { { big, "gros.bin" }, { sub, "dossier" }, { NULL, "dossier/vide" },
+                      { c, "pieges/../evil.txt" }, { c, "pieges/CON" } };
+    ZipAdd add2[1] = { { c, "pieges/ok.txt" } };
+    ZipEdit e;
+    memset(&e, 0, sizeof(e));
+    e.zip = zip; e.create = 1; e.add = add; e.nadd = 5;
+    char err[512];
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+    memset(&e, 0, sizeof(e));
+    e.zip = zip; e.add = add2; e.nadd = 1;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+
+    // Un fichier, sous un autre nom ; un dossier entier (sous-dossier vide compris).
+    snprintf(out, sizeof(out), "%s\\sortie.bin", dir);
+    snprintf(o2, sizeof(o2), "%s\\copie", dir);
+    const char *in1[2] = { "gros.bin", "DOSSIER" }, *ou1[2] = { out, o2 };
+    ZipExtract x;
+    memset(&x, 0, sizeof(x));
+    x.zip = zip; x.inner = in1; x.out = ou1; x.n = 2;
+    CHECK_EQ(zipw_extract(&x, err, sizeof(err)), ZW_OK);
+    CHECK_EQ(x.skipped, 0);
+    CHECK_EQ(zx_file(out, got, sizeof(got)), (long long)sizeof(data));
+    CHECK(memcmp(got, data, sizeof(data)) == 0);
+    char p2[MAX_PATH];
+    snprintf(p2, sizeof(p2), "%s\\c.txt", o2);
+    CHECK_EQ(zx_file(p2, got, sizeof(got)), 4);
+    snprintf(p2, sizeof(p2), "%s\\vide", o2);
+    DWORD at = GetFileAttributesA(p2);
+    CHECK(at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY));
+    // La date du fichier extrait est celle de l'archive (donc celle de l'original) ; celle d'un
+    // dossier aussi, bien qu'on ait ecrit dedans apres l'avoir cree.
+    {
+        WIN32_FILE_ATTRIBUTE_DATA a1, a2;
+        CHECK(GetFileAttributesExA(big, GetFileExInfoStandard, &a1) && GetFileAttributesExA(out, GetFileExInfoStandard, &a2));
+        CHECK(CompareFileTime(&a1.ftLastWriteTime, &a2.ftLastWriteTime) == 0);
+        CHECK(GetFileAttributesExA(sub, GetFileExInfoStandard, &a1) && GetFileAttributesExA(o2, GetFileExInfoStandard, &a2));
+        CHECK(CompareFileTime(&a1.ftLastWriteTime, &a2.ftLastWriteTime) == 0);
+    }
+    DeleteFileA(out); RemoveDirectoryA(p2);
+    snprintf(p2, sizeof(p2), "%s\\c.txt", o2); DeleteFileA(p2);
+    RemoveDirectoryA(o2);
+
+    // Noms pieges : ecartes et comptes, rien n'est ecrit hors du dossier vise.
+    char o3[MAX_PATH], evil[MAX_PATH];
+    snprintf(o3, sizeof(o3), "%s\\pieges", dir);
+    snprintf(evil, sizeof(evil), "%s\\evil.txt", dir);
+    const char *in3[1] = { "pieges" }, *ou3[1] = { o3 };
+    memset(&x, 0, sizeof(x));
+    x.zip = zip; x.inner = in3; x.out = ou3; x.n = 1;
+    CHECK_EQ(zipw_extract(&x, err, sizeof(err)), ZW_OK);
+    CHECK_EQ(x.skipped, 2);
+    CHECK(GetFileAttributesA(evil) == INVALID_FILE_ATTRIBUTES);
+    snprintf(p2, sizeof(p2), "%s\\ok.txt", o3);
+    CHECK_EQ(zx_file(p2, got, sizeof(got)), 4);
+    DeleteFileA(p2); RemoveDirectoryA(o3);
+
+    // Element absent : erreur, qui le nomme.
+    const char *in4[1] = { "absent" };
+    memset(&x, 0, sizeof(x));
+    x.zip = zip; x.inner = in4; x.out = ou1; x.n = 1;
+    CHECK_EQ(zipw_extract(&x, err, sizeof(err)), ZW_ERR_SRC);
+    CHECK(strcmp(err, "absent") == 0);
+
+    // Archive abimee au milieu des donnees du gros fichier : refus, et pas de fichier a moitie.
+    {
+        FILE *f = fopen(zip, "r+b");
+        CHECK(f != NULL);
+        if (f) {
+            fseek(f, 40000, SEEK_SET);
+            int ch = fgetc(f);
+            fseek(f, 40000, SEEK_SET);
+            fputc(ch ^ 0x55, f);
+            fclose(f);
+        }
+        memset(&x, 0, sizeof(x));
+        x.zip = zip; x.inner = in1; x.out = ou1; x.n = 1;
+        CHECK_EQ(zipw_extract(&x, err, sizeof(err)), ZW_ERR_CORRUPT);
+        CHECK(strcmp(err, "gros.bin") == 0);
+        CHECK(GetFileAttributesA(out) == INVALID_FILE_ATTRIBUTES);
+    }
+
+    DeleteFileA(big); DeleteFileA(c); DeleteFileA(zip);
+    RemoveDirectoryA(sub); RemoveDirectoryA(dir);
+}
+
 int main(void) {
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
@@ -3496,6 +3627,7 @@ int main(void) {
     RUN_TEST(test_git_pack_formats);
     RUN_TEST(test_deflate);
     RUN_TEST(test_zipwrite);
+    RUN_TEST(test_zipextract);
     RUN_TEST(test_i18n_completeness_all);
 
     RUN_TEST(test_zip_inflate_stored);

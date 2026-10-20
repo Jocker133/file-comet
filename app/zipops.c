@@ -78,6 +78,16 @@ static const char *zerr_text(int err) {
     }
 }
 
+// Raison d'un echec, avec l'element en cause quand le message en a la place.
+static void zerr_why(const FopZip *z, char *why, size_t cap) {
+    const char *who = z->errpath[0] ? leaf_of(z->errpath) : "?";
+    if      (z->err == ZW_ERR_READ)        snprintf(why, cap, tr(STR_ZIP_ERR_READ), who);
+    else if (z->err == ZW_ERR_CORRUPT)     snprintf(why, cap, tr(STR_ZIP_ERR_CORRUPT), who);
+    else if (z->err == ZW_ERR_UNSUPPORTED) snprintf(why, cap, tr(STR_ZIP_ERR_UNSUP), who);
+    else if (z->err == ZW_ERR_SRC && z->extract && z->errpath[0]) snprintf(why, cap, tr(STR_ZIP_ERR_GONE), who);
+    else snprintf(why, cap, "%s", zerr_text(z->err));
+}
+
 static void submit(FopZip *z) {
     FopCtx c;
     memset(&c, 0, sizeof(c));
@@ -86,8 +96,8 @@ static void submit(FopZip *z) {
     fileops_zip(z, g_hwnd, &c);
 }
 
-// Copier depuis une archive vers une autre (ou vers le disque) demanderait d'extraire d'abord :
-// pas encore. On le DIT, plutot que d'echouer sans un mot.
+// D'une archive vers une autre (ou dans la meme), il faudrait extraire puis reecrire : pas
+// encore. On le DIT, plutot que d'echouer sans un mot. (Vers le disque : zipops_extract.)
 static int any_virtual(const char *const *paths, int n) {
     char zp[1024], in[1024];
     for (int i = 0; i < n; i++) if (zipops_item(paths[i], zp, sizeof(zp), in, sizeof(in))) return 1;
@@ -101,6 +111,8 @@ enum { ZC_ADD = 0, ZC_REPLACE, ZC_KEEP, ZC_SKIP };
 int g_zc_open;
 static struct {
     char    zip[1024], inner[1024];
+    int     extract;        // 0 = ajout dans l'archive ; 1 = extraction vers `dest`
+    char    dest[1024];     // extraction : dossier d'arrivee (sur disque)
     int     move;
     FopStrs src;
     int    *act;        // decision par source
@@ -121,8 +133,11 @@ static void zc_reset(void) {
     focus_set(0);
 }
 
+static void zx_finish(void);
+
 // Toutes les decisions sont prises : le travail part.
 static void zc_finish(void) {
+    if (g_zc.extract) { zx_finish(); return; }
     FopZip *z = fileops_zip_new();
     int nadd = 0;
     if (z) {
@@ -225,13 +240,16 @@ int zipops_card_draw(const Theme *th, int w, int h) {
     float s = g_dpi_scale, pad = 16.0f * s, bh = 32.0f * s, lh = g_font.line_height;
     int idx = g_zc.conf[g_zc.cur], left = g_zc.nconf - g_zc.cur - 1;
     const char *src = g_zc.src.v[idx];
-    char dest[1200];
-    inner_join(dest, sizeof(dest), g_zc.inner, leaf_of(src));
-    // Remplacer un DOSSIER emporte tout ce qu'il contient : ca se dit avant de cliquer.
+    // Remplacer un DOSSIER emporte tout ce qu'il contient : ca se dit avant de cliquer. Le
+    // dossier en question est celui qui serait REMPLACE : dans l'archive pour un ajout (on le
+    // sait par la source, de meme nature), sur le disque pour une extraction.
     int is_dir = 0;
     {
-        wchar_t wsrc[1100];
-        if (MultiByteToWideChar(CP_UTF8, 0, src, -1, wsrc, 1100) > 0) {
+        char probe[1200];
+        if (g_zc.extract) files_path_join(probe, sizeof(probe), g_zc.dest, leaf_of(src));
+        else snprintf(probe, sizeof(probe), "%s", src);
+        wchar_t wsrc[1200];
+        if (MultiByteToWideChar(CP_UTF8, 0, probe, -1, wsrc, 1200) > 0) {
             DWORD at = GetFileAttributesW(wsrc);
             is_dir = at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY);
         }
@@ -245,7 +263,7 @@ int zipops_card_draw(const Theme *th, int w, int h) {
 
     char nm[300], line[600];
     name_ellide(nm, sizeof(nm), leaf_of(src), cw * 0.6f);
-    snprintf(line, sizeof(line), tr(STR_ZIP_CONFLICT), nm);
+    snprintf(line, sizeof(line), tr(g_zc.extract ? STR_ZIPX_CONFLICT : STR_ZIP_CONFLICT), nm);
     float ty = cy + pad;
     cnt += font_emit_text(&g_frame_arena, &g_font, line, cx + pad, ty, COL(th->text), cx, cy, cw, chh);
     ty += lh;
@@ -285,6 +303,216 @@ int zipops_card_draw(const Theme *th, int w, int h) {
     if ((g_click || g_dblclick) && g_mouse_x >= cx && g_mouse_x < cx + cw && g_mouse_y >= cy && g_mouse_y < cy + chh)
         g_click = g_dblclick = 0;
     return cnt;
+}
+
+// ============================== Extraction ==============================
+
+// Les decisions sont prises : noms d'arrivee, elements a remplacer, et le travail part.
+static void zx_finish(void) {
+    FopZip *z = fileops_zip_new();
+    int nx = 0;
+    ZNames used;
+    memset(&used, 0, sizeof(used));
+    if (z) {
+        snprintf(z->zip, sizeof(z->zip), "%s", g_zc.zip);
+        z->extract = 1;
+        for (int i = 0; i < g_zc.src.n; i++) {
+            if (g_zc.act[i] == ZC_SKIP) continue;
+            char zp[1024], inner[1024], nm[768], dest[1200];
+            if (!zipops_item(g_zc.src.v[i], zp, sizeof(zp), inner, sizeof(inner))) continue;
+            snprintf(nm, sizeof(nm), "%s", leaf_of(inner));
+            files_path_join(dest, sizeof(dest), g_zc.dest, nm);
+            // Deux elements de meme nom dans le lot ne visent jamais la meme arrivee : le second
+            // prend un nom de copie, meme si l'on a choisi de remplacer.
+            int taken = znames_has(&used, nm);
+            if (g_zc.act[i] == ZC_REPLACE && !taken) fileops_strs_add(&z->ex_replace, dest);
+            else if (taken || fileops_exists(dest)) {
+                for (int k = 1; k < 1000; k++) {
+                    fileops_copy_name(nm, sizeof(nm), leaf_of(inner), k);
+                    files_path_join(dest, sizeof(dest), g_zc.dest, nm);
+                    if (!fileops_exists(dest) && !znames_has(&used, nm)) break;
+                }
+            }
+            fileops_strs_add(&used.v, nm);
+            fileops_strs_add(&z->ex_src, inner);
+            fileops_strs_add(&z->ex_dest, dest);
+            if (g_zc.move) fileops_strs_add(&z->del, inner);
+            nx++;
+        }
+    }
+    znames_free(&used);
+    if (z && nx) {
+        app_toast(tr(STR_ZIPX_WORKING), leaf_of(g_zc.zip));
+        FopCtx c;
+        memset(&c, 0, sizeof(c));
+        c.pane = -1;   // l'arrivee se rafraichit par son veilleur, l'archive par zipops_inside
+        snprintf(c.dir, sizeof(c.dir), "%s", g_zc.dest);
+        fileops_zip(z, g_hwnd, &c);
+    } else fileops_zip_free(z);
+    zc_reset();
+}
+
+int zipops_extract(const char *dest_dir, const char *const *srcs, int n, int move) {
+    char zp[1024], inner[1024], z2[1024], i2[1024];
+    int first = -1;
+    for (int i = 0; i < n && first < 0; i++)
+        if (zipops_item(srcs[i], zp, sizeof(zp), inner, sizeof(inner))) first = i;
+    if (first < 0) return 0;
+    // L'arrivee doit etre un vrai dossier : ni une vue ("Ce PC", la Corbeille), ni une archive
+    // (d'archive a archive, cf. any_virtual -- zipops_add passe avant et le dit).
+    {
+        wchar_t w[1100];
+        DWORD at = (dest_dir[0] && dest_dir[0] != ':' && MultiByteToWideChar(CP_UTF8, 0, dest_dir, -1, w, 1100) > 0)
+                 ? GetFileAttributesW(w) : INVALID_FILE_ATTRIBUTES;
+        if (at == INVALID_FILE_ATTRIBUTES || !(at & FILE_ATTRIBUTE_DIRECTORY)) return 1;
+    }
+    // Les elements qui ne viennent PAS d'une archive (selection mixte d'une recherche) suivent
+    // le chemin ordinaire des copies.
+    FopStrs real;
+    memset(&real, 0, sizeof(real));
+    for (int i = 0; i < n; i++) if (!zipops_item(srcs[i], z2, sizeof(z2), i2, sizeof(i2))) fileops_strs_add(&real, srcs[i]);
+    if (real.n) {
+        FopCtx c;
+        memset(&c, 0, sizeof(c));
+        c.pane = -1;
+        snprintf(c.dir, sizeof(c.dir), "%s", dest_dir);
+        fileops_copy_move((const char *const *)real.v, real.n, dest_dir, move, g_hwnd, &c);
+    }
+    for (int i = 0; i < real.n; i++) free(real.v[i]);
+    free(real.v);
+
+    if (g_zc_open) zc_reset();
+    snprintf(g_zc.zip, sizeof(g_zc.zip), "%s", zp);
+    snprintf(g_zc.dest, sizeof(g_zc.dest), "%s", dest_dir);
+    g_zc.extract = 1;
+    g_zc.move = move;
+    // Un lot vient d'UNE archive (celle du premier element) : une selection ne melange pas les
+    // archives, et un collage non plus.
+    int bad = 0;
+    for (int i = first; i < n; i++) {
+        if (!zipops_item(srcs[i], z2, sizeof(z2), i2, sizeof(i2)) || _stricmp(z2, zp) != 0) continue;
+        const char *lf = leaf_of(i2);
+        if (!zipw_name_safe(lf, strlen(lf))) { bad++; continue; }
+        fileops_strs_add(&g_zc.src, srcs[i]);
+    }
+    if (bad) app_toast(tr(STR_ZIPX_SKIPPED), bad);
+    g_zc.act = (int *)calloc((size_t)g_zc.src.n + 1, sizeof(int));
+    g_zc.conf = (int *)calloc((size_t)g_zc.src.n + 1, sizeof(int));
+    if (!g_zc.act || !g_zc.conf || !g_zc.src.n) { zc_reset(); return 1; }
+    for (int i = 0; i < g_zc.src.n; i++) {
+        char dest[1200];
+        files_path_join(dest, sizeof(dest), dest_dir, leaf_of(g_zc.src.v[i]));
+        if (fileops_exists(dest)) g_zc.conf[g_zc.nconf++] = i;
+    }
+    if (!g_zc.nconf) { zc_finish(); return 1; }
+    g_zc_open = 1;
+    focus_set(0x7A01);
+    g_dirty = 1;
+    return 1;
+}
+
+int zipops_extract_all(const char *zip, int into_folder) {
+    char dir[1024];
+    snprintf(dir, sizeof(dir), "%s", zip);
+    files_path_up(dir);
+    if (into_folder) {
+        // Un dossier NEUF au nom de l'archive ("photos.zip" -> "photos\", sinon "photos (2)\") :
+        // rien a demander, tout part d'un coup.
+        char stem[768], name[800], path[1200];
+        snprintf(stem, sizeof(stem), "%s", leaf_of(zip));
+        char *dot = strrchr(stem, '.');
+        if (dot && dot != stem) *dot = 0;
+        for (int k = 1; k < 1000; k++) {
+            fileops_new_name(name, sizeof(name), stem, "", k);
+            files_path_join(path, sizeof(path), dir, name);
+            if (!fileops_exists(path)) break;
+        }
+        FopZip *z = fileops_zip_new();
+        if (!z) return 1;
+        snprintf(z->zip, sizeof(z->zip), "%s", zip);
+        z->extract = 1;
+        fileops_strs_add(&z->ex_src, "");   // "" = toute l'archive
+        fileops_strs_add(&z->ex_dest, path);
+        app_toast(tr(STR_ZIPX_WORKING), leaf_of(zip));
+        FopCtx c;
+        memset(&c, 0, sizeof(c));
+        c.pane = -1;
+        snprintf(c.dir, sizeof(c.dir), "%s", dir);
+        fileops_zip(z, g_hwnd, &c);
+        return 1;
+    }
+    // "Extraire ici" : chaque element de premier niveau, avec la carte en cas de conflit.
+    ZipArchive za;
+    if (!zip_open(zip, &za)) { app_toast(tr(STR_ZIP_FAIL), leaf_of(zip), tr(STR_ZIP_ERR_SRC)); return 1; }
+    ZNames top;
+    memset(&top, 0, sizeof(top));
+    FopStrs paths;
+    memset(&paths, 0, sizeof(paths));
+    for (int i = 0; i < za.count; i++) {
+        char first[768];
+        const char *nm = za.entries[i].name, *sl = strchr(nm, '/');
+        size_t l = sl ? (size_t)(sl - nm) : strlen(nm);
+        if (!l || l >= sizeof(first)) continue;
+        memcpy(first, nm, l);
+        first[l] = 0;
+        if (znames_has(&top, first)) continue;
+        fileops_strs_add(&top.v, first);
+        char vp[1800];
+        snprintf(vp, sizeof(vp), "%s\\%s", zip, first);
+        fileops_strs_add(&paths, vp);
+    }
+    zip_close(&za);
+    if (paths.n) zipops_extract(dir, (const char *const *)paths.v, paths.n, 0);
+    znames_free(&top);
+    for (int i = 0; i < paths.n; i++) free(paths.v[i]);
+    free(paths.v);
+    return 1;
+}
+
+// Resultat d'une extraction : journal, messages.
+static void zx_done(const FopDone *d) {
+    const FopZip *z = d->zip;
+    const char *zl = leaf_of(z->zip);
+    if (z->ex_skipped) app_toast(tr(STR_ZIPX_SKIPPED), z->ex_skipped);
+    // Journal : ce qui a ete pose, ce qui est parti a la Corbeille pour lui laisser la place, et
+    // l'ancienne version de l'archive si les elements l'ont quittee. Meme apres un echec en
+    // cours de mise en place : ce qui est fait doit pouvoir se defaire.
+    int nb = z->ex_binned ? z->ex_replace.n : 0;
+    if (!d->no_journal && (z->ex_done.n || nb)) {
+        int n = 1 + z->ex_done.n + nb;
+        struct FopMove *pairs = (struct FopMove *)calloc((size_t)n, sizeof(struct FopMove));
+        if (pairs) {
+            snprintf(pairs[0].src, sizeof(pairs[0].src), "%s", z->backup);
+            snprintf(pairs[0].dst, sizeof(pairs[0].dst), "%s", z->zip);
+            for (int i = 0; i < z->ex_done.n; i++)
+                snprintf(pairs[1 + i].dst, sizeof(pairs[1 + i].dst), "%s", z->ex_done.v[i]);
+            for (int i = 0; i < nb; i++)
+                snprintf(pairs[1 + z->ex_done.n + i].src, sizeof(pairs[0].src), "%s", z->ex_replace.v[i]);
+            undo_record(UNDO_EXTRACT, pairs, n, 0);
+            free(pairs);
+        }
+    }
+    if (!d->ok) {
+        if (z->err == ZW_ERR_ABORT) return;
+        char why[700];
+        zerr_why(z, why, sizeof(why));
+        app_toast(tr(STR_ZIP_FAIL), zl, why);
+        return;
+    }
+    if (z->ex_kept) {
+        char why[700];
+        zerr_why(z, why, sizeof(why));
+        app_toast(tr(STR_ZIPX_KEPT), zl, why);
+        return;
+    }
+    char where[1024];
+    snprintf(where, sizeof(where), "%s", z->ex_done.n ? z->ex_done.v[0] : z->zip);
+    if (z->ex_src.n == 1 && !z->ex_src.v[0][0]) {   // "Extraire vers" : le dossier cree
+        app_toast(tr(STR_ZIPX_DONE_ALL), zl, leaf_of(where));
+        return;
+    }
+    files_path_up(where);
+    app_toast(tr(STR_ZIPX_DONE), z->ex_done.n, zl, leaf_of(where));
 }
 
 // ============================== Retirer, renommer, creer ==============================
@@ -434,6 +662,7 @@ int zipops_compress(const char *const *paths, int n, const char *clicked) {
 void zipops_done(const FopDone *d) {
     const FopZip *z = d->zip;
     if (!z) return;
+    if (z->extract) { zx_done(d); return; }
     const char *zl = leaf_of(z->zip);
     if (z->restore) {
         if (d->ok) app_toast(tr(STR_ZIP_RESTORED), zl);
@@ -442,11 +671,9 @@ void zipops_done(const FopDone *d) {
     }
     if (!d->ok) {
         if (z->err == ZW_ERR_ABORT) return;
-        if (z->err == ZW_ERR_READ) {
-            char why[700];
-            snprintf(why, sizeof(why), tr(STR_ZIP_ERR_READ), z->errpath[0] ? leaf_of(z->errpath) : "?");
-            app_toast(tr(STR_ZIP_FAIL), zl, why);
-        } else app_toast(tr(STR_ZIP_FAIL), zl, zerr_text(z->err));
+        char why[700];
+        zerr_why(z, why, sizeof(why));
+        app_toast(tr(STR_ZIP_FAIL), zl, why);
         return;
     }
     // Journal : l'ancienne version (ou rien, pour une archive creee) et les originaux deplaces.

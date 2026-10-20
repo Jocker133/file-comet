@@ -506,8 +506,8 @@ void menu_action(int action) {
             if (n > 0) fileops_clipboard_set(paths, n, 1, g_hwnd);
             break;
         case ACT_PASTE: {
-            // Dossier d'ARCHIVE : c'est nous qui ecrivons dans le zip (app/zipops.c). Et des
-            // elements d'archive dans le presse-papier ne s'extraient pas encore : on le dit.
+            // Dossier d'ARCHIVE : c'est nous qui ecrivons dans le zip (app/zipops.c). Elements
+            // d'archive dans le presse-papier : c'est nous qui les extrayons (Couper = deplacer).
             {
                 char zp_[1024], zi_[1024];
                 char **cp = NULL;
@@ -515,10 +515,10 @@ void menu_action(int action) {
                 int virt = 0;
                 for (int i = 0; i < cn && !virt; i++) virt = zipops_item(cp[i], zp_, sizeof(zp_), zi_, sizeof(zi_));
                 int into = cn > 0 && zipops_split(P->dir, zp_, sizeof(zp_), zi_, sizeof(zi_));
-                if (into) zipops_add(P->dir, (const char *const *)cp, cn, cmove);
+                if (into)      zipops_add(P->dir, (const char *const *)cp, cn, cmove);
+                else if (virt) zipops_extract(P->dir, (const char *const *)cp, cn, cmove);
                 fileops_paths_free(cp, cn);
-                if (into) break;
-                if (virt) { app_toast("%s", tr(STR_ZIP_NOEXTRACT)); break; }
+                if (into || virt) break;
             }
             FopCtx c = {0};
             c.pane = g_active;
@@ -611,6 +611,10 @@ void menu_action(int action) {
             else             start_rename(t);
             break;
         case ACT_SAFERENAME: command_app_action(CMDA_SAFERENAME); break;
+        case ACT_ZIP_EXTRACT_HERE:
+        case ACT_ZIP_EXTRACT_TO:
+            if (g_menu_path[0]) zipops_extract_all(g_menu_path, action == ACT_ZIP_EXTRACT_TO);
+            break;
         case ACT_ZIP_COMPRESS:
             n = collect_selected_paths(&paths);
             if (n > 0) zipops_compress(paths, n, g_menu_path);

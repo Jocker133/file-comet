@@ -935,7 +935,7 @@ static int fop_paste_copy(FopJob *j, MoveLog *log, int *out_skipped) {
 
 // Definie plus bas, avec le reste de la suppression definitive.
 static int fop_delete_perm(FopJob *j, int *out_done);
-static int fop_zip(FopZip *z);   // plus bas, avec le reste des archives
+static int fop_zip(FopZip *z, HWND owner);   // plus bas, avec le reste des archives
 
 static DWORD WINAPI fop_worker(LPVOID arg) {
     (void)arg;
@@ -989,7 +989,7 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
                 ok = fop_delete_perm(j, &done_perm);
                 break;
             case FOPJ_ZIP:
-                ok = fop_zip(j->zip);
+                ok = fop_zip(j->zip, j->owner);
                 break;
         }
 
@@ -1332,6 +1332,7 @@ void fileops_zip_free(FopZip *z) {
     if (!z) return;
     strs_free(&z->add_src); strs_free(&z->add_dest); strs_free(&z->del);
     strs_free(&z->ren_from); strs_free(&z->ren_to); strs_free(&z->move_src);
+    strs_free(&z->ex_src); strs_free(&z->ex_dest); strs_free(&z->ex_replace); strs_free(&z->ex_done);
     free(z);
 }
 
@@ -1375,8 +1376,114 @@ static int fop_zip_restore(FopZip *z) {
     return 1;
 }
 
-static int fop_zip(FopZip *z) {
+// Chemin UTF-8 -> large, prefixe "\\?\" (lecteur ou UNC).
+static int fop_wide_ext(const char *utf8, wchar_t *out, int cap) {
+    wchar_t t[1100];
+    if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, t, 1100) <= 0) return 0;
+    return fop_ext_w(t, out, cap);
+}
+
+static void fop_tree_drop(const char *utf8) {
+    wchar_t *w = (wchar_t *)malloc(sizeof(wchar_t) * 32768);
+    int l = w ? fop_wide_ext(utf8, w, 32768) : 0;
+    if (l > 0) fop_delete_tree_w(w, l, 32768, 0);
+    free(w);
+}
+
+static int fop_zip_edit(FopZip *z);
+
+// EXTRACTION. Tout s'ecrit d'abord dans un dossier de PASSAGE cache, DANS le dossier d'arrivee :
+// meme volume, donc la mise en place n'est qu'un renommage, et les fichiers heritent des droits
+// de leur vrai dossier (passer par %TEMP% leur aurait laisse ceux du profil). Une erreur au milieu
+// (archive abimee, disque plein) jette ce dossier : rien de ce qui etait la n'a ete touche. Ce
+// n'est qu'apres que les elements a remplacer partent a la Corbeille et que les nouveaux prennent
+// leur place.
+static int fop_zip_extract(FopZip *z, HWND owner) {
+    int n = z->ex_src.n < z->ex_dest.n ? z->ex_src.n : z->ex_dest.n;
+    if (n <= 0) return 1;
+    char dir[1024], stage[1100];
+    snprintf(dir, sizeof(dir), "%s", z->ex_dest.v[0]);
+    files_path_up(dir);
+    size_t dl = strlen(dir);
+    snprintf(stage, sizeof(stage), (dl && dir[dl - 1] == '\\') ? "%s.fcextract-%lu-%ld" : "%s\\.fcextract-%lu-%ld",
+             dir, GetCurrentProcessId(), InterlockedIncrement(&g_zip_seq));
+    wchar_t ws[1200], wa[1200], wb[1200];
+    if (!fop_wide_ext(stage, ws, 1200) || !CreateDirectoryW(ws, NULL)) {
+        z->err = ZW_ERR_WRITE;
+        snprintf(z->errpath, sizeof(z->errpath), "%s", dir);
+        return 0;
+    }
+    SetFileAttributesW(ws, FILE_ATTRIBUTE_HIDDEN);
+    // Dans le dossier de passage, chaque element porte son NUMERO : son vrai nom ne sert qu'a
+    // l'arrivee, et deux elements de meme nom (venus de dossiers differents) ne s'y heurtent pas.
+    FopStrs outs;
+    memset(&outs, 0, sizeof(outs));
+    for (int i = 0; i < n; i++) {
+        char o[1200];
+        snprintf(o, sizeof(o), "%s\\%d", stage, i);
+        fileops_strs_add(&outs, o);
+    }
+    ZipExtract x;
+    memset(&x, 0, sizeof(x));
+    x.zip = z->zip;
+    x.inner = (const char *const *)z->ex_src.v;
+    x.out = (const char *const *)outs.v;
+    x.n = outs.n < n ? outs.n : n;
+    z->err = zipw_extract(&x, z->errpath, sizeof(z->errpath));
+    z->ex_skipped = x.skipped;
+    int ok = z->err == ZW_OK;
+    // "Remplacer" : les anciens partent a la Corbeille -- annulables -- maintenant seulement.
+    if (ok && z->ex_replace.n && !shell_op(FOP_DELETE, (const char *const *)z->ex_replace.v, z->ex_replace.n, NULL, NULL, owner, NULL)) {
+        z->err = ZW_ERR_ABORT;
+        ok = 0;
+    }
+    if (ok && z->ex_replace.n) z->ex_binned = 1;
+    // Mise en place : un renommage par element. Si un AUTRE programme a pris le nom entre-temps,
+    // l'element prend un nom de copie plutot que d'ecraser ce qui n'etait pas la a la question.
+    for (int i = 0; ok && i < x.n; i++) {
+        char fin[1100], leaf[768];
+        snprintf(fin, sizeof(fin), "%s", z->ex_dest.v[i]);
+        const char *bs = strrchr(z->ex_dest.v[i], '\\');
+        snprintf(leaf, sizeof(leaf), "%s", bs ? bs + 1 : z->ex_dest.v[i]);
+        if (!fop_wide_ext(outs.v[i], wa, 1200)) { ok = 0; break; }
+        int placed = 0;
+        for (int k = 1; k < 1000 && !placed; k++) {
+            if (k > 1) {
+                char nm[768];
+                fileops_copy_name(nm, sizeof(nm), leaf, k - 1);
+                files_path_join(fin, sizeof(fin), dir, nm);
+            }
+            if (!fop_wide_ext(fin, wb, 1200)) break;
+            if (MoveFileExW(wa, wb, 0)) placed = 1;
+            else if (GetLastError() != ERROR_ALREADY_EXISTS && GetLastError() != ERROR_FILE_EXISTS) break;
+        }
+        if (!placed) {
+            z->err = ZW_ERR_WRITE;
+            snprintf(z->errpath, sizeof(z->errpath), "%s", z->ex_dest.v[i]);
+            ok = 0;
+            break;
+        }
+        fileops_strs_add(&z->ex_done, fin);
+    }
+    strs_free(&outs);
+    fop_tree_drop(stage);
+    if (!ok) return 0;
+    // DEPLACEMENT : les elements quittent l'archive, maintenant qu'ils sont sur le disque. Si
+    // l'archive refuse (ouverte ailleurs...), l'extraction reste acquise : c'est une copie.
+    if (z->del.n && !fop_zip_edit(z)) {
+        z->ex_kept = 1;
+        z->backup[0] = 0;
+    }
+    return 1;
+}
+
+static int fop_zip(FopZip *z, HWND owner) {
     if (z->restore) return fop_zip_restore(z);
+    if (z->extract) return fop_zip_extract(z, owner);
+    return fop_zip_edit(z);
+}
+
+static int fop_zip_edit(FopZip *z) {
     ZipAdd *adds = (ZipAdd *)calloc((size_t)z->add_src.n + 1, sizeof(ZipAdd));
     if (!adds) { z->err = ZW_ERR_MEM; return 0; }
     for (int i = 0; i < z->add_src.n && i < z->add_dest.n; i++) { adds[i].src = z->add_src.v[i]; adds[i].dest = z->add_dest.v[i]; }

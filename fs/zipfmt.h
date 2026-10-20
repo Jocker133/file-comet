@@ -37,6 +37,14 @@ void zip_close(ZipArchive *za);
 // 1 = OK ; 0 = erreur (repertoire, chiffre, methode non geree, flux corrompu...).
 int zip_extract(ZipArchive *za, int i, void **out);
 
+// Extrait l'entree i EN FLUX : les donnees decompressees arrivent a `sink` par morceaux (au plus
+// 64 Kio), sans jamais tenir le fichier en memoire. Taille et CRC sont verifies a la fin : un
+// ZIPX_ERR_CORRUPT peut donc arriver APRES que tout a ete rendu, et le puits doit alors jeter ce
+// qu'il a recu. `sink` renvoie 0 pour arreter (ZIPX_ERR_SINK). Une entree repertoire ne rend rien.
+typedef int (*ZipSink)(void *ctx, const unsigned char *p, size_t n);
+enum { ZIPX_OK = 0, ZIPX_ERR_READ, ZIPX_ERR_CORRUPT, ZIPX_ERR_UNSUPPORTED, ZIPX_ERR_SINK, ZIPX_ERR_MEM };
+int zip_extract_stream(ZipArchive *za, int i, ZipSink sink, void *ctx);
+
 // inflate brut RFC 1951 : decompresse src (srclen octets) dans dst (capacite dstcap).
 // Renvoie le nombre d'octets ecrits, ou -1 si flux invalide / dst trop petit.
 long long zip_inflate(const unsigned char *src, size_t srclen, unsigned char *dst, size_t dstcap);

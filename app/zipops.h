@@ -35,6 +35,16 @@ int  zipops_new(const char *dir, int is_dir);
 // "Compresser en zip" : nouvelle archive a cote de `clicked` (nom tire de lui), nom en edition.
 int  zipops_compress(const char *const *paths, int n, const char *clicked);
 
+// EXTRAIT des elements d'archive (chemins virtuels) vers le dossier DISQUE `dest_dir` : coller,
+// copier vers l'autre panneau, deposer. move = 1 : ils quittent ensuite l'archive. Un nom deja
+// present ouvre la meme carte de choix ; un element remplace part a la Corbeille, et Ctrl+Z remet
+// tout comme avant (journal UNDO_EXTRACT). Les sources qui ne sont pas dans une archive suivent la
+// copie ordinaire. 0 = aucune source dans une archive (rien fait), 1 = pris en charge.
+int  zipops_extract(const char *dest_dir, const char *const *srcs, int n, int move);
+// Menu d'un fichier .zip : tout son contenu a cote de lui (into_folder = 0, carte en cas de
+// conflit), ou dans un dossier neuf a son nom (into_folder = 1).
+int  zipops_extract_all(const char *zip, int into_folder);
+
 // Resultat d'un travail d'archive (FopDone kind 9) : journal, Corbeille des originaux deplaces,
 // edition du nom, messages. Le rafraichissement des panneaux reste a l'appelant.
 void zipops_done(const FopDone *d);

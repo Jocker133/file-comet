@@ -39,6 +39,10 @@ typedef struct {
     HWND hwnd;
     int  has_files;      // l'objet traine des fichiers (CF_HDROP, ou virtuels) ?
     int  virt;           // ... seulement VIRTUELS (navigateur) : a ecrire nous-memes, dans un dossier
+    // ... NOS elements d'archive (drag parti d'un panneau zip). Le data object est celui du dossier
+    // compresse de Windows (fichiers virtuels, que l'Explorateur sait extraire) ; chez nous, c'est
+    // notre extraction qui s'en charge -- conflits, deplacement et annulation compris.
+    int  ownzip;
     int  src_drive;      // lettre (maj) du lecteur du 1er fichier source ; 0 = inconnu
     int  right_drag;     // le drag porte le BOUTON DROIT (menu Copier/Deplacer ici au lacher)
 } DropTarget;
@@ -104,8 +108,9 @@ void dnd_rdrop_finish(int action) {
     g_rdrop_paths = NULL; g_rdrop_n = 0;
     g_rdrop_pending = 0; g_rdrop_dest[0] = 0;
 
-    if (action > 0 && n > 0 && dest[0] && zipops_add(dest, (const char *const *)paths, n, action == 2)) {
-        action = 0;   // archive : ecrite par app/zipops.c (la liberation des chemins suit)
+    if (action > 0 && n > 0 && dest[0] && (zipops_add(dest, (const char *const *)paths, n, action == 2) ||
+                                           zipops_extract(dest, (const char *const *)paths, n, action == 2))) {
+        action = 0;   // archive : ecrite ou extraite par app/zipops.c (la liberation des chemins suit)
     }
     if (action > 0 && n > 0 && dest[0]) {
         int skip = 0;
@@ -326,7 +331,15 @@ static void dt_update(DropTarget *dt, POINTL pt, DWORD keys, DWORD *eff) {
     int droppable = ok && (dest[0] != ':' || is_col || is_bin);
     if (ok) snprintf(g_dnd_target, sizeof(g_dnd_target), "%s", dest);
     else    g_dnd_target[0] = 0;
-    if (dt->virt) {
+    if (dt->ownzip) {
+        // Extraire : vers un vrai dossier du disque seulement. Copier par defaut (on sort une copie
+        // de l'archive, comme l'Explorateur), Maj pour deplacer -- l'element quitte alors l'archive.
+        char zp_[1024], zi_[1024];
+        int folder = ok && dest[0] != ':' && !zipops_split(dest, zp_, sizeof(zp_), zi_, sizeof(zi_));
+        DWORD want = (keys & MK_SHIFT) ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
+        if (!(*eff & want)) want = (*eff & DROPEFFECT_COPY) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+        *eff = folder ? want : DROPEFFECT_NONE;
+    } else if (dt->virt) {
         // Fichiers VIRTUELS : ils n'existent nulle part avant qu'on les ecrive. Seul un vrai
         // dossier peut les recevoir (pas une collection, qui range des fichiers existants, ni la
         // corbeille), et l'effet est toujours COPIER -- "deplacer" un fichier qui n'est sur aucun
@@ -375,7 +388,12 @@ static HRESULT STDMETHODCALLTYPE dt_DragEnter(IDropTarget *self, IDataObject *do
     DropTarget *dt = (DropTarget *)self;
     int hdrop = dobj && dt_query_files(dobj);
     dt->virt = !hdrop && dobj && dt_query_virtual(dobj);   // CF_HDROP present : on le prefere
-    dt->has_files = hdrop || dt->virt;
+    {
+        char zp_[1024], zi_[1024];
+        dt->ownzip = g_src_n > 0 && zipops_item(g_src_paths[0], zp_, sizeof(zp_), zi_, sizeof(zi_));
+        if (dt->ownzip) dt->virt = 0;
+    }
+    dt->has_files = hdrop || dt->virt || dt->ownzip;
     dt->src_drive = hdrop ? dt_src_drive(dobj) : 0;
     dt->right_drag = (keys & MK_RBUTTON) != 0;
     g_dnd_active = dt->has_files;
@@ -422,6 +440,34 @@ static HRESULT STDMETHODCALLTYPE dt_Drop(IDropTarget *self, IDataObject *dobj, D
     dd_wheel_hook_set(0);
 
     if (!dobj || !dest[0] || *eff == DROPEFFECT_NONE) { dnd_drag_end(0); dnd_repaint(); return S_OK; }
+
+    // NOS elements d'archive : extraits par app/zipops.c. On annonce toujours COPIER a la source :
+    // c'est nous, et l'element ne quitte l'archive qu'une fois extrait (zipops_done).
+    if (dt->ownzip) {
+        int move = (*eff == DROPEFFECT_MOVE);
+        *eff = DROPEFFECT_COPY;
+        if (dt->right_drag) {
+            // Bouton droit : meme menu "Copier ici / Deplacer ici" que pour des fichiers.
+            dnd_rdrop_finish(0);
+            char **cp = (char **)calloc((size_t)g_src_n, sizeof(char *));
+            int k = 0;
+            for (int i = 0; cp && i < g_src_n; i++) if ((cp[k] = _strdup(g_src_paths[i])) != NULL) k++;
+            if (k) {
+                g_rdrop_paths = cp; g_rdrop_n = k;
+                snprintf(g_rdrop_dest, sizeof(g_rdrop_dest), "%s", dest);
+                g_rdrop_x = g_dnd_px; g_rdrop_y = g_dnd_py;
+                g_rdrop_move_default = move;
+                g_rdrop_pending = 1;
+            } else free(cp);
+            dnd_drag_end(1);
+            dnd_repaint();
+            return S_OK;
+        }
+        zipops_extract(dest, g_src_paths, g_src_n, move);
+        dnd_drag_end(1);
+        dnd_after_drop(dest);
+        return S_OK;
+    }
 
     // Fichiers VIRTUELS (navigateur) : on les ecrit ici, dans le dossier vise -- le data object
     // n'est valide que pendant ce Drop. Pas de menu "Copier / Deplacer ici" : il n'y a que copier.

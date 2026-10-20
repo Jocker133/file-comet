@@ -123,6 +123,16 @@ int undo_history_get(int i, UndoInfo *out) {
     if (e->kind == UNDO_ZIP && e->n > 0 && e->pairs) {
         // L'archive est dans `dst` ; `src` n'est que sa sauvegarde, sans interet a montrer.
         split_path(e->pairs[0].dst, out->dir, (int)sizeof(out->dir), out->leaf, (int)sizeof(out->leaf));
+    } else if (e->kind == UNDO_EXTRACT && e->n > 0 && e->pairs) {
+        // "Extrait de <archive> -> <dossier d'arrivee>", et le compte des elements poses.
+        split_path(e->pairs[0].dst, out->dir, (int)sizeof(out->dir), out->leaf, (int)sizeof(out->leaf));
+        out->n = 0;
+        for (int k = 1; k < e->n; k++) {
+            if (!e->pairs[k].dst[0]) continue;
+            if (!out->n) split_path(e->pairs[k].dst, out->dest, (int)sizeof(out->dest), NULL, 0);
+            out->n++;
+        }
+        if (strcmp(out->dest, out->dir) == 0) out->dest[0] = 0;
     } else if (e->n > 0 && e->pairs) {
         split_path(e->pairs[0].src, out->dir,  (int)sizeof(out->dir),  out->leaf,  (int)sizeof(out->leaf));
         char d2[512];
@@ -335,13 +345,57 @@ void undo_apply(HWND owner) {
             keep_for_redo = 0;
             break;
         }
+        case UNDO_EXTRACT: {
+            FopCtx ctx;
+            memset(&ctx, 0, sizeof(ctx));
+            ctx.pane = -1;
+            ctx.no_journal = 1;
+            const char **bin  = (const char **)malloc(sizeof(char *) * (size_t)e->n);
+            const char **perm = (const char **)malloc(sizeof(char *) * (size_t)e->n);
+            const char **back = (const char **)malloc(sizeof(char *) * (size_t)e->n);
+            int nb = 0, np = 0, nr = 0;
+            if (bin && perm && back) {
+                for (int i = 1; i < e->n; i++) {
+                    if (e->pairs[i].dst[0]) {
+                        // Un element pose A LA PLACE d'un autre est efface pour de bon : envoye a la
+                        // Corbeille, il y serait l'entree la plus RECENTE a ce chemin, et c'est lui
+                        // que la restauration ramenerait au lieu de l'original. Rien n'est perdu --
+                        // il est toujours dans l'archive (ou dans sa sauvegarde, qui revient).
+                        int replaced = 0;
+                        for (int k = 1; k < e->n && !replaced; k++)
+                            replaced = !e->pairs[k].dst[0] && _stricmp(e->pairs[k].src, e->pairs[i].dst) == 0;
+                        if (replaced) perm[np++] = e->pairs[i].dst;
+                        else          bin[nb++]  = e->pairs[i].dst;
+                    } else if (e->pairs[i].src[0]) back[nr++] = e->pairs[i].src;
+                }
+                // Dans cet ordre, et le worker les execute en serie : la place doit etre libre
+                // avant que les originaux ne reviennent.
+                if (nb) { path_parent(bin[0], ctx.dir, sizeof(ctx.dir)); fileops_delete(bin, nb, owner, &ctx, NULL, 0); }
+                if (np) { path_parent(perm[0], ctx.dir, sizeof(ctx.dir)); fileops_delete_permanent(perm, np, owner, &ctx, NULL, 0); }
+                if (nr) { path_parent(back[0], ctx.dir, sizeof(ctx.dir)); fileops_restore(back, nr, owner, &ctx); }
+            }
+            free(bin); free(perm); free(back);
+            if (e->pairs[0].src[0]) {   // deplacement : l'archive retrouve les elements sortis
+                FopZip *z = fileops_zip_new();
+                if (z) {
+                    z->restore = 1;
+                    snprintf(z->zip, sizeof(z->zip), "%s", e->pairs[0].dst);
+                    snprintf(z->backup, sizeof(z->backup), "%s", e->pairs[0].src);
+                    path_parent(e->pairs[0].dst, ctx.dir, sizeof(ctx.dir));
+                    fileops_zip(z, owner, &ctx);
+                }
+            }
+            keep_for_redo = 0;
+            break;
+        }
         default: keep_for_redo = 0; break;
     }
     g_applying = 0;
 
     LOG("undo: %s de %d element(s)%s",
         e->kind == UNDO_RENAME ? "renommage" : e->kind == UNDO_MOVE ? "deplacement" :
-        e->kind == UNDO_COPY   ? "copie"     : e->kind == UNDO_ZIP  ? "archive"     : "suppression",
+        e->kind == UNDO_COPY   ? "copie"     : e->kind == UNDO_ZIP  ? "archive"     :
+        e->kind == UNDO_EXTRACT ? "extraction" : "suppression",
         e->n, keep_for_redo ? "" : " (sans retablissement)");
 
     if (keep_for_redo && stack_push(&g_redo, e->kind, e->pairs, e->n, e->failed)) { /* transfere */ }

@@ -19,18 +19,54 @@
 
 // ============================ § inflate (RFC 1951) ============================
 
+// Deux usages. A PLAT : tout le flux compresse est en memoire et la sortie aussi, qui sert
+// elle-meme de fenetre LZ77 (zip_inflate, et les objets git). En FLUX : l'entree arrive par
+// morceaux (`refill`) et la sortie tourne dans un ANNEAU de 128 Kio, vide vers `flush` au fil
+// de l'eau -- de quoi extraire un fichier de plusieurs Gio sans le tenir en memoire. Deflate ne
+// regarde jamais a plus de 32 Kio en arriere : l'anneau garde ces 32 Kio d'historique plus ce
+// qui attend d'etre vide (au plus INF_FLUSH + une copie de 258 octets).
+#define INF_RING  (1u << 17)
+#define INF_FLUSH (1u << 16)
+
 typedef struct {
-    const unsigned char *src; size_t srclen, pos;   // flux compresse
+    const unsigned char *src; size_t srclen, pos;   // tampon d'entree courant
+    int (*refill)(void *ctx, const unsigned char **buf, size_t *len);   // NULL = tout est la
+    void *rctx;
     unsigned int bitbuf; int bitcnt;                // reservoir de bits (LSB-first)
-    unsigned char *dst; size_t dstcap, out;         // sortie (sert aussi de fenetre LZ77)
+    unsigned char *dst; size_t dstcap, out;         // sortie ; dstcap borne la sortie TOTALE
+    size_t mask;                                    // SIZE_MAX a plat, INF_RING - 1 en anneau
+    size_t flushed;                                 // anneau : sortie deja rendue a `flush`
+    int (*flush)(void *ctx, const unsigned char *p, size_t n);   // NULL = a plat
+    void *fctx;
 } InfState;
+
+// Octet suivant du flux compresse, en rechargeant le tampon si besoin. -1 si epuise.
+static int inf_byte(InfState *s) {
+    if (s->pos >= s->srclen) {
+        if (!s->refill || !s->refill(s->rctx, &s->src, &s->srclen) || !s->srclen) return -1;
+        s->pos = 0;
+    }
+    return s->src[s->pos++];
+}
+
+// Anneau : rend a `flush` tout ce qui n'a pas encore ete rendu (en deux fois s'il fait le tour).
+static int inf_drain(InfState *s) {
+    while (s->flushed < s->out) {
+        size_t at = s->flushed & s->mask, n = s->out - s->flushed;
+        if (n > INF_RING - at) n = INF_RING - at;
+        if (!s->flush(s->fctx, s->dst + at, n)) return -1;
+        s->flushed += n;
+    }
+    return 0;
+}
 
 // Lit `need` bits (0..25), poids faible d'abord. -1 si le flux est epuise.
 static int inf_bits(InfState *s, int need) {
     unsigned int val = s->bitbuf;
     while (s->bitcnt < need) {
-        if (s->pos >= s->srclen) return -1;
-        val |= (unsigned int)s->src[s->pos++] << s->bitcnt;
+        int b = inf_byte(s);
+        if (b < 0) return -1;
+        val |= (unsigned int)b << s->bitcnt;
         s->bitcnt += 8;
     }
     s->bitbuf = val >> need;
@@ -104,7 +140,8 @@ static int inf_codes(InfState *s, const Huff *lencode, const Huff *distcode) {
         if (sym < 0) return -1;
         if (sym < 256) {                             // litteral
             if (s->out >= s->dstcap) return -1;
-            s->dst[s->out++] = (unsigned char)sym;
+            s->dst[s->out & s->mask] = (unsigned char)sym;
+            s->out++;
         } else if (sym == 256) {                     // fin de bloc
             return 0;
         } else {                                     // paire (longueur, distance)
@@ -120,26 +157,49 @@ static int inf_codes(InfState *s, const Huff *lencode, const Huff *distcode) {
             size_t dist = (size_t)dist_base[dsym] + (size_t)ev;
             if (dist > s->out) return -1;            // reference AVANT le debut de la sortie
             if (s->out + (size_t)len > s->dstcap) return -1;
+            size_t m = s->mask;
             for (int k = 0; k < len; k++) {          // copie octet par octet : dist peut
-                s->dst[s->out] = s->dst[s->out - dist];   // chevaucher la zone ecrite (RLE)
+                s->dst[s->out & m] = s->dst[(s->out - dist) & m];   // chevaucher la zone ecrite (RLE)
                 s->out++;
             }
         }
+        if (s->flush && s->out - s->flushed >= INF_FLUSH && inf_drain(s)) return -1;
     }
 }
 
 // Bloc STORED (btype 00) : realigne a l'octet, LEN/~LEN, copie brute.
 static int inf_stored(InfState *s) {
     s->bitbuf = 0; s->bitcnt = 0;
-    if (s->pos + 4 > s->srclen) return -1;
-    unsigned int len  = s->src[s->pos] | ((unsigned int)s->src[s->pos + 1] << 8);
-    unsigned int nlen = s->src[s->pos + 2] | ((unsigned int)s->src[s->pos + 3] << 8);
-    s->pos += 4;
+    int b[4];
+    for (int k = 0; k < 4; k++) if ((b[k] = inf_byte(s)) < 0) return -1;
+    unsigned int len  = (unsigned int)b[0] | ((unsigned int)b[1] << 8);
+    unsigned int nlen = (unsigned int)b[2] | ((unsigned int)b[3] << 8);
     if ((len ^ 0xFFFFu) != nlen) return -1;
-    if (s->pos + len > s->srclen || s->out + len > s->dstcap) return -1;
-    memcpy(s->dst + s->out, s->src + s->pos, len);
-    s->pos += len;
-    s->out += len;
+    if (s->out + len > s->dstcap) return -1;
+    if (!s->flush) {                                 // a plat : tout est deja en memoire
+        if (s->pos + len > s->srclen) return -1;
+        memcpy(s->dst + s->out, s->src + s->pos, len);
+        s->pos += len;
+        s->out += len;
+        return 0;
+    }
+    while (len) {                                    // en flux : par morceaux du tampon d'entree
+        if (s->pos >= s->srclen) {
+            int c = inf_byte(s);
+            if (c < 0) return -1;
+            s->pos--;                                // l'octet relu reste a copier
+        }
+        // Borne : jusqu'au bout de l'anneau, et pas plus que ce qui reste avant le prochain
+        // vidage -- au-dela, on ecraserait l'historique de 32 Kio.
+        size_t n = s->srclen - s->pos, room = INF_RING - (s->out & s->mask);
+        size_t lim = INF_FLUSH - (s->out - s->flushed);
+        if (n > len) n = len;
+        if (n > room) n = room;
+        if (n > lim) n = lim;
+        memcpy(s->dst + (s->out & s->mask), s->src + s->pos, n);
+        s->pos += n; s->out += n; len -= (unsigned int)n;
+        if (s->out - s->flushed >= INF_FLUSH && inf_drain(s)) return -1;
+    }
     return 0;
 }
 
@@ -208,21 +268,27 @@ static int inf_dynamic(InfState *s) {
     return inf_codes(s, &lencode, &distcode);
 }
 
+static long long inf_run(InfState *s) {
+    int last, type, err;
+    do {
+        last = inf_bits(s, 1);        // 1 = dernier bloc
+        type = inf_bits(s, 2);        // 00 stored / 01 fixe / 10 dynamique
+        if (last < 0 || type < 0) return -1;
+        err = (type == 0) ? inf_stored(s)
+            : (type == 1) ? inf_fixed(s)
+            : (type == 2) ? inf_dynamic(s) : -1;
+        if (err) return -1;
+    } while (!last);
+    if (s->flush && inf_drain(s)) return -1;
+    return (long long)s->out;
+}
+
 long long zip_inflate(const unsigned char *src, size_t srclen, unsigned char *dst, size_t dstcap) {
     InfState s = {0};
     s.src = src; s.srclen = srclen;
     s.dst = dst; s.dstcap = dstcap;
-    int last, type, err;
-    do {
-        last = inf_bits(&s, 1);       // 1 = dernier bloc
-        type = inf_bits(&s, 2);       // 00 stored / 01 fixe / 10 dynamique
-        if (last < 0 || type < 0) return -1;
-        err = (type == 0) ? inf_stored(&s)
-            : (type == 1) ? inf_fixed(&s)
-            : (type == 2) ? inf_dynamic(&s) : -1;
-        if (err) return -1;
-    } while (!last);
-    return (long long)s.out;
+    s.mask = (size_t)-1;
+    return inf_run(&s);
 }
 
 // ============================ § format ZIP ============================
@@ -379,41 +445,96 @@ unsigned int zip_crc32_update(unsigned int crc0, const void *data, size_t n) {
     return crc ^ 0xFFFFFFFFu;
 }
 
+// --- Extraction en flux : l'archive est lue par blocs, la sortie rendue au puits au fil de
+// l'inflate. Rien n'est tenu en memoire au-dela de l'anneau et du tampon de lecture.
+#define ZX_IN (1u << 18)
+
+typedef struct { HANDLE h; unsigned long long off, left; unsigned char *buf; } ZxIn;
+static int zx_refill(void *ctx, const unsigned char **b, size_t *n) {
+    ZxIn *r = (ZxIn *)ctx;
+    *n = 0;
+    if (!r->left) return 0;
+    unsigned int want = r->left < ZX_IN ? (unsigned int)r->left : ZX_IN;
+    if (!zip_read_at(r->h, r->off, r->buf, want)) return 0;
+    r->off += want; r->left -= want;
+    *b = r->buf; *n = want;
+    return 1;
+}
+
+typedef struct { ZipSink sink; void *ctx; unsigned int crc; unsigned long long n; int failed; } ZxOut;
+static int zx_flush(void *ctx, const unsigned char *p, size_t n) {
+    ZxOut *o = (ZxOut *)ctx;
+    o->crc = zip_crc32_update(o->crc, p, n);
+    o->n += n;
+    if (!o->sink(o->ctx, p, n)) { o->failed = 1; return 0; }
+    return 1;
+}
+
+int zip_extract_stream(ZipArchive *za, int i, ZipSink sink, void *ctx) {
+    if (!za || !sink || i < 0 || i >= za->count) return ZIPX_ERR_CORRUPT;
+    ZipEntry *e = &za->entries[i];
+    if (e->is_dir) return ZIPX_OK;
+    if (e->encrypted || (e->method != 0 && e->method != 8)) return ZIPX_ERR_UNSUPPORTED;
+
+    // Le local header peut avoir un champ "extra" DIFFERENT du central directory : on le
+    // relit pour trouver le vrai debut des donnees.
+    unsigned char lh[30];
+    if (!zip_read_at(za->h, e->lho, lh, 30)) return ZIPX_ERR_READ;
+    if (!(lh[0] == 0x50 && lh[1] == 0x4B && lh[2] == 0x03 && lh[3] == 0x04)) return ZIPX_ERR_CORRUPT;
+    unsigned int lnlen = rd16(lh + 26), lxlen = rd16(lh + 28);
+
+    ZxIn  in  = { za->h, (unsigned long long)e->lho + 30 + lnlen + lxlen, e->csize, NULL };
+    ZxOut out = { sink, ctx, 0, 0, 0 };
+    in.buf = (unsigned char *)malloc(ZX_IN);
+    if (!in.buf) return ZIPX_ERR_MEM;
+    int r = ZIPX_OK;
+    if (e->method == 0) {
+        if (e->csize != e->usize) r = ZIPX_ERR_CORRUPT;
+        while (r == ZIPX_OK && in.left) {
+            const unsigned char *b; size_t n;
+            if (!zx_refill(&in, &b, &n)) r = ZIPX_ERR_READ;
+            else if (!zx_flush(&out, b, n)) r = ZIPX_ERR_SINK;
+        }
+    } else {
+        unsigned char *ring = (unsigned char *)malloc(INF_RING);
+        if (!ring) r = ZIPX_ERR_MEM;
+        else {
+            InfState s = {0};
+            s.refill = zx_refill; s.rctx = &in;
+            s.dst = ring; s.dstcap = (size_t)e->usize; s.mask = INF_RING - 1;
+            s.flush = zx_flush; s.fctx = &out;
+            long long got = inf_run(&s);
+            if (out.failed) r = ZIPX_ERR_SINK;
+            else if (got != (long long)e->usize) r = ZIPX_ERR_CORRUPT;
+            free(ring);
+        }
+    }
+    free(in.buf);
+    // Verification d'integrite (CRC 0 tolere : certains ecrivains laissent le champ vide).
+    if (r == ZIPX_OK && (out.n != e->usize || (e->crc32 != 0 && out.crc != e->crc32))) r = ZIPX_ERR_CORRUPT;
+    return r;
+}
+
+typedef struct { unsigned char *p; size_t n, cap; } MemSink;
+static int mem_sink(void *ctx, const unsigned char *p, size_t n) {
+    MemSink *m = (MemSink *)ctx;
+    if (n > m->cap - m->n) return 0;
+    memcpy(m->p + m->n, p, n);
+    m->n += n;
+    return 1;
+}
+
 int zip_extract(ZipArchive *za, int i, void **out) {
     if (out) *out = NULL;
     if (!za || !out || i < 0 || i >= za->count) return 0;
     ZipEntry *e = &za->entries[i];
     if (e->is_dir || e->encrypted) return 0;
     if (e->method != 0 && e->method != 8) return 0;
-    if (e->usize > (1ull << 31)) return 0;   // garde v1 : extraction en memoire, 2 Go max
-
-    // Le local header peut avoir un champ "extra" DIFFERENT du central directory : on le
-    // relit pour trouver le vrai debut des donnees.
-    unsigned char lh[30];
-    if (!zip_read_at(za->h, e->lho, lh, 30)) return 0;
-    if (!(lh[0] == 0x50 && lh[1] == 0x4B && lh[2] == 0x03 && lh[3] == 0x04)) return 0;
-    unsigned int lnlen = rd16(lh + 26), lxlen = rd16(lh + 28);
-    unsigned long long data = (unsigned long long)e->lho + 30 + lnlen + lxlen;
-
-    unsigned char *comp = (unsigned char *)malloc(e->csize ? e->csize : 1);
-    if (!comp || !zip_read_at(za->h, data, comp, e->csize)) { free(comp); return 0; }
-    unsigned char *dst = (unsigned char *)malloc(e->usize ? (size_t)e->usize : 1);
-    if (!dst) { free(comp); return 0; }
-
-    int ok;
-    if (e->method == 0) {
-        ok = (e->csize == e->usize);
-        if (ok) memcpy(dst, comp, (size_t)e->usize);
-    } else {
-        long long got = zip_inflate(comp, e->csize, dst, (size_t)e->usize);
-        ok = (got == (long long)e->usize);
-    }
-    free(comp);
-    // Verification d'integrite (CRC 0 tolere : certains ecrivains laissent le champ vide).
-    if (ok && e->crc32 != 0)
-        ok = (zip_crc32(dst, (size_t)e->usize) == e->crc32);
-    if (!ok) { free(dst); return 0; }
-    *out = dst;
+    if (e->usize > (1ull << 31)) return 0;   // en memoire : 2 Go max (sinon, zip_extract_stream)
+    MemSink m = { (unsigned char *)malloc(e->usize ? (size_t)e->usize : 1), 0, (size_t)e->usize };
+    if (!m.p) return 0;
+    if (zip_extract_stream(za, i, mem_sink, &m) != ZIPX_OK || m.n != (size_t)e->usize) { free(m.p); return 0; }
+    *out = m.p;
     return 1;
 }
 

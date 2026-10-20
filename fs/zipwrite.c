@@ -658,3 +658,203 @@ int zipw_exists(const char *zip, const char *inner, int *is_dir) {
     zip_close(&za);
     return found;
 }
+
+// ============================== Extraction ==============================
+// Le contenu d'une archive vient d'ailleurs : ses noms ne sont pas surs. Un nom "../../x", ou
+// "C:/Windows/x", ecrirait hors du dossier vise (la "zip slip") ; "a:flux" ouvrirait un flux
+// NTFS cache ; "CON" ou "nul.txt" designe un peripherique ; un point ou une espace finale sont
+// replies par Windows et feraient se confondre deux noms. Chaque composant passe donc ce filtre,
+// et ce qui echoue est ecarte (compte dans `skipped`), jamais "repare" en silence.
+int zipw_name_safe(const char *c, size_t len) {
+    if (len == 0 || (len == 1 && c[0] == '.') || (len == 2 && c[0] == '.' && c[1] == '.')) return 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char ch = (unsigned char)c[i];
+        if (ch < 32 || strchr("\\/:*?\"<>|", ch)) return 0;
+    }
+    if (c[len - 1] == '.' || c[len - 1] == ' ') return 0;
+    // Peripheriques : le nom avant le premier point (extension comprise : "nul.txt" aussi).
+    size_t stem = 0;
+    while (stem < len && c[stem] != '.') stem++;
+    while (stem > 0 && c[stem - 1] == ' ') stem--;
+    static const char *const dev[] = { "CON", "PRN", "AUX", "NUL" };
+    for (int k = 0; k < 4; k++) if (stem == 3 && _strnicmp(c, dev[k], 3) == 0) return 0;
+    if (stem == 4 && (_strnicmp(c, "COM", 3) == 0 || _strnicmp(c, "LPT", 3) == 0) && c[3] >= '0' && c[3] <= '9') return 0;
+    return 1;
+}
+
+static void set_err(char *ep, size_t cap, const char *p) { if (ep && cap) snprintf(ep, cap, "%s", p); }
+
+// Tous les composants d'un chemin interne relatif ("a/b/c.txt").
+static int rel_safe(const char *rel) {
+    for (;;) {
+        const char *sl = strchr(rel, '/');
+        size_t l = sl ? (size_t)(sl - rel) : strlen(rel);
+        if (!zipw_name_safe(rel, l)) return 0;
+        if (!sl) return 1;
+        rel = sl + 1;
+    }
+}
+
+typedef struct {
+    HANDLE             h;
+    const ZipExtract  *x;
+    unsigned long long done, total;
+    int                abort;
+} XFile;
+
+static int xfile_sink(void *ctx, const unsigned char *p, size_t n) {
+    XFile *f = (XFile *)ctx;
+    while (n) {
+        DWORD k = 0;
+        if (!WriteFile(f->h, p, (DWORD)n, &k, NULL) || k == 0) return 0;
+        p += k; n -= k;
+        f->done += k;
+    }
+    if (f->x->tick && !f->x->tick(f->x->tick_ctx, f->done, f->total)) { f->abort = 1; return 0; }
+    return 1;
+}
+
+// Cree les dossiers de `w` jusqu'au dernier composant exclu, a partir de la position `from`
+// (ce qui precede existe deja). `last` : 1 = le dernier composant est lui-meme un dossier.
+static void mkdirs_w(wchar_t *w, size_t from, int last) {
+    size_t n = wcslen(w);
+    for (size_t i = from; i <= n; i++) {
+        if (i < n && w[i] != L'\\') continue;
+        if (i == n && !last) break;
+        wchar_t c = w[i];
+        w[i] = 0;
+        CreateDirectoryW(w, NULL);
+        w[i] = c;
+    }
+}
+
+// Table des elements demandes, indexee par leur chemin interne (casse ASCII ignoree) : chaque
+// entree de l'archive cherche a quel element elle appartient en essayant ses prefixes, plutot
+// que de comparer chaque entree a chaque element.
+static unsigned zx_hash(const char *s, size_t n) {
+    unsigned h = 2166136261u;
+    for (size_t i = 0; i < n; i++) {
+        unsigned c = (unsigned char)s[i];
+        if (c >= 'A' && c <= 'Z') c += 32;
+        h = (h ^ c) * 16777619u;
+    }
+    return h;
+}
+
+int zipw_extract(ZipExtract *x, char *errpath, size_t errcap) {
+    if (errpath && errcap) errpath[0] = 0;
+    x->skipped = 0;
+    if (x->n <= 0) return ZW_OK;
+    ZipArchive za;
+    if (!zip_open(x->zip, &za)) return ZW_ERR_SRC;
+
+    unsigned cap = 16;
+    while (cap < (unsigned)x->n * 2) cap <<= 1;
+    int *ht = (int *)malloc(sizeof(int) * cap);
+    int *own = (int *)malloc(sizeof(int) * ((size_t)za.count + 1));   // element de chaque entree
+    unsigned char *seen = (unsigned char *)calloc((size_t)x->n, 1);
+    wchar_t *w = (wchar_t *)malloc(sizeof(wchar_t) * WCAP * 2), *w2 = w ? w + WCAP : NULL;
+    char *disk = (char *)malloc(ZW_PATH * 4);
+    int r = ZW_OK;
+    if (!ht || !own || !seen || !w || !disk) { r = ZW_ERR_MEM; goto done; }
+    for (unsigned k = 0; k < cap; k++) ht[k] = -1;
+    int all = -1;                                        // element "" : toute l'archive
+    for (int i = 0; i < x->n; i++) {
+        size_t l = strlen(x->inner[i]);
+        if (!l) all = i;
+        unsigned s = zx_hash(x->inner[i], l) & (cap - 1);
+        while (ht[s] >= 0) s = (s + 1) & (cap - 1);
+        ht[s] = i;
+    }
+
+    // 1) A quel element appartient chaque entree ; total a ecrire (avancement).
+    unsigned long long total = 0;
+    for (int e = 0; e < za.count; e++) {
+        const char *nm = za.entries[e].name;
+        size_t nl = strlen(nm);
+        own[e] = -1;
+        for (size_t l = 1; l <= nl && own[e] < 0; l++) {
+            if (l < nl && nm[l] != '/') continue;
+            unsigned s = zx_hash(nm, l) & (cap - 1);
+            for (; ht[s] >= 0; s = (s + 1) & (cap - 1)) {
+                const char *t = x->inner[ht[s]];
+                if (strlen(t) == l && _strnicmp(t, nm, l) == 0) { own[e] = ht[s]; break; }
+            }
+        }
+        if (own[e] < 0) own[e] = all;
+        if (own[e] >= 0 && !za.entries[e].is_dir) total += za.entries[e].usize;
+    }
+    if (all >= 0 && wpath(x->out[all], w, WCAP)) { CreateDirectoryW(w, NULL); seen[all] = 1; }   // meme vide
+
+    // 2) Ecriture, dans l'ordre de l'archive.
+    XFile f = { INVALID_HANDLE_VALUE, x, 0, total, 0 };
+    for (int e = 0; e < za.count && r == ZW_OK; e++) {
+        int it = own[e];
+        if (it < 0) continue;
+        const ZipEntry *ze = &za.entries[e];
+        size_t tl = strlen(x->inner[it]);
+        const char *rel = ze->name + tl;                 // "" (l'element lui-meme) ou "/reste"
+        if (*rel == '/') rel++;
+        seen[it] = 1;
+        if (*rel && !rel_safe(rel)) {
+            // Ecartee -- mais le dossier qui la contenait existe bien, meme s'il reste vide.
+            x->skipped++;
+            if (wpath(x->out[it], w, WCAP)) CreateDirectoryW(w, NULL);
+            continue;
+        }
+        if (*rel) snprintf(disk, ZW_PATH * 4, "%s\\%s", x->out[it], rel);
+        else      snprintf(disk, ZW_PATH * 4, "%s", x->out[it]);
+        if (!wpath(disk, w, WCAP)) { r = ZW_ERR_WRITE; set_err(errpath, errcap, disk); break; }
+        size_t root = 0;                                 // ce qui precede out[it] existe deja
+        if (wpath(x->out[it], w2, WCAP)) {
+            wchar_t *bs = wcsrchr(w2, L'\\');
+            root = bs ? (size_t)(bs - w2) + 1 : 0;
+        }
+        if (ze->is_dir) { mkdirs_w(w, root, 1); continue; }
+        mkdirs_w(w, root, 0);
+        f.h = CreateFileW(w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (f.h == INVALID_HANDLE_VALUE) { r = ZW_ERR_WRITE; set_err(errpath, errcap, disk); break; }
+        int xr = zip_extract_stream(&za, e, xfile_sink, &f);
+        if (xr == ZIPX_OK && ze->mtime) {
+            FILETIME ft;
+            ft.dwLowDateTime = (DWORD)ze->mtime; ft.dwHighDateTime = (DWORD)(ze->mtime >> 32);
+            SetFileTime(f.h, NULL, NULL, &ft);
+        }
+        CloseHandle(f.h);
+        f.h = INVALID_HANDLE_VALUE;
+        if (xr != ZIPX_OK) {
+            DeleteFileW(w);                              // jamais un fichier a moitie juste
+            r = f.abort ? ZW_ERR_ABORT : xr == ZIPX_ERR_SINK ? ZW_ERR_WRITE :
+                xr == ZIPX_ERR_UNSUPPORTED ? ZW_ERR_UNSUPPORTED : xr == ZIPX_ERR_MEM ? ZW_ERR_MEM :
+                xr == ZIPX_ERR_READ ? ZW_ERR_SRC : ZW_ERR_CORRUPT;
+            set_err(errpath, errcap, r == ZW_ERR_WRITE ? disk : ze->name);
+        }
+    }
+    // Dates des dossiers, en dernier : chaque fichier ecrit dans un dossier remet la sienne a
+    // l'heure courante. (Un dossier seulement deduit des chemins n'a pas de date a rendre.)
+    for (int e = 0; e < za.count && r == ZW_OK; e++) {
+        const ZipEntry *ze = &za.entries[e];
+        if (own[e] < 0 || !ze->is_dir || !ze->mtime) continue;
+        const char *rel = ze->name + strlen(x->inner[own[e]]);
+        if (*rel == '/') rel++;
+        if (*rel && !rel_safe(rel)) continue;
+        if (*rel) snprintf(disk, ZW_PATH * 4, "%s\\%s", x->out[own[e]], rel);
+        else      snprintf(disk, ZW_PATH * 4, "%s", x->out[own[e]]);
+        if (!wpath(disk, w, WCAP)) continue;
+        HANDLE h = CreateFileW(w, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        FILETIME ft;
+        ft.dwLowDateTime = (DWORD)ze->mtime; ft.dwHighDateTime = (DWORD)(ze->mtime >> 32);
+        SetFileTime(h, NULL, NULL, &ft);
+        CloseHandle(h);
+    }
+    // Un element demande que l'archive ne contient pas (ou plus) : on le dit.
+    for (int i = 0; i < x->n && r == ZW_OK; i++)
+        if (!seen[i]) { r = ZW_ERR_SRC; set_err(errpath, errcap, x->inner[i]); }
+
+done:
+    free(ht); free(own); free(seen); free(w); free(disk);
+    zip_close(&za);
+    return r;
+}

@@ -45,7 +45,9 @@ enum {
     ZW_ERR_BIG,       // depasse les limites du format sans Zip64
     ZW_ERR_REPLACE,   // l'archive n'a pas pu etre remplacee (ouverte ailleurs ?) ou existe deja
     ZW_ERR_ABORT,     // abandon demande
-    ZW_ERR_MEM
+    ZW_ERR_MEM,
+    ZW_ERR_CORRUPT,   // extraction : donnees endommagees (CRC, flux) -- errpath nomme l'entree
+    ZW_ERR_UNSUPPORTED // extraction : entree chiffree ou compressee autrement qu'en deflate
 };
 
 // Applique les modifications. Renvoie ZW_*. En cas d'erreur, `errpath` peut nommer le fichier
@@ -55,5 +57,28 @@ int zipw_apply(const ZipEdit *e, char *errpath, size_t errcap);
 // L'element `inner` (fichier ou dossier, explicite ou deduit des chemins) existe-t-il dans
 // l'archive ? 1 = oui (*is_dir renseigne si non NULL), 0 = non ou archive illisible.
 int zipw_exists(const char *zip, const char *inner, int *is_dir);
+
+// --- Extraction -----------------------------------------------------------------------------
+// Ecrit chaque element `inner[i]` (fichier, ou dossier avec tout son contenu, explicite ou deduit
+// des chemins) au chemin disque `out[i]`. Les donnees sont decompressees en flux, verifiees (CRC,
+// taille), datees comme dans l'archive. `out[i]` doit se trouver dans un dossier qui appartient a
+// l'appelant (dossier de passage) : ce qui s'y trouve deja est ecrase. En cas d'erreur, ce qui a
+// deja ete ecrit RESTE : a l'appelant de jeter son dossier de passage.
+// Les entrees au nom dangereux (cf. zipw_name_safe) sont ecartees et comptees dans `skipped`.
+typedef struct {
+    const char        *zip;
+    const char *const *inner;      // chemins internes, separateurs '/' ; "" = toute l'archive
+    const char *const *out;        // chemins disque d'arrivee (UTF-8)
+    int                n;
+    int              (*tick)(void *ctx, unsigned long long done, unsigned long long total);
+    void              *tick_ctx;
+    int                skipped;    // sortie
+} ZipExtract;
+int zipw_extract(ZipExtract *x, char *errpath, size_t errcap);
+
+// Un composant de nom (sans separateur) peut-il devenir un nom de fichier SANS surprise ? Refuse
+// "", ".", "..", les caracteres interdits (dont ':' et les separateurs), le point ou l'espace
+// final, et les noms de peripherique (CON, NUL, COM1, "nul.txt"...).
+int zipw_name_safe(const char *c, size_t len);
 
 #endif // ZIPWRITE_H

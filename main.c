@@ -10939,9 +10939,10 @@ static void hist_phrase(const UndoInfo *u, char *out, int cap) {
                      : u->kind == UNDO_MOVE   ? tr(STR_HIST_MOVED)
                      : u->kind == UNDO_COPY   ? tr(STR_HIST_COPIED)
                      : u->kind == UNDO_ZIP    ? tr(STR_HIST_ZIP)
+                     : u->kind == UNDO_EXTRACT ? tr(STR_HIST_EXTRACT)
                                               : tr(STR_HIST_DELETED);
     char what[280];
-    if ((u->n == 1 || u->kind == UNDO_ZIP) && u->leaf[0]) snprintf(what, sizeof(what), "%s", u->leaf);
+    if ((u->n == 1 || u->kind == UNDO_ZIP || u->kind == UNDO_EXTRACT) && u->leaf[0]) snprintf(what, sizeof(what), "%s", u->leaf);
     else                         snprintf(what, sizeof(what), tr(STR_HIST_ITEMS), u->n);
 
     int k = snprintf(out, (size_t)cap, "%s %s", verb, what);
@@ -13363,7 +13364,9 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                              mv ? (fr3 ? "%d élément(s) déplacé(s) vers %s" : "%d item(s) moved to %s")
                                 : (fr3 ? "%d élément(s) copié(s) vers %s"  : "%d item(s) copied to %s"),
                              n2, nm3);
-                    if (!zipops_add(dp->dir, paths, n2, mv))   // autre panneau DANS une archive : on l'ecrit
+                    // Autre panneau DANS une archive : on l'ecrit. Selection DANS une archive : on
+                    // l'extrait. Sinon, la copie ordinaire.
+                    if (!zipops_add(dp->dir, paths, n2, mv) && !zipops_extract(dp->dir, paths, n2, mv))
                         fileops_copy_move(paths, n2, dp->dir, mv, g_hwnd, &c);
                 }
                 // Les vues source/cible se rafraichissent via le watcher (dossiers visibles).
