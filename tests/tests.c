@@ -2972,6 +2972,11 @@ static void test_pool_interactive(void) {
     pool_submit_interactive(pool_t_probe, (void *)&s_pool_ui_ran);
     for (int t = 0; t < 200 && !s_pool_ui_ran; t++) Sleep(10);
     CHECK(s_pool_ui_ran == 1);   // le geste passe malgre le fond plein
+    // Le travail de VUE (taille des dossiers affiches) non plus : il a ses threads.
+    static volatile LONG s_pool_view_ran = 0;
+    pool_submit_view(pool_t_probe, (void *)&s_pool_view_ran);
+    for (int t = 0; t < 200 && !s_pool_view_ran; t++) Sleep(10);
+    CHECK(s_pool_view_ran == 1);
     CHECK(s_pool_bg_ran == 0);   // ... la ou une tache de fond, elle, attend son tour
     SetEvent(s_pool_gate);
     CHECK(pool_wait_idle(15000));

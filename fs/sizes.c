@@ -28,10 +28,32 @@ static int g_size_queue_count = 0;
 // recursifs EN PARALLELE (16 threads du pool) -> disque + CPU satures = ventilateur. On
 // borne a SIZE_MAX_INFLIGHT parcours simultanes ; le reste attend dans g_size_pending et
 // est lance au fur et a mesure. A la re-navigation, on abandonne les requetes en attente.
+//
+// Dans l'ORDRE de la liste (du haut vers le bas), et un parcours qui dure LIBERE sa place : il
+// est compte a part des qu'il depasse SIZE_LONG_MS, et un autre demarre. Sans ca, sur C:\, les
+// trois places allaient aux derniers dossiers de la liste -- Program Files, Users, Windows --
+// pour des dizaines de secondes, et les petits dossiers du haut de l'ecran attendaient derriere
+// (mesure : 15 a 25 s de ".." sur des dossiers de quelques Mo). Les longs restent bornes :
+// SIZE_MAX_TOTAL parcours en tout.
 #define SIZE_MAX_INFLIGHT 3
+#define SIZE_MAX_TOTAL    6
+#define SIZE_LONG_MS      300
 static SizeRequest *g_size_pending[SIZE_QUEUE_CAP];
-static int g_size_pending_count = 0;
+static int g_size_pending_count = 0, g_size_pending_head = 0;   // file : [head, count)
 static int g_size_inflight = 0;
+static int g_size_long = 0;              // parmi les jobs en vol, ceux qui durent
+static void size_pump(void);   // interne : lance la prochaine requete en attente
+static __declspec(thread) ULONGLONG t_size_t0;
+static __declspec(thread) int       t_size_long;
+
+// Le parcours du thread courant vient de franchir SIZE_LONG_MS : il cede sa place.
+static void size_went_long(void) {
+    t_size_long = 1;
+    EnterCriticalSection(&g_size_lock);
+    g_size_long++;
+    LeaveCriticalSection(&g_size_lock);
+    size_pump();
+}
 static void size_pump(void);   // interne : lance la prochaine requete en attente
 
 // =============================== § Tailles de dossiers ========================
@@ -46,6 +68,7 @@ static void size_pump(void);   // interne : lance la prochaine requete en attent
 // sur la pile ca deborderait (cf. le bug de stack overflow corrige dans search_walk).
 static void dir_stats_w(const wchar_t *dir, unsigned long long *size,
                         unsigned *nfold, unsigned *nfile) {
+    if (!t_size_long && t_size_t0 && GetTickCount64() - t_size_t0 >= SIZE_LONG_MS) size_went_long();
     size_t dl = wcslen(dir);
     if (dl == 0 || dl + 1 >= MAX_PATH) return;
 
@@ -127,7 +150,10 @@ static void CALLBACK size_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK w
         // normale avant de rendre le thread au pool (sinon une recherche ulterieure sur ce
         // meme thread tournerait au ralenti).
         SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+        t_size_t0 = GetTickCount64();
+        t_size_long = 0;
         dir_stats_w(wdir, &total, &nf, &nfi);
+        t_size_t0 = 0;
         SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
     }
 
@@ -146,6 +172,7 @@ static void CALLBACK size_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK w
     free(req);
     EnterCriticalSection(&g_size_lock);
     g_size_inflight--;
+    if (t_size_long) { g_size_long--; t_size_long = 0; }
     LeaveCriticalSection(&g_size_lock);
     PostMessageA(g_hwnd, WM_APP, 0, 0);
     size_pump();   // lance la prochaine requete en attente (concurrence bornee)
@@ -158,13 +185,15 @@ static void size_pump(void) {
     for (;;) {
         SizeRequest *req = NULL;
         EnterCriticalSection(&g_size_lock);
-        if (g_size_inflight < SIZE_MAX_INFLIGHT && g_size_pending_count > 0) {
-            req = g_size_pending[--g_size_pending_count];   // LIFO (l'ordre importe peu)
+        if (g_size_inflight - g_size_long < SIZE_MAX_INFLIGHT && g_size_inflight < SIZE_MAX_TOTAL &&
+            g_size_pending_head < g_size_pending_count) {
+            req = g_size_pending[g_size_pending_head++];   // dans l'ordre de la liste
             g_size_inflight++;
+            if (g_size_pending_head == g_size_pending_count) g_size_pending_head = g_size_pending_count = 0;
         }
         LeaveCriticalSection(&g_size_lock);
         if (!req) break;
-        pool_submit(size_work, req);
+        pool_submit_view(size_work, req);   // jamais derriere une indexation (cf. pool.h)
     }
 }
 
@@ -305,6 +334,9 @@ static int media_probe(const char *dir) {
     return r;
 }
 
+int sizes_media_hdd(const char *dir) { return media_probe(dir) == MEDIA_HDD; }
+int sizes_media_net(const char *dir) { return media_probe(dir) == MEDIA_NET; }
+
 // Le calcul de taille est-il autorise pour ce dossier, vu les reglages ?
 static int sizes_allowed(const char *dir) {
     if (!g_calc_sizes) return 0;
@@ -333,11 +365,12 @@ void kick_size_jobs(Pane *pane, int pane_idx, int force) {
     // Abandonner les requetes EN ATTENTE de ce panneau (re-navigation -> obsoletes).
     // Les jobs deja EN VOL finiront mais leurs resultats seront jetes (gen perimee).
     int w = 0;
-    for (int r = 0; r < g_size_pending_count; r++) {
+    for (int r = g_size_pending_head; r < g_size_pending_count; r++) {
         if (g_size_pending[r]->pane == pane_idx) free(g_size_pending[r]);
         else                                     g_size_pending[w++] = g_size_pending[r];
     }
     g_size_pending_count = w;
+    g_size_pending_head = 0;
 
     for (int i = 0; i < pane->files.count; i++) {
         if (!pane->files.entries[i].is_dir) continue;

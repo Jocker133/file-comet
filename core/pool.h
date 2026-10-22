@@ -16,6 +16,13 @@ void pool_submit(PTP_WORK_CALLBACK fn, void *context);
 // travaux courts et declenches par un geste -- un travail long ici volerait la place des gestes.
 void pool_submit_interactive(PTP_WORK_CALLBACK fn, void *context);
 
+// Meme contrat, pour un travail de fond dont le resultat s'AFFICHE dans la vue courante : la
+// taille des dossiers a l'ecran, la verification des resultats de recherche visibles. Il peut
+// etre long (la taille de C:\Windows), il n'a donc pas sa place parmi les gestes ; mais derriere
+// les lots d'une indexation, une colonne de tailles restait a ".." pendant tout le parcours. Ses
+// threads sont a lui, peu nombreux.
+void pool_submit_view(PTP_WORK_CALLBACK fn, void *context);
+
 // --- Arret propre ---
 // Les jobs du pool touchent de l'etat PARTAGE qui leur survit mal : sections critiques
 // (g_size_lock, g_mailbox_lock), arenes, g_hwnd. Detruire tout ca pendant qu'un job tourne

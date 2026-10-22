@@ -11,7 +11,9 @@
 
 // A appeler apres la creation de la fenetre (OleInitialize doit avoir ete fait avant).
 int  dragdrop_register(HWND hwnd);
-void dragdrop_unregister(HWND hwnd);
+void dragdrop_unregister(HWND hwnd);   // attend aussi (3 s au plus) les ecritures de depot en cours
+// Fil UI : reprend les depots de fichiers VIRTUELS ecrits en fond (messages, rafraichissement).
+void dragdrop_pump(void);
 
 // Demarre un drag OLE SORTANT des chemins donnes (UTF-8). BLOQUE (boucle modale DoDragDrop)
 // jusqu'au lacher ; notre fenetre continue de rendre (messages pompes). Les chemins doivent

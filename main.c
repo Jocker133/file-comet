@@ -70,6 +70,8 @@
 #include "settings.h"   // persistance registre (theme/langue/fenetre/layout) (app/settings.c)
 #include "gitstat.h"    // statut Git des fichiers, sans lancer git (fs/gitstat.c)
 #include "zipops.h"     // ecrire dans les archives .zip (app/zipops.c)
+#include "searchgone.h"  // resultats de recherche disparus du disque
+static void searchgone_kick(void);   // plus bas, pres de fc_deadline_ms
 #include <objbase.h>   // CoInitializeEx (COM sur le thread UI, pour le menu shell)
 
 // Message poste par le file watcher quand le dossier courant change sur le disque.
@@ -2010,7 +2012,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             g_win_active = (LOWORD(wparam) != WA_INACTIVE);
             // Retour au premier plan : on revient souvent d'un terminal ou d'un `git init` a eu
             // lieu, ou d'un depot que la surveillance ne couvre pas.
-            if (g_win_active) gitstat_poke();
+            if (g_win_active) { gitstat_poke(); searchgone_poke(); }
             g_dirty = 1; if (g_ready) render_frame(hwnd);
             return DefWindowProcW(hwnd, msg, wparam, lparam);
 
@@ -2807,6 +2809,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // ne reveille le rendu que si le masque a REELLEMENT bouge, donc l'application
             // reste vraiment au repos le reste du temps.
             if (wparam == DRIVE_TIMER_ID) {
+                searchgone_kick();   // sans rien dessiner : le resultat reveillera le rendu
                 if (g_drive_seen && GetLogicalDrives() != g_drive_mask) {
                     InterlockedExchange(&g_devchange, 1);
                     g_dirty = 1; if (g_ready) render_frame(hwnd);
@@ -5496,6 +5499,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         int first = first_row * cols;
         int vis = ((int)(list_h / cell_h) + 2) * cols;
         if (first + vis > gn) vis = gn - first; if (vis < 0) vis = 0;
+        pane->vis_first = first; pane->vis_n = vis;
 
         // Hit-test (clic / double-clic / clic droit) sur une cellule.
         int mouse_in = (g_mouse_x >= list_x && g_mouse_x < list_x + inner_w - (has_bar ? SBAR_W : 0.0f) && !on_bar &&
@@ -5843,6 +5847,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     pane->scroll_y = ui_clamp_scroll(pane->scroll_y, eff_content_h, list_h);
     int first = 0, vis = 0;
     ui_visible_range(pane->scroll_y, list_h, row_h, n, &first, &vis);
+    pane->vis_first = first; pane->vis_n = vis;
 
     // Rectangle de selection : la bande de lignes qu'il recouvre est (re)peinte ICI, AVANT que
     // les lignes ne soient baties -- les peindre apres afficherait la selection avec une frame
@@ -13429,6 +13434,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         }
     }
 
+    searchgone_kick();
+    if (searchgone_apply()) g_dirty = 1;
+    dragdrop_pump();   // fichiers deposes depuis un navigateur ou une messagerie, ecrits en fond
+
     // --- Renommage : ouverture (F2/menu), puis clic ailleurs = valider ---
     // Ouvrir remet la geometrie a zero : tant que le champ n'a pas ete dessine une fois, aucun
     // rectangle ne doit etre pris pour le sien -- surtout pas celui du renommage precedent.
@@ -15201,15 +15210,14 @@ static void fileops_pump(void) {
             if (d.sel && d.sel_n > 0 && d.pane >= 0 && d.pane < MAX_TABS && g_tab_used[d.pane]) {
                 Pane *tp = &g_tabs[d.pane];
                 if (tp->search_mode && tp->search_gen == d.gen) {
-                    char *drop = (char *)calloc((size_t)tp->search_filtered_count + 1, 1);
+                    // Les entrees sont aussi marquees disparues : changer de filtre ne les
+                    // ramene plus (search_rows_drop).
+                    unsigned char *drop = (unsigned char *)calloc((size_t)tp->search_filtered_count + 1, 1);
                     if (drop) {
                         for (int i = 0; i < d.sel_n; i++)
                             if (d.sel[i] >= 0 && d.sel[i] < tp->search_filtered_count)
                                 drop[d.sel[i]] = 1;
-                        int w = 0;
-                        for (int i = 0; i < tp->search_filtered_count; i++)
-                            if (!drop[i]) tp->search_filtered[w++] = tp->search_filtered[i];
-                        tp->search_filtered_count = w;
+                        search_rows_drop(tp, drop);
                         tp->selected = -1; tp->anchor = -1;
                         free(drop);
                     }
@@ -16256,6 +16264,26 @@ static void fc_idle(HWND hwnd) {
 
 // Echeances que personne ne viendrait constater : chargement differe de l'apercu,
 // rafraichissement regroupe. La plus proche, ou -1.
+// Resultats de recherche supprimes AILLEURS : les lignes a l'ecran de chaque panneau affiche
+// sont reverifiees toutes les 2 s (app/searchgone.c). Appele a chaque frame ET par le minuteur
+// des lecteurs : une fenetre au repos ne dessine rien, et la verification dormirait avec elle.
+// Le resultat revient par WM_APP, qui reveille le rendu le temps de retirer les lignes.
+static void searchgone_kick(void) {
+    int any = 0;
+    for (int i = 0; i < MAX_NODES && !any; i++)
+        if (g_nodes[i].used && g_nodes[i].kind == NODE_LEAF && g_nodes[i].ntabs > 0) {
+            int t = g_nodes[i].tabs[g_nodes[i].active];
+            any = t >= 0 && t < MAX_TABS && g_tab_used[t] && g_tabs[t].search_mode && g_tabs[t].search_done;
+        }
+    if (!any || !searchgone_begin()) return;
+    for (int i = 0; i < MAX_NODES; i++)
+        if (g_nodes[i].used && g_nodes[i].kind == NODE_LEAF && g_nodes[i].ntabs > 0) {
+            int t = g_nodes[i].tabs[g_nodes[i].active];
+            if (t >= 0 && t < MAX_TABS && g_tab_used[t]) searchgone_add(&g_tabs[t], t);
+        }
+    searchgone_submit();
+}
+
 static double fc_deadline_ms(void) {
     double v[3] = { insp_due_in_ms(), refresh_due_in_ms(), inspector_due_in_ms() };
     double best = -1.0;

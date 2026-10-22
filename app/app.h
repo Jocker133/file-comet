@@ -185,6 +185,9 @@ typedef struct Pane {
     int       search_total_files;
     int       search_match_folders;        // visibles apres filtre courant
     int       search_match_files;
+    // Lignes a l'ECRAN au dernier dessin (indices d'affichage) : la verification des resultats
+    // de recherche disparus ne regarde qu'elles (app/searchgone.c).
+    int       vis_first, vis_n;
 } Pane;
 
 // Echelle DPI per-monitor (definie dans main.c, declaree aussi dans ui_state.h) : les

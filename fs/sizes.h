@@ -14,6 +14,9 @@ void size_cache_save(void);                                // persiste le cache 
 void size_cache_load(void);                                // recharge le cache au demarrage
 
 void sizes_forget_media(void);  // oublie le type de support sonde par lettre (lecteurs changes)
+// Nature du support d'un dossier (sondee une fois par lettre ; thread UI seulement).
+int  sizes_media_hdd(const char *dir);   // disque a tetes (penalite de deplacement)
+int  sizes_media_net(const char *dir);   // partage reseau (lettre ou UNC)
 
 void sizes_init(void);       // init la section critique du module (appele par main au demarrage)
 void sizes_shutdown(void);   // detruit la section critique (appele par main a la fermeture)

@@ -28,6 +28,9 @@ static PoolSlot s_bg = { INIT_ONCE_STATIC_INIT, NULL, { 0 }, 2, 0 };
 // un partage qui ne repond plus (qui tient son thread le temps du delai reseau) n'empeche pas
 // d'ouvrir les suivants.
 static PoolSlot s_ui = { INIT_ONCE_STATIC_INIT, NULL, { 0 }, 1, 8 };
+// Vue : la taille des dossiers affiches (6 au plus a la fois, cf. sizes.c) et la verification
+// des resultats de recherche a l'ecran. Jamais derriere une indexation.
+static PoolSlot s_view = { INIT_ONCE_STATIC_INIT, NULL, { 0 }, 0, 8 };
 
 static BOOL CALLBACK pool_init_once(PINIT_ONCE io, void *param, void **ctx) {
     (void)io; (void)ctx;
@@ -85,6 +88,7 @@ static void submit_to(PoolSlot *ps, PTP_WORK_CALLBACK fn, void *context) {
 
 void pool_submit(PTP_WORK_CALLBACK fn, void *context)             { submit_to(&s_bg, fn, context); }
 void pool_submit_interactive(PTP_WORK_CALLBACK fn, void *context) { submit_to(&s_ui, fn, context); }
+void pool_submit_view(PTP_WORK_CALLBACK fn, void *context)        { submit_to(&s_view, fn, context); }
 
 void pool_begin_shutdown(void) { InterlockedExchange(&s_abort, 1); }
 int  pool_aborting(void)       { return s_abort != 0; }

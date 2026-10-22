@@ -12,6 +12,7 @@
 #include "search.h"
 #include "app.h"
 #include "ntdll_dir.h"
+#include "sizes.h"     // sizes_media_hdd : disque dur ou non
 #include "arena.h"
 #include "files.h"
 #include "filter.h"
@@ -72,6 +73,7 @@ struct SearchShared {
     volatile LONG    outstanding;   // jobs pas encore termines (fork-join) ; 0 => fin
     volatile LONG    total;         // total emis (pour le plafond)
     volatile LONG    done;          // 1 quand outstanding atteint 0 (signal UI)
+    int              bg;            // racine sur disque dur : parcours en arriere-plan
     CRITICAL_SECTION lock;          // protege workers[]/worker_count
     WorkerLocal     *workers[64];   // jusqu'a 64 threads du pool participent
     int              worker_count;
@@ -462,8 +464,14 @@ static void CALLBACK search_job_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_W
             SearchCtx c = {0};
             c.sh = sh;
             c.wl = wl;
+            // DISQUE DUR : en arriere-plan, comme l'index de noms, les tailles et la recherche
+            // dans le contenu. Sur un disque a tetes, chaque lecture du parcours eloigne les tetes
+            // de ce que l'utilisateur ouvre pendant ce temps -- c'est la navigation qui ramait.
+            // Pas sur SSD : la recherche y garde toute sa vitesse (choix du 2026-10-22).
+            int bg = sh->bg && SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
             for (int i = 0; i < job->ndir; i++)
                 search_walk(&c, job->dirs[i].wpath, job->dirs[i].wlen, job->dirs[i].rel);
+            if (bg) SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
         }
     }
 
@@ -520,6 +528,7 @@ void request_search(Pane *pane, int idx) {
     memset(sh, 0, sizeof(*sh));
     sh->gen         = pane->search_gen;
     sh->pane        = idx;
+    sh->bg          = sizes_media_hdd(pane->dir);
     sh->outstanding = 1;          // le job racine compte pour 1
     InitializeCriticalSection(&sh->lock);
     pane->search_shared = sh;
@@ -920,7 +929,9 @@ static void apply_filter_impl(Pane *pane, const char *newq, int force_full) {
         for (int i = 0; i < pane->search_sorted_count; i++) {
             int idx = pane->search_sorted[i];
             const FileEntry *fe = &pane->search_files.entries[idx];
-            int ok = !(drop_dirs && fe->is_dir) &&
+            // Un resultat DISPARU (supprime depuis, d'ici ou d'ailleurs) ne revient pas parce
+            // qu'on change le filtre.
+            int ok = !fe->is_missing && !(drop_dirs && fe->is_dir) &&
                      query_match_folded(&q, fe->name, pane->search_foldn[idx], fe->is_dir);
             if (ok) {
                 f_dst[w++] = idx;
