@@ -13,6 +13,7 @@
 #include "files.h"      // files_path_join
 #include "undo.h"
 #include "i18n.h"
+#include "ui.h"         // push_rect (barre d'avancement)
 #include "widgets.h"    // push_card, button_text, push_checkbox, name_ellide, focus_*
 
 int zipops_split(const char *path, char *zp, int zcap, char *inner, int icap) {
@@ -202,10 +203,8 @@ static void zc_finish(void) {
             nadd++;
         }
     }
-    if (z && nadd) {
-        app_toast(tr(STR_ZIP_WORKING), leaf_of(g_zc.zip));
-        submit(z);
-    } else fileops_zip_free(z);
+    if (z && nadd) submit(z);   // au-dela d'une seconde, la carte d'avancement le dira
+    else fileops_zip_free(z);
     zc_reset();
 }
 
@@ -403,7 +402,6 @@ static void zx_finish(void) {
     }
     znames_free(&used);
     if (z && nx) {
-        app_toast(tr(STR_ZIPX_WORKING), leaf_of(g_zc.zip));
         FopCtx c;
         memset(&c, 0, sizeof(c));
         c.pane = -1;   // l'arrivee se rafraichit par son veilleur, l'archive par zipops_inside
@@ -494,7 +492,6 @@ int zipops_extract_all(const char *zip, int into_folder) {
         z->extract = 1;
         fileops_strs_add(&z->ex_src, "");   // "" = toute l'archive
         fileops_strs_add(&z->ex_dest, path);
-        app_toast(tr(STR_ZIPX_WORKING), leaf_of(zip));
         FopCtx c;
         memset(&c, 0, sizeof(c));
         c.pane = -1;
@@ -554,7 +551,7 @@ static void zx_done(const FopDone *d) {
         }
     }
     if (!d->ok) {
-        if (z->err == ZW_ERR_ABORT) return;
+        if (z->err == ZW_ERR_ABORT) { app_toast(tr(STR_ZIP_CANCELED), zl); return; }
         char why[700];
         zerr_why(z, why, sizeof(why));
         app_toast(tr(STR_ZIP_FAIL), zl, why);
@@ -713,9 +710,101 @@ int zipops_compress(const char *const *paths, int n, const char *clicked) {
     znames_free(&used);
     snprintf(z->rename_dir, sizeof(z->rename_dir), "%s", dir);
     snprintf(z->rename_name, sizeof(z->rename_name), "%s", name);
-    app_toast(tr(STR_ZIP_WORKING), name);
     submit(z);
     return 1;
+}
+
+// ============================== Avancement ==============================
+// Une ecriture ou une extraction de plus d'une seconde montre une carte, en bas, au-dessus des
+// messages : l'archive, une barre, ce qui est fait sur le total, le debit, le temps restant, et
+// Annuler. Non bloquante : on continue a naviguer pendant ce temps.
+#define ZP_SHOW_MS 1000
+
+static float g_zp_x, g_zp_y, g_zp_w, g_zp_h;
+static int   g_zp_vis, g_zp_cancel_asked;
+
+int zipops_progress_over(void) {
+    return g_zp_vis && g_mouse_x >= g_zp_x && g_mouse_x < g_zp_x + g_zp_w &&
+           g_mouse_y >= g_zp_y && g_mouse_y < g_zp_y + g_zp_h;
+}
+
+double zipops_progress_due_ms(void) {
+    FopZipProgress pr;
+    if (!fileops_zip_progress(&pr)) return g_zp_vis ? 0.0 : -1.0;   // une derniere frame pour l'effacer
+    ULONGLONG el = GetTickCount64() - pr.t0;
+    return el < ZP_SHOW_MS ? (double)(ZP_SHOW_MS - el) : 100.0;     // puis 10 fois par seconde
+}
+
+// Duree en "m:ss" (ou "h:mm:ss") : des chiffres, lisibles dans toutes les langues.
+static void zp_dur(char *out, size_t cap, double s) {
+    if (s < 0) s = 0;
+    unsigned long long t = (unsigned long long)(s + 0.5);
+    if (t >= 3600) snprintf(out, cap, "%llu:%02llu:%02llu", t / 3600, (t / 60) % 60, t % 60);
+    else           snprintf(out, cap, "%llu:%02llu", t / 60, t % 60);
+}
+
+int zipops_progress_draw(const Theme *th, int w, int h) {
+    FopZipProgress pr;
+    g_zp_vis = 0;
+    if (!fileops_zip_progress(&pr)) { g_zp_cancel_asked = 0; return 0; }
+    ULONGLONG el = GetTickCount64() - pr.t0;
+    if (el < ZP_SHOW_MS) return 0;
+    int cnt = 0;
+    float s = g_dpi_scale, pad = 14.0f * s, lh = g_font.line_height, bh = 28.0f * s, barh = 6.0f * s;
+    float cw = 440.0f * s;
+    if (cw > (float)w - 32.0f * s) cw = (float)w - 32.0f * s;
+    float chh = pad + bh + 10.0f * s + barh + 10.0f * s + lh + pad;
+    float cx = (float)(int)(((float)w - cw) * 0.5f);
+    float cy = (float)(int)((float)h - chh - 96.0f * s);   // au-dessus de la ligne des messages
+    g_zp_x = cx; g_zp_y = cy; g_zp_w = cw; g_zp_h = chh;
+    g_zp_vis = 1;
+    cnt += push_card(&g_frame_arena, th, &CARD_POPUP, cx, cy, cw, chh, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);
+
+    // Titre et Annuler.
+    const char *cl = tr(STR_ZIP_CANCEL);
+    float bw = font_text_width(&g_font, cl) + 28.0f * s;
+    if (bw < 90.0f * s) bw = 90.0f * s;
+    char nm[300], title[600];
+    name_ellide(nm, sizeof(nm), leaf_of(pr.zip), cw - bw - 3.0f * pad - 140.0f * s);
+    if (g_zp_cancel_asked) snprintf(title, sizeof(title), "%s", tr(STR_ZIP_CANCELING));
+    else snprintf(title, sizeof(title), tr(pr.extract ? STR_ZIPX_WORKING : STR_ZIP_WORKING), nm);
+    float ty = cy + pad;
+    cnt += font_emit_text(&g_frame_arena, &g_font, title, cx + pad, ty + (bh - lh) * 0.5f, COL(th->text),
+                          cx, cy, cw - bw - 2.0f * pad, chh);
+    if (!g_zp_cancel_asked) {
+        int r = button_text(&g_frame_arena, &g_font, th, &BTN_SECONDARY, cx + cw - pad - bw, ty, bw, bh, cl, 0, 1.0f,
+                            0, 0, (float)w, (float)h, &cnt, 0);
+        if (r & BTN_HOVERED) g_hover_link = 1;
+        if (r & BTN_CLICKED) { fileops_zip_cancel(); g_zp_cancel_asked = 1; g_dirty = 1; }
+    }
+
+    // Barre et pourcentage.
+    float frac = pr.total ? (float)((double)pr.done / (double)pr.total) : 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    char pc[32];
+    snprintf(pc, sizeof(pc), tr(STR_ZIP_PERCENT), (int)(frac * 100.0f));
+    float pw = font_text_width(&g_font, "100 %") + 8.0f * s;
+    float by = ty + bh + 10.0f * s, bx = cx + pad, bwid = cw - 2.0f * pad - pw;
+    Color tr_ = th->text_faint; tr_.a = 0.25f;
+    cnt += push_rect(&g_frame_arena, bx, by, bwid, barh, COL(tr_), barh * 0.5f, cx, cy, cw, chh);
+    if (frac > 0.0f)
+        cnt += push_rect(&g_frame_arena, bx, by, bwid * frac < barh ? barh : bwid * frac, barh, COL(th->accent),
+                         barh * 0.5f, cx, cy, cw, chh);
+    cnt += font_emit_text(&g_frame_arena, &g_font, pc, cx + cw - pad - font_text_width(&g_font, pc),
+                          by + (barh - lh) * 0.5f, COL(th->text_dim), cx, cy, cw, chh);
+
+    // Fait / total, debit, temps restant.
+    char d1[32], d2[32], rate[32], eta[32], line[200];
+    double sec = (double)el / 1000.0, bps = sec > 0.0 ? (double)pr.done / sec : 0.0;
+    files_format_size(pr.done, d1, sizeof(d1));
+    files_format_size(pr.total, d2, sizeof(d2));
+    files_format_size((unsigned long long)bps, rate, sizeof(rate));
+    zp_dur(eta, sizeof(eta), bps > 0.0 && pr.total > pr.done ? (double)(pr.total - pr.done) / bps : 0.0);
+    snprintf(line, sizeof(line), tr(STR_ZIP_PROGRESS), d1, d2, rate, eta);
+    cnt += font_emit_text(&g_frame_arena, &g_font, line, cx + pad, by + barh + 10.0f * s, COL(th->text_dim),
+                          cx, cy, cw, chh);
+    g_dirty = 1;
+    return cnt;
 }
 
 // ============================== Resultat ==============================
@@ -731,7 +820,7 @@ void zipops_done(const FopDone *d) {
         return;
     }
     if (!d->ok) {
-        if (z->err == ZW_ERR_ABORT) return;
+        if (z->err == ZW_ERR_ABORT) { app_toast(tr(STR_ZIP_CANCELED), zl); return; }
         char why[700];
         zerr_why(z, why, sizeof(why));
         app_toast(tr(STR_ZIP_FAIL), zl, why);

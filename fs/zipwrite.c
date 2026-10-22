@@ -15,13 +15,26 @@
 
 #define ZW_PATH  1024
 #define ZW_BUF   (1u << 20)
-#define ZW_4G    0xFFFFFFFFull
+
+// ZIP64. Une taille ou une position qui ne tient pas sur 32 bits (>= 0xFFFFFFFF, valeur qui sert
+// de marqueur) est ecrite dans l'extra 0x0001 ; plus de 65 534 elements, ou un repertoire au-dela
+// de 4 Gio, demandent la fin de repertoire 64 bits. Seulement QUAND IL LE FAUT : une archive
+// ordinaire reste lisible par les outils qui ignorent Zip64. Les seuils sont des variables pour
+// que les tests produisent ces structures sur de petites archives (zipw_test_z64).
+static unsigned long long s_z64_at = 0xFFFFFFFFull;
+static unsigned           s_z64_n  = 0xFFFFu;
+void zipw_test_z64(unsigned long long at, unsigned entries) {
+    s_z64_at = at ? at : 0xFFFFFFFFull;
+    s_z64_n  = entries ? entries : 0xFFFFu;
+}
 
 static unsigned rd16(const unsigned char *p) { return (unsigned)p[0] | ((unsigned)p[1] << 8); }
 static unsigned rd32(const unsigned char *p) { return (unsigned)p[0] | ((unsigned)p[1] << 8) | ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24); }
 static void wr16(unsigned char *p, unsigned v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); }
 static void wr32(unsigned char *p, unsigned v) { wr16(p, v & 0xFFFF); wr16(p + 2, v >> 16); }
 static void wr64(unsigned char *p, unsigned long long v) { wr32(p, (unsigned)v); wr32(p + 4, (unsigned)(v >> 32)); }
+static unsigned long long rd64(const unsigned char *p) { return (unsigned long long)rd32(p) | ((unsigned long long)rd32(p + 4) << 32); }
+static unsigned z32(unsigned long long v) { return v >= s_z64_at ? 0xFFFFFFFFu : (unsigned)v; }
 
 // "\\?\" devant un chemin de lecteur : sans lui, rien au-dela de 260 caracteres.
 static int wpath(const char *utf8, wchar_t *w, int cap) {
@@ -147,7 +160,8 @@ static int copy_raw(Z *z, HANDLE from, unsigned long long off, unsigned long lon
 
 typedef struct {
     const unsigned char *rec;      // enregistrement central (dans le tampon cd source)
-    unsigned             nlen, xlen, clen, flags, csize, lho;
+    unsigned             nlen, xlen, clen, flags;
+    unsigned long long   csize, usize, lho;   // vraies valeurs (extra Zip64 compris)
     char                 name[ZW_PATH];   // UTF-8, sans '/' final
     int                  is_dir;
 } SrcEnt;
@@ -175,28 +189,53 @@ static int read_srcdir(HANDLE h, SrcDir *d) {
     for (long long i = (long long)tail - 22; i >= 0; i--)
         if (tb[i] == 0x50 && tb[i + 1] == 0x4B && tb[i + 2] == 0x05 && tb[i + 3] == 0x06) { ep = i; break; }
     if (ep < 0) { free(tb); return 0; }
-    unsigned nent = rd16(tb + ep + 10), cdsz = rd32(tb + ep + 12), cdoff = rd32(tb + ep + 16), cl = rd16(tb + ep + 20);
-    if (nent == 0xFFFFu || cdsz == 0xFFFFFFFFu || cdoff == 0xFFFFFFFFu || rd16(tb + ep + 4) != 0) { free(tb); return 0; }
+    unsigned long long nent = rd16(tb + ep + 10), cdsz = rd32(tb + ep + 12), cdoff = rd32(tb + ep + 16);
+    unsigned cl = rd16(tb + ep + 20);
+    int z64 = 0;
+    if (ep >= 20 && rd32(tb + ep - 20) == 0x07064b50u) {   // fin de repertoire Zip64
+        unsigned char r[56];
+        if (read_at(h, rd64(tb + ep - 20 + 8), r, 56) && rd32(r) == 0x06064b50u) {
+            nent = rd64(r + 32); cdsz = rd64(r + 40); cdoff = rd64(r + 48);
+            z64 = 1;
+        }
+    }
+    if ((!z64 && (nent == 0xFFFFu || cdsz == 0xFFFFFFFFu || cdoff == 0xFFFFFFFFu)) || rd16(tb + ep + 4) != 0 ||
+        cdsz > (unsigned long long)fsz.QuadPart || cdsz > (1ull << 30) || nent > cdsz / 46 + 1) { free(tb); return 0; }
     if ((unsigned long long)ep + 22 + cl <= tail && cl) {
         d->comment = (unsigned char *)malloc(cl);
         if (d->comment) { memcpy(d->comment, tb + ep + 22, cl); d->clen = cl; }
     }
     free(tb);
-    d->cd = (unsigned char *)malloc(cdsz ? cdsz : 1);
-    d->ent = (SrcEnt *)calloc(nent ? nent : 1, sizeof(SrcEnt));
-    if (!d->cd || !d->ent || !read_at(h, cdoff, d->cd, cdsz)) { srcdir_free(d); return 0; }
-    unsigned p = 0;
-    for (unsigned i = 0; i < nent; i++) {
+    d->cd = (unsigned char *)malloc(cdsz ? (size_t)cdsz : 1);
+    d->ent = (SrcEnt *)calloc(nent ? (size_t)nent : 1, sizeof(SrcEnt));
+    if (!d->cd || !d->ent || !read_at(h, cdoff, d->cd, (DWORD)cdsz)) { srcdir_free(d); return 0; }
+    unsigned long long p = 0;
+    for (unsigned long long i = 0; i < nent; i++) {
         if (p + 46 > cdsz || rd32(d->cd + p) != 0x02014b50u) { srcdir_free(d); return 0; }
         SrcEnt *s = &d->ent[d->n];
         s->rec   = d->cd + p;
         s->flags = rd16(s->rec + 8);
         s->csize = rd32(s->rec + 20);
+        s->usize = rd32(s->rec + 24);
         s->nlen  = rd16(s->rec + 28);
         s->xlen  = rd16(s->rec + 30);
         s->clen  = rd16(s->rec + 32);
         s->lho   = rd32(s->rec + 42);
         if (p + 46 + s->nlen + s->xlen + s->clen > cdsz) { srcdir_free(d); return 0; }
+        {   // Zip64 : les champs a 0xFFFFFFFF sont dans l'extra 0x0001, dans cet ordre.
+            const unsigned char *x = s->rec + 46 + s->nlen, *xe = x + s->xlen;
+            while (xe - x >= 4) {
+                unsigned tag = rd16(x), sz = rd16(x + 2);
+                const unsigned char *q = x + 4, *qe = q + sz;
+                if (qe > xe) break;
+                if (tag == 0x0001) {
+                    if (s->usize == 0xFFFFFFFFu && qe - q >= 8) { s->usize = rd64(q); q += 8; }
+                    if (s->csize == 0xFFFFFFFFu && qe - q >= 8) { s->csize = rd64(q); q += 8; }
+                    if (s->lho   == 0xFFFFFFFFu && qe - q >= 8) { s->lho   = rd64(q); q += 8; }
+                }
+                x = x + 4 + sz;
+            }
+        }
         zip_name_utf8(s->rec + 46, s->nlen, s->flags, s->name, sizeof(s->name));
         size_t l = strlen(s->name);
         if (l && s->name[l - 1] == '/') { s->is_dir = 1; s->name[l - 1] = 0; }
@@ -221,14 +260,18 @@ static int keep_entry(Z *z, HANDLE from, const SrcEnt *s, const char *newname) {
     if (!read_at(from, s->lho, lh, 30) || rd32(lh) != 0x04034b50u) { z->err = ZW_ERR_SRC; return 0; }
     unsigned lnlen = rd16(lh + 26), lxlen = rd16(lh + 28);
     unsigned long long data = (unsigned long long)s->lho + 30 + lnlen + lxlen;
-    // Descripteur de donnees (bit 3) : 12 octets, 16 avec sa signature facultative.
+    // Descripteur de donnees (bit 3) : CRC + deux tailles, sur 4 octets -- ou 8 pour une entree
+    // Zip64 (son en-tete local porte l'extra 0x0001) --, plus une signature facultative.
     unsigned desc = 0;
     if (s->flags & 8u) {
+        int l64 = 0;
+        unsigned char lx[512];
+        if (lxlen && lxlen <= sizeof(lx) && read_at(from, s->lho + 30 + lnlen, lx, lxlen))
+            for (unsigned k = 0; k + 4 <= lxlen; k += 4u + rd16(lx + k + 2)) if (rd16(lx + k) == 0x0001) l64 = 1;
         unsigned char dd[4];
-        desc = (read_at(from, data + s->csize, dd, 4) && rd32(dd) == 0x08074b50u) ? 16 : 12;
+        desc = (l64 ? 20u : 12u) + ((read_at(from, data + s->csize, dd, 4) && rd32(dd) == 0x08074b50u) ? 4u : 0u);
     }
     unsigned long long lho = z->out.pos;
-    if (lho >= ZW_4G) { z->err = ZW_ERR_BIG; return 0; }
     if (!newname) {
         if (!copy_raw(z, from, s->lho, (data - s->lho) + s->csize + desc)) return 0;
     } else {
@@ -242,20 +285,45 @@ static int keep_entry(Z *z, HANDLE from, const SrcEnt *s, const char *newname) {
         if (!copy_raw(z, from, s->lho + 30 + lnlen, lxlen)) return 0;
         if (!copy_raw(z, from, data, (unsigned long long)s->csize + desc)) return 0;
     }
-    // Enregistrement central recopie ; position (et nom) mis a jour.
+    // Enregistrement central recopie ; position (et nom) mis a jour. Son extra Zip64 est REFAIT :
+    // la position a change, et une entree qui n'en avait pas besoin peut en avoir besoin
+    // maintenant (archive qui a grossi au-dela de 4 Gio) -- ou plus besoin du tout.
     unsigned char rec[46];
     memcpy(rec, s->rec, 46);
-    wr32(rec + 42, (unsigned)lho);
-    if (!newname) {
-        if (!cd_add(z, rec, 46) || !cd_add(z, s->rec + 46, s->nlen + s->xlen + s->clen)) return 0;
-    } else {
-        char nm[ZW_PATH + 2];
+    char nm[ZW_PATH + 2];
+    size_t nl;
+    if (newname) {
         snprintf(nm, sizeof(nm), "%s%s", newname, s->is_dir ? "/" : "");
-        size_t nl = strlen(nm);
+        nl = strlen(nm);
         wr16(rec + 8, rd16(rec + 8) | 0x800u);
-        wr16(rec + 28, (unsigned)nl);
-        if (!cd_add(z, rec, 46) || !cd_add(z, nm, nl) || !cd_add(z, s->rec + 46 + s->nlen, s->xlen + s->clen)) return 0;
+    } else {
+        nl = s->nlen < sizeof(nm) ? s->nlen : sizeof(nm) - 1;
+        memcpy(nm, s->rec + 46, nl);
     }
+    unsigned char x64[28];
+    unsigned nx = 0;
+    if (s->usize >= s_z64_at) { wr64(x64 + 4 + nx, s->usize); nx += 8; }
+    if (s->csize >= s_z64_at) { wr64(x64 + 4 + nx, s->csize); nx += 8; }
+    if (lho      >= s_z64_at) { wr64(x64 + 4 + nx, lho);      nx += 8; }
+    wr32(rec + 20, z32(s->csize));
+    wr32(rec + 24, z32(s->usize));
+    wr32(rec + 42, z32(lho));
+    if (nx) { wr16(x64, 0x0001); wr16(x64 + 2, nx); nx += 4; if (rd16(rec + 6) < 45) wr16(rec + 6, 45); }
+    // Les autres extras restent, l'ancien 0x0001 part.
+    unsigned char keep[65536];
+    unsigned kn = 0;
+    const unsigned char *x = s->rec + 46 + s->nlen, *xe = x + s->xlen;
+    while (xe - x >= 4) {
+        unsigned tag = rd16(x), sz = rd16(x + 2);
+        if (x + 4 + sz > xe) break;
+        if (tag != 0x0001) { memcpy(keep + kn, x, 4 + sz); kn += 4 + sz; }
+        x += 4 + sz;
+    }
+    if (kn + nx > 0xFFFFu) { z->err = ZW_ERR_BIG; return 0; }
+    wr16(rec + 28, (unsigned)nl);
+    wr16(rec + 30, kn + nx);
+    if (!cd_add(z, rec, 46) || !cd_add(z, nm, nl) || (nx && !cd_add(z, x64, nx)) || (kn && !cd_add(z, keep, kn)) ||
+        !cd_add(z, s->rec + 46 + s->nlen + s->xlen, s->clen)) return 0;
     z->nent++;
     return 1;
 }
@@ -291,6 +359,7 @@ typedef struct {
     unsigned           method, crc, date, tim, attr;
     unsigned long long csize, usize, lho;
     FILETIME           mt, at, ct;
+    int                z64local;            // l'en-tete local porte les tailles en Zip64
 } NewEnt;
 
 static void ntfs_extra(unsigned char *x, const NewEnt *n) {
@@ -302,40 +371,50 @@ static void ntfs_extra(unsigned char *x, const NewEnt *n) {
     wr64(x + 28, ((unsigned long long)n->ct.dwHighDateTime << 32) | n->ct.dwLowDateTime);
 }
 
+// En-tete local. Un fichier de 4 Gio ou plus y porte ses tailles en Zip64 (extra 0x0001 :
+// taille, puis taille compressee), recrites apres les donnees comme les champs 32 bits.
 static int write_local(Z *z, NewEnt *n) {
-    if (z->out.pos >= ZW_4G) { z->err = ZW_ERR_BIG; return 0; }
     n->lho = z->out.pos;
-    unsigned char h[30], x[36];
+    n->z64local = n->usize >= s_z64_at;
+    unsigned char h[30], x[56];
+    unsigned xl = 36;
     wr32(h, 0x04034b50u);
-    wr16(h + 4, n->method == 8 || n->name[n->nlen - 1] == '/' ? 20 : 10);
+    wr16(h + 4, n->z64local ? 45 : n->method == 8 || n->name[n->nlen - 1] == '/' ? 20 : 10);
     wr16(h + 6, 0x800);
     wr16(h + 8, n->method);
     wr16(h + 10, n->tim); wr16(h + 12, n->date);
-    wr32(h + 14, n->crc); wr32(h + 18, (unsigned)n->csize); wr32(h + 22, (unsigned)n->usize);
-    wr16(h + 26, (unsigned)n->nlen); wr16(h + 28, 36);
+    wr32(h + 14, n->crc);
+    wr32(h + 18, n->z64local ? 0xFFFFFFFFu : (unsigned)n->csize);
+    wr32(h + 22, n->z64local ? 0xFFFFFFFFu : (unsigned)n->usize);
     ntfs_extra(x, n);
-    if (!wo_write(&z->out, h, 30) || !wo_write(&z->out, n->name, n->nlen) || !wo_write(&z->out, x, 36)) {
+    if (n->z64local) { wr16(x + 36, 0x0001); wr16(x + 38, 16); wr64(x + 40, n->usize); wr64(x + 48, n->csize); xl = 56; }
+    wr16(h + 26, (unsigned)n->nlen); wr16(h + 28, xl);
+    if (!wo_write(&z->out, h, 30) || !wo_write(&z->out, n->name, n->nlen) || !wo_write(&z->out, x, xl)) {
         z->err = ZW_ERR_WRITE; return 0;
     }
     return 1;
 }
 
 static int write_central(Z *z, const NewEnt *n) {
-    if (z->nent >= 0xFFFFu) { z->err = ZW_ERR_BIG; return 0; }
-    unsigned char c[46], x[36];
+    unsigned char c[46], x[64];
+    unsigned nx = 0;   // extra Zip64 : seulement les champs qui ne tiennent pas, dans cet ordre
+    if (n->usize >= s_z64_at) { wr64(x + 40 + nx, n->usize); nx += 8; }
+    if (n->csize >= s_z64_at) { wr64(x + 40 + nx, n->csize); nx += 8; }
+    if (n->lho   >= s_z64_at) { wr64(x + 40 + nx, n->lho);   nx += 8; }
     wr32(c, 0x02014b50u);
-    wr16(c + 4, 20);   // cree par : MS-DOS (attributs Windows dans les attributs externes), version 2.0
-    wr16(c + 6, n->method == 8 || n->name[n->nlen - 1] == '/' ? 20 : 10);
+    wr16(c + 4, nx ? 45 : 20);   // cree par : MS-DOS (attributs Windows dans les attributs externes), 2.0 ou 4.5 (Zip64)
+    wr16(c + 6, nx ? 45 : n->method == 8 || n->name[n->nlen - 1] == '/' ? 20 : 10);
     wr16(c + 8, 0x800);
     wr16(c + 10, n->method);
     wr16(c + 12, n->tim); wr16(c + 14, n->date);
-    wr32(c + 16, n->crc); wr32(c + 20, (unsigned)n->csize); wr32(c + 24, (unsigned)n->usize);
-    wr16(c + 28, (unsigned)n->nlen); wr16(c + 30, 36); wr16(c + 32, 0);
+    wr32(c + 16, n->crc); wr32(c + 20, z32(n->csize)); wr32(c + 24, z32(n->usize));
+    ntfs_extra(x, n);
+    if (nx) { wr16(x + 36, 0x0001); wr16(x + 38, nx); nx += 4; }
+    wr16(c + 28, (unsigned)n->nlen); wr16(c + 30, 36 + nx); wr16(c + 32, 0);
     wr16(c + 34, 0); wr16(c + 36, 0);
     wr32(c + 38, n->attr);
-    wr32(c + 42, (unsigned)n->lho);
-    ntfs_extra(x, n);
-    if (!cd_add(z, c, 46) || !cd_add(z, n->name, n->nlen) || !cd_add(z, x, 36)) return 0;
+    wr32(c + 42, z32(n->lho));
+    if (!cd_add(z, c, 46) || !cd_add(z, n->name, n->nlen) || !cd_add(z, x, 36 + nx)) return 0;
     z->nent++;
     return 1;
 }
@@ -383,7 +462,6 @@ static int add_file(Z *z, const char *disk, const char *dest, const WIN32_FILE_A
     if (h == INVALID_HANDLE_VALUE) { z->err = ZW_ERR_READ; set_errpath(z, disk); return 0; }
     LARGE_INTEGER sz;
     if (!GetFileSizeEx(h, &sz)) { CloseHandle(h); z->err = ZW_ERR_READ; set_errpath(z, disk); return 0; }
-    if ((unsigned long long)sz.QuadPart >= ZW_4G) { CloseHandle(h); z->err = ZW_ERR_BIG; set_errpath(z, disk); return 0; }
     NewEnt n;
     memset(&n, 0, sizeof(n));
     snprintf(n.name, sizeof(n.name), "%s", dest);
@@ -415,12 +493,20 @@ static int add_file(Z *z, const char *disk, const char *dest, const WIN32_FILE_A
     n.usize = f.n;
     n.csize = z->out.pos - data;
     n.crc = f.crc;
-    if (n.csize >= ZW_4G || z->out.pos >= ZW_4G) { z->err = ZW_ERR_BIG; return 0; }
+    // En-tete local ecrit en 32 bits, mais le fichier a grossi pendant la lecture au-dela de ce
+    // qu'il peut dire : refus plutot qu'une entree fausse.
+    if (!n.z64local && (n.csize >= s_z64_at || n.usize >= s_z64_at)) { z->err = ZW_ERR_BIG; set_errpath(z, disk); return 0; }
     unsigned char fix[16];
     wr16(fix, n.method);
     if (!wo_patch(&z->out, n.lho + 8, fix, 2)) { z->err = ZW_ERR_WRITE; return 0; }
-    wr32(fix, n.crc); wr32(fix + 4, (unsigned)n.csize); wr32(fix + 8, (unsigned)n.usize);
+    wr32(fix, n.crc);
+    wr32(fix + 4, n.z64local ? 0xFFFFFFFFu : (unsigned)n.csize);
+    wr32(fix + 8, n.z64local ? 0xFFFFFFFFu : (unsigned)n.usize);
     if (!wo_patch(&z->out, n.lho + 14, fix, 12)) { z->err = ZW_ERR_WRITE; return 0; }
+    if (n.z64local) {
+        wr64(fix, n.usize); wr64(fix + 8, n.csize);
+        if (!wo_patch(&z->out, n.lho + 30 + n.nlen + 36 + 4, fix, 16)) { z->err = ZW_ERR_WRITE; return 0; }
+    }
     return write_central(z, &n);
 }
 
@@ -611,6 +697,8 @@ int zipw_apply(const ZipEdit *e, char *errpath, size_t errcap) {
                 set_errpath(&z, e->xzip);
             } else { xs = &xd; own = 1; }
         }
+        for (int k = 0; k < e->nx; k++)   // ce qui va etre recopie compte dans l'avancement
+            for (int i = 0; i < xs->n; i++) if (under(xs->ent[i].name, e->xfrom[k])) z.total += xs->ent[i].csize;
         for (int k = 0; k < e->nx && !z.err; k++) {
             int found = 0;
             for (int i = 0; i < xs->n && !z.err; i++) {
@@ -630,19 +718,28 @@ int zipw_apply(const ZipEdit *e, char *errpath, size_t errcap) {
     // 3. Repertoire central et fin de repertoire (commentaire d'origine conserve).
     if (!z.err) {
         unsigned long long cdoff = z.out.pos;
-        if (cdoff + z.cdn >= ZW_4G || z.nent > 0xFFFFu) z.err = ZW_ERR_BIG;
-        else {
-            unsigned char eocd[22];
-            wr32(eocd, 0x06054b50u);
-            wr16(eocd + 4, 0); wr16(eocd + 6, 0);
-            wr16(eocd + 8, z.nent); wr16(eocd + 10, z.nent);
-            wr32(eocd + 12, (unsigned)z.cdn); wr32(eocd + 16, (unsigned)cdoff);
-            wr16(eocd + 20, sd.clen);
-            if (!wo_write(&z.out, z.cd, z.cdn) || !wo_write(&z.out, eocd, 22) ||
-                (sd.clen && !wo_write(&z.out, sd.comment, sd.clen)) || !wo_flush(&z.out) ||
-                !FlushFileBuffers(z.out.h))
-                z.err = ZW_ERR_WRITE;
+        // Fin de repertoire Zip64 (+ son localisateur) quand un nombre ne tient pas dans la
+        // classique ; celle-ci porte alors des marqueurs, comme le veut le format.
+        int z64 = z.nent >= s_z64_n || cdoff >= s_z64_at || z.cdn >= s_z64_at;
+        unsigned char eocd[22], e64[56 + 20];
+        if (z64) {
+            unsigned long long at = cdoff + z.cdn;
+            wr32(e64, 0x06064b50u); wr64(e64 + 4, 44);
+            wr16(e64 + 12, 45); wr16(e64 + 14, 45);
+            wr32(e64 + 16, 0); wr32(e64 + 20, 0);
+            wr64(e64 + 24, z.nent); wr64(e64 + 32, z.nent);
+            wr64(e64 + 40, z.cdn); wr64(e64 + 48, cdoff);
+            wr32(e64 + 56, 0x07064b50u); wr32(e64 + 60, 0); wr64(e64 + 64, at); wr32(e64 + 72, 1);
         }
+        wr32(eocd, 0x06054b50u);
+        wr16(eocd + 4, 0); wr16(eocd + 6, 0);
+        wr16(eocd + 8, z64 ? 0xFFFFu : z.nent); wr16(eocd + 10, z64 ? 0xFFFFu : z.nent);
+        wr32(eocd + 12, z64 ? 0xFFFFFFFFu : (unsigned)z.cdn); wr32(eocd + 16, z64 ? 0xFFFFFFFFu : (unsigned)cdoff);
+        wr16(eocd + 20, sd.clen);
+        if (!wo_write(&z.out, z.cd, z.cdn) || (z64 && !wo_write(&z.out, e64, sizeof(e64))) || !wo_write(&z.out, eocd, 22) ||
+            (sd.clen && !wo_write(&z.out, sd.comment, sd.clen)) || !wo_flush(&z.out) ||
+            !FlushFileBuffers(z.out.h))
+            z.err = ZW_ERR_WRITE;
     }
 done:
     if (z.out.h) CloseHandle(z.out.h);

@@ -1393,6 +1393,46 @@ static void fop_tree_drop(const char *utf8) {
 
 static int fop_zip_edit(FopZip *z);
 
+// --- Avancement et abandon du travail d'archive en cours ---
+static volatile LONG     s_zp_active, s_zp_cancel, s_zp_extract;
+static volatile LONG64   s_zp_done, s_zp_total;
+static ULONGLONG         s_zp_t0;
+static char              s_zp_zip[1024];
+static CRITICAL_SECTION  s_zp_lock;
+static INIT_ONCE         s_zp_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK zp_init(PINIT_ONCE io, void *p, void **c) { (void)io; (void)p; (void)c; InitializeCriticalSection(&s_zp_lock); return TRUE; }
+
+static int zp_tick(void *ctx, unsigned long long done, unsigned long long total) {
+    (void)ctx;
+    InterlockedExchange64(&s_zp_done, (LONG64)done);
+    InterlockedExchange64(&s_zp_total, (LONG64)total);
+    return !s_zp_cancel;
+}
+
+int fileops_zip_progress(FopZipProgress *o) {
+    if (!s_zp_active) return 0;
+    InitOnceExecuteOnce(&s_zp_once, zp_init, NULL, NULL);
+    EnterCriticalSection(&s_zp_lock);
+    int on = s_zp_active != 0;
+    if (on) {
+        o->extract = s_zp_extract;
+        o->done = (unsigned long long)s_zp_done;
+        o->total = (unsigned long long)s_zp_total;
+        o->t0 = s_zp_t0;
+        snprintf(o->zip, sizeof(o->zip), "%s", s_zp_zip);
+    }
+    LeaveCriticalSection(&s_zp_lock);
+    return on;
+}
+
+void fileops_zip_cancel(void) { InterlockedExchange(&s_zp_cancel, 1); }
+
+void fileops_zip_shutdown(DWORD ms) {
+    if (!s_zp_active) return;
+    fileops_zip_cancel();
+    for (DWORD w = 0; w < ms && s_zp_active; w += 10) Sleep(10);
+}
+
 // EXTRACTION. Tout s'ecrit d'abord dans un dossier de PASSAGE cache, DANS le dossier d'arrivee :
 // meme volume, donc la mise en place n'est qu'un renommage, et les fichiers heritent des droits
 // de leur vrai dossier (passer par %TEMP% leur aurait laisse ceux du profil). Une erreur au milieu
@@ -1427,6 +1467,7 @@ static int fop_zip_extract(FopZip *z, HWND owner) {
     ZipExtract x;
     memset(&x, 0, sizeof(x));
     x.zip = z->zip;
+    x.tick = zp_tick;
     x.inner = (const char *const *)z->ex_src.v;
     x.out = (const char *const *)outs.v;
     x.n = outs.n < n ? outs.n : n;
@@ -1480,8 +1521,19 @@ static int fop_zip_extract(FopZip *z, HWND owner) {
 
 static int fop_zip(FopZip *z, HWND owner) {
     if (z->restore) return fop_zip_restore(z);
-    if (z->extract) return fop_zip_extract(z, owner);
-    return fop_zip_edit(z);
+    InitOnceExecuteOnce(&s_zp_once, zp_init, NULL, NULL);
+    EnterCriticalSection(&s_zp_lock);
+    snprintf(s_zp_zip, sizeof(s_zp_zip), "%s", z->zip);
+    s_zp_extract = z->extract;
+    s_zp_t0 = GetTickCount64();
+    InterlockedExchange64(&s_zp_done, 0);
+    InterlockedExchange64(&s_zp_total, 0);
+    InterlockedExchange(&s_zp_cancel, 0);
+    InterlockedExchange(&s_zp_active, 1);
+    LeaveCriticalSection(&s_zp_lock);
+    int ok = z->extract ? fop_zip_extract(z, owner) : fop_zip_edit(z);
+    InterlockedExchange(&s_zp_active, 0);
+    return ok;
 }
 
 static int fop_zip_edit(FopZip *z) {
@@ -1499,6 +1551,7 @@ static int fop_zip_edit(FopZip *z) {
     e.xzip = z->xzip[0] ? z->xzip : NULL;
     e.xfrom = (const char *const *)z->x_from.v;      e.xto = (const char *const *)z->x_to.v;
     e.nx = z->x_from.n < z->x_to.n ? z->x_from.n : z->x_to.n;
+    e.tick = zp_tick;
     char bak[1024] = "", dir[900];
     if (!z->create && zip_undo_dir(dir, sizeof(dir))) {
         snprintf(bak, sizeof(bak), "%s\\%lu-%ld.zip", dir, GetCurrentProcessId(), InterlockedIncrement(&g_zip_seq));
@@ -1519,6 +1572,7 @@ static int fop_zip_edit(FopZip *z) {
         memset(&r, 0, sizeof(r));
         r.zip = z->xzip;
         r.del = e.xfrom; r.ndel = e.nx;
+        r.tick = zp_tick;
         char bak2[1024] = "";
         if (zip_undo_dir(dir, sizeof(dir))) {
             snprintf(bak2, sizeof(bak2), "%s\\%lu-%ld.zip", dir, GetCurrentProcessId(), InterlockedIncrement(&g_zip_seq));

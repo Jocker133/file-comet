@@ -14603,6 +14603,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     }
 
     count += saferename_draw(th, w, h);
+    count += zipops_progress_draw(th, w, h);   // sous la carte de conflit : une question passe devant
     count += zipops_card_draw(th, w, h);
     if (g_bm_confirm && g_bm_confirm_idx >= 0 && g_bm_confirm_idx < g_bm_n) {
         float px, py, pw, ph, ox, oy, ow, oh, ax, ay, aw, ah;
@@ -16150,7 +16151,7 @@ static void fc_popups_register(void) {
 
 // Le survol et la molette s'arretent ici : sur un popup, sous un popup modal, ou sur le popup de
 // taille d'affichage (affiche au survol, il n'a pas d'ouverture a gerer).
-static int fc_hover_blocked(void) { return popup_blocks() || mouse_over_viewpop(); }
+static int fc_hover_blocked(void) { return popup_blocks() || mouse_over_viewpop() || zipops_progress_over(); }
 
 // Position de la fenetre a l'ecran, pour la regle de la bande de titre (cf. popup.h).
 static void fc_popup_title_resolve(HWND hwnd) {
@@ -16285,9 +16286,9 @@ static void searchgone_kick(void) {
 }
 
 static double fc_deadline_ms(void) {
-    double v[3] = { insp_due_in_ms(), refresh_due_in_ms(), inspector_due_in_ms() };
+    double v[4] = { insp_due_in_ms(), refresh_due_in_ms(), inspector_due_in_ms(), zipops_progress_due_ms() };
     double best = -1.0;
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < 4; i++)
         if (v[i] >= 0.0 && (best < 0.0 || v[i] < best)) best = v[i];
     return best;
 }
@@ -16548,6 +16549,7 @@ int main(int argc, char **argv) {
 
     watcher_stop();
     gitstat_stop();
+    fileops_zip_shutdown(3000);   // une ecriture d'archive en cours lache, sans rien laisser derriere
     fileops_zip_cleanup(1);   // les sauvegardes d'annulation de CE processus n'ont plus d'usage
     // Les jobs du pool (listing, tailles, recherche) ecrivent dans g_size_queue et la boite
     // aux lettres du scan, sous les sections critiques ci-dessous. Les detruire pendant qu'un

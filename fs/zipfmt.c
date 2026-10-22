@@ -297,6 +297,7 @@ static unsigned int rd16(const unsigned char *p) { return (unsigned int)p[0] | (
 static unsigned int rd32(const unsigned char *p) {
     return (unsigned int)p[0] | ((unsigned int)p[1] << 8) | ((unsigned int)p[2] << 16) | ((unsigned int)p[3] << 24);
 }
+static unsigned long long rd64(const unsigned char *p) { return (unsigned long long)rd32(p) | ((unsigned long long)rd32(p + 4) << 32); }
 
 static int zip_read_at(HANDLE h, unsigned long long off, void *buf, unsigned int len) {
     LARGE_INTEGER li; li.QuadPart = (LONGLONG)off;
@@ -343,21 +344,34 @@ int zip_open(const char *path_utf8, ZipArchive *za) {
     for (long long i = (long long)tail - 22; i >= 0; i--)
         if (tb[i] == 0x50 && tb[i + 1] == 0x4B && tb[i + 2] == 0x05 && tb[i + 3] == 0x06) { ep = i; break; }
     if (ep < 0) { free(tb); CloseHandle(h); return 0; }
-    unsigned int n_entries = rd16(tb + ep + 10);
-    unsigned int cd_size   = rd32(tb + ep + 12);
-    unsigned int cd_off    = rd32(tb + ep + 16);
+    unsigned long long n_entries = rd16(tb + ep + 10);
+    unsigned long long cd_size   = rd32(tb + ep + 12);
+    unsigned long long cd_off    = rd32(tb + ep + 16);
+    // ZIP64 : un LOCALISATEUR ("PK\6\7") juste avant la fin de repertoire classique designe la
+    // fin de repertoire 64 bits, qui porte les vrais nombres (plus de 65 535 elements, repertoire
+    // au-dela de 4 Gio). Sans lui, des marqueurs 0xFFFF/0xFFFFFFFF ne se lisent pas : refus.
+    int z64 = 0;
+    if (ep >= 20 && rd32(tb + ep - 20) == 0x07064b50u) {
+        unsigned char r[56];
+        if (zip_read_at(h, rd64(tb + ep - 20 + 8), r, 56) && rd32(r) == 0x06064b50u) {
+            n_entries = rd64(r + 32); cd_size = rd64(r + 40); cd_off = rd64(r + 48);
+            z64 = 1;
+        }
+    }
     free(tb);
-    // Zip64 (marqueurs 0xFFFF/0xFFFFFFFF) : pas gere en v1 -- refus propre.
-    if (n_entries == 0xFFFFu || cd_off == 0xFFFFFFFFu || cd_size == 0xFFFFFFFFu) { CloseHandle(h); return 0; }
+    if (!z64 && (n_entries == 0xFFFFu || cd_off == 0xFFFFFFFFu || cd_size == 0xFFFFFFFFu)) { CloseHandle(h); return 0; }
+    // Garde-fous : un repertoire plus grand que le fichier, ou plus d'entrees qu'il n'en tient
+    // (46 octets au moins chacune), ne decrit pas une vraie archive.
+    if (cd_size > (unsigned long long)fsz.QuadPart || cd_size > (1ull << 30) || n_entries > cd_size / 46 + 1) { CloseHandle(h); return 0; }
 
-    unsigned char *cd = (unsigned char *)malloc(cd_size ? cd_size : 1);
-    if (!cd || !zip_read_at(h, cd_off, cd, cd_size)) { free(cd); CloseHandle(h); return 0; }
+    unsigned char *cd = (unsigned char *)malloc(cd_size ? (size_t)cd_size : 1);
+    if (!cd || !zip_read_at(h, cd_off, cd, (unsigned int)cd_size)) { free(cd); CloseHandle(h); return 0; }
 
-    ZipEntry *ents = (ZipEntry *)calloc(n_entries ? n_entries : 1, sizeof(ZipEntry));
+    ZipEntry *ents = (ZipEntry *)calloc(n_entries ? (size_t)n_entries : 1, sizeof(ZipEntry));
     if (!ents) { free(cd); CloseHandle(h); return 0; }
     int n = 0;
-    unsigned int p = 0;
-    while (n < (int)n_entries && p + 46 <= cd_size) {
+    unsigned long long p = 0;
+    while ((unsigned long long)n < n_entries && p + 46 <= cd_size) {
         if (!(cd[p] == 0x50 && cd[p + 1] == 0x4B && cd[p + 2] == 0x01 && cd[p + 3] == 0x02)) break;
         unsigned int flags  = rd16(cd + p + 8);
         unsigned int method = rd16(cd + p + 10);
@@ -392,19 +406,27 @@ int zip_open(const char *path_utf8, ZipArchive *za) {
             if (DosDateTimeToFileTime((WORD)ddate, (WORD)dtime, &ft) && LocalFileTimeToFileTime(&ft, &utc))
                 e->mtime = ((unsigned long long)utc.dwHighDateTime << 32) | utc.dwLowDateTime;
             const unsigned char *x = cd + p + 46 + nlen, *xe = x + xlen;
+            int ntfs = 0;
             if (p + 46 + nlen + xlen <= cd_size) {
                 while (xe - x >= 4) {
                     unsigned int tag = rd16(x), sz = rd16(x + 2);
                     const unsigned char *d = x + 4;
                     if ((unsigned long long)(xe - d) < sz) break;
                     if (tag == 0x000A && sz >= 32 && rd16(d + 4) == 0x0001 && rd16(d + 6) >= 24) {
-                        unsigned long long t = (unsigned long long)rd32(d + 8) | ((unsigned long long)rd32(d + 12) << 32);
-                        if (t) e->mtime = t;
-                        break;
+                        unsigned long long t = rd64(d + 8);
+                        if (t) { e->mtime = t; ntfs = 1; }
                     }
-                    if (tag == 0x5455 && sz >= 5 && (d[0] & 1)) {
+                    if (tag == 0x5455 && sz >= 5 && (d[0] & 1) && !ntfs) {
                         unsigned long long t = (unsigned long long)rd32(d + 1);
                         e->mtime = t * 10000000ull + 116444736000000000ull;
+                    }
+                    // ZIP64 : les champs a 0xFFFFFFFF de l'enregistrement sont ici, sur 64 bits,
+                    // dans cet ordre et seulement eux.
+                    if (tag == 0x0001) {
+                        const unsigned char *q = d, *qe = d + sz;
+                        if (usize == 0xFFFFFFFFu && qe - q >= 8) { e->usize = rd64(q); q += 8; }
+                        if (csize == 0xFFFFFFFFu && qe - q >= 8) { e->csize = rd64(q); q += 8; }
+                        if (lho   == 0xFFFFFFFFu && qe - q >= 8) { e->lho   = rd64(q); q += 8; }
                     }
                     x = d + sz;
                 }

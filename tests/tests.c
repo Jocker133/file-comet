@@ -3553,9 +3553,9 @@ static void test_zipextract(void) {
 }
 
 // --- Copie d'archive a archive (zipw_apply : xzip/xfrom/xto), donnees recopiees brutes ---
-static unsigned zc_csize(const char *zip, const char *name) {
+static unsigned long long zc_csize(const char *zip, const char *name) {
     ZipArchive za;
-    unsigned r = 0xFFFFFFFFu;
+    unsigned long long r = 0xFFFFFFFFu;
     if (!zip_open(zip, &za)) return r;
     for (int i = 0; i < za.count; i++) if (_stricmp(za.entries[i].name, name) == 0) { r = za.entries[i].csize; break; }
     zip_close(&za);
@@ -3623,6 +3623,133 @@ static void test_zipcopy(void) {
     CHECK_EQ(zw_read_entry(zb, "copie/c.txt", got, sizeof(got)), 4);
 
     DeleteFileA(a); DeleteFileA(c); DeleteFileA(za_); DeleteFileA(zb);
+    RemoveDirectoryA(sub); RemoveDirectoryA(dir);
+}
+
+// --- Zip64 (fs/zipfmt.c + fs/zipwrite.c). Seuils abaisses : les structures 64 bits (extras
+// 0x0001 locaux et centraux, fin de repertoire 64 bits) sur de petites archives. ---
+static int zz_has_z64_eocd(const char *zip) {
+    FILE *f = fopen(zip, "rb");
+    if (!f) return -1;
+    static unsigned char tail[4096];
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f), from = sz > (long)sizeof(tail) ? sz - (long)sizeof(tail) : 0;
+    fseek(f, from, SEEK_SET);
+    size_t n = fread(tail, 1, sizeof(tail), f);
+    fclose(f);
+    for (size_t i = 0; i + 4 <= n; i++)
+        if (tail[i] == 'P' && tail[i + 1] == 'K' && tail[i + 2] == 6 && tail[i + 3] == 7) return 1;
+    return 0;
+}
+
+static void test_zip64(void) {
+    char dir[MAX_PATH], big[MAX_PATH], sub[MAX_PATH], zip[MAX_PATH], zb[MAX_PATH], out[MAX_PATH];
+    if (!GetTempPathA(MAX_PATH, dir)) return;
+    strcat_s(dir, sizeof(dir), "fc_zip64");
+    CreateDirectoryA(dir, NULL);
+    snprintf(big, sizeof(big), "%s\\gros.txt", dir);
+    snprintf(sub, sizeof(sub), "%s\\lot", dir);
+    snprintf(zip, sizeof(zip), "%s\\z64.zip", dir);
+    snprintf(zb, sizeof(zb), "%s\\autre.zip", dir);
+    snprintf(out, sizeof(out), "%s\\sortie", dir);
+    DeleteFileA(zip); DeleteFileA(zb);
+    CreateDirectoryA(sub, NULL);
+    static char data[3000], got[3000];
+    for (size_t i = 0; i < sizeof(data); i++) data[i] = (char)('a' + (i * 7) % 26);
+    CHECK(zw_write_file(big, data, sizeof(data)));
+    char f8[MAX_PATH];
+    for (int i = 0; i < 8; i++) {
+        snprintf(f8, sizeof(f8), "%s\\f%d.txt", sub, i);
+        CHECK(zw_write_file(f8, data, (size_t)(10 + i)));
+    }
+    char err[512];
+    ZipEdit e;
+
+    // Creation : tout depasse les seuils -- tailles (gros.txt), positions, nombre d'elements.
+    zipw_test_z64(100, 5);
+    ZipAdd add[2] = { { big, "gros.txt" }, { sub, "lot" } };
+    memset(&e, 0, sizeof(e));
+    e.zip = zip; e.create = 1; e.add = add; e.nadd = 2;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+    CHECK_EQ(zz_has_z64_eocd(zip), 1);
+    {
+        ZipArchive za;
+        CHECK(zip_open(zip, &za));
+        CHECK_EQ(za.count, 10);   // gros.txt, lot/, 8 fichiers
+        int found = 0;
+        for (int i = 0; i < za.count; i++)
+            if (strcmp(za.entries[i].name, "lot/f7.txt") == 0) { found = 1; CHECK(za.entries[i].lho > 100); CHECK(za.entries[i].usize == 17); }
+        CHECK(found);
+        zip_close(&za);
+    }
+    CHECK_EQ(zw_read_entry(zip, "gros.txt", got, sizeof(got)), (long long)sizeof(data));
+    CHECK(memcmp(got, data, sizeof(data)) == 0);
+    CHECK_EQ(zw_read_entry(zip, "lot/f3.txt", got, sizeof(got)), 13);
+
+    // Modification : la relecture du repertoire (extras 0x0001) et sa reconstruction.
+    const char *del[1] = { "lot/f0.txt" }, *rf[1] = { "gros.txt" }, *rt[1] = { "renomme/gros.txt" };
+    ZipAdd add2[1] = { { big, "encore.txt" } };
+    memset(&e, 0, sizeof(e));
+    e.zip = zip; e.del = del; e.ndel = 1; e.ren_from = rf; e.ren_to = rt; e.nren = 1; e.add = add2; e.nadd = 1;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+    CHECK_EQ(zw_read_entry(zip, "renomme/gros.txt", got, sizeof(got)), (long long)sizeof(data));
+    CHECK(memcmp(got, data, sizeof(data)) == 0);
+    CHECK_EQ(zw_read_entry(zip, "encore.txt", got, sizeof(got)), (long long)sizeof(data));
+    CHECK_EQ(zw_read_entry(zip, "lot/f0.txt", got, sizeof(got)), -1);
+    CHECK_EQ(zw_read_entry(zip, "lot/f7.txt", got, sizeof(got)), 17);
+
+    // Copie brute vers une autre archive, et extraction, depuis une archive Zip64.
+    const char *xf[1] = { "lot" }, *xt[1] = { "copie" };
+    ZipAdd one[1] = { { NULL, "vide" } };
+    memset(&e, 0, sizeof(e));
+    e.zip = zb; e.create = 1; e.add = one; e.nadd = 1; e.xzip = zip; e.xfrom = xf; e.xto = xt; e.nx = 1;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+    CHECK_EQ(zw_read_entry(zb, "copie/f5.txt", got, sizeof(got)), 15);
+    const char *in1[1] = { "renomme/gros.txt" }, *ou1[1] = { out };
+    ZipExtract x;
+    memset(&x, 0, sizeof(x));
+    x.zip = zip; x.inner = in1; x.out = ou1; x.n = 1;
+    CHECK_EQ(zipw_extract(&x, err, sizeof(err)), ZW_OK);
+    CHECK_EQ(zx_file(out, got, sizeof(got)), (long long)sizeof(data));
+    DeleteFileA(out);
+
+    // Seuils du format : Zip64 ne sert plus, l'archive redevient classique en se reecrivant.
+    zipw_test_z64(0, 0);
+    memset(&e, 0, sizeof(e));
+    e.zip = zip; e.del = del; e.ndel = 1;   // rien a retirer de plus : simple reecriture
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+    CHECK_EQ(zz_has_z64_eocd(zip), 0);
+    CHECK_EQ(zw_read_entry(zip, "renomme/gros.txt", got, sizeof(got)), (long long)sizeof(data));
+    CHECK_EQ(zw_read_entry(zip, "lot/f7.txt", got, sizeof(got)), 17);
+
+    // Aux vrais seuils : plus de 65 535 elements (dossiers vides : rapide).
+    {
+        enum { N = 70000 };
+        static ZipAdd many[N];
+        static char names[N][12];
+        for (int i = 0; i < N; i++) { snprintf(names[i], sizeof(names[i]), "d/%05d", i); many[i].src = NULL; many[i].dest = names[i]; }
+        DeleteFileA(zb);
+        memset(&e, 0, sizeof(e));
+        e.zip = zb; e.create = 1; e.add = many; e.nadd = N;
+        CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+        CHECK_EQ(zz_has_z64_eocd(zb), 1);
+        ZipArchive za;
+        CHECK(zip_open(zb, &za));
+        CHECK_EQ(za.count, N);
+        if (za.count == N) CHECK_STR(za.entries[N - 1].name, "d/69999");
+        zip_close(&za);
+        // Et sa reecriture (relecture d'une fin de repertoire 64 bits).
+        const char *d1[1] = { "d/00000" };
+        memset(&e, 0, sizeof(e));
+        e.zip = zb; e.del = d1; e.ndel = 1;
+        CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+        CHECK(zip_open(zb, &za));
+        CHECK_EQ(za.count, N - 1);
+        zip_close(&za);
+    }
+
+    for (int i = 0; i < 8; i++) { snprintf(f8, sizeof(f8), "%s\\f%d.txt", sub, i); DeleteFileA(f8); }
+    DeleteFileA(big); DeleteFileA(zip); DeleteFileA(zb);
     RemoveDirectoryA(sub); RemoveDirectoryA(dir);
 }
 
@@ -3708,6 +3835,7 @@ int main(void) {
     RUN_TEST(test_zipwrite);
     RUN_TEST(test_zipextract);
     RUN_TEST(test_zipcopy);
+    RUN_TEST(test_zip64);
     RUN_TEST(test_i18n_completeness_all);
 
     RUN_TEST(test_zip_inflate_stored);

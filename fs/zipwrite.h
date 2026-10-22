@@ -10,8 +10,8 @@
 // decompresse ni recompresse. Les fichiers ajoutes sont compresses en deflate (fs/deflate.c),
 // ou simplement stockes quand la compression ne gagne rien.
 //
-// Limites (format zip classique, sans Zip64) : 65 535 elements, fichiers et archive de moins de
-// 4 Gio. Au-dela, refus propre (ZW_ERR_BIG) plutot qu'une archive que personne ne relirait.
+// Zip64 quand il le faut : fichiers et archives de plus de 4 Gio, plus de 65 535 elements. Une
+// archive qui n'en a pas besoin n'en porte pas, et reste lisible par les outils anciens.
 
 #include <stddef.h>
 
@@ -50,7 +50,7 @@ enum {
     ZW_ERR_SRC,       // archive d'origine illisible ou au format non pris en charge (Zip64...)
     ZW_ERR_READ,      // un fichier a ajouter n'a pas pu etre lu (errpath le nomme)
     ZW_ERR_WRITE,     // ecriture impossible (disque plein, droits)
-    ZW_ERR_BIG,       // depasse les limites du format sans Zip64
+    ZW_ERR_BIG,       // un nom trop long, ou un fichier qui a grossi pendant sa lecture
     ZW_ERR_REPLACE,   // l'archive n'a pas pu etre remplacee (ouverte ailleurs ?) ou existe deja
     ZW_ERR_ABORT,     // abandon demande
     ZW_ERR_MEM,
@@ -88,5 +88,9 @@ int zipw_extract(ZipExtract *x, char *errpath, size_t errcap);
 // "", ".", "..", les caracteres interdits (dont ':' et les separateurs), le point ou l'espace
 // final, et les noms de peripherique (CON, NUL, COM1, "nul.txt"...).
 int zipw_name_safe(const char *c, size_t len);
+
+// TESTS seulement : abaisse les seuils Zip64 (taille ou position, nombre d'elements) pour
+// produire ces structures sur de petites archives. 0, 0 = valeurs du format.
+void zipw_test_z64(unsigned long long at, unsigned entries);
 
 #endif // ZIPWRITE_H

@@ -129,6 +129,23 @@ void    fileops_zip(FopZip *z, HWND owner, const FopCtx *ctx);
 // jours ; a la fermeture, celles de ce processus.
 void    fileops_zip_cleanup(int at_exit);
 
+// AVANCEMENT du travail d'archive en cours (un seul a la fois : le worker est en serie). Lu par
+// l'interface a chaque frame ; `done` / `total` en octets (total 0 = encore inconnu).
+typedef struct {
+    int                extract;     // 1 = extraction, 0 = ecriture dans l'archive
+    unsigned long long done, total;
+    ULONGLONG          t0;          // GetTickCount64 au depart
+    char               zip[1024];
+} FopZipProgress;
+int  fileops_zip_progress(FopZipProgress *out);   // 1 si un travail d'archive est en cours
+// Demande l'abandon du travail en cours. Sans degat : une archive s'ecrit a cote puis remplace
+// l'ancienne, une extraction passe par un dossier de passage -- abandonner jette ce qui etait en
+// cours d'ecriture, et tout reste comme avant.
+void fileops_zip_cancel(void);
+// Fermeture : abandonne le travail en cours et l'attend (au plus `ms`), pour ne laisser derriere
+// soi ni archive temporaire cachee ni dossier de passage.
+void fileops_zip_shutdown(DWORD ms);
+
 
 // Place `count` fichiers (chemins UTF-8) dans le presse-papier (format CF_HDROP),
 // en mode copie (cut=0) ou deplacement (cut=1, comme Couper dans l'Explorateur).

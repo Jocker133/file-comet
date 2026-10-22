@@ -2,9 +2,9 @@
 #define ZIPFMT_H
 
 // Lecture d'archives ZIP (navigation LECTURE SEULE) : parseur du repertoire central +
-// inflate RFC 1951 MAISON (zero dependance, dans l'esprit du projet). v1 : methodes 0
-// (stored) et 8 (deflate) ; pas de Zip64 ; entrees chiffrees signalees, pas extraites ;
-// CRC non verifie (les flux invalides sont deja rejetes par la structure).
+// inflate RFC 1951 MAISON (zero dependance, dans l'esprit du projet). Methodes 0 (stored) et 8
+// (deflate) ; Zip64 (archives et fichiers de plus de 4 Gio, plus de 65 535 elements) ; entrees
+// chiffrees signalees, pas extraites ; CRC verifie a l'extraction.
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -15,8 +15,8 @@ typedef struct ZipEntry {
     char               name[520];   // chemin DANS l'archive, separateurs '/', UTF-8, sans '/' final
     unsigned long long usize;       // taille decompressee
     unsigned long long mtime;       // FILETIME 64 bits (converti du couple date/heure DOS)
-    unsigned int       csize;       // taille compressee
-    unsigned int       lho;         // offset du local header dans le fichier archive
+    unsigned long long csize;       // taille compressee
+    unsigned long long lho;         // offset du local header dans le fichier archive
     unsigned int       crc32;       // CRC-32 attendu (verifie a l'extraction)
     unsigned short     method;      // 0 = stored, 8 = deflate
     unsigned char      is_dir;      // entree repertoire ('/' final dans l'archive)

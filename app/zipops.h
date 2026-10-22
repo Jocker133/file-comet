@@ -51,6 +51,12 @@ void zipops_done(const FopDone *d);
 // Le dossier `dir` est-il dans l'archive `zip` (ou est-il l'archive) ?
 int  zipops_inside(const char *dir, const char *zip);
 
+// --- Carte d'AVANCEMENT (travail d'archive de plus d'une seconde) ---
+// Non bloquante, en bas de la fenetre : nom de l'archive, barre, debit, temps restant, Annuler.
+int    zipops_progress_draw(const Theme *th, int w, int h);
+int    zipops_progress_over(void);       // la souris est sur la carte (rien dessous ne reagit)
+double zipops_progress_due_ms(void);     // prochain redessin voulu (ms), -1 = rien en cours
+
 // --- Carte de conflit (popup modal) ---
 extern int g_zc_open;
 int  zipops_card_draw(const Theme *th, int w, int h);
