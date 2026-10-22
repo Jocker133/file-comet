@@ -332,13 +332,16 @@ static void dt_update(DropTarget *dt, POINTL pt, DWORD keys, DWORD *eff) {
     if (ok) snprintf(g_dnd_target, sizeof(g_dnd_target), "%s", dest);
     else    g_dnd_target[0] = 0;
     if (dt->ownzip) {
-        // Extraire : vers un vrai dossier du disque seulement. Copier par defaut (on sort une copie
-        // de l'archive, comme l'Explorateur), Maj pour deplacer -- l'element quitte alors l'archive.
-        char zp_[1024], zi_[1024];
-        int folder = ok && dest[0] != ':' && !zipops_split(dest, zp_, sizeof(zp_), zi_, sizeof(zi_));
-        DWORD want = (keys & MK_SHIFT) ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
+        // Vers un dossier du disque (extraire) ou d'une archive. Copier par defaut -- on sort une
+        // copie de l'archive, comme l'Explorateur -- sauf DANS la meme archive, ou l'on range :
+        // deplacer, comme d'un dossier a l'autre d'un meme disque. Ctrl / Maj forcent.
+        char zp_[1024], zi_[1024], sz_[1024], si_[1024];
+        int same = zipops_split(dest, zp_, sizeof(zp_), zi_, sizeof(zi_)) &&
+                   zipops_item(g_src_paths[0], sz_, sizeof(sz_), si_, sizeof(si_)) && _stricmp(zp_, sz_) == 0;
+        DWORD want = (keys & MK_CONTROL) ? DROPEFFECT_COPY : (keys & MK_SHIFT) ? DROPEFFECT_MOVE
+                   : same ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
         if (!(*eff & want)) want = (*eff & DROPEFFECT_COPY) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
-        *eff = folder ? want : DROPEFFECT_NONE;
+        *eff = (ok && dest[0] != ':') ? want : DROPEFFECT_NONE;
     } else if (dt->virt) {
         // Fichiers VIRTUELS : ils n'existent nulle part avant qu'on les ecrive. Seul un vrai
         // dossier peut les recevoir (pas une collection, qui range des fichiers existants, ni la
@@ -463,7 +466,7 @@ static HRESULT STDMETHODCALLTYPE dt_Drop(IDropTarget *self, IDataObject *dobj, D
             dnd_repaint();
             return S_OK;
         }
-        zipops_extract(dest, g_src_paths, g_src_n, move);
+        if (!zipops_add(dest, g_src_paths, g_src_n, move)) zipops_extract(dest, g_src_paths, g_src_n, move);
         dnd_drag_end(1);
         dnd_after_drop(dest);
         return S_OK;

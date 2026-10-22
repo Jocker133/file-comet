@@ -95,6 +95,12 @@ typedef struct FopZip {
     FopStrs del;                // chemins internes retires
     FopStrs ren_from, ren_to;   // renommages internes
     FopStrs move_src;           // "couper-coller" : originaux a envoyer a la Corbeille apres reussite
+    // D'ARCHIVE A ARCHIVE : elements de `xzip` (une autre archive, ou `zip` elle-meme) recopies
+    // bruts sous les noms `x_to`. xmove = 1 (archive differente) : ils sont ensuite retires de
+    // `xzip`, dont l'ancienne version est gardee dans `backup2`.
+    char    xzip[1024];
+    FopStrs x_from, x_to;
+    int     xmove;
     char    rename_dir[1024];   // apres reussite : ouvrir l'edition du nom `rename_name` dans ce
     char    rename_name[768];   //   dossier (nouveau dossier, archive tout juste creee)
     // EXTRACTION (extract = 1) : des elements de `zip` vers le disque. Un DEPLACEMENT les retire
@@ -110,8 +116,10 @@ typedef struct FopZip {
     FopStrs ex_done;            // extraction : chemins REELLEMENT poses (journal d'annulation)
     int     ex_skipped;         // extraction : entrees ecartees pour leur nom dangereux
     int     ex_binned;          // extraction : `ex_replace` est bien parti a la Corbeille
-    int     ex_kept;            // deplacement : extrait, mais l'archive n'a pas pu etre modifiee
-                                //   (z->err dit pourquoi) -- c'est alors une copie
+    int     ex_kept;            // deplacement : extrait (ou copie dans l'autre archive), mais
+                                //   l'archive source n'a pas pu etre modifiee (z->err dit
+                                //   pourquoi) -- c'est alors une copie
+    char    backup2[1024];      // d'archive a archive, deplacement : ancienne version de `xzip`
 } FopZip;
 
 FopZip *fileops_zip_new(void);

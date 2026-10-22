@@ -3547,6 +3547,80 @@ static void test_zipextract(void) {
     RemoveDirectoryA(sub); RemoveDirectoryA(dir);
 }
 
+// --- Copie d'archive a archive (zipw_apply : xzip/xfrom/xto), donnees recopiees brutes ---
+static unsigned zc_csize(const char *zip, const char *name) {
+    ZipArchive za;
+    unsigned r = 0xFFFFFFFFu;
+    if (!zip_open(zip, &za)) return r;
+    for (int i = 0; i < za.count; i++) if (_stricmp(za.entries[i].name, name) == 0) { r = za.entries[i].csize; break; }
+    zip_close(&za);
+    return r;
+}
+
+static void test_zipcopy(void) {
+    char dir[MAX_PATH], a[MAX_PATH], sub[MAX_PATH], c[MAX_PATH], za_[MAX_PATH], zb[MAX_PATH];
+    if (!GetTempPathA(MAX_PATH, dir)) return;
+    strcat_s(dir, sizeof(dir), "fc_zipcopy");
+    CreateDirectoryA(dir, NULL);
+    snprintf(a, sizeof(a), "%s\\texte.txt", dir);
+    snprintf(sub, sizeof(sub), "%s\\dossier", dir);
+    snprintf(c, sizeof(c), "%s\\dossier\\c.txt", dir);
+    snprintf(za_, sizeof(za_), "%s\\a.zip", dir);
+    snprintf(zb, sizeof(zb), "%s\\b.zip", dir);
+    DeleteFileA(za_); DeleteFileA(zb);
+    CreateDirectoryA(sub, NULL);
+    static char big[50000], got[50000];
+    for (size_t i = 0; i < sizeof(big); i++) big[i] = "copie brute d'archive a archive. "[i % 32];
+    CHECK(zw_write_file(a, big, sizeof(big)));
+    CHECK(zw_write_file(c, "cccc", 4));
+    ZipAdd addA[2] = { { a, "texte.txt" }, { sub, "dossier" } };
+    ZipAdd addB[1] = { { c, "deja.txt" } };
+    ZipEdit e;
+    char err[512];
+    memset(&e, 0, sizeof(e));
+    e.zip = za_; e.create = 1; e.add = addA; e.nadd = 2;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+    memset(&e, 0, sizeof(e));
+    e.zip = zb; e.create = 1; e.add = addB; e.nadd = 1;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+
+    // A -> B : un dossier entier, et un fichier renomme dans un sous-dossier.
+    const char *xf[2] = { "dossier", "texte.txt" }, *xt[2] = { "copie", "sous/renomme.txt" };
+    memset(&e, 0, sizeof(e));
+    e.zip = zb; e.xzip = za_; e.xfrom = xf; e.xto = xt; e.nx = 2;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+    CHECK_EQ(zw_read_entry(zb, "deja.txt", got, sizeof(got)), 4);
+    CHECK_EQ(zw_read_entry(zb, "copie/c.txt", got, sizeof(got)), 4);
+    CHECK_EQ(zw_read_entry(zb, "sous/renomme.txt", got, sizeof(got)), (long long)sizeof(big));
+    CHECK(memcmp(got, big, sizeof(big)) == 0);
+    int isd = 0;
+    CHECK(zipw_exists(zb, "copie", &isd) == 1 && isd == 1);
+    // Recopie BRUTE : meme taille compressee qu'a la source.
+    CHECK(zc_csize(zb, "sous/renomme.txt") == zc_csize(za_, "texte.txt"));
+    // La source n'a pas bouge.
+    CHECK_EQ(zw_read_entry(za_, "texte.txt", got, sizeof(got)), (long long)sizeof(big));
+
+    // Dans la MEME archive : copier un dossier dans lui-meme ne boucle pas.
+    const char *xf2[1] = { "dossier" }, *xt2[1] = { "dossier/dedans" };
+    memset(&e, 0, sizeof(e));
+    e.zip = za_; e.xzip = za_; e.xfrom = xf2; e.xto = xt2; e.nx = 1;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+    CHECK_EQ(zw_read_entry(za_, "dossier/c.txt", got, sizeof(got)), 4);
+    CHECK_EQ(zw_read_entry(za_, "dossier/dedans/c.txt", got, sizeof(got)), 4);
+    CHECK_EQ(zw_read_entry(za_, "dossier/dedans/dedans/c.txt", got, sizeof(got)), -1);
+
+    // Element absent de la source : refus, qui le nomme ; la destination est intacte.
+    const char *xf3[1] = { "absent" }, *xt3[1] = { "x" };
+    memset(&e, 0, sizeof(e));
+    e.zip = zb; e.xzip = za_; e.xfrom = xf3; e.xto = xt3; e.nx = 1;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_ERR_SRC);
+    CHECK(strcmp(err, "absent") == 0);
+    CHECK_EQ(zw_read_entry(zb, "copie/c.txt", got, sizeof(got)), 4);
+
+    DeleteFileA(a); DeleteFileA(c); DeleteFileA(za_); DeleteFileA(zb);
+    RemoveDirectoryA(sub); RemoveDirectoryA(dir);
+}
+
 int main(void) {
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
@@ -3628,6 +3702,7 @@ int main(void) {
     RUN_TEST(test_deflate);
     RUN_TEST(test_zipwrite);
     RUN_TEST(test_zipextract);
+    RUN_TEST(test_zipcopy);
     RUN_TEST(test_i18n_completeness_all);
 
     RUN_TEST(test_zip_inflate_stored);

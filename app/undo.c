@@ -334,13 +334,25 @@ void undo_apply(HWND owner) {
                 const char *zp = e->pairs[0].dst;
                 fileops_delete(&zp, 1, owner, &ctx, NULL, 0);
             }
-            if (e->n > 1) {   // originaux d'un couper-coller : ils reviennent de la Corbeille
+            if (e->n > 1) {
+                // Originaux d'un couper-coller : ils reviennent de la Corbeille. Une paire qui
+                // nomme aussi une archive (`dst`) est l'AUTRE archive d'un deplacement d'archive a
+                // archive : elle retrouve son ancienne version.
                 const char **orig = (const char **)malloc(sizeof(char *) * (size_t)(e->n - 1));
-                if (orig) {
-                    for (int i = 1; i < e->n; i++) orig[i - 1] = e->pairs[i].src;
-                    fileops_restore(orig, e->n - 1, owner, &ctx);
-                    free(orig);
+                int no = 0;
+                for (int i = 1; i < e->n; i++) {
+                    if (e->pairs[i].dst[0] && e->pairs[i].src[0]) {
+                        FopZip *z2 = fileops_zip_new();
+                        if (z2) {
+                            z2->restore = 1;
+                            snprintf(z2->zip, sizeof(z2->zip), "%s", e->pairs[i].dst);
+                            snprintf(z2->backup, sizeof(z2->backup), "%s", e->pairs[i].src);
+                            fileops_zip(z2, owner, &ctx);
+                        }
+                    } else if (orig && e->pairs[i].src[0]) orig[no++] = e->pairs[i].src;
                 }
+                if (no) fileops_restore(orig, no, owner, &ctx);
+                free(orig);
             }
             keep_for_redo = 0;
             break;

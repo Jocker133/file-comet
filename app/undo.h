@@ -29,7 +29,9 @@
 //                  entre : rien ne peut le rendre, et l'annulation ne fera simplement rien.
 //   - ARCHIVE    : une archive zip modifiee (app/zipops.c). pairs[0] = { ancienne version gardee
 //                  -- "" pour une archive CREEE --, archive } ; les paires suivantes portent dans
-//                  `src` les originaux d'un couper-coller, partis a la Corbeille. Annuler remet
+//                  `src` les originaux d'un couper-coller, partis a la Corbeille -- ou, avec
+//                  `dst` renseigne, { ancienne version, AUTRE archive } d'un deplacement
+//                  d'archive a archive. Annuler remet
 //                  l'ancienne version (ou envoie l'archive creee a la Corbeille) et ramene les
 //                  originaux. Pas de retablissement, pour la meme raison que la copie.
 //   - EXTRACTION : des elements sortis d'une archive (app/zipops.c). pairs[0] comme pour ARCHIVE

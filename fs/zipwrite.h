@@ -30,6 +30,14 @@ typedef struct {
     int                nren;
     const ZipAdd      *add;
     int                nadd;
+    // Copie BRUTE depuis une archive (`xzip` : une autre, ou `zip` elle-meme) : l'element
+    // `xfrom[k]` (fichier ou dossier, avec tout son contenu) arrive sous `xto[k]`. Les donnees
+    // compressees sont recopiees telles quelles -- ni decompression ni recompression, et une
+    // entree chiffree le reste. Element absent de `xzip` : ZW_ERR_SRC, errpath le nomme.
+    const char        *xzip;
+    const char *const *xfrom;
+    const char *const *xto;
+    int                nx;
     // Si non NULL : l'ancienne version est DEPLACEE ici (annulation). Sinon elle disparait.
     const char        *backup;
     // Avancement (octets traites / a traiter). Renvoie 0 pour abandonner. Facultatif.

@@ -15171,7 +15171,9 @@ static void fileops_pump(void) {
         if (d.kind == 9 && d.zip) {
             zipops_done(&d);
             for (int t = 0; t < MAX_TABS; t++)
-                if (g_tab_used[t] && zipops_inside(g_tabs[t].dir, d.zip->zip) && !(t == g_active && d.ok && d.pane == g_active))
+                if (g_tab_used[t] && (zipops_inside(g_tabs[t].dir, d.zip->zip) ||
+                                      (d.zip->xzip[0] && zipops_inside(g_tabs[t].dir, d.zip->xzip))) &&
+                    !(t == g_active && d.ok && d.pane == g_active))
                     refresh_pane(t);
             fileops_zip_free(d.zip);
             d.zip = NULL;

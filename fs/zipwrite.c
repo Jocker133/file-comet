@@ -129,11 +129,12 @@ static int read_at(HANDLE h, unsigned long long off, void *buf, DWORD len) {
     return SetFilePointerEx(h, li, NULL, FILE_BEGIN) && ReadFile(h, buf, len, &got, NULL) && got == len;
 }
 
-// Copie brute de `len` octets de l'archive d'origine vers la sortie.
-static int copy_raw(Z *z, unsigned long long off, unsigned long long len) {
+// Copie brute de `len` octets d'une archive (`from` : l'origine, ou celle d'ou l'on copie)
+// vers la sortie.
+static int copy_raw(Z *z, HANDLE from, unsigned long long off, unsigned long long len) {
     while (len) {
         DWORD k = (DWORD)(len > ZW_BUF ? ZW_BUF : len);
-        if (!read_at(z->src, off, z->iobuf, k)) { z->err = ZW_ERR_SRC; return 0; }
+        if (!read_at(from, off, z->iobuf, k)) { z->err = ZW_ERR_SRC; return 0; }
         if (!wo_write(&z->out, z->iobuf, k)) { z->err = ZW_ERR_WRITE; return 0; }
         off += k; len -= k;
         z->done += k;
@@ -213,22 +214,23 @@ static size_t under(const char *name, const char *path) {
     return (name[pl] == 0 || name[pl] == '/') ? pl : 0;
 }
 
-// Recopie une entree conservee, renommee ou non.
-static int keep_entry(Z *z, const SrcEnt *s, const char *newname) {
+// Recopie une entree, renommee ou non, depuis l'archive `from` (l'origine, ou une autre archive
+// pour une copie d'archive a archive) : en-tete, extras et donnees compressees a l'identique.
+static int keep_entry(Z *z, HANDLE from, const SrcEnt *s, const char *newname) {
     unsigned char lh[30];
-    if (!read_at(z->src, s->lho, lh, 30) || rd32(lh) != 0x04034b50u) { z->err = ZW_ERR_SRC; return 0; }
+    if (!read_at(from, s->lho, lh, 30) || rd32(lh) != 0x04034b50u) { z->err = ZW_ERR_SRC; return 0; }
     unsigned lnlen = rd16(lh + 26), lxlen = rd16(lh + 28);
     unsigned long long data = (unsigned long long)s->lho + 30 + lnlen + lxlen;
     // Descripteur de donnees (bit 3) : 12 octets, 16 avec sa signature facultative.
     unsigned desc = 0;
     if (s->flags & 8u) {
         unsigned char dd[4];
-        desc = (read_at(z->src, data + s->csize, dd, 4) && rd32(dd) == 0x08074b50u) ? 16 : 12;
+        desc = (read_at(from, data + s->csize, dd, 4) && rd32(dd) == 0x08074b50u) ? 16 : 12;
     }
     unsigned long long lho = z->out.pos;
     if (lho >= ZW_4G) { z->err = ZW_ERR_BIG; return 0; }
     if (!newname) {
-        if (!copy_raw(z, s->lho, (data - s->lho) + s->csize + desc)) return 0;
+        if (!copy_raw(z, from, s->lho, (data - s->lho) + s->csize + desc)) return 0;
     } else {
         // Nom change : nouvel en-tete local (le reste a l'identique), puis les donnees brutes.
         char nm[ZW_PATH + 2];
@@ -237,8 +239,8 @@ static int keep_entry(Z *z, const SrcEnt *s, const char *newname) {
         wr16(lh + 6, rd16(lh + 6) | 0x800u);
         wr16(lh + 26, (unsigned)nl);
         if (!wo_write(&z->out, lh, 30) || !wo_write(&z->out, nm, nl)) { z->err = ZW_ERR_WRITE; return 0; }
-        if (!copy_raw(z, s->lho + 30 + lnlen, lxlen)) return 0;
-        if (!copy_raw(z, data, (unsigned long long)s->csize + desc)) return 0;
+        if (!copy_raw(z, from, s->lho + 30 + lnlen, lxlen)) return 0;
+        if (!copy_raw(z, from, data, (unsigned long long)s->csize + desc)) return 0;
     }
     // Enregistrement central recopie ; position (et nom) mis a jour.
     unsigned char rec[46];
@@ -583,12 +585,47 @@ int zipw_apply(const ZipEdit *e, char *errpath, size_t errcap) {
             newname = nn;
             break;
         }
-        if (!z.err) keep_entry(&z, s, newname);
+        if (!z.err) keep_entry(&z, z.src, s, newname);
     }
     // 2. Elements ajoutes.
     for (int k = 0; k < e->nadd && !z.err; k++) {
         if (!e->add[k].src) add_dir_entry(&z, e->add[k].dest, NULL);
         else add_tree(&z, e->add[k].src, e->add[k].dest, 0);
+    }
+    // 2b. Elements recopies d'une archive (celle-ci ou une autre), donnees brutes. La source est
+    // lue telle qu'elle etait AVANT ce passage : copier un dossier dans lui-meme ne boucle pas.
+    if (e->nx > 0 && !z.err) {
+        HANDLE xh = z.src;
+        SrcDir xd;
+        const SrcDir *xs = &sd;
+        int own = 0;
+        wchar_t wx[WCAP];
+        memset(&xd, 0, sizeof(xd));
+        if (!e->xzip || !wpath(e->xzip, wx, WCAP)) z.err = ZW_ERR_SRC;
+        else if (e->create || _wcsicmp(wx, wzip) != 0) {
+            xh = CreateFileW(wx, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                             OPEN_EXISTING, 0, NULL);
+            if (xh == INVALID_HANDLE_VALUE || !read_srcdir(xh, &xd)) {
+                if (xh != INVALID_HANDLE_VALUE) CloseHandle(xh);
+                z.err = ZW_ERR_SRC;
+                set_errpath(&z, e->xzip);
+            } else { xs = &xd; own = 1; }
+        }
+        for (int k = 0; k < e->nx && !z.err; k++) {
+            int found = 0;
+            for (int i = 0; i < xs->n && !z.err; i++) {
+                const SrcEnt *s = &xs->ent[i];
+                size_t pl = under(s->name, e->xfrom[k]);
+                if (!pl) continue;
+                char nn[ZW_PATH * 2];
+                snprintf(nn, sizeof(nn), "%s%s", e->xto[k], s->name + pl);
+                if (strlen(nn) >= ZW_PATH) { z.err = ZW_ERR_BIG; break; }
+                found = 1;
+                keep_entry(&z, xh, s, nn);
+            }
+            if (!found && !z.err) { z.err = ZW_ERR_SRC; set_errpath(&z, e->xfrom[k]); }
+        }
+        if (own) { CloseHandle(xh); srcdir_free(&xd); }
     }
     // 3. Repertoire central et fin de repertoire (commentaire d'origine conserve).
     if (!z.err) {

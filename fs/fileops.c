@@ -1333,6 +1333,7 @@ void fileops_zip_free(FopZip *z) {
     strs_free(&z->add_src); strs_free(&z->add_dest); strs_free(&z->del);
     strs_free(&z->ren_from); strs_free(&z->ren_to); strs_free(&z->move_src);
     strs_free(&z->ex_src); strs_free(&z->ex_dest); strs_free(&z->ex_replace); strs_free(&z->ex_done);
+    strs_free(&z->x_from); strs_free(&z->x_to);
     free(z);
 }
 
@@ -1495,6 +1496,9 @@ static int fop_zip_edit(FopZip *z) {
     e.ren_from = (const char *const *)z->ren_from.v; e.ren_to = (const char *const *)z->ren_to.v;
     e.nren = z->ren_from.n < z->ren_to.n ? z->ren_from.n : z->ren_to.n;
     e.add = adds;                                    e.nadd = z->add_src.n < z->add_dest.n ? z->add_src.n : z->add_dest.n;
+    e.xzip = z->xzip[0] ? z->xzip : NULL;
+    e.xfrom = (const char *const *)z->x_from.v;      e.xto = (const char *const *)z->x_to.v;
+    e.nx = z->x_from.n < z->x_to.n ? z->x_from.n : z->x_to.n;
     char bak[1024] = "", dir[900];
     if (!z->create && zip_undo_dir(dir, sizeof(dir))) {
         snprintf(bak, sizeof(bak), "%s\\%lu-%ld.zip", dir, GetCurrentProcessId(), InterlockedIncrement(&g_zip_seq));
@@ -1507,6 +1511,26 @@ static int fop_zip_edit(FopZip *z) {
         wchar_t wb[1100];
         if (zw_wide(bak, wb, 1100) && GetFileAttributesW(wb) != INVALID_FILE_ATTRIBUTES)
             snprintf(z->backup, sizeof(z->backup), "%s", bak);
+    }
+    // Deplacement d'une archive a l'AUTRE : les elements quittent la source, maintenant que la
+    // destination les tient. Si la source refuse (ouverte ailleurs...), la copie reste acquise.
+    if (z->xmove && e.nx > 0) {
+        ZipEdit r;
+        memset(&r, 0, sizeof(r));
+        r.zip = z->xzip;
+        r.del = e.xfrom; r.ndel = e.nx;
+        char bak2[1024] = "";
+        if (zip_undo_dir(dir, sizeof(dir))) {
+            snprintf(bak2, sizeof(bak2), "%s\\%lu-%ld.zip", dir, GetCurrentProcessId(), InterlockedIncrement(&g_zip_seq));
+            r.backup = bak2;
+        }
+        int err2 = zipw_apply(&r, z->errpath, sizeof(z->errpath));
+        if (err2 != ZW_OK) { z->err = err2; z->ex_kept = 1; }
+        else if (bak2[0]) {
+            wchar_t wb[1100];
+            if (zw_wide(bak2, wb, 1100) && GetFileAttributesW(wb) != INVALID_FILE_ATTRIBUTES)
+                snprintf(z->backup2, sizeof(z->backup2), "%s", bak2);
+        }
     }
     return 1;
 }

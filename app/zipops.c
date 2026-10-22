@@ -96,8 +96,8 @@ static void submit(FopZip *z) {
     fileops_zip(z, g_hwnd, &c);
 }
 
-// D'une archive vers une autre (ou dans la meme), il faudrait extraire puis reecrire : pas
-// encore. On le DIT, plutot que d'echouer sans un mot. (Vers le disque : zipops_extract.)
+// "Compresser en zip" des elements qui sont DEJA dans une archive (resultats de recherche) : la
+// nouvelle archive n'aurait pas de dossier sur disque ou naitre. On le DIT.
 static int any_virtual(const char *const *paths, int n) {
     char zp[1024], in[1024];
     for (int i = 0; i < n; i++) if (zipops_item(paths[i], zp, sizeof(zp), in, sizeof(in))) return 1;
@@ -108,13 +108,32 @@ static int any_virtual(const char *const *paths, int n) {
 
 enum { ZC_ADD = 0, ZC_REPLACE, ZC_KEEP, ZC_SKIP };
 
+// `in` est-il `dir` ou dedans ? (chemins internes, casse ignoree comme la navigation)
+static int inner_under(const char *in, const char *dir) {
+    size_t l = strlen(dir);
+    return _strnicmp(in, dir, l) == 0 && (in[l] == 0 || in[l] == '/');
+}
+
+// L'element `in` de l'archive ouverte est-il un dossier (explicite ou deduit des chemins) ?
+static int za_isdir(const ZipArchive *za, const char *in) {
+    size_t l = strlen(in);
+    for (int i = 0; i < za->count; i++) {
+        const char *nm = za->entries[i].name;
+        if (_strnicmp(nm, in, l) != 0) continue;
+        if (nm[l] == '/' || (nm[l] == 0 && za->entries[i].is_dir)) return 1;
+    }
+    return 0;
+}
+
 int g_zc_open;
 static struct {
     char    zip[1024], inner[1024];
     int     extract;        // 0 = ajout dans l'archive ; 1 = extraction vers `dest`
     char    dest[1024];     // extraction : dossier d'arrivee (sur disque)
+    char    xzip[1024];     // ajout : archive d'ou viennent les sources VIRTUELLES ("" = aucune)
     int     move;
     FopStrs src;
+    unsigned char *sdir;    // ajout : la source i est-elle un dossier (avertissement de la carte)
     int    *act;        // decision par source
     int    *conf;       // indices des sources en conflit
     int     nconf, cur;
@@ -126,7 +145,7 @@ static struct {
 static void zc_reset(void) {
     for (int i = 0; i < g_zc.src.n; i++) free(g_zc.src.v[i]);
     free(g_zc.src.v);
-    free(g_zc.act); free(g_zc.conf);
+    free(g_zc.act); free(g_zc.conf); free(g_zc.sdir);
     znames_free(&g_zc.names);
     memset(&g_zc, 0, sizeof(g_zc));
     g_zc_open = 0;
@@ -142,13 +161,20 @@ static void zc_finish(void) {
     int nadd = 0;
     if (z) {
         snprintf(z->zip, sizeof(z->zip), "%s", g_zc.zip);
+        snprintf(z->xzip, sizeof(z->xzip), "%s", g_zc.xzip);
+        int same = g_zc.xzip[0] && _stricmp(g_zc.xzip, g_zc.zip) == 0;
         for (int i = 0; i < g_zc.src.n; i++) {
             if (g_zc.act[i] == ZC_SKIP) continue;
             const char *src = g_zc.src.v[i];
-            char dest[1200], nm[768];
+            char dest[1200], nm[768], sz[1024], si[1024];
+            int virt = zipops_item(src, sz, sizeof(sz), si, sizeof(si));
             snprintf(nm, sizeof(nm), "%s", leaf_of(src));
             inner_join(dest, sizeof(dest), g_zc.inner, nm);
-            if (g_zc.act[i] == ZC_REPLACE) fileops_strs_add(&z->del, dest);
+            // Remplacer le dossier qui CONTIENT la source (meme archive) l'effacerait avec : on
+            // garde les deux.
+            int act = g_zc.act[i];
+            if (act == ZC_REPLACE && virt && same && inner_under(si, dest)) act = ZC_KEEP;
+            if (act == ZC_REPLACE) fileops_strs_add(&z->del, dest);
             else if (znames_has(&g_zc.names, dest)) {
                 // Garder les deux -- ou deux sources de meme nom dans le meme lot : le meme nom
                 // que les copies sur disque ("x - Copie (2).txt").
@@ -159,9 +185,20 @@ static void zc_finish(void) {
                 }
             }
             fileops_strs_add(&g_zc.names.v, dest);   // deux sources de meme nom ne visent pas la meme cible
-            fileops_strs_add(&z->add_src, src);
-            fileops_strs_add(&z->add_dest, dest);
-            if (g_zc.move) fileops_strs_add(&z->move_src, src);
+            if (virt && same && g_zc.move) {
+                // Deplacer DANS la meme archive : un renommage (le contenu suit), rien a recopier.
+                fileops_strs_add(&z->ren_from, si);
+                fileops_strs_add(&z->ren_to, dest);
+            } else if (virt) {
+                // D'archive a archive (ou copie dans la meme) : donnees recopiees brutes.
+                fileops_strs_add(&z->x_from, si);
+                fileops_strs_add(&z->x_to, dest);
+                if (g_zc.move) z->xmove = 1;
+            } else {
+                fileops_strs_add(&z->add_src, src);
+                fileops_strs_add(&z->add_dest, dest);
+                if (g_zc.move) fileops_strs_add(&z->move_src, src);
+            }
             nadd++;
         }
     }
@@ -184,24 +221,48 @@ static void zc_choose(int act) {
 }
 
 int zipops_add(const char *dest_dir, const char *const *srcs, int n, int move) {
-    char zp[1024], inner[1024];
+    char zp[1024], inner[1024], sz[1024], si[1024];
     if (n <= 0 || !zipops_split(dest_dir, zp, sizeof(zp), inner, sizeof(inner))) return 0;
-    if (any_virtual(srcs, n)) { app_toast("%s", tr(STR_ZIP_NOEXTRACT)); return 1; }
     if (g_zc_open) zc_reset();
     snprintf(g_zc.zip, sizeof(g_zc.zip), "%s", zp);
     snprintf(g_zc.inner, sizeof(g_zc.inner), "%s", inner);
     g_zc.move = move;
-    for (int i = 0; i < n; i++)
-        if (_stricmp(srcs[i], zp) != 0) fileops_strs_add(&g_zc.src, srcs[i]);   // l'archive dans elle-meme : non
+    // Des elements d'archive viennent d'UNE archive par lot (celle du premier) : ceux d'une autre
+    // sont ecartes, et on le dit.
+    int other = 0;
+    for (int i = 0; i < n; i++) {
+        if (zipops_item(srcs[i], sz, sizeof(sz), si, sizeof(si))) {
+            if (!g_zc.xzip[0]) snprintf(g_zc.xzip, sizeof(g_zc.xzip), "%s", sz);
+            else if (_stricmp(sz, g_zc.xzip) != 0) { other++; continue; }
+            if (_stricmp(sz, zp) == 0 && inner_under(inner, si)) continue;   // un dossier dans lui-meme : non
+            fileops_strs_add(&g_zc.src, srcs[i]);
+        } else if (_stricmp(srcs[i], zp) != 0) fileops_strs_add(&g_zc.src, srcs[i]);   // l'archive dans elle-meme : non
+    }
+    if (other) app_toast(tr(STR_ZIP_MULTI), other, leaf_of(g_zc.xzip));
     g_zc.act = (int *)calloc((size_t)g_zc.src.n + 1, sizeof(int));
     g_zc.conf = (int *)calloc((size_t)g_zc.src.n + 1, sizeof(int));
-    if (!g_zc.act || !g_zc.conf) { zc_reset(); return 1; }
+    g_zc.sdir = (unsigned char *)calloc((size_t)g_zc.src.n + 1, 1);
+    if (!g_zc.act || !g_zc.conf || !g_zc.sdir || !g_zc.src.n) { zc_reset(); return 1; }
     znames_load(zp, &g_zc.names);
+    ZipArchive xa;
+    int xopen = g_zc.xzip[0] && zip_open(g_zc.xzip, &xa);
     for (int i = 0; i < g_zc.src.n; i++) {
+        const char *src = g_zc.src.v[i];
         char dest[1200];
-        inner_join(dest, sizeof(dest), inner, leaf_of(g_zc.src.v[i]));
+        inner_join(dest, sizeof(dest), inner, leaf_of(src));
+        int virt = zipops_item(src, sz, sizeof(sz), si, sizeof(si));
+        if (virt) g_zc.sdir[i] = (unsigned char)(xopen && za_isdir(&xa, si));
+        else {
+            wchar_t w[1100];
+            DWORD at = MultiByteToWideChar(CP_UTF8, 0, src, -1, w, 1100) > 0 ? GetFileAttributesW(w) : INVALID_FILE_ATTRIBUTES;
+            g_zc.sdir[i] = (unsigned char)(at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY));
+        }
+        // Sur lui-meme (meme archive, meme dossier) : une copie prend un nom de copie sans rien
+        // demander, comme un collage sur disque ; un deplacement n'a rien a faire.
+        if (virt && _stricmp(sz, zp) == 0 && _stricmp(si, dest) == 0) { g_zc.act[i] = move ? ZC_SKIP : ZC_KEEP; continue; }
         if (znames_has(&g_zc.names, dest)) g_zc.conf[g_zc.nconf++] = i;
     }
+    if (xopen) zip_close(&xa);
     if (!g_zc.nconf) { zc_finish(); return 1; }
     g_zc_open = 1;
     focus_set(0x7A01);   // "Remplacer" : Entree confirme, comme un clic
@@ -244,10 +305,10 @@ int zipops_card_draw(const Theme *th, int w, int h) {
     // dossier en question est celui qui serait REMPLACE : dans l'archive pour un ajout (on le
     // sait par la source, de meme nature), sur le disque pour une extraction.
     int is_dir = 0;
-    {
+    if (!g_zc.extract) is_dir = g_zc.sdir && g_zc.sdir[idx];
+    else {
         char probe[1200];
-        if (g_zc.extract) files_path_join(probe, sizeof(probe), g_zc.dest, leaf_of(src));
-        else snprintf(probe, sizeof(probe), "%s", src);
+        files_path_join(probe, sizeof(probe), g_zc.dest, leaf_of(src));
         wchar_t wsrc[1200];
         if (MultiByteToWideChar(CP_UTF8, 0, probe, -1, wsrc, 1200) > 0) {
             DWORD at = GetFileAttributesW(wsrc);
@@ -678,13 +739,18 @@ void zipops_done(const FopDone *d) {
     }
     // Journal : l'ancienne version (ou rien, pour une archive creee) et les originaux deplaces.
     if (!d->no_journal && (z->create || z->backup[0])) {
-        int n = 1 + z->move_src.n;
+        int n = 1 + z->move_src.n + (z->backup2[0] ? 1 : 0);
         struct FopMove *pairs = (struct FopMove *)calloc((size_t)n, sizeof(struct FopMove));
         if (pairs) {
             snprintf(pairs[0].src, sizeof(pairs[0].src), "%s", z->backup);
             snprintf(pairs[0].dst, sizeof(pairs[0].dst), "%s", z->zip);
             for (int i = 0; i < z->move_src.n; i++)
                 snprintf(pairs[1 + i].src, sizeof(pairs[1 + i].src), "%s", z->move_src.v[i]);
+            // Deplacement d'archive a archive : la source aussi retrouvera son ancienne version.
+            if (z->backup2[0]) {
+                snprintf(pairs[n - 1].src, sizeof(pairs[0].src), "%s", z->backup2);
+                snprintf(pairs[n - 1].dst, sizeof(pairs[0].dst), "%s", z->xzip);
+            }
             undo_record(UNDO_ZIP, pairs, n, 0);
             free(pairs);
         }
@@ -699,10 +765,14 @@ void zipops_done(const FopDone *d) {
         files_path_up(c.dir);
         fileops_delete((const char *const *)z->move_src.v, z->move_src.n, g_hwnd, &c, NULL, 0);
     }
-    if (z->rename_name[0]) {
+    if (z->ex_kept) {
+        char why[700];
+        zerr_why(z, why, sizeof(why));
+        app_toast(tr(STR_ZIP_COPY_KEPT), leaf_of(z->xzip), why);
+    } else if (z->rename_name[0]) {
         snprintf(g_rename_pending, sizeof(g_rename_pending), "%s", z->rename_name);
         snprintf(g_rename_pending_dir, sizeof(g_rename_pending_dir), "%s", z->rename_dir);
-    } else if (z->add_src.n) {
+    } else if (z->add_src.n || z->x_from.n) {
         app_toast(tr(STR_ZIP_UPDATED), zl);
     }
 }
