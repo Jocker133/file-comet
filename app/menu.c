@@ -8,6 +8,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "zipops.h"   // zipops_item : "Compresser en zip" hors des archives
+#include "zipfmt.h"   // zip_archive_stem : "Extraire vers <nom>"
 #include "menu.h"
 #include "inspector.h"   // inspector_is_open (etat de la case "Inspecteur")
 #include "tfpop.h"       // tfilter_rebuild (bascule caches/systeme -> revoir la visibilite)
@@ -933,22 +934,23 @@ void menu_open_for_item(int ei, int w, int h) {
     }
     // Groupe 4 : chemin.
     mroot_add(tr(STR_MENU_COPYPATH), ACT_COPYPATH, ICON_M_COPYPATH, NULL);
-    // Compresser en zip : sur des elements du DISQUE seulement (copier depuis une archive vers une
-    // autre demanderait d'extraire d'abord).
+    // Compresser (zip, tar.gz) : sur des elements du DISQUE seulement (copier depuis une archive
+    // vers une autre demanderait d'extraire d'abord).
     {
         char zp[1024], zi[1024];
-        if (!zipops_item(g_menu_path, zp, sizeof(zp), zi, sizeof(zi)) && g_menu_path[0] && g_menu_path[0] != ':')
+        if (!zipops_item(g_menu_path, zp, sizeof(zp), zi, sizeof(zi)) && g_menu_path[0] && g_menu_path[0] != ':') {
             mroot_add(tr(STR_MENU_ZIP_COMPRESS), ACT_ZIP_COMPRESS, ICON_M_ZIP, NULL);
-        // Un fichier .zip lui-meme : l'extraire, a cote ou dans un dossier a son nom.
+            mroot_add(tr(STR_MENU_TGZ_COMPRESS), ACT_TGZ_COMPRESS, ICON_M_ZIP, NULL);
+        }
+        // Une archive elle-meme : l'extraire, a cote ou dans un dossier a son nom.
         if (zipops_split(g_menu_path, zp, sizeof(zp), zi, sizeof(zi)) && !zi[0] && _stricmp(zp, g_menu_path) == 0) {
             mroot_add(tr(STR_MENU_EXTRACT_HERE), ACT_ZIP_EXTRACT_HERE, ICON_M_EXTRACT, NULL);
             // Le nom du dossier dans le libelle (borne : le libelle tient en 160 octets, et on ne
             // coupe pas au milieu d'un caractere).
-            char stem[96], lbl[160];
-            const char *lf = g_menu_path;
-            for (const char *q = g_menu_path; *q; q++) if (*q == '\\' && q[1]) lf = q + 1;
+            char stem[96], lbl[160], full[768];
+            zip_archive_stem(g_menu_path, full, sizeof(full));   // sans ".zip", ".tar.gz"...
+            const char *lf = full;
             size_t sl = strlen(lf);
-            if (sl > 4) sl -= 4;                         // sans ".zip"
             int cut = 0;
             if (sl > 60) { sl = 60; cut = 1; }
             while (sl > 0 && ((unsigned char)lf[sl] & 0xC0) == 0x80) sl--;

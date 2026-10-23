@@ -37,6 +37,11 @@ int  zipops_rename(const char *const *from, const char *const *to, int n);
 int  zipops_new(const char *dir, int is_dir);
 // "Compresser en zip" : nouvelle archive a cote de `clicked` (nom tire de lui), nom en edition.
 int  zipops_compress(const char *const *paths, int n, const char *clicked);
+// Pareil, en .tar.gz.
+int  zipops_compress_tgz(const char *const *paths, int n, const char *clicked);
+// `path` est-il (dans) une archive qu'on sait lire mais pas ecrire (.7z, .tar.xz) ? Le dit alors
+// d'un message si `say`.
+int  zipops_readonly(const char *path, int say);
 
 // EXTRAIT des elements d'archive (chemins virtuels) vers le dossier DISQUE `dest_dir` : coller,
 // copier vers l'autre panneau, deposer. move = 1 : ils quittent ensuite l'archive. Un nom deja

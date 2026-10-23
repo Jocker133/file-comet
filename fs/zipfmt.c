@@ -15,6 +15,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "zipfmt.h"
+#include "arcpriv.h" // lecteurs tar et 7z
 #include "files.h"   // files_long_wpath
 
 // ============================ § inflate (RFC 1951) ============================
@@ -291,6 +292,76 @@ long long zip_inflate(const unsigned char *src, size_t srclen, unsigned char *ds
     return inf_run(&s);
 }
 
+// Flux deflate sans taille connue, sortie dans l'anneau (cf. InfState) puis rendue a `fl`.
+static int inf_stream_init(InfState *s, ZipRefill rf, void *rctx, ZipFlush fl, void *fctx) {
+    memset(s, 0, sizeof(*s));
+    s->refill = rf; s->rctx = rctx;
+    s->dst = (unsigned char *)malloc(INF_RING);
+    if (!s->dst) return 0;
+    s->dstcap = (size_t)-1; s->mask = INF_RING - 1;
+    s->flush = fl; s->fctx = fctx;
+    return 1;
+}
+
+int zip_inflate_stream(ZipRefill rf, void *rctx, ZipFlush fl, void *fctx) {
+    InfState s;
+    if (!inf_stream_init(&s, rf, rctx, fl, fctx)) return 0;
+    long long r = inf_run(&s);
+    free(s.dst);
+    return r >= 0;
+}
+
+// gzip (RFC 1952) : en-tete, flux deflate, CRC32 + taille. Plusieurs membres a la suite (ce que
+// produit `cat a.gz b.gz`) donnent le contenu de l'un puis de l'autre.
+static unsigned rd32le_(const unsigned char *p) { return (unsigned)p[0] | ((unsigned)p[1] << 8) | ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24); }
+typedef struct { ZipFlush fl; void *fctx; unsigned crc; unsigned long long n; } GzMember;
+static int gz_member_flush(void *ctx, const unsigned char *p, size_t n) {
+    GzMember *m = (GzMember *)ctx;
+    m->crc = zip_crc32_update(m->crc, p, n);
+    m->n += n;
+    return m->fl(m->fctx, p, n);
+}
+
+int zip_gunzip(ZipRefill rf, void *rctx, ZipFlush fl, void *fctx) {
+    GzMember m = { fl, fctx, 0, 0 };
+    InfState s;
+    if (!inf_stream_init(&s, rf, rctx, gz_member_flush, &m)) return 0;
+    int ok = 1, first = 1;
+    for (;;) {
+        int b0 = inf_byte(&s);
+        if (b0 < 0) { ok = !first; break; }                 // fin : au moins un membre lu
+        int b1 = inf_byte(&s);
+        if (b0 == 0 && !first) {                            // bourrage de zeros apres le dernier membre
+            while (inf_byte(&s) == 0) {}
+            break;
+        }
+        int cm = inf_byte(&s), flg = inf_byte(&s);
+        if (b0 != 0x1F || b1 != 0x8B || cm != 8 || flg < 0 || (flg & 0xE0)) { ok = 0; break; }
+        for (int k = 0; k < 6; k++) if (inf_byte(&s) < 0) { ok = 0; break; }   // date, XFL, OS
+        if (!ok) break;
+        if (flg & 4) {                                      // FEXTRA
+            int a = inf_byte(&s), b = inf_byte(&s);
+            if (a < 0 || b < 0) { ok = 0; break; }
+            for (int k = a | (b << 8); k > 0; k--) if (inf_byte(&s) < 0) { ok = 0; break; }
+        }
+        if (ok && (flg & 8))  { int c; do { c = inf_byte(&s); } while (c > 0); if (c < 0) ok = 0; }   // FNAME
+        if (ok && (flg & 16)) { int c; do { c = inf_byte(&s); } while (c > 0); if (c < 0) ok = 0; }   // FCOMMENT
+        if (ok && (flg & 2))  { if (inf_byte(&s) < 0 || inf_byte(&s) < 0) ok = 0; }                  // FHCRC
+        if (!ok) break;
+        m.crc = 0; m.n = 0;
+        s.bitbuf = 0; s.bitcnt = 0;
+        if (inf_run(&s) < 0) { ok = 0; break; }
+        s.bitbuf = 0; s.bitcnt = 0;                         // le pied commence a l'octet suivant
+        unsigned char t[8];
+        for (int k = 0; k < 8; k++) { int c = inf_byte(&s); if (c < 0) { ok = 0; break; } t[k] = (unsigned char)c; }
+        if (!ok) break;
+        if (rd32le_(t) != m.crc || rd32le_(t + 4) != (unsigned)(m.n & 0xFFFFFFFFu)) { ok = 0; break; }
+        first = 0;
+    }
+    free(s.dst);
+    return ok;
+}
+
 // ============================ § format ZIP ============================
 
 static unsigned int rd16(const unsigned char *p) { return (unsigned int)p[0] | ((unsigned int)p[1] << 8); }
@@ -299,12 +370,17 @@ static unsigned int rd32(const unsigned char *p) {
 }
 static unsigned long long rd64(const unsigned char *p) { return (unsigned long long)rd32(p) | ((unsigned long long)rd32(p + 4) << 32); }
 
-static int zip_read_at(HANDLE h, unsigned long long off, void *buf, unsigned int len) {
-    LARGE_INTEGER li; li.QuadPart = (LONGLONG)off;
-    if (!SetFilePointerEx(h, li, NULL, FILE_BEGIN)) return 0;
+// Lecture positionnelle : l'offset voyage dans l'OVERLAPPED (handle synchrone), sans toucher au
+// pointeur de fichier partage -- plusieurs threads lisent le meme handle (flux BCJ2 de 7z).
+int zipf_read_at(HANDLE h, unsigned long long off, void *buf, unsigned int len) {
+    OVERLAPPED ov;
+    memset(&ov, 0, sizeof(ov));
+    ov.Offset = (DWORD)off; ov.OffsetHigh = (DWORD)(off >> 32);
     DWORD got = 0;
-    return ReadFile(h, buf, len, &got, NULL) && got == len;
+    return ReadFile(h, buf, len, &got, &ov) && got == len;
 }
+
+static int zip_read_at(HANDLE h, unsigned long long off, void *buf, unsigned int len) { return zipf_read_at(h, off, buf, len); }
 
 // Nom : bit 11 des flags = UTF-8 ; sinon encodage OEM historique (CP437 de fait).
 void zip_name_utf8(const unsigned char *rawp, unsigned int nlen, unsigned int flags, char *out, size_t cap) {
@@ -324,6 +400,8 @@ void zip_name_utf8(const unsigned char *rawp, unsigned int nlen, unsigned int fl
     for (char *q = out; *q; q++) if (*q == '\\') *q = '/';   // separateur unique
 }
 
+static int zip_open_zip(HANDLE h, ZipArchive *za);
+
 int zip_open(const char *path_utf8, ZipArchive *za) {
     memset(za, 0, sizeof(*za));
     wchar_t wp[1024];
@@ -331,19 +409,35 @@ int zip_open(const char *path_utf8, ZipArchive *za) {
     HANDLE h = CreateFileW(wp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) return 0;
+    // Le type vient du NOM ; le contenu tranche pour la compression d'un tar. Tout ce qui n'est
+    // ni tar ni 7z passe par le lecteur zip -- y compris les .docx, .xlsx (des zip).
+    int kind = zip_archive_kind(path_utf8);
+    unsigned char sig[8] = { 0 };
+    zip_read_at(h, 0, sig, 6);
+    int ok;
+    if (kind == ARC_7Z || (sig[0] == '7' && sig[1] == 'z' && sig[2] == 0xBC && sig[3] == 0xAF)) ok = sz_open(path_utf8, h, za);
+    else if (kind == ARC_TAR || kind == ARC_TGZ || kind == ARC_TXZ) ok = tar_open(path_utf8, h, za);
+    else ok = zip_open_zip(h, za);
+    if (!ok) { zip_close(za); memset(za, 0, sizeof(*za)); CloseHandle(h); return 0; }
+    za->h = h;
+    return 1;
+}
+
+static int zip_open_zip(HANDLE h, ZipArchive *za) {
+    za->kind = ARC_ZIP;
     LARGE_INTEGER fsz;
-    if (!GetFileSizeEx(h, &fsz) || fsz.QuadPart < 22) { CloseHandle(h); return 0; }
+    if (!GetFileSizeEx(h, &fsz) || fsz.QuadPart < 22) { return 0; }
 
     // EOCD ("PK\5\6") : dans les 22 + 65535 derniers octets (le commentaire est borne a 64 Ko).
     unsigned int tail = (fsz.QuadPart < 65557) ? (unsigned int)fsz.QuadPart : 65557u;
     unsigned char *tb = (unsigned char *)malloc(tail);
     if (!tb || !zip_read_at(h, (unsigned long long)fsz.QuadPart - tail, tb, tail)) {
-        free(tb); CloseHandle(h); return 0;
+        free(tb); return 0;
     }
     long long ep = -1;
     for (long long i = (long long)tail - 22; i >= 0; i--)
         if (tb[i] == 0x50 && tb[i + 1] == 0x4B && tb[i + 2] == 0x05 && tb[i + 3] == 0x06) { ep = i; break; }
-    if (ep < 0) { free(tb); CloseHandle(h); return 0; }
+    if (ep < 0) { free(tb); return 0; }
     unsigned long long n_entries = rd16(tb + ep + 10);
     unsigned long long cd_size   = rd32(tb + ep + 12);
     unsigned long long cd_off    = rd32(tb + ep + 16);
@@ -359,16 +453,16 @@ int zip_open(const char *path_utf8, ZipArchive *za) {
         }
     }
     free(tb);
-    if (!z64 && (n_entries == 0xFFFFu || cd_off == 0xFFFFFFFFu || cd_size == 0xFFFFFFFFu)) { CloseHandle(h); return 0; }
+    if (!z64 && (n_entries == 0xFFFFu || cd_off == 0xFFFFFFFFu || cd_size == 0xFFFFFFFFu)) { return 0; }
     // Garde-fous : un repertoire plus grand que le fichier, ou plus d'entrees qu'il n'en tient
     // (46 octets au moins chacune), ne decrit pas une vraie archive.
-    if (cd_size > (unsigned long long)fsz.QuadPart || cd_size > (1ull << 30) || n_entries > cd_size / 46 + 1) { CloseHandle(h); return 0; }
+    if (cd_size > (unsigned long long)fsz.QuadPart || cd_size > (1ull << 30) || n_entries > cd_size / 46 + 1) { return 0; }
 
     unsigned char *cd = (unsigned char *)malloc(cd_size ? (size_t)cd_size : 1);
-    if (!cd || !zip_read_at(h, cd_off, cd, (unsigned int)cd_size)) { free(cd); CloseHandle(h); return 0; }
+    if (!cd || !zip_read_at(h, cd_off, cd, (unsigned int)cd_size)) { free(cd); return 0; }
 
     ZipEntry *ents = (ZipEntry *)calloc(n_entries ? (size_t)n_entries : 1, sizeof(ZipEntry));
-    if (!ents) { free(cd); CloseHandle(h); return 0; }
+    if (!ents) { free(cd); return 0; }
     int n = 0;
     unsigned long long p = 0;
     while ((unsigned long long)n < n_entries && p + 46 <= cd_size) {
@@ -444,6 +538,7 @@ int zip_open(const char *path_utf8, ZipArchive *za) {
 
 void zip_close(ZipArchive *za) {
     if (!za) return;
+    if (za->priv) { if (za->kind == ARC_7Z) sz_close(za); else tar_close(za); }
     if (za->h && za->h != INVALID_HANDLE_VALUE) CloseHandle(za->h);
     free(za->entries);
     memset(za, 0, sizeof(*za));
@@ -496,6 +591,14 @@ int zip_extract_stream(ZipArchive *za, int i, ZipSink sink, void *ctx) {
     if (!za || !sink || i < 0 || i >= za->count) return ZIPX_ERR_CORRUPT;
     ZipEntry *e = &za->entries[i];
     if (e->is_dir) return ZIPX_OK;
+    if (za->kind != ARC_ZIP) {
+        // tar / 7z : leur lecteur rend les donnees ; taille et CRC (quand il y en a un) verifies ici.
+        ZxOut out = { sink, ctx, 0, 0, 0 };
+        int r = za->kind == ARC_7Z ? sz_extract(za, i, zx_flush, &out) : tar_extract(za, i, zx_flush, &out);
+        if (r == ZIPX_OK && (out.n != e->usize || (e->crc32 != 0 && out.crc != e->crc32))) r = ZIPX_ERR_CORRUPT;
+        if (r != ZIPX_OK && out.failed) r = ZIPX_ERR_SINK;
+        return r;
+    }
     if (e->encrypted || (e->method != 0 && e->method != 8)) return ZIPX_ERR_UNSUPPORTED;
 
     // Le local header peut avoir un champ "extra" DIFFERENT du central directory : on le
@@ -562,20 +665,42 @@ int zip_extract(ZipArchive *za, int i, void **out) {
 
 // ============================ § navigation virtuelle ============================
 
-int zip_is_archive_name(const char *name) {
+static const struct { const char *ext; int kind; } s_arc_ext[] = {
+    { ".tar.gz", ARC_TGZ }, { ".tar.xz", ARC_TXZ }, { ".tgz", ARC_TGZ }, { ".txz", ARC_TXZ },
+    { ".tar", ARC_TAR }, { ".zip", ARC_ZIP }, { ".7z", ARC_7Z },
+};
+
+static int arc_ext_len(const char *name, int *kind) {
     size_t l = strlen(name);
-    return l > 4 && _stricmp(name + l - 4, ".zip") == 0;
+    for (size_t k = 0; k < sizeof(s_arc_ext) / sizeof(s_arc_ext[0]); k++) {
+        size_t el = strlen(s_arc_ext[k].ext);
+        if (l > el && _stricmp(name + l - el, s_arc_ext[k].ext) == 0) { if (kind) *kind = s_arc_ext[k].kind; return (int)el; }
+    }
+    return 0;
+}
+
+int zip_archive_kind(const char *name) { int k = ARC_NONE; return arc_ext_len(name, &k) ? k : ARC_NONE; }
+int zip_is_archive_name(const char *name) { return zip_archive_kind(name) != ARC_NONE; }
+int zip_archive_writable(const char *name) { int k = zip_archive_kind(name); return k == ARC_ZIP || k == ARC_TAR || k == ARC_TGZ; }
+
+void zip_archive_stem(const char *name, char *out, size_t cap) {
+    const char *lf = name;
+    for (const char *q = name; *q; q++) if ((*q == '\\' || *q == '/') && q[1]) lf = q + 1;
+    snprintf(out, cap, "%s", lf);
+    int el = arc_ext_len(out, NULL);
+    size_t l = strlen(out);
+    if (el && (size_t)el < l) out[l - (size_t)el] = 0;
 }
 
 int zip_split_path(const char *path, char *zippath, int zcap, char *inner, int icap) {
     size_t n = strlen(path);
     for (size_t i = 1; i <= n; i++) {
         if (i < n && path[i] != '\\') continue;      // frontiere de composant (ou fin)
-        if (i <= 4 || _strnicmp(path + i - 4, ".zip", 4) != 0) continue;
         char cand[1024];
         if (i >= sizeof(cand)) return 0;
         memcpy(cand, path, i);
         cand[i] = 0;
+        if (!arc_ext_len(cand, NULL)) continue;         // composant qui ne porte pas un nom d'archive
         wchar_t wp[1200];
         if (files_long_wpath(cand, wp, 1200) <= 0) continue;
         DWORD at = GetFileAttributesW(wp);

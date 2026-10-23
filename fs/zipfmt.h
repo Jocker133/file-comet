@@ -1,10 +1,11 @@
 #ifndef ZIPFMT_H
 #define ZIPFMT_H
 
-// Lecture d'archives ZIP (navigation LECTURE SEULE) : parseur du repertoire central +
-// inflate RFC 1951 MAISON (zero dependance, dans l'esprit du projet). Methodes 0 (stored) et 8
-// (deflate) ; Zip64 (archives et fichiers de plus de 4 Gio, plus de 65 535 elements) ; entrees
-// chiffrees signalees, pas extraites ; CRC verifie a l'extraction.
+// Lecture d'ARCHIVES (navigation comme dans un dossier) : zip, tar, tar.gz, tar.xz et 7z. Le nom
+// "zip_" est historique : c'est l'API commune, chaque format a son lecteur derriere (zip ici,
+// tar dans fs/tarfmt.c, 7z dans fs/sevenz.c), tous ecrits MAISON, zero dependance.
+// Zip : methodes 0 (stored) et 8 (deflate), Zip64 ; inflate RFC 1951 maison. Entrees chiffrees
+// signalees, pas extraites ; CRC verifie a l'extraction (quand le format en porte un).
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -21,12 +22,19 @@ typedef struct ZipEntry {
     unsigned short     method;      // 0 = stored, 8 = deflate
     unsigned char      is_dir;      // entree repertoire ('/' final dans l'archive)
     unsigned char      encrypted;   // bit 0 des flags : non extractible ici
+    int                folder;      // 7z : bloc (dossier "solide") qui porte les donnees, -1 = aucun
 } ZipEntry;
+
+// Types d'archive. Le TYPE vient du nom (extension) ; la compression d'un tar est reconnue a
+// son contenu (un .tar compresse sans le dire s'ouvre quand meme).
+enum { ARC_NONE = -1, ARC_ZIP = 0, ARC_TAR, ARC_TGZ, ARC_TXZ, ARC_7Z };
 
 typedef struct ZipArchive {
     HANDLE    h;        // fichier ouvert (lecture, partage complet)
     ZipEntry *entries;  // malloc ; libere par zip_close
     int       count;
+    int       kind;     // ARC_*
+    void     *priv;     // etat propre au format (tar compresse, 7z) ; libere par zip_close
 } ZipArchive;
 
 // Ouvre l'archive et parse son repertoire central. 1 = OK (za rempli), 0 = pas un zip / erreur.
@@ -51,8 +59,23 @@ long long zip_inflate(const unsigned char *src, size_t srclen, unsigned char *ds
 
 // --- Navigation "un zip est un dossier" ---
 
-// Le nom se termine-t-il par ".zip" (insensible a la casse) ?
+// Type d'archive d'apres le nom : .zip, .tar, .tgz / .tar.gz, .txz / .tar.xz, .7z. ARC_NONE sinon.
+int zip_archive_kind(const char *name);
+// Le nom designe-t-il une archive qu'on sait ouvrir comme un dossier ?
 int zip_is_archive_name(const char *name);
+// On sait ECRIRE dans ce type (zip, tar, tar.gz) ; tar.xz et 7z sont en lecture seule.
+int zip_archive_writable(const char *name);
+// Nom sans son extension d'archive ("photos.tar.gz" -> "photos").
+void zip_archive_stem(const char *name, char *out, size_t cap);
+
+// Lecture positionnee dans un fichier ouvert (partage avec les lecteurs tar et 7z).
+int zipf_read_at(HANDLE h, unsigned long long off, void *buf, unsigned int len);
+// Decompression EN FLUX, sortie poussee a `flush` : deflate brut (7z), et fichier gzip complet
+// (membres concatenes, CRC et taille de chaque membre verifies). 1 = flux complet et juste.
+typedef int (*ZipRefill)(void *ctx, const unsigned char **buf, size_t *len);
+typedef int (*ZipFlush)(void *ctx, const unsigned char *p, size_t n);
+int zip_inflate_stream(ZipRefill rf, void *rctx, ZipFlush fl, void *fctx);
+int zip_gunzip(ZipRefill rf, void *rctx, ZipFlush fl, void *fctx);
 
 // CRC-32 (polynome 0xEDB88320, celui du format zip). Expose pour les tests.
 unsigned int zip_crc32(const void *data, size_t n);

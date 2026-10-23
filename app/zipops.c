@@ -1,4 +1,4 @@
-// app/zipops.c -- ecrire dans les archives .zip depuis l'interface. Cf. zipops.h.
+// app/zipops.c -- ecrire dans les archives (.zip, .tar, .tar.gz) depuis l'interface. Cf. zipops.h.
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
@@ -34,6 +34,13 @@ static const char *leaf_of(const char *p) {
     const char *l = p;
     for (const char *q = p; *q; q++) if ((*q == '\\' || *q == '/') && q[1]) l = q + 1;
     return l;
+}
+
+int zipops_readonly(const char *path, int say) {
+    char zp[1024], in[1024];
+    if (!zipops_split(path, zp, sizeof(zp), in, sizeof(in)) || zip_archive_writable(zp)) return 0;
+    if (say) app_toast(tr(STR_ARC_READONLY), leaf_of(zp));
+    return 1;
 }
 
 static void inner_join(char *out, size_t cap, const char *dir, const char *name) {
@@ -132,6 +139,7 @@ static struct {
     int     extract;        // 0 = ajout dans l'archive ; 1 = extraction vers `dest`
     char    dest[1024];     // extraction : dossier d'arrivee (sur disque)
     char    xzip[1024];     // ajout : archive d'ou viennent les sources VIRTUELLES ("" = aucune)
+    int     xro;            // ... en lecture seule : un deplacement en sort une copie
     int     move;
     FopStrs src;
     unsigned char *sdir;    // ajout : la source i est-elle un dossier (avertissement de la carte)
@@ -196,7 +204,7 @@ static void zc_finish(void) {
                 // D'archive a archive (ou copie dans la meme) : donnees recopiees brutes.
                 fileops_strs_add(&z->x_from, si);
                 fileops_strs_add(&z->x_to, dest);
-                if (g_zc.move) z->xmove = 1;
+                if (g_zc.move && !g_zc.xro) z->xmove = 1;
             } else {
                 fileops_strs_add(&z->add_src, src);
                 fileops_strs_add(&z->add_dest, dest);
@@ -242,6 +250,7 @@ static int zc_add(const char *dest_dir, const char *const *srcs, int n, int move
     if (n <= 0 || !zipops_split(dest_dir, zp, sizeof(zp), inner, sizeof(inner))) return 0;
     if (g_zc_open) zc_reset();
     if (tmpdir) snprintf(g_zc.tmpdir, sizeof(g_zc.tmpdir), "%s", tmpdir);
+    if (zipops_readonly(zp, 1)) { zc_reset(); return 1; }   // les sources temporaires partent avec
     snprintf(g_zc.zip, sizeof(g_zc.zip), "%s", zp);
     snprintf(g_zc.inner, sizeof(g_zc.inner), "%s", inner);
     g_zc.move = move;
@@ -257,6 +266,12 @@ static int zc_add(const char *dest_dir, const char *const *srcs, int n, int move
         } else if (_stricmp(srcs[i], zp) != 0) fileops_strs_add(&g_zc.src, srcs[i]);   // l'archive dans elle-meme : non
     }
     if (other) app_toast(tr(STR_ZIP_MULTI), other, leaf_of(g_zc.xzip));
+    if (move && g_zc.xzip[0] && zipops_readonly(g_zc.xzip, 0)) {
+        // Rien ne peut quitter une archive en lecture seule : ses elements sont COPIES (les
+        // fichiers du disque du meme lot, eux, se deplacent toujours).
+        app_toast(tr(STR_ARC_MOVE_COPY), leaf_of(g_zc.xzip));
+        g_zc.xro = 1;
+    }
     g_zc.act = (int *)calloc((size_t)g_zc.src.n + 1, sizeof(int));
     g_zc.conf = (int *)calloc((size_t)g_zc.src.n + 1, sizeof(int));
     g_zc.sdir = (unsigned char *)calloc((size_t)g_zc.src.n + 1, 1);
@@ -463,6 +478,7 @@ int zipops_extract(const char *dest_dir, const char *const *srcs, int n, int mov
     snprintf(g_zc.zip, sizeof(g_zc.zip), "%s", zp);
     snprintf(g_zc.dest, sizeof(g_zc.dest), "%s", dest_dir);
     g_zc.extract = 1;
+    if (move && zipops_readonly(zp, 0)) { app_toast(tr(STR_ARC_MOVE_COPY), leaf_of(zp)); move = 0; }
     g_zc.move = move;
     // Un lot vient d'UNE archive (celle du premier element) : une selection ne melange pas les
     // archives, et un collage non plus.
@@ -497,9 +513,7 @@ int zipops_extract_all(const char *zip, int into_folder) {
         // Un dossier NEUF au nom de l'archive ("photos.zip" -> "photos\", sinon "photos (2)\") :
         // rien a demander, tout part d'un coup.
         char stem[768], name[800], path[1200];
-        snprintf(stem, sizeof(stem), "%s", leaf_of(zip));
-        char *dot = strrchr(stem, '.');
-        if (dot && dot != stem) *dot = 0;
+        zip_archive_stem(zip, stem, sizeof(stem));
         for (int k = 1; k < 1000; k++) {
             fileops_new_name(name, sizeof(name), stem, "", k);
             files_path_join(path, sizeof(path), dir, name);
@@ -597,6 +611,7 @@ static void zx_done(const FopDone *d) {
 int zipops_delete(const char *const *paths, int n) {
     char zp[1024], inner[1024], z2[1024], i2[1024];
     if (n <= 0 || !zipops_item(paths[0], zp, sizeof(zp), inner, sizeof(inner))) return 0;
+    if (zipops_readonly(zp, 1)) return 1;
     FopZip *z = fileops_zip_new();
     if (!z) return 1;
     snprintf(z->zip, sizeof(z->zip), "%s", zp);
@@ -619,6 +634,7 @@ static int name_ok(const char *nm) {
 int zipops_rename(const char *const *from, const char *const *to, int n) {
     char zp[1024], fi[1024], z2[1024], ti[1024];
     if (n <= 0 || !zipops_item(from[0], zp, sizeof(zp), fi, sizeof(fi))) return 0;
+    if (zipops_readonly(zp, 1)) return 1;
     ZNames names;
     znames_load(zp, &names);
     FopZip *z = fileops_zip_new();
@@ -665,6 +681,7 @@ static int empty_source(char *out, int cap) {
 int zipops_new(const char *dir, int is_dir) {
     char zp[1024], inner[1024];
     if (!zipops_split(dir, zp, sizeof(zp), inner, sizeof(inner))) return 0;
+    if (zipops_readonly(zp, 1)) return 1;
     ZNames names;
     znames_load(zp, &names);
     const char *stem = is_dir ? tr(STR_MENU_NEWDIR) : tr(STR_MENU_NEWFILE);
@@ -688,7 +705,11 @@ int zipops_new(const char *dir, int is_dir) {
     return 1;
 }
 
-int zipops_compress(const char *const *paths, int n, const char *clicked) {
+static int compress_as(const char *const *paths, int n, const char *clicked, const char *ext);
+int zipops_compress(const char *const *paths, int n, const char *clicked) { return compress_as(paths, n, clicked, ".zip"); }
+int zipops_compress_tgz(const char *const *paths, int n, const char *clicked) { return compress_as(paths, n, clicked, ".tar.gz"); }
+
+static int compress_as(const char *const *paths, int n, const char *clicked, const char *ext) {
     if (n <= 0) return 0;
     if (any_virtual(paths, n)) { app_toast("%s", tr(STR_ZIP_NOEXTRACT)); return 1; }
     if (!clicked || !clicked[0]) clicked = paths[0];
@@ -706,7 +727,7 @@ int zipops_compress(const char *const *paths, int n, const char *clicked) {
     }
     char name[800], path[1200];
     for (int k = 1; k < 1000; k++) {
-        fileops_new_name(name, sizeof(name), stem, ".zip", k);
+        fileops_new_name(name, sizeof(name), stem, ext, k);
         files_path_join(path, sizeof(path), dir, name);
         if (!fileops_exists(path)) break;
     }

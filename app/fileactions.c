@@ -95,6 +95,7 @@ int collect_selected_paths(const char ***out) {
 void start_rename(int ei) {
     if (ei < 0 || ei >= P->files.count) return;
     if (strcmp(P->dir, BIN_PATH) == 0) return;   // un element de la corbeille n'a plus de nom a changer
+    if (zipops_readonly(P->dir, 1)) return;      // ni un element d'un .7z / .tar.xz
     g_rename_active = 1;
     g_rename_creating = 0;   // par defaut un renommage n'est PAS une creation (F2/menu) ; le flux
                              // de creation (consume_scan_result) repositionne le flag a 1 apres.
@@ -122,6 +123,7 @@ void start_rename(int ei) {
 void start_rename_path(const char *abs_path) {
     if (!abs_path || !abs_path[0]) return;
     if (strcmp(P->dir, BIN_PATH) == 0) return;
+    if (zipops_readonly(abs_path, 1)) return;
     const char *leaf = strrchr(abs_path, '\\');
     leaf = leaf ? leaf + 1 : abs_path;
     if (!leaf[0]) return;
@@ -616,10 +618,13 @@ void menu_action(int action) {
             if (g_menu_path[0]) zipops_extract_all(g_menu_path, action == ACT_ZIP_EXTRACT_TO);
             break;
         case ACT_ZIP_COMPRESS:
+        case ACT_TGZ_COMPRESS: {
+            int (*fn)(const char *const *, int, const char *) = action == ACT_TGZ_COMPRESS ? zipops_compress_tgz : zipops_compress;
             n = collect_selected_paths(&paths);
-            if (n > 0) zipops_compress(paths, n, g_menu_path);
-            else if (g_menu_path[0]) { const char *one = g_menu_path; zipops_compress(&one, 1, g_menu_path); }
+            if (n > 0) fn(paths, n, g_menu_path);
+            else if (g_menu_path[0]) { const char *one = g_menu_path; fn(&one, 1, g_menu_path); }
             break;
+        }
         case ACT_NEWDIR:  create_new_entry(1); break;
         case ACT_NEWFILE: create_new_entry(0); break;
         case ACT_REFRESH: refresh_current_dir(); break;

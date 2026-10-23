@@ -21,6 +21,7 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
        ACT_DELETE_PERM,  // Maj+Suppr : suppression DEFINITIVE, apres confirmation
        ACT_SAFERENAME,   // renommage multiple securise (plusieurs elements pris)
        ACT_ZIP_COMPRESS, // "Compresser en zip" : nouvelle archive avec la selection (app/zipops.c)
+       ACT_TGZ_COMPRESS, // "Compresser en tar.gz" : pareil, en tar compresse
        ACT_ZIP_EXTRACT_HERE, // .zip : "Extraire ici" (son contenu a cote de lui)
        ACT_ZIP_EXTRACT_TO,   // .zip : "Extraire vers <nom>\" (dans un dossier neuf a son nom)
        ACT_LANG_BASE = 100,     // selecteur de langue : action = ACT_LANG_BASE + index langue

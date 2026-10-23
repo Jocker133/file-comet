@@ -5,7 +5,9 @@
 // porte l'extra NTFS (0x000A) avec ses dates exactes, que l'Explorateur et 7-Zip relisent.
 #include "zipwrite.h"
 #include "zipfmt.h"
+#include "arcpriv.h"
 #include "deflate.h"
+#include "pullstream.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
@@ -47,6 +49,7 @@ static int wpath(const char *utf8, wchar_t *w, int cap) {
     return 1;
 }
 #define WCAP 4200
+int zw_wpath(const char *utf8, wchar_t *w, int cap) { return wpath(utf8, w, cap); }
 
 // ============================== Sortie bufferisee ==============================
 
@@ -246,7 +249,7 @@ static int read_srcdir(HANDLE h, SrcDir *d) {
 }
 
 // `name` est-il `path` ou dedans ? (insensible a la casse ASCII, comme la navigation)
-static size_t under(const char *name, const char *path) {
+size_t zw_under(const char *name, const char *path) {
     size_t pl = strlen(path);
     if (!pl) return 0;
     if (_strnicmp(name, path, pl) != 0) return 0;
@@ -423,6 +426,29 @@ static void set_errpath(Z *z, const char *p) { if (z->errpath && z->errcap) snpr
 
 typedef struct { Z *z; HANDLE h; unsigned crc; unsigned long long n; } FileIn;
 
+// Apres les donnees d'un element neuf : methode, CRC et tailles recrits dans l'en-tete local,
+// puis l'enregistrement central.
+static int finish_new(Z *z, NewEnt *n, unsigned long long data, unsigned crc, unsigned long long usize, const char *errname) {
+    n->usize = usize;
+    n->csize = z->out.pos - data;
+    n->crc = crc;
+    // En-tete local ecrit en 32 bits, mais le fichier a grossi pendant la lecture au-dela de ce
+    // qu'il peut dire : refus plutot qu'une entree fausse.
+    if (!n->z64local && (n->csize >= s_z64_at || n->usize >= s_z64_at)) { z->err = ZW_ERR_BIG; set_errpath(z, errname); return 0; }
+    unsigned char fix[16];
+    wr16(fix, n->method);
+    if (!wo_patch(&z->out, n->lho + 8, fix, 2)) { z->err = ZW_ERR_WRITE; return 0; }
+    wr32(fix, n->crc);
+    wr32(fix + 4, n->z64local ? 0xFFFFFFFFu : (unsigned)n->csize);
+    wr32(fix + 8, n->z64local ? 0xFFFFFFFFu : (unsigned)n->usize);
+    if (!wo_patch(&z->out, n->lho + 14, fix, 12)) { z->err = ZW_ERR_WRITE; return 0; }
+    if (n->z64local) {
+        wr64(fix, n->usize); wr64(fix + 8, n->csize);
+        if (!wo_patch(&z->out, n->lho + 30 + n->nlen + 36 + 4, fix, 16)) { z->err = ZW_ERR_WRITE; return 0; }
+    }
+    return write_central(z, n);
+}
+
 static int file_read(void *ctx, void *buf, size_t cap, size_t *got) {
     FileIn *f = (FileIn *)ctx;
     DWORD k = 0;
@@ -490,24 +516,7 @@ static int add_file(Z *z, const char *disk, const char *dest, const WIN32_FILE_A
     CloseHandle(h);
     if (!ok) { if (z->err == ZW_ERR_READ) set_errpath(z, disk); return 0; }
     // Le fichier a pu changer de taille pendant la lecture : on ecrit ce qui a ete LU.
-    n.usize = f.n;
-    n.csize = z->out.pos - data;
-    n.crc = f.crc;
-    // En-tete local ecrit en 32 bits, mais le fichier a grossi pendant la lecture au-dela de ce
-    // qu'il peut dire : refus plutot qu'une entree fausse.
-    if (!n.z64local && (n.csize >= s_z64_at || n.usize >= s_z64_at)) { z->err = ZW_ERR_BIG; set_errpath(z, disk); return 0; }
-    unsigned char fix[16];
-    wr16(fix, n.method);
-    if (!wo_patch(&z->out, n.lho + 8, fix, 2)) { z->err = ZW_ERR_WRITE; return 0; }
-    wr32(fix, n.crc);
-    wr32(fix + 4, n.z64local ? 0xFFFFFFFFu : (unsigned)n.csize);
-    wr32(fix + 8, n.z64local ? 0xFFFFFFFFu : (unsigned)n.usize);
-    if (!wo_patch(&z->out, n.lho + 14, fix, 12)) { z->err = ZW_ERR_WRITE; return 0; }
-    if (n.z64local) {
-        wr64(fix, n.usize); wr64(fix + 8, n.csize);
-        if (!wo_patch(&z->out, n.lho + 30 + n.nlen + 36 + 4, fix, 16)) { z->err = ZW_ERR_WRITE; return 0; }
-    }
-    return write_central(z, &n);
+    return finish_new(z, &n, data, f.crc, f.n, disk);
 }
 
 static int add_dir_entry(Z *z, const char *dest, const WIN32_FILE_ATTRIBUTE_DATA *fa) {
@@ -528,22 +537,22 @@ static int add_dir_entry(Z *z, const char *dest, const WIN32_FILE_ATTRIBUTE_DATA
     return write_local(z, &n) && write_central(z, &n);
 }
 
-// Ajoute un fichier ou un dossier (recursivement). Les jonctions et liens de dossier ne sont pas
-// suivis : un lien qui pointe vers un parent ferait tourner la copie sans fin.
-static int add_tree(Z *z, const char *disk, const char *dest, int depth) {
+// Parcours d'un element disque (recursif). Les jonctions et liens de dossier ne sont pas suivis :
+// un lien qui pointe vers un parent ferait tourner la copie sans fin.
+static int walk_r(const char *disk, const char *dest, const wchar_t *wself, ZwVisit v, void *ctx,
+                  int *err, char *errpath, size_t errcap, int depth) {
     if (depth > 200) return 1;
     wchar_t w[WCAP];
     WIN32_FILE_ATTRIBUTE_DATA fa;
     if (!wpath(disk, w, WCAP) || !GetFileAttributesExW(w, GetFileExInfoStandard, &fa)) {
-        z->err = ZW_ERR_READ; set_errpath(z, disk); return 0;
+        *err = ZW_ERR_READ; if (errpath && errcap) snprintf(errpath, errcap, "%s", disk); return 0;
     }
     if (!(fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
         // L'archive elle-meme (glissee dans son propre dossier) : sa version d'avant n'a rien a y faire.
-        wchar_t wz[WCAP];
-        if (wpath(z->e->zip, wz, WCAP) && _wcsicmp(wz, w) == 0) return 1;
-        return add_file(z, disk, dest, &fa);
+        if (wself && _wcsicmp(wself, w) == 0) return 1;
+        return v(ctx, disk, dest, &fa);
     }
-    if (!add_dir_entry(z, dest, &fa)) return 0;
+    if (!v(ctx, disk, dest, &fa)) return 0;
     if (fa.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) return 1;
     size_t wl = wcslen(w);
     if (wl + 3 >= WCAP) return 1;
@@ -562,7 +571,7 @@ static int add_tree(Z *z, const char *disk, const char *dest, int depth) {
             size_t nc = ncap ? ncap * 2 : 8192;
             while (nc < nn + (size_t)l) nc *= 2;
             char *nb = (char *)realloc(names, nc);
-            if (!nb) { free(names); FindClose(fh); z->err = ZW_ERR_MEM; return 0; }
+            if (!nb) { free(names); FindClose(fh); *err = ZW_ERR_MEM; return 0; }
             names = nb; ncap = nc;
         }
         memcpy(names + nn, nm, (size_t)l);
@@ -571,15 +580,87 @@ static int add_tree(Z *z, const char *disk, const char *dest, int depth) {
     FindClose(fh);
     int ok = 1;
     char *cdisk = (char *)malloc(ZW_PATH * 2), *cdest = (char *)malloc(ZW_PATH * 2);
-    if (!cdisk || !cdest) { z->err = ZW_ERR_MEM; ok = 0; }
+    if (!cdisk || !cdest) { *err = ZW_ERR_MEM; ok = 0; }
     for (size_t p = 0; ok && p < nn; p += strlen(names + p) + 1) {
         snprintf(cdisk, ZW_PATH * 2, "%s\\%s", disk, names + p);
         snprintf(cdest, ZW_PATH * 2, "%s/%s", dest, names + p);
-        if (strlen(cdest) >= ZW_PATH) { z->err = ZW_ERR_BIG; set_errpath(z, cdisk); ok = 0; break; }
-        ok = add_tree(z, cdisk, cdest, depth + 1);
+        if (strlen(cdest) >= ZW_PATH) { *err = ZW_ERR_BIG; if (errpath && errcap) snprintf(errpath, errcap, "%s", cdisk); ok = 0; break; }
+        ok = walk_r(cdisk, cdest, wself, v, ctx, err, errpath, errcap, depth + 1);
     }
     free(cdisk); free(cdest); free(names);
     return ok;
+}
+
+int zw_walk(const char *disk, const char *dest, const char *self, ZwVisit v, void *ctx, int *err, char *errpath, size_t errcap) {
+    wchar_t *wself = NULL;
+    if (self) {
+        wself = (wchar_t *)malloc(sizeof(wchar_t) * WCAP);
+        if (wself && !wpath(self, wself, WCAP)) { free(wself); wself = NULL; }
+    }
+    int ok = walk_r(disk, dest, wself, v, ctx, err, errpath, errcap, 0);
+    free(wself);
+    return ok;
+}
+
+static int z_visit(void *ctx, const char *disk, const char *dest, const WIN32_FILE_ATTRIBUTE_DATA *fa) {
+    Z *z = (Z *)ctx;
+    return (fa->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? add_dir_entry(z, dest, fa) : add_file(z, disk, dest, fa);
+}
+
+// Element venu d'une archive d'un AUTRE format (tar, 7z) : pas de recopie brute possible, les
+// donnees sont decompressees au vol (sur un fil a part) et recompressees en deflate.
+typedef struct { ZipArchive *za; int i; int xr; } XProd;
+static int xprod(void *ctx, PullEmit emit, void *ectx) {
+    XProd *p = (XProd *)ctx;
+    p->xr = zip_extract_stream(p->za, p->i, emit, ectx);
+    return p->xr == ZIPX_OK;
+}
+typedef struct { Z *z; PullStream *ps; unsigned crc; unsigned long long n; } XIn;
+static int xin_read(void *ctx, void *buf, size_t cap, size_t *got) {
+    XIn *x = (XIn *)ctx;
+    *got = 0;
+    long long r = pull_read(x->ps, buf, cap);
+    if (r < 0) return 0;
+    x->crc = zip_crc32_update(x->crc, buf, (size_t)r);
+    x->n += (unsigned long long)r;
+    x->z->done += (unsigned long long)r;
+    *got = (size_t)r;
+    return z_tick(x->z);
+}
+
+static int add_foreign(Z *z, ZipArchive *za, int i, const char *dest) {
+    const ZipEntry *ze = &za->entries[i];
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    memset(&fa, 0, sizeof(fa));
+    if (ze->mtime) { fa.ftLastWriteTime.dwLowDateTime = (DWORD)ze->mtime; fa.ftLastWriteTime.dwHighDateTime = (DWORD)(ze->mtime >> 32); }
+    else GetSystemTimeAsFileTime(&fa.ftLastWriteTime);
+    fa.ftLastAccessTime = fa.ftCreationTime = fa.ftLastWriteTime;
+    if (ze->is_dir) { fa.dwFileAttributes = FILE_ATTRIBUTE_DIRECTORY; return add_dir_entry(z, dest, &fa); }
+    NewEnt n;
+    memset(&n, 0, sizeof(n));
+    snprintf(n.name, sizeof(n.name), "%s", dest);
+    n.nlen = strlen(n.name);
+    n.usize = ze->usize;
+    n.mt = n.at = n.ct = fa.ftLastWriteTime;
+    n.attr = FILE_ATTRIBUTE_ARCHIVE;
+    dos_time(n.mt, &n.date, &n.tim);
+    n.method = n.usize ? 8 : 0;
+    if (!write_local(z, &n)) return 0;
+    unsigned long long data = z->out.pos;
+    XProd p = { za, i, ZIPX_OK };
+    XIn x = { z, NULL, 0, 0 };
+    if (n.method == 8) {
+        x.ps = pull_open(xprod, &p);
+        int ok = x.ps && deflate_stream(DEFLATE_DEFAULT_LEVEL, xin_read, &x, out_write, z);
+        int pok = x.ps ? pull_close(x.ps) : 0;
+        if (!ok || !pok) {
+            if (!z->err) z->err = !x.ps || p.xr == ZIPX_ERR_MEM ? ZW_ERR_MEM : p.xr == ZIPX_ERR_UNSUPPORTED ? ZW_ERR_UNSUPPORTED
+                               : p.xr == ZIPX_ERR_READ ? ZW_ERR_SRC : ZW_ERR_CORRUPT;
+            if (z->err != ZW_ERR_ABORT && z->err != ZW_ERR_WRITE) set_errpath(z, ze->name);
+            return 0;
+        }
+    }
+    return finish_new(z, &n, data, x.crc, x.n, ze->name);
 }
 
 // Total a traiter, pour l'avancement : tailles des fichiers a ajouter (parcours a part, sans lire).
@@ -610,10 +691,47 @@ static unsigned long long tree_size(const char *disk, int depth) {
     free(child);
     return t;
 }
+unsigned long long zw_tree_size(const char *disk) { return tree_size(disk, 0); }
 
 // ============================== Assemblage ==============================
 
+// 4. Remplacement d'un coup : la nouvelle version (`wtmp`, a cote de l'archive) prend sa place.
+int zw_commit(const ZipEdit *e, const wchar_t *wzip, const wchar_t *wtmp) {
+    wchar_t wbak[WCAP];
+    if (e->create) {
+        if (!MoveFileExW(wtmp, wzip, MOVEFILE_WRITE_THROUGH)) { DeleteFileW(wtmp); return ZW_ERR_REPLACE; }
+        SetFileAttributesW(wzip, FILE_ATTRIBUTE_ARCHIVE);
+        return ZW_OK;
+    }
+    // L'ancienne version devient une copie cachee a cote (meme volume : ReplaceFileW l'exige),
+    // puis part la ou l'annulation la retrouvera.
+    char bak[ZW_PATH + 16];
+    snprintf(bak, sizeof(bak), "%s.fcundo", e->zip);
+    if (!wpath(bak, wbak, WCAP)) { DeleteFileW(wtmp); return ZW_ERR_REPLACE; }
+    DeleteFileW(wbak);
+    if (!ReplaceFileW(wzip, wtmp, wbak, REPLACEFILE_IGNORE_MERGE_ERRORS, NULL, NULL)) {
+        DeleteFileW(wtmp);
+        return ZW_ERR_REPLACE;
+    }
+    int moved = 0;
+    if (e->backup) {
+        wchar_t wdst[WCAP];
+        if (wpath(e->backup, wdst, WCAP)) {
+            SetFileAttributesW(wbak, FILE_ATTRIBUTE_NORMAL);
+            moved = MoveFileExW(wbak, wdst, MOVEFILE_COPY_ALLOWED | MOVEFILE_REPLACE_EXISTING) != 0;
+        }
+    }
+    // Sauvegarde non deplacee : l'archive est bien remplacee, seule l'annulation est perdue
+    // (l'appelant le voit : le fichier de sauvegarde n'existe pas).
+    if (!moved) { SetFileAttributesW(wbak, FILE_ATTRIBUTE_NORMAL); DeleteFileW(wbak); }
+    return ZW_OK;
+}
+
+
 int zipw_apply(const ZipEdit *e, char *errpath, size_t errcap) {
+    int kind = zip_archive_kind(e->zip);
+    if (kind == ARC_TAR || kind == ARC_TGZ) return tarw_apply(e, errpath, errcap);
+    if (kind == ARC_TXZ || kind == ARC_7Z) return ZW_ERR_UNSUPPORTED;   // lecture seule
     Z z;
     memset(&z, 0, sizeof(z));
     z.e = e; z.errpath = errpath; z.errcap = errcap;
@@ -621,7 +739,7 @@ int zipw_apply(const ZipEdit *e, char *errpath, size_t errcap) {
     if (errpath && errcap) errpath[0] = 0;
     SrcDir sd;
     memset(&sd, 0, sizeof(sd));
-    wchar_t wzip[WCAP], wtmp[WCAP], wbak[WCAP];
+    wchar_t wzip[WCAP], wtmp[WCAP];
     char tmp[ZW_PATH + 16];
     if (!wpath(e->zip, wzip, WCAP)) return ZW_ERR_SRC;
     snprintf(tmp, sizeof(tmp), "%s.fctmp", e->zip);
@@ -650,7 +768,7 @@ int zipw_apply(const ZipEdit *e, char *errpath, size_t errcap) {
     for (int i = 0; i < sd.n; i++) {
         const SrcEnt *s = &sd.ent[i];
         int gone = 0;
-        for (int k = 0; k < e->ndel && !gone; k++) if (under(s->name, e->del[k])) gone = 1;
+        for (int k = 0; k < e->ndel && !gone; k++) if (zw_under(s->name, e->del[k])) gone = 1;
         if (!gone) z.total += s->csize;
     }
     for (int k = 0; k < e->nadd; k++) if (e->add[k].src) z.total += tree_size(e->add[k].src, 0);
@@ -659,12 +777,12 @@ int zipw_apply(const ZipEdit *e, char *errpath, size_t errcap) {
     for (int i = 0; i < sd.n && !z.err; i++) {
         const SrcEnt *s = &sd.ent[i];
         int gone = 0;
-        for (int k = 0; k < e->ndel && !gone; k++) if (under(s->name, e->del[k])) gone = 1;
+        for (int k = 0; k < e->ndel && !gone; k++) if (zw_under(s->name, e->del[k])) gone = 1;
         if (gone) continue;
         char nn[ZW_PATH * 2];
         const char *newname = NULL;
         for (int k = 0; k < e->nren; k++) {
-            size_t pl = under(s->name, e->ren_from[k]);
+            size_t pl = zw_under(s->name, e->ren_from[k]);
             if (!pl) continue;
             snprintf(nn, sizeof(nn), "%s%s", e->ren_to[k], s->name + pl);
             if (strlen(nn) >= ZW_PATH) { z.err = ZW_ERR_BIG; break; }
@@ -676,11 +794,33 @@ int zipw_apply(const ZipEdit *e, char *errpath, size_t errcap) {
     // 2. Elements ajoutes.
     for (int k = 0; k < e->nadd && !z.err; k++) {
         if (!e->add[k].src) add_dir_entry(&z, e->add[k].dest, NULL);
-        else add_tree(&z, e->add[k].src, e->add[k].dest, 0);
+        else zw_walk(e->add[k].src, e->add[k].dest, e->zip, z_visit, &z, &z.err, z.errpath, z.errcap);
     }
     // 2b. Elements recopies d'une archive (celle-ci ou une autre), donnees brutes. La source est
     // lue telle qu'elle etait AVANT ce passage : copier un dossier dans lui-meme ne boucle pas.
-    if (e->nx > 0 && !z.err) {
+    int xk = e->xzip ? zip_archive_kind(e->xzip) : ARC_NONE;
+    if (e->nx > 0 && !z.err && xk != ARC_NONE && xk != ARC_ZIP) {
+        ZipArchive xa;
+        if (!zip_open(e->xzip, &xa)) { z.err = ZW_ERR_SRC; set_errpath(&z, e->xzip); }
+        else {
+            for (int k = 0; k < e->nx; k++)
+                for (int i = 0; i < xa.count; i++) if (zw_under(xa.entries[i].name, e->xfrom[k])) z.total += xa.entries[i].usize;
+            for (int k = 0; k < e->nx && !z.err; k++) {
+                int found = 0;
+                for (int i = 0; i < xa.count && !z.err; i++) {
+                    size_t pl = zw_under(xa.entries[i].name, e->xfrom[k]);
+                    if (!pl) continue;
+                    char nn[ZW_PATH * 2];
+                    snprintf(nn, sizeof(nn), "%s%s", e->xto[k], xa.entries[i].name + pl);
+                    if (strlen(nn) >= ZW_PATH) { z.err = ZW_ERR_BIG; break; }
+                    found = 1;
+                    add_foreign(&z, &xa, i, nn);
+                }
+                if (!found && !z.err) { z.err = ZW_ERR_SRC; set_errpath(&z, e->xfrom[k]); }
+            }
+            zip_close(&xa);
+        }
+    } else if (e->nx > 0 && !z.err) {
         HANDLE xh = z.src;
         SrcDir xd;
         const SrcDir *xs = &sd;
@@ -698,12 +838,12 @@ int zipw_apply(const ZipEdit *e, char *errpath, size_t errcap) {
             } else { xs = &xd; own = 1; }
         }
         for (int k = 0; k < e->nx; k++)   // ce qui va etre recopie compte dans l'avancement
-            for (int i = 0; i < xs->n; i++) if (under(xs->ent[i].name, e->xfrom[k])) z.total += xs->ent[i].csize;
+            for (int i = 0; i < xs->n; i++) if (zw_under(xs->ent[i].name, e->xfrom[k])) z.total += xs->ent[i].csize;
         for (int k = 0; k < e->nx && !z.err; k++) {
             int found = 0;
             for (int i = 0; i < xs->n && !z.err; i++) {
                 const SrcEnt *s = &xs->ent[i];
-                size_t pl = under(s->name, e->xfrom[k]);
+                size_t pl = zw_under(s->name, e->xfrom[k]);
                 if (!pl) continue;
                 char nn[ZW_PATH * 2];
                 snprintf(nn, sizeof(nn), "%s%s", e->xto[k], s->name + pl);
@@ -747,35 +887,7 @@ done:
     srcdir_free(&sd);
     free(z.iobuf); free(z.out.buf); free(z.cd);
     if (z.err) { DeleteFileW(wtmp); return z.err; }
-
-    // 4. Remplacement d'un coup.
-    if (e->create) {
-        if (!MoveFileExW(wtmp, wzip, MOVEFILE_WRITE_THROUGH)) { DeleteFileW(wtmp); return ZW_ERR_REPLACE; }
-        SetFileAttributesW(wzip, FILE_ATTRIBUTE_ARCHIVE);
-        return ZW_OK;
-    }
-    // L'ancienne version devient une copie cachee a cote (meme volume : ReplaceFileW l'exige),
-    // puis part la ou l'annulation la retrouvera.
-    char bak[ZW_PATH + 16];
-    snprintf(bak, sizeof(bak), "%s.fcundo", e->zip);
-    if (!wpath(bak, wbak, WCAP)) { DeleteFileW(wtmp); return ZW_ERR_REPLACE; }
-    DeleteFileW(wbak);
-    if (!ReplaceFileW(wzip, wtmp, wbak, REPLACEFILE_IGNORE_MERGE_ERRORS, NULL, NULL)) {
-        DeleteFileW(wtmp);
-        return ZW_ERR_REPLACE;
-    }
-    int moved = 0;
-    if (e->backup) {
-        wchar_t wdst[WCAP];
-        if (wpath(e->backup, wdst, WCAP)) {
-            SetFileAttributesW(wbak, FILE_ATTRIBUTE_NORMAL);
-            moved = MoveFileExW(wbak, wdst, MOVEFILE_COPY_ALLOWED | MOVEFILE_REPLACE_EXISTING) != 0;
-        }
-    }
-    // Sauvegarde non deplacee : l'archive est bien remplacee, seule l'annulation est perdue
-    // (l'appelant le voit : le fichier de sauvegarde n'existe pas).
-    if (!moved) { SetFileAttributesW(wbak, FILE_ATTRIBUTE_NORMAL); DeleteFileW(wbak); }
-    return ZW_OK;
+    return zw_commit(e, wzip, wtmp);
 }
 
 int zipw_exists(const char *zip, const char *inner, int *is_dir) {

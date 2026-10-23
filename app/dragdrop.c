@@ -591,6 +591,8 @@ static void dt_update(DropTarget *dt, POINTL pt, DWORD keys, DWORD *eff) {
                    zipops_item(g_src_paths[0], sz_, sizeof(sz_), si_, sizeof(si_)) && _stricmp(zp_, sz_) == 0;
         DWORD want = (keys & MK_CONTROL) ? DROPEFFECT_COPY : (keys & MK_SHIFT) ? DROPEFFECT_MOVE
                    : same ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
+        // Rien ne quitte une archive en lecture seule (.7z, .tar.xz) : on en sort une copie.
+        if (want == DROPEFFECT_MOVE && zipops_readonly(g_src_paths[0], 0)) want = DROPEFFECT_COPY;
         if (!(*eff & want)) want = (*eff & DROPEFFECT_COPY) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
         *eff = (ok && dest[0] != ':') ? want : DROPEFFECT_NONE;
     } else if (dt->virt) {
@@ -620,6 +622,8 @@ static void dt_update(DropTarget *dt, POINTL pt, DWORD keys, DWORD *eff) {
     } else {
         *eff = DROPEFFECT_NONE;
     }
+    // Une archive en lecture seule (.7z, .tar.xz) ne recoit rien : le curseur le dit d'avance.
+    if (*eff != DROPEFFECT_NONE && !is_col && !is_bin && zipops_readonly(dest, 0)) *eff = DROPEFFECT_NONE;
     g_dnd_effect = is_col ? 3 : (*eff == DROPEFFECT_MOVE) ? 2 : (*eff == DROPEFFECT_COPY) ? 1 : 0;
 }
 

@@ -3626,6 +3626,187 @@ static void test_zipcopy(void) {
     RemoveDirectoryA(sub); RemoveDirectoryA(dir);
 }
 
+// --- Ecriture tar / tar.gz (fs/tarwrite.c, par zipw_apply) ---
+// En-tete ustar fait main, pour une archive "venue d'ailleurs" (lien symbolique, proprietaire).
+static void tw_hdr(unsigned char *h, const char *name, unsigned long long size, char type, const char *link) {
+    memset(h, 0, 512);
+    snprintf((char *)h, 100, "%s", name);
+    snprintf((char *)h + 100, 8, "%07o", type == '5' ? 0755u : 0640u);
+    snprintf((char *)h + 108, 8, "%07o", 1000u);
+    snprintf((char *)h + 116, 8, "%07o", 1000u);
+    snprintf((char *)h + 124, 12, "%011llo", size);
+    snprintf((char *)h + 136, 12, "%011o", 1700000000u);
+    h[156] = (unsigned char)type;
+    if (link) snprintf((char *)h + 157, 100, "%s", link);
+    memcpy(h + 257, "ustar\0" "00", 8);
+    snprintf((char *)h + 265, 32, "user");
+    snprintf((char *)h + 297, 32, "users");
+    memset(h + 148, ' ', 8);
+    unsigned sum = 0;
+    for (int i = 0; i < 512; i++) sum += h[i];
+    snprintf((char *)h + 148, 8, "%06o", sum);
+    h[155] = ' ';
+}
+
+static int tw_kind(const char *path) {
+    ZipArchive za;
+    if (!zip_open(path, &za)) return -1;
+    int k = za.kind;
+    zip_close(&za);
+    return k;
+}
+
+static void test_tarwrite(void) {
+    char dir[MAX_PATH], a[MAX_PATH], b[MAX_PATH], sub[MAX_PATH], c[MAX_PATH], tgz[MAX_PATH], tar[MAX_PATH];
+    char bak[MAX_PATH], ext[MAX_PATH], zip[MAX_PATH], tmpn[MAX_PATH + 8];
+    if (!GetTempPathA(MAX_PATH, dir)) return;
+    strcat_s(dir, sizeof(dir), "fc_tarwrite");
+    CreateDirectoryA(dir, NULL);
+    snprintf(a, sizeof(a), "%s\\texte.txt", dir);
+    snprintf(b, sizeof(b), "%s\\vide.bin", dir);
+    snprintf(sub, sizeof(sub), "%s\\dossier", dir);
+    snprintf(c, sizeof(c), "%s\\dossier\\c.txt", dir);
+    snprintf(tgz, sizeof(tgz), "%s\\test.tar.gz", dir);
+    snprintf(tar, sizeof(tar), "%s\\test.tar", dir);
+    snprintf(bak, sizeof(bak), "%s\\avant.tar.gz", dir);
+    snprintf(ext, sizeof(ext), "%s\\ailleurs.tar", dir);
+    snprintf(zip, sizeof(zip), "%s\\vers.zip", dir);
+    DeleteFileA(tgz); DeleteFileA(tar); DeleteFileA(bak); DeleteFileA(ext); DeleteFileA(zip);
+    CreateDirectoryA(sub, NULL);
+    static char big[60000], got[60000];
+    for (size_t i = 0; i < sizeof(big); i++) big[i] = "un tar.gz ecrit au vol. "[i % 24];
+    CHECK(zw_write_file(a, big, sizeof(big)));
+    CHECK(zw_write_file(b, "", 0));
+    CHECK(zw_write_file(c, "cccc", 4));
+    // Nom de plus de 100 octets et non ASCII : il part dans un en-tete PAX.
+    char longn[300];
+    snprintf(longn, sizeof(longn), "%s", "sous/Été ");
+    for (int i = 0; i < 12; i++) strcat_s(longn, sizeof(longn), "tres-long-");
+    strcat_s(longn, sizeof(longn), "fin.txt");
+
+    // Creation d'un .tar.gz : fichiers, dossier et contenu, dossier vide, nom long.
+    ZipAdd add[5] = { { a, "texte.txt" }, { b, "vide.bin" }, { sub, "dossier" }, { NULL, "vide" }, { c, longn } };
+    ZipEdit e;
+    memset(&e, 0, sizeof(e));
+    e.zip = tgz; e.create = 1; e.add = add; e.nadd = 5;
+    char err[512];
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+    CHECK_EQ(tw_kind(tgz), ARC_TGZ);
+    CHECK_EQ(zw_read_entry(tgz, "texte.txt", got, sizeof(got)), (long long)sizeof(big));
+    CHECK(memcmp(got, big, sizeof(big)) == 0);
+    CHECK_EQ(zw_read_entry(tgz, "vide.bin", got, sizeof(got)), 0);
+    CHECK_EQ(zw_read_entry(tgz, "dossier/c.txt", got, sizeof(got)), 4);
+    CHECK_EQ(zw_read_entry(tgz, longn, got, sizeof(got)), 4);
+    int isd = 0;
+    CHECK(zipw_exists(tgz, "vide", &isd) == 1 && isd == 1);
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_ERR_REPLACE);
+
+    // Modification : retirer, renommer un dossier (son contenu suit), ajouter ; sauvegarde gardee.
+    const char *del[1] = { "vide.bin" };
+    const char *rf[1] = { "dossier" }, *rt[1] = { "Renommé" };
+    ZipAdd add2[1] = { { c, "Renommé/d.txt" } };
+    memset(&e, 0, sizeof(e));
+    e.zip = tgz; e.del = del; e.ndel = 1; e.ren_from = rf; e.ren_to = rt; e.nren = 1;
+    e.add = add2; e.nadd = 1; e.backup = bak;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+    CHECK_EQ(tw_kind(tgz), ARC_TGZ);
+    CHECK_EQ(zw_read_entry(tgz, "vide.bin", got, sizeof(got)), -1);
+    CHECK_EQ(zw_read_entry(tgz, "Renommé/c.txt", got, sizeof(got)), 4);
+    CHECK_EQ(zw_read_entry(tgz, "Renommé/d.txt", got, sizeof(got)), 4);
+    CHECK_EQ(zw_read_entry(tgz, "dossier/c.txt", got, sizeof(got)), -1);
+    CHECK_EQ(zw_read_entry(tgz, "texte.txt", got, sizeof(got)), (long long)sizeof(big));
+    CHECK(memcmp(got, big, sizeof(big)) == 0);
+    CHECK_EQ(zw_read_entry(tgz, longn, got, sizeof(got)), 4);
+    CHECK_EQ(zw_read_entry(bak, "vide.bin", got, sizeof(got)), 0);
+    snprintf(tmpn, sizeof(tmpn), "%s.fctmp", tgz);
+    CHECK(GetFileAttributesA(tmpn) == INVALID_FILE_ATTRIBUTES);
+
+    // Un .tar simple : enregistrements entiers de 10 Kio, en-tete ustar.
+    ZipAdd add3[1] = { { sub, "d" } };
+    memset(&e, 0, sizeof(e));
+    e.zip = tar; e.create = 1; e.add = add3; e.nadd = 1;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+    CHECK_EQ(tw_kind(tar), ARC_TAR);
+    {
+        static unsigned char raw[20480];
+        long long n = zx_file(tar, (char *)raw, sizeof(raw));
+        CHECK(n > 0 && n % 10240 == 0);
+        CHECK(n >= 512 && memcmp(raw + 257, "ustar\0" "00", 8) == 0);
+    }
+    CHECK_EQ(zw_read_entry(tar, "d/c.txt", got, sizeof(got)), 4);
+
+    // Une archive venue d'ailleurs : lien symbolique, proprietaire, droits. Ce que le listing ne
+    // montre pas doit survivre a une modification, octet pour octet.
+    {
+        static unsigned char t0[512 * 8], t1[20480];
+        memset(t0, 0, sizeof(t0));
+        tw_hdr(t0, "lien", 0, '2', "cible.txt");
+        tw_hdr(t0 + 512, "cible.txt", 5, '0', NULL);
+        memcpy(t0 + 1024, "cible", 5);
+        tw_hdr(t0 + 1536, "jete.txt", 4, '0', NULL);
+        memcpy(t0 + 2048, "jete", 4);
+        CHECK(zw_write_file(ext, t0, sizeof(t0)));   // + 2 blocs nuls (et plus)
+        const char *del2[1] = { "jete.txt" };
+        ZipAdd add4[1] = { { c, "neuf.txt" } };
+        memset(&e, 0, sizeof(e));
+        e.zip = ext; e.del = del2; e.ndel = 1; e.add = add4; e.nadd = 1;
+        CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+        long long n = zx_file(ext, (char *)t1, sizeof(t1));
+        CHECK(n >= 1536 && memcmp(t1, t0, 1536) == 0);   // lien + cible.txt (en-tete et donnees) intacts
+        CHECK_EQ(zw_read_entry(ext, "jete.txt", got, sizeof(got)), -1);
+        CHECK_EQ(zw_read_entry(ext, "neuf.txt", got, sizeof(got)), 4);
+        CHECK_EQ(zw_read_entry(ext, "cible.txt", got, sizeof(got)), 5);
+        // Renommer garde droits et proprietaire (l'en-tete d'origine sert de modele).
+        const char *rf2[1] = { "cible.txt" }, *rt2[1] = { "autre.txt" };
+        memset(&e, 0, sizeof(e));
+        e.zip = ext; e.ren_from = rf2; e.ren_to = rt2; e.nren = 1;
+        CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+        n = zx_file(ext, (char *)t1, sizeof(t1));
+        CHECK(n >= 1536 && memcmp(t1, t0, 512) == 0);
+        CHECK(memcmp(t1 + 512, "autre.txt", 10) == 0);
+        CHECK(memcmp(t1 + 512 + 100, t0 + 512 + 100, 48) == 0);       // droits, uid, gid, taille, date
+        CHECK(memcmp(t1 + 512 + 257, t0 + 512 + 257, 72) == 0);       // magic, version, user, group
+        CHECK_EQ(zw_read_entry(ext, "autre.txt", got, sizeof(got)), 5);
+    }
+
+    // D'un format a l'autre : tar.gz -> zip (decompresse, recompresse), zip -> tar.
+    ZipAdd add5[1] = { { b, "deja.bin" } };
+    memset(&e, 0, sizeof(e));
+    e.zip = zip; e.create = 1; e.add = add5; e.nadd = 1;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+    const char *xf[2] = { "texte.txt", "Renommé" }, *xt[2] = { "copie.txt", "R" };
+    memset(&e, 0, sizeof(e));
+    e.zip = zip; e.xzip = tgz; e.xfrom = xf; e.xto = xt; e.nx = 2;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+    CHECK_EQ(tw_kind(zip), ARC_ZIP);
+    CHECK_EQ(zw_read_entry(zip, "copie.txt", got, sizeof(got)), (long long)sizeof(big));
+    CHECK(memcmp(got, big, sizeof(big)) == 0);
+    CHECK_EQ(zw_read_entry(zip, "R/d.txt", got, sizeof(got)), 4);
+    const char *xf2[1] = { "copie.txt" }, *xt2[1] = { "du-zip.txt" };
+    memset(&e, 0, sizeof(e));
+    e.zip = tar; e.xzip = zip; e.xfrom = xf2; e.xto = xt2; e.nx = 1;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_OK);
+    CHECK_EQ(zw_read_entry(tar, "du-zip.txt", got, sizeof(got)), (long long)sizeof(big));
+    CHECK(memcmp(got, big, sizeof(big)) == 0);
+    CHECK_EQ(zw_read_entry(tar, "d/c.txt", got, sizeof(got)), 4);
+
+    // Lecture seule : 7z et tar.xz refusent d'etre ecrits.
+    char ro[MAX_PATH];
+    snprintf(ro, sizeof(ro), "%s\\non.7z", dir);
+    memset(&e, 0, sizeof(e));
+    e.zip = ro; e.create = 1; e.add = add5; e.nadd = 1;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_ERR_UNSUPPORTED);
+    snprintf(ro, sizeof(ro), "%s\\non.tar.xz", dir);
+    e.zip = ro;
+    CHECK_EQ(zipw_apply(&e, err, sizeof(err)), ZW_ERR_UNSUPPORTED);
+    CHECK(GetFileAttributesA(ro) == INVALID_FILE_ATTRIBUTES);
+    CHECK(!zip_archive_writable("a.7z") && !zip_archive_writable("a.tar.xz") && zip_archive_writable("a.TGZ"));
+
+    DeleteFileA(a); DeleteFileA(b); DeleteFileA(c);
+    DeleteFileA(tgz); DeleteFileA(tar); DeleteFileA(bak); DeleteFileA(ext); DeleteFileA(zip);
+    RemoveDirectoryA(sub); RemoveDirectoryA(dir);
+}
+
 // --- Zip64 (fs/zipfmt.c + fs/zipwrite.c). Seuils abaisses : les structures 64 bits (extras
 // 0x0001 locaux et centraux, fin de repertoire 64 bits) sur de petites archives. ---
 static int zz_has_z64_eocd(const char *zip) {
@@ -3835,6 +4016,7 @@ int main(void) {
     RUN_TEST(test_zipwrite);
     RUN_TEST(test_zipextract);
     RUN_TEST(test_zipcopy);
+    RUN_TEST(test_tarwrite);
     RUN_TEST(test_zip64);
     RUN_TEST(test_i18n_completeness_all);
 
