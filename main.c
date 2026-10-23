@@ -53,6 +53,7 @@
 #include "scan.h"       // scan async + navigation (extrait dans fs/scan.c)
 #include "nameindex.h"  // index global des noms (recherche "tout le disque" du popup chemin)
 #include "dragdrop.h"   // drop OLE entrant (recevoir des fichiers de l'Explorateur & co)
+#include "arcclip.h"    // elements d'archive vers les autres applications (presse-papier)
 #include "search_match.h" // surlignage : position du match casse+ACCENTS (emit_text_hl)
 #include "thumbs.h"     // miniatures de la vue grille (extraction asynchrone + atlas LRU)
 #include "zipfmt.h"     // navigation DANS les archives .zip (E4 : un zip est un dossier)
@@ -13441,6 +13442,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     searchgone_kick();
     if (searchgone_apply()) g_dirty = 1;
     dragdrop_pump();   // fichiers deposes depuis un navigateur ou une messagerie, ecrits en fond
+    arcclip_pump();    // elements d'archive coupes puis colles ailleurs : ils quittent l'archive
 
     // --- Renommage : ouverture (F2/menu), puis clic ailleurs = valider ---
     // Ouvrir remet la geometrie a zero : tant que le champ n'a pas ete dessine une fois, aucun
@@ -16551,6 +16553,7 @@ int main(int argc, char **argv) {
 
     appwin_run(hwnd);   // boucle du kit : rend sur g_dirty, plafonnee a la dalle, dort au repos
 
+    arcclip_shutdown();   // elements d'archive copies : leurs flux ne seraient plus servis
     watcher_stop();
     gitstat_stop();
     fileops_zip_shutdown(3000);   // une ecriture d'archive en cours lache, sans rien laisser derriere

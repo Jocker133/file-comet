@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "zipops.h"     // deposer DANS une archive .zip
+#include "arcclip.h"    // glisser des elements d'archive vers une autre application
 #include "dragdrop.h"
 #include "collections.h"   // une collection est une cible de depot
 #include "binview.h"       // BIN_PATH : la corbeille aussi -- y deposer, c'est supprimer
@@ -1025,10 +1026,17 @@ static void ds_set_drag_image(IDataObject *dobj, const char *first_path) {
     IDragSourceHelper *dsh = NULL;
     if (FAILED(CoCreateInstance(&CLSID_DragDropHelper, NULL, CLSCTX_INPROC_SERVER,
                                 &IID_IDragSourceHelper, (void **)&dsh)) || !dsh) return;
-    wchar_t w[1024];
+    wchar_t w[1024] = { 0 };
     SHFILEINFOW sfi = {0};
-    if (MultiByteToWideChar(CP_UTF8, 0, first_path, -1, w, 1024) > 0 &&
-        SHGetFileInfoW(w, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) && sfi.hIcon) {
+    int got = MultiByteToWideChar(CP_UTF8, 0, first_path, -1, w, 1024) > 0 &&
+              SHGetFileInfoW(w, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) && sfi.hIcon;
+    // Element d'archive : le shell ne connait pas ce chemin -- l'icone de son type suffit.
+    if (!got && w[0]) {
+        const wchar_t *lf = wcsrchr(w, L'\\');
+        got = SHGetFileInfoW(lf ? lf + 1 : w, FILE_ATTRIBUTE_NORMAL, &sfi, sizeof(sfi),
+                             SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES) && sfi.hIcon;
+    }
+    if (got) {
         int sz = 32;
         BITMAPINFO bi = {0};
         bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
@@ -1069,7 +1077,10 @@ static int dd_begin(const char *const *paths, int count, HWND hwnd, int right) {
     if (count <= 0 || g_dd_inside) return 0;
     g_dd_inside = 1;
     g_ds_right = right;
-    IDataObject *dobj = ds_make_dataobject(paths, count);
+    // Elements d'archive : nos fichiers virtuels (cf. arcclip.c), pour tous les formats -- le
+    // dossier compresse de Windows ne comprend que le zip. Nos propres panneaux, eux, routent
+    // ces elements par g_src_paths (dt->ownzip), sans lire les flux.
+    IDataObject *dobj = arcclip_wanted(paths, count) ? arcclip_dataobject(paths, count) : ds_make_dataobject(paths, count);
     if (!dobj) { g_dd_inside = 0; return 0; }
     { IDataObject *w = ds_wrap_async(dobj); if (w) dobj = w; }   // prend la reference du shell
     ds_set_drag_image(dobj, paths[0]);

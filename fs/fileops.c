@@ -1640,6 +1640,7 @@ int fileops_clipboard_get(HWND owner, char ***paths, int *move) {
     *paths = NULL; *move = 0;
     if (!OpenClipboard(owner)) return 0;
     HDROP drop = (HDROP)GetClipboardData(CF_HDROP);
+    if (!drop) drop = (HDROP)GetClipboardData(RegisterClipboardFormatW(FOP_CF_ARCHIVE_ITEMS));
     UINT n = drop ? DragQueryFileW(drop, 0xFFFFFFFF, NULL, 0) : 0;
     if (!n) { CloseClipboard(); return 0; }
     HANDLE he = GetClipboardData(RegisterClipboardFormatW(L"Preferred DropEffect"));

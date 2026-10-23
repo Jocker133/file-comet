@@ -25,6 +25,7 @@
 #include "commands.h"   // command_app_action (renommage multiple securise depuis le menu)
 #include "undo.h"       // journal d'annulation
 #include "zipops.h"     // ecrire DANS une archive .zip ouverte comme un dossier
+#include "arcclip.h"    // copier / couper des elements d'archive pour les autres applications
 #include "settings.h"   // settings_mark_dirty (la couleur est persistee)
 #include "arena.h"
 
@@ -500,12 +501,11 @@ void menu_action(int action) {
             else if (g_menu_path[0]) snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_menu_path);  // pas d'entree (ex: lecteur "Ce PC") -> naviguer vers le chemin
             break;
         case ACT_COPY:
-            n = collect_selected_paths(&paths);
-            if (n > 0) fileops_clipboard_set(paths, n, 0, g_hwnd);
-            break;
         case ACT_CUT:
+            // Elements d'archive : publies en fichiers virtuels, que l'Explorateur sait coller.
             n = collect_selected_paths(&paths);
-            if (n > 0) fileops_clipboard_set(paths, n, 1, g_hwnd);
+            if (n > 0 && !(arcclip_wanted(paths, n) && arcclip_set(paths, n, action == ACT_CUT)))
+                fileops_clipboard_set(paths, n, action == ACT_CUT, g_hwnd);
             break;
         case ACT_PASTE: {
             // Dossier d'ARCHIVE : c'est nous qui ecrivons dans le zip (app/zipops.c). Elements

@@ -163,7 +163,10 @@ int fileops_clipboard_set(const char *const *paths, int count, int cut, HWND own
 int fileops_paste(const char *dest_dir, HWND owner, const FopCtx *ctx);
 // Lit les fichiers du presse-papier SANS rien coller : *paths = tableau de chemins UTF-8
 // (tout est a liberer par fileops_paths_free), *move = 1 pour un "couper". Renvoie le nombre.
+// Des elements d'archive copies par nous (app/arcclip.c) se relisent aussi : leurs chemins
+// voyagent dans un format prive, de la meme forme qu'un CF_HDROP.
 int  fileops_clipboard_get(HWND owner, char ***paths, int *move);
+#define FOP_CF_ARCHIVE_ITEMS L"FileComet Archive Items"
 void fileops_paths_free(char **paths, int n);
 
 // Ramene depuis la CORBEILLE les elements dont le chemin d'ORIGINE est donne. Le shell est
