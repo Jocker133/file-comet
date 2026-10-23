@@ -1,9 +1,7 @@
 // app/foldercmp.c -- comparaison de deux dossiers : adresse, listing, colonnes, carte, actions.
 // Cf. foldercmp.h (et fs/dircmp.h pour le moteur).
 #define WIN32_LEAN_AND_MEAN
-#define COBJMACROS
 #include <windows.h>
-#include <shobjidl.h>   // IFileOpenDialog : "Parcourir..."
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +12,7 @@
 #include "menu.h"          // ACT_CMP_*
 #include "scan.h"          // kick_scan
 #include "fileops.h"       // fileops_copy_move, fileops_paste_text
+#include "zipfmt.h"        // zip_split_path : on ne compare pas l'interieur d'une archive
 #include "pool.h"          // pool_aborting
 #include "i18n.h"
 #include "ui.h"            // push_rect
@@ -227,6 +226,7 @@ Color foldercmp_tone(int tone, Color normal) {
 // ============================== Carte ==============================
 
 int g_fc_open = 0;
+static int g_pick = -1;   // cote en cours de choix dans le panneau, -1 = aucun (cf. plus bas)
 static char      g_buf[2][1024];
 static EditField g_ef[2];
 static int       g_focus, g_content;
@@ -241,6 +241,7 @@ void foldercmp_open(const char *left, const char *right, int content) {
     g_focus = g_buf[0][0] && !g_buf[1][0] ? 1 : 0;   // le champ a remplir d'abord
     g_content = content;
     g_err = 0;
+    g_pick = -1;
     g_fc_open = 1;
     g_dirty = 1;
 }
@@ -292,44 +293,86 @@ static void fc_go(void) {
     foldercmp_close();
 }
 
-void foldercmp_browse(int side, HWND hwnd) {
-    if (!g_fc_open || side < 0 || side > 1) return;
-    IFileOpenDialog *d = NULL;
-    if (FAILED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&d)) || !d) return;
-    DWORD opt = 0;
-    IFileOpenDialog_GetOptions(d, &opt);
-    IFileOpenDialog_SetOptions(d, opt | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-    {   // Le dialogue part du dossier deja saisi, s'il existe.
-        char cur[1024];
-        snprintf(cur, sizeof(cur), "%s", g_buf[side]);
-        fc_norm(cur);
-        wchar_t w[1100];
-        IShellItem *it = NULL;
-        if (cur[0] && MultiByteToWideChar(CP_UTF8, 0, cur, -1, w, 1100) > 0 &&
-            SUCCEEDED(SHCreateItemFromParsingName(w, NULL, &IID_IShellItem, (void **)&it)) && it) {
-            IFileOpenDialog_SetFolder(d, it);
-            IShellItem_Release(it);
-        }
-    }
-    if (SUCCEEDED(IFileOpenDialog_Show(d, hwnd))) {
-        IShellItem *res = NULL;
-        PWSTR wp = NULL;
-        if (SUCCEEDED(IFileOpenDialog_GetResult(d, &res)) && res &&
-            SUCCEEDED(IShellItem_GetDisplayName(res, SIGDN_FILESYSPATH, &wp)) && wp) {
-            WideCharToMultiByte(CP_UTF8, 0, wp, -1, g_buf[side], (int)sizeof(g_buf[side]), NULL, NULL);
-            ef_reset(&g_ef[side]); ef_end(&g_ef[side], g_buf[side], 0);
-            g_focus = side;
-            g_err = 0;
-            CoTaskMemFree(wp);
-        }
-        if (res) IShellItem_Release(res);
-    }
-    IFileOpenDialog_Release(d);
+// ---------------------------------------------------------------- choisir dans le panneau
+// "Parcourir..." : la carte s'efface et le PANNEAU ACTIF devient le selecteur. On y navigue comme
+// d'habitude (barre laterale, favoris, recents, fil d'Ariane) ; un bandeau, entre l'en-tete de
+// colonnes et la liste, dit pour quel cote on choisit et porte "Choisir ce dossier". Annuler (ou
+// Echap) ramene le panneau ou il etait et rend la carte telle quelle.
+static char  g_pick_orig[1024];        // dossier du panneau avant le choix
+static float g_px, g_py, g_pw, g_ph;   // bandeau de la derniere image (survol)
+
+int foldercmp_picking(void) { return g_pick >= 0; }
+float foldercmp_pick_h(void) { return g_pick >= 0 ? 44.0f * g_dpi_scale : 0.0f; }
+int foldercmp_pick_over(void) {
+    return g_pick >= 0 && g_mouse_x >= g_px && g_mouse_x < g_px + g_pw && g_mouse_y >= g_py && g_mouse_y < g_py + g_ph;
+}
+
+// Un vrai dossier du disque (ni vue, ni interieur d'archive).
+static int fc_real(const char *d) {
+    char zp[1024], zi[1024];
+    return d[0] && !(d[0] == ':' && d[1] == ':') && !zip_split_path(d, zp, sizeof(zp), zi, sizeof(zi));
+}
+
+static void fc_pick_start(int side) {
+    g_pick = side;
+    snprintf(g_pick_orig, sizeof(g_pick_orig), "%s", P->dir);
+    g_fc_open = 0;
+    // Le panneau part du dossier deja saisi, s'il existe.
+    char cur[1024];
+    snprintf(cur, sizeof(cur), "%s", g_buf[side]);
+    fc_norm(cur);
+    if (fc_isdir(cur) && _stricmp(cur, P->dir) != 0) snprintf(g_nav_path, sizeof(g_nav_path), "%s", cur);
     g_dirty = 1;
+}
+
+static void fc_pick_end(int take) {
+    if (g_pick < 0) return;
+    if (take) {
+        snprintf(g_buf[g_pick], sizeof(g_buf[g_pick]), "%s", P->dir);
+        ef_reset(&g_ef[g_pick]); ef_end(&g_ef[g_pick], g_buf[g_pick], 0);
+        g_focus = g_pick;
+        g_err = 0;
+    } else if (g_pick_orig[0] && _stricmp(g_pick_orig, P->dir) != 0) {
+        snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_pick_orig);   // on revient ou on etait
+    }
+    g_pick = -1;
+    g_fc_open = 1;
+    g_dirty = 1;
+}
+
+int foldercmp_pick_draw(const Theme *th, float x, float y, float w, int sw, int sh) {
+    if (g_pick < 0) return 0;
+    int cnt = 0;
+    float s = g_dpi_scale, h = foldercmp_pick_h(), lh = g_font.line_height, bh = 28.0f * s, pad = 10.0f * s;
+    g_px = x; g_py = y; g_pw = w; g_ph = h;
+    Color wash = th->accent; wash.a = 0.16f;
+    cnt += push_rect(&g_frame_arena, x, y, w, h, COL(th->panel), 0, 0, 0, (float)sw, (float)sh);
+    cnt += push_rect(&g_frame_arena, x, y + 2.0f * s, w, h - 4.0f * s, COL(wash), 6.0f * s, 0, 0, (float)sw, (float)sh);
+    int ok = fc_real(P->dir) && !P->is_thispc;
+    // Boutons a droite : Choisir ce dossier, Annuler.
+    const char *go = tr(STR_CMP_PICK), *no = tr(STR_ZIP_CANCEL);
+    float gw = font_text_width(&g_font, go) + 28.0f * s, nw = font_text_width(&g_font, no) + 28.0f * s;
+    float by = y + (h - bh) * 0.5f, gx = x + w - pad - gw, nx = gx - 8.0f * s - nw;
+    int r = button_text(&g_frame_arena, &g_font, th, &BTN_PRIMARY, gx, by, gw, bh, go, ok ? 0 : BTN_DISABLED, 1.0f,
+                        x, y, w, h, &cnt, 0);
+    if (ok && (r & BTN_CLICKED)) { fc_pick_end(1); return cnt; }
+    if (button_text(&g_frame_arena, &g_font, th, &BTN_SECONDARY, nx, by, nw, bh, no, 0, 1.0f, x, y, w, h, &cnt, 0) & BTN_CLICKED) {
+        fc_pick_end(0); return cnt;
+    }
+    // "Dossier de droite : sauvegarde" (le dossier ou l'on est).
+    char nm[300], msg[400], cut[400];
+    fc_side_name(ok ? P->dir : "?", nm, sizeof(nm));
+    snprintf(msg, sizeof(msg), tr(g_pick ? STR_CMP_PICK_RIGHT : STR_CMP_PICK_LEFT), ok ? nm : "\xE2\x80\x94");
+    text_ellide(&g_font, cut, (int)sizeof(cut), msg, nx - x - 2.0f * pad);
+    cnt += font_emit_text(&g_frame_arena, &g_font, cut, x + pad + 4.0f * s, y + (h - lh) * 0.5f,
+                          COL(th->text), x, y, nx - x - pad, h);
+    if (foldercmp_pick_over() && g_click) g_click = 0;   // un clic sur le bandeau ne touche pas la liste
+    return cnt;
 }
 
 int foldercmp_key(unsigned vk, int ctrl, int shift, HWND hwnd) {
     (void)hwnd;
+    if (g_pick >= 0 && vk == VK_ESCAPE) { fc_pick_end(0); return 1; }   // le reste va au panneau
     if (!g_fc_open) return 0;
     EditField *e = &g_ef[g_focus];
     char *b = g_buf[g_focus];
@@ -424,8 +467,10 @@ int foldercmp_draw(const Theme *th, int w, int h) {
             g_dirty = 1;
         }
         if (button_text(&g_frame_arena, &g_font, th, &BTN_SECONDARY, fx + fw + 8.0f * s, y + (fh - bh) * 0.5f, brw, bh,
-                        browse, 0, 1.0f, cx, cy, cw, chh, &cnt, 0) & BTN_CLICKED)
-            PostMessageW(g_hwnd, WM_FOLDERCMP, (WPARAM)i, 0);   // dialogue modal : hors du dessin
+                        browse, 0, 1.0f, cx, cy, cw, chh, &cnt, 0) & BTN_CLICKED) {
+            fc_pick_start(i);   // le panneau devient le selecteur
+            return cnt;
+        }
         y += fh + gap;
     }
 

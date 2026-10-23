@@ -2798,11 +2798,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             g_dirty = 1;
             return 0;
 
-        case WM_FOLDERCMP:           // "Parcourir..." de la carte de comparaison : dialogue modal,
-            foldercmp_browse((int)wparam, hwnd);   // ouvert ici, hors du dessin
-            if (g_ready) render_frame(hwnd);
-            return 0;
-
         case WM_TIMER:
             if (wparam == TIP_TIMER_ID) {   // reveil pour faire apparaitre le tooltip apres son delai
                 KillTimer(hwnd, TIP_TIMER_ID); g_tip_timer = 0;
@@ -5851,6 +5846,9 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     // Viewport de la liste : sous les deux en-tetes. Le panneau qui touche le BAS de la fenetre
     // reserve un pied (PANE_FOOTER) pour le cluster compteurs/affichage ; les autres non.
     float list_y = colhead_y + ROW_H + COLHEAD_GAP;
+    // Choix d'un dossier pour une comparaison : le bandeau "Choisir ce dossier" prend sa place
+    // au-dessus de la liste du panneau actif (cf. foldercmp_pick_draw).
+    if (pane == P) list_y += foldercmp_pick_h();
     float bottom_reserve = ((content->y + content->h) >= (float)h - 11.0f) ? PANE_FOOTER : PAD;
     float list_h = (content->y + content->h - bottom_reserve) - list_y;
     if (list_h < 0.0f) list_h = 0.0f;
@@ -6023,15 +6021,15 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         // Une frontiere n'est une poignee que si la selection change d'etat en la traversant :
         // au milieu d'une plage il n'y a rien a attraper.
         if (mouse_in_list && !g_selrun_drag && !g_marq_on && !g_rename_active) {
-            // La poignee tient sur TOUTE la largeur de la ligne, et sur une bande de sept
-            // pixels de part et d'autre de la frontiere. Onze pixels de large et cinq de haut
-            // faisaient une cible qu'il fallait viser : on tombait a cote, et c'est le
-            // deplacement de fichier qui partait. Une frontiere entre deux lignes n'appartient
-            // de toute facon a personne d'autre -- le deplacement, lui, vit sur le CORPS.
-            float cx0 = list_x + 3.0f, ckw = row_w - 6.0f;
+            // La poignee, c'est le CROCHET DE GAUCHE : son montant et ses retours (3 + 11 px), a
+            // six pixels de part et d'autre de la frontiere. Sur toute la largeur de la ligne, le
+            // curseur de taille surgissait des qu'on effleurait le haut d'une ligne choisie -- au
+            // milieu d'un nom, la ou l'on veut cliquer ou glisser le fichier. Les autres facons
+            // d'etendre une selection (Ctrl, Maj, le lasso) ne passent pas par ici.
+            float cx0 = list_x, ckw = (3.0f + 3.0f + 11.0f) * g_dpi_scale;
             int in_x = g_mouse_x >= (int)cx0 && g_mouse_x < (int)(cx0 + ckw);
-            int in_y = (float)g_mouse_y >= ry - 7.0f * g_dpi_scale &&
-                       (float)g_mouse_y <  ry + 7.0f * g_dpi_scale;
+            int in_y = (float)g_mouse_y >= ry - 6.0f * g_dpi_scale &&
+                       (float)g_mouse_y <  ry + 6.0f * g_dpi_scale;
             if (in_x && in_y) {
                 FileEntry *up = pane_disp_entry(pane, di - 1);
                 int up_sel = up && up->selected, dn_sel = e && e->selected;
@@ -14689,6 +14687,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
     count += saferename_draw(th, w, h);
     count += foldercmp_draw(th, w, h);
+    if (foldercmp_picking() && g_focus_leaf && g_focus_leaf->view) {
+        const PaneView *fv = g_focus_leaf->view;
+        count += foldercmp_pick_draw(th, fv->list_x, fv->list_y - foldercmp_pick_h(), fv->inner_w, w, h);
+    }
     count += zipops_progress_draw(th, w, h);   // sous la carte de conflit : une question passe devant
     count += zipops_card_draw(th, w, h);
     if (g_bm_confirm && g_bm_confirm_idx >= 0 && g_bm_confirm_idx < g_bm_n) {
@@ -16245,7 +16247,7 @@ static void fc_popups_register(void) {
 
 // Le survol et la molette s'arretent ici : sur un popup, sous un popup modal, ou sur le popup de
 // taille d'affichage (affiche au survol, il n'a pas d'ouverture a gerer).
-static int fc_hover_blocked(void) { return popup_blocks() || mouse_over_viewpop() || zipops_progress_over(); }
+static int fc_hover_blocked(void) { return popup_blocks() || mouse_over_viewpop() || zipops_progress_over() || foldercmp_pick_over(); }
 
 // Position de la fenetre a l'ecran, pour la regle de la bande de titre (cf. popup.h).
 static void fc_popup_title_resolve(HWND hwnd) {

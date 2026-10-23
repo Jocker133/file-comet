@@ -11,7 +11,8 @@
 // remplacent le jeu de colonnes global.
 //
 // On la lance par une carte ou l'on designe les deux dossiers (prerenseignee avec le panneau actif
-// et l'autre panneau visible). Dans la vue, les lignes se recopient d'un cote a l'autre.
+// et l'autre panneau visible ; "Parcourir..." fait choisir dans le panneau actif). Dans la vue, les
+// lignes se recopient d'un cote a l'autre.
 
 #include <windows.h>
 #include "files.h"
@@ -19,7 +20,6 @@
 #include "arena.h"
 
 #define CMP_PATH_PREFIX "::cmp:"
-#define WM_FOLDERCMP    (WM_APP + 6)   // "Parcourir..." : le choix de dossier, hors du dessin
 
 // --- Adresse ---
 int  foldercmp_is(const char *dir);
@@ -52,7 +52,11 @@ int  foldercmp_key(unsigned vk, int ctrl, int shift, HWND hwnd);   // 1 = touche
 int  foldercmp_char(unsigned cp);
 int  foldercmp_over(void);
 void foldercmp_close(void);
-void foldercmp_browse(int side, HWND hwnd);                        // WM_FOLDERCMP
+// "Parcourir..." : le panneau actif devient le selecteur (bandeau "Choisir ce dossier").
+int   foldercmp_picking(void);
+float foldercmp_pick_h(void);   // hauteur du bandeau (a reserver au-dessus de la liste du panneau actif)
+int   foldercmp_pick_over(void);
+int   foldercmp_pick_draw(const Theme *th, float x, float y, float w, int sw, int sh);
 
 // --- Actions de la vue (panneau actif) ---
 // La selection a-t-elle des elements presents a gauche / a droite ? (menu)
