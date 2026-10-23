@@ -123,6 +123,14 @@ int undo_history_get(int i, UndoInfo *out) {
     if (e->kind == UNDO_ZIP && e->n > 0 && e->pairs) {
         // L'archive est dans `dst` ; `src` n'est que sa sauvegarde, sans interet a montrer.
         split_path(e->pairs[0].dst, out->dir, (int)sizeof(out->dir), out->leaf, (int)sizeof(out->leaf));
+        // Deplacement d'une archive a l'AUTRE (une paire qui nomme une seconde archive) : les deux
+        // changent, la phrase les nomme toutes les deux -- source dans `leaf`, arrivee dans `leaf2`.
+        for (int k = 1; k < e->n; k++)
+            if (e->pairs[k].src[0] && e->pairs[k].dst[0]) {
+                snprintf(out->leaf2, sizeof(out->leaf2), "%s", out->leaf);
+                split_path(e->pairs[k].dst, NULL, 0, out->leaf, (int)sizeof(out->leaf));
+                break;
+            }
     } else if (e->kind == UNDO_EXTRACT && e->n > 0 && e->pairs) {
         // "Extrait de <archive> -> <dossier d'arrivee>", et le compte des elements poses.
         split_path(e->pairs[0].dst, out->dir, (int)sizeof(out->dir), out->leaf, (int)sizeof(out->leaf));

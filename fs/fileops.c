@@ -1393,6 +1393,8 @@ static void fop_tree_drop(const char *utf8) {
 
 static int fop_zip_edit(FopZip *z);
 
+void fileops_tree_drop(const char *utf8_path) { if (utf8_path && utf8_path[0]) fop_tree_drop(utf8_path); }
+
 // --- Avancement et abandon du travail d'archive en cours ---
 static volatile LONG     s_zp_active, s_zp_cancel, s_zp_extract;
 static volatile LONG64   s_zp_done, s_zp_total;
@@ -1533,6 +1535,7 @@ static int fop_zip(FopZip *z, HWND owner) {
     LeaveCriticalSection(&s_zp_lock);
     int ok = z->extract ? fop_zip_extract(z, owner) : fop_zip_edit(z);
     InterlockedExchange(&s_zp_active, 0);
+    if (z->drop_tmp[0]) fop_tree_drop(z->drop_tmp);   // sources temporaires : plus d'usage
     return ok;
 }
 

@@ -135,6 +135,7 @@ static struct {
     int     move;
     FopStrs src;
     unsigned char *sdir;    // ajout : la source i est-elle un dossier (avertissement de la carte)
+    char    tmpdir[1024];   // ajout : sources temporaires, a effacer si le travail ne part pas
     int    *act;        // decision par source
     int    *conf;       // indices des sources en conflit
     int     nconf, cur;
@@ -148,6 +149,7 @@ static void zc_reset(void) {
     free(g_zc.src.v);
     free(g_zc.act); free(g_zc.conf); free(g_zc.sdir);
     znames_free(&g_zc.names);
+    if (g_zc.tmpdir[0]) fileops_tree_drop(g_zc.tmpdir);   // annule ou rien a ajouter : plus d'usage
     memset(&g_zc, 0, sizeof(g_zc));
     g_zc_open = 0;
     focus_set(0);
@@ -203,7 +205,12 @@ static void zc_finish(void) {
             nadd++;
         }
     }
-    if (z && nadd) submit(z);   // au-dela d'une seconde, la carte d'avancement le dira
+    if (z && nadd) {
+        // Les sources temporaires partent avec le travail : le worker les effacera apres.
+        snprintf(z->drop_tmp, sizeof(z->drop_tmp), "%s", g_zc.tmpdir);
+        g_zc.tmpdir[0] = 0;
+        submit(z);   // au-dela d'une seconde, la carte d'avancement le dira
+    }
     else fileops_zip_free(z);
     zc_reset();
 }
@@ -219,10 +226,22 @@ static void zc_choose(int act) {
     if (g_zc.cur >= g_zc.nconf) zc_finish();
 }
 
+static int zc_add(const char *dest_dir, const char *const *srcs, int n, int move, const char *tmpdir);
+
 int zipops_add(const char *dest_dir, const char *const *srcs, int n, int move) {
+    return zc_add(dest_dir, srcs, n, move, NULL);
+}
+
+int zipops_add_staged(const char *dest_dir, const char *const *srcs, int n, const char *tmpdir) {
+    if (!zc_add(dest_dir, srcs, n, 0, tmpdir)) { fileops_tree_drop(tmpdir); return 0; }
+    return 1;
+}
+
+static int zc_add(const char *dest_dir, const char *const *srcs, int n, int move, const char *tmpdir) {
     char zp[1024], inner[1024], sz[1024], si[1024];
     if (n <= 0 || !zipops_split(dest_dir, zp, sizeof(zp), inner, sizeof(inner))) return 0;
     if (g_zc_open) zc_reset();
+    if (tmpdir) snprintf(g_zc.tmpdir, sizeof(g_zc.tmpdir), "%s", tmpdir);
     snprintf(g_zc.zip, sizeof(g_zc.zip), "%s", zp);
     snprintf(g_zc.inner, sizeof(g_zc.inner), "%s", inner);
     g_zc.move = move;

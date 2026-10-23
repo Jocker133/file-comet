@@ -120,6 +120,8 @@ typedef struct FopZip {
                                 //   l'archive source n'a pas pu etre modifiee (z->err dit
                                 //   pourquoi) -- c'est alors une copie
     char    backup2[1024];      // d'archive a archive, deplacement : ancienne version de `xzip`
+    char    drop_tmp[1024];     // dossier temporaire des sources (depot d'un navigateur) : efface
+                                //   par le worker une fois le travail fait, reussi ou non
 } FopZip;
 
 FopZip *fileops_zip_new(void);
@@ -145,6 +147,9 @@ void fileops_zip_cancel(void);
 // Fermeture : abandonne le travail en cours et l'attend (au plus `ms`), pour ne laisser derriere
 // soi ni archive temporaire cachee ni dossier de passage.
 void fileops_zip_shutdown(DWORD ms);
+// Efface un dossier (ou un fichier) et tout son contenu, pour de bon. Reserve aux dossiers
+// TEMPORAIRES de l'application.
+void fileops_tree_drop(const char *utf8_path);
 
 
 // Place `count` fichiers (chemins UTF-8) dans le presse-papier (format CF_HDROP),

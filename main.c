@@ -10940,6 +10940,10 @@ static int goto_build(GotoRow *out, int cap) {
 // dire quelque chose, puis ce qui a echoue. L'ordre n'est pas indifferent : ce qu'on cherche en
 // relisant, c'est "qu'est-ce qui a bouge", pas "ou".
 static void hist_phrase(const UndoInfo *u, char *out, int cap) {
+    if (u->kind == UNDO_ZIP && u->leaf2[0]) {   // d'une archive a l'autre : les deux se nomment
+        snprintf(out, (size_t)cap, tr(STR_HIST_ZIP_MOVE), u->leaf, u->leaf2);
+        return;
+    }
     const char *verb = u->kind == UNDO_RENAME ? tr(STR_HIST_RENAMED)
                      : u->kind == UNDO_MOVE   ? tr(STR_HIST_MOVED)
                      : u->kind == UNDO_COPY   ? tr(STR_HIST_COPIED)

@@ -238,7 +238,8 @@ typedef struct {
 } VirtItem;
 
 typedef struct VirtJob {
-    char      dest[1024];
+    char      zipdest[1024];   // depot DANS une archive : le dossier d'archive vise ("" sinon)
+    char      dest[1024];      // ... et `dest` est alors le dossier temporaire ou ils s'ecrivent
     wchar_t   wdest[1024];
     size_t    dl;
     UINT      n;
@@ -421,7 +422,27 @@ static int dnd_drop_virtual(IDataObject *dobj, const char *dest) {
     VirtJob *j = (VirtJob *)calloc(1, sizeof(VirtJob));
     if (!j) return 0;
     snprintf(j->dest, sizeof(j->dest), "%s", dest);
-    if (MultiByteToWideChar(CP_UTF8, 0, dest, -1, j->wdest, 1024) <= 0) { free(j); return 0; }
+    {
+        // Dans une archive : ecrits d'abord dans un dossier temporaire a nous.
+        char zp_[1024], zi_[1024];
+        if (zipops_split(dest, zp_, sizeof(zp_), zi_, sizeof(zi_))) {
+            static volatile LONG seq;
+            wchar_t t[MAX_PATH + 1];
+            DWORD tl = GetTempPathW(MAX_PATH + 1, t);
+            char t8[1024];
+            if (!tl || tl > MAX_PATH - 40 || WideCharToMultiByte(CP_UTF8, 0, t, -1, t8, sizeof(t8), NULL, NULL) <= 0) { free(j); return 0; }
+            snprintf(j->zipdest, sizeof(j->zipdest), "%s", dest);
+            snprintf(j->dest, sizeof(j->dest), "%sFileComet-Drop", t8);
+            wchar_t w0[1100];
+            MultiByteToWideChar(CP_UTF8, 0, j->dest, -1, w0, 1100);
+            CreateDirectoryW(w0, NULL);
+            size_t dl0 = strlen(j->dest);
+            snprintf(j->dest + dl0, sizeof(j->dest) - dl0, "\\%lu-%ld", GetCurrentProcessId(), InterlockedIncrement(&seq));
+            MultiByteToWideChar(CP_UTF8, 0, j->dest, -1, w0, 1100);
+            if (!CreateDirectoryW(w0, NULL)) { free(j); return 0; }
+        }
+    }
+    if (MultiByteToWideChar(CP_UTF8, 0, j->dest, -1, j->wdest, 1024) <= 0) { free(j); return 0; }
     j->dl = wcslen(j->wdest);
     while (j->dl > 3 && j->wdest[j->dl - 1] == L'\\') j->wdest[--j->dl] = 0;
     j->t0 = GetTickCount64();
@@ -472,7 +493,31 @@ void dragdrop_pump(void) {
         list = j->next;
         LOG("dnd: %u fichier(s) virtuel(s) depose(s) dans \"%s\" : %d ecrit(s), %d refuse(s) (nom dangereux), %d echec(s), %llu ms%s",
             j->n, j->dest, j->written, j->refused, j->failed, j->ms, j->async ? " (source asynchrone)" : "");
-        if (j->failed + j->refused > 0) app_toast(trn(STR_DROP_FAILED, j->failed + j->refused), j->failed + j->refused);
+        if (j->zipdest[0]) {
+            // Depot dans une ARCHIVE : ce qui est ecrit (au premier niveau du dossier temporaire)
+            // y entre par le chemin ordinaire, carte de conflit comprise.
+            FopStrs got;
+            memset(&got, 0, sizeof(got));
+            wchar_t pat[1100];
+            _snwprintf_s(pat, 1100, _TRUNCATE, L"%ls\\*", j->wdest);
+            WIN32_FIND_DATAW fd;
+            HANDLE fh = j->written ? FindFirstFileW(pat, &fd) : INVALID_HANDLE_VALUE;
+            if (fh != INVALID_HANDLE_VALUE) {
+                do {
+                    if (fd.cFileName[0] == L'.' && (fd.cFileName[1] == 0 || (fd.cFileName[1] == L'.' && fd.cFileName[2] == 0))) continue;
+                    char n8[800], full[1200];
+                    if (WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, n8, sizeof(n8), NULL, NULL) <= 0) continue;
+                    snprintf(full, sizeof(full), "%s\\%s", j->dest, n8);
+                    fileops_strs_add(&got, full);
+                } while (FindNextFileW(fh, &fd));
+                FindClose(fh);
+            }
+            if (got.n) zipops_add_staged(j->zipdest, (const char *const *)got.v, got.n, j->dest);
+            else fileops_tree_drop(j->dest);
+            for (int k = 0; k < got.n; k++) free(got.v[k]);
+            free(got.v);
+            if (j->failed + j->refused > 0) app_toast(trn(STR_DROP_FAILED, j->failed + j->refused), j->failed + j->refused);
+        } else if (j->failed + j->refused > 0) app_toast(trn(STR_DROP_FAILED, j->failed + j->refused), j->failed + j->refused);
         else if (j->ms >= 1000) {
             // Une ecriture qu'on a vue partir s'annonce aussi quand elle est finie.
             if (j->written == 1) app_toast(tr(STR_DROP_DONE), j->first);
@@ -553,9 +598,9 @@ static void dt_update(DropTarget *dt, POINTL pt, DWORD keys, DWORD *eff) {
         // dossier peut les recevoir (pas une collection, qui range des fichiers existants, ni la
         // corbeille), et l'effet est toujours COPIER -- "deplacer" un fichier qui n'est sur aucun
         // disque n'a pas de sens, et la source ne doit rien supprimer.
-        // Ni dans une archive : ils n'ont pas de chemin sur disque a y ajouter.
-        char zp_[1024], zi_[1024];
-        int folder = ok && dest[0] != ':' && !zipops_split(dest, zp_, sizeof(zp_), zi_, sizeof(zi_));
+        // Dans une archive aussi : ils s'ecrivent d'abord dans un dossier temporaire, puis
+        // l'archive les recoit comme n'importe quels fichiers (cf. dragdrop_pump).
+        int folder = ok && dest[0] != ':';
         *eff = (folder && (*eff & DROPEFFECT_COPY)) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
     } else if (is_bin) {
         *eff = (*eff & DROPEFFECT_MOVE) ? DROPEFFECT_MOVE : DROPEFFECT_NONE;

@@ -26,6 +26,9 @@ int  zipops_item(const char *path, char *zp, int zcap, char *inner, int icap);
 // couper-coller ou depot en deplacement -- les originaux partent a la Corbeille une fois
 // l'archive ecrite (et reviennent avec Ctrl+Z). Renvoie 1 si la demande est prise en charge.
 int  zipops_add(const char *dest_dir, const char *const *srcs, int n, int move);
+// Meme chose pour des sources TEMPORAIRES, ecrites dans `tmpdir` (fichiers deposes par un
+// navigateur) : le dossier est efface une fois l'ajout fait, abandonne ou refuse.
+int  zipops_add_staged(const char *dest_dir, const char *const *srcs, int n, const char *tmpdir);
 // Retire des elements (chemins virtuels d'une meme archive).
 int  zipops_delete(const char *const *paths, int n);
 // Renomme des elements (chemins virtuels, meme archive). 0 = refuse (et dit pourquoi).
