@@ -832,6 +832,26 @@ static MNode *mroot_sub(const char *label);
 static MNode *mchild_add(MNode *parent, const char *label, int action, unsigned int icon, const char *shortcut);
 
 // Menu pour un clic droit SUR une entree (`ei` = index dans P->files).
+// COMPARER : "Comparer avec..." retient le dossier `path` ; un premier deja retenu, c'est "Comparer
+// avec << premier >>" qui le rejoint (cf. app/foldercmp.c). `two` : la selection compte exactement
+// deux dossiers -- on les compare d'un coup.
+static void menu_add_compare(const char *path, int two) {
+    if (two) { mroot_add(tr(STR_CMP_BOTH), ACT_CMP_BOTH, ICON_VIEWCOL, NULL); return; }
+    if (!foldercmp_can_pick(path)) return;
+    const char *first = foldercmp_first();
+    if (first[0] && _stricmp(first, path) == 0) return;   // deja retenu : l'encart le montre
+    if (!first[0]) { mroot_add(tr(STR_CMP_WITH), ACT_CMP_PICK, ICON_VIEWCOL, NULL); return; }
+    char nm[300], lbl[400];
+    const char *lf = first;
+    for (const char *q = first; *q; q++) if (*q == '\\' && q[1]) lf = q + 1;
+    snprintf(nm, sizeof(nm), "%s", lf);
+    size_t nl2 = strlen(nm);
+    if (nl2 > 1 && nm[nl2 - 1] == '\\' && !(nl2 == 3 && nm[1] == ':')) nm[nl2 - 1] = 0;
+    if (strlen(nm) > 40) { nm[38] = 0; while (nm[0] && ((unsigned char)nm[strlen(nm) - 1] & 0xC0) == 0x80) nm[strlen(nm) - 1] = 0; strcat_s(nm, sizeof(nm), "\xE2\x80\xA6"); }
+    snprintf(lbl, sizeof(lbl), tr(STR_CMP_WITH_NAMED), nm);
+    mroot_add(lbl, ACT_CMP_PICK, ICON_VIEWCOL, NULL);
+}
+
 void menu_open_for_item(int ei, int w, int h) {
     // En mode recherche : Ouvrir/Copier/Couper/Coller/Supprimer (Coller colle dans le dossier
     // de depart de la recherche). SEUL Renommer est exclu (UI inline qui suppose le listing
@@ -955,6 +975,14 @@ void menu_open_for_item(int ei, int w, int h) {
     }
     // Groupe 4 : chemin.
     mroot_add(tr(STR_MENU_COPYPATH), ACT_COPYPATH, ICON_M_COPYPATH, NULL);
+    // Comparer : un dossier (a retenir, ou a poser a cote du premier), ou deux pris ensemble.
+    if (g_menu_is_dir) {
+        FileList *cfl = pane_list(P);
+        int nsel = 0, ndir = 0;
+        for (int i = 0; i < cfl->count; i++)
+            if (cfl->entries[i].selected) { nsel++; if (cfl->entries[i].is_dir) ndir++; }
+        menu_add_compare(g_menu_path, nsel == 2 && ndir == 2);
+    }
     // Compresser (zip, tar.gz) : sur des elements du DISQUE seulement (copier depuis une archive
     // vers une autre demanderait d'extraire d'abord).
     {
@@ -1130,7 +1158,6 @@ void menu_open_for_bg(int w, int h) {
         last = mroot_add(tr(STR_CMP_SHOW_SAME), ACT_CMP_SAME, 0, NULL);    last->check = fsame ? 2 : 1;
         last = mroot_add(tr(STR_CMP_CONTENT),   ACT_CMP_CONTENT, 0, NULL); last->check = fcont ? 2 : 1;
         last->sep_after = 1;
-        mroot_add(tr(STR_CMP_TITLE), ACT_CMP_NEW, ICON_VIEWCOL, NULL);
         mroot_add(tr(STR_CMDA_REFRESH), ACT_REFRESH, 0, sc_refresh);
         g_shellitem_n = 0;
         menu_reflatten();
@@ -1160,7 +1187,7 @@ void menu_open_for_bg(int w, int h) {
         sub = mroot_sub(tr(STR_MENU_GROUPBY));                   // Regrouper par : Aucun / date
         mchild_add(sub, tr(STR_MENU_NONE),    ACT_GROUP_NONE, 0, NULL);
         mchild_add(sub, tr(STR_COL_MODIFIED), ACT_GROUP_DATE, 0, NULL);
-        mroot_add(tr(STR_CMP_TITLE), ACT_CMP_NEW, ICON_VIEWCOL, NULL);   // ce dossier contre un autre
+        menu_add_compare(P->dir, 0);   // ce dossier contre un autre
         last = mroot_add(tr(STR_CMDA_REFRESH), ACT_REFRESH, 0, sc_refresh); last->sep_after = 1;
         menu_bg_sync_radios();
     }

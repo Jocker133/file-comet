@@ -19,8 +19,6 @@
 #include "ui_frame.h"      // g_frame_arena, g_font, souris, g_dirty
 #include "ui_state.h"      // g_nav_path
 #include "widgets.h"       // push_card, button_text, button_icon, push_checkbox, text_ellide
-#include "field.h"
-#include "editfield.h"
 #include "metrics.h"
 #include "glyphs.h"
 
@@ -223,286 +221,104 @@ Color foldercmp_tone(int tone, Color normal) {
     }
 }
 
-// ============================== Carte ==============================
+// ============================== Choix des deux dossiers ==============================
+// Par le menu contextuel : "Comparer avec..." sur un premier dossier le RETIENT, et un encart en
+// bas de la fenetre le montre ; sur un second, "Comparer avec << premier >>" le pose a cote. Le
+// bouton Comparer de l'encart lance la comparaison dans le panneau actif ; la croix abandonne,
+// des le premier choix.
 
-int g_fc_open = 0;
-static int g_pick = -1;   // cote en cours de choix dans le panneau, -1 = aucun (cf. plus bas)
-static char      g_buf[2][1024];
-static EditField g_ef[2];
-static int       g_focus, g_content;
-static StrId     g_err;
-static char      g_errarg[300];
-static float     g_cx, g_cy, g_cw, g_chh;
-
-void foldercmp_open(const char *left, const char *right, int content) {
-    snprintf(g_buf[0], sizeof(g_buf[0]), "%s", left ? left : "");
-    snprintf(g_buf[1], sizeof(g_buf[1]), "%s", right ? right : "");
-    for (int i = 0; i < 2; i++) { ef_reset(&g_ef[i]); ef_end(&g_ef[i], g_buf[i], 0); }
-    g_focus = g_buf[0][0] && !g_buf[1][0] ? 1 : 0;   // le champ a remplir d'abord
-    g_content = content;
-    g_err = 0;
-    g_pick = -1;
-    g_fc_open = 1;
-    g_dirty = 1;
-}
-
-void foldercmp_close(void) { g_fc_open = 0; g_dirty = 1; }
-
-int foldercmp_over(void) {
-    return g_fc_open && g_mouse_x >= g_cx && g_mouse_x < g_cx + g_cw && g_mouse_y >= g_cy && g_mouse_y < g_cy + g_chh;
-}
-
-// Chemin saisi : sans guillemets ni espaces autour, separateurs Windows, sans '\' final (sauf
-// a la racine d'un lecteur).
-static void fc_norm(char *p) {
-    char *s = p;
-    while (*s == ' ' || *s == '"') s++;
-    memmove(p, s, strlen(s) + 1);
-    size_t l = strlen(p);
-    while (l > 0 && (p[l - 1] == ' ' || p[l - 1] == '"')) p[--l] = 0;
-    for (char *q = p; *q; q++) if (*q == '/') *q = '\\';
-    while (l > 3 && p[l - 1] == '\\') p[--l] = 0;
-    if (l == 2 && p[1] == ':') { p[2] = '\\'; p[3] = 0; }
-}
-
-static int fc_isdir(const char *p) {
-    wchar_t w[1100];
-    if (!p[0] || !files_long_wpath(p, w, 1100)) return 0;
-    DWORD a = GetFileAttributesW(w);
-    if (a == INVALID_FILE_ATTRIBUTES) {   // racine "C:\" : prefixe long sans separateur final
-        size_t n = wcslen(w);
-        if (n < 1099) { w[n] = L'\\'; w[n + 1] = 0; a = GetFileAttributesW(w); }
-    }
-    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
-}
-
-static void fc_go(void) {
-    char l[1024], r[1024], addr[1024];
-    snprintf(l, sizeof(l), "%s", g_buf[0]);
-    snprintf(r, sizeof(r), "%s", g_buf[1]);
-    fc_norm(l); fc_norm(r);
-    g_err = 0;
-    for (int i = 0; i < 2 && !g_err; i++) {
-        const char *p = i ? r : l;
-        if (!fc_isdir(p)) { g_err = STR_CMP_BAD; snprintf(g_errarg, sizeof(g_errarg), "%s", p[0] ? p : "?"); g_focus = i; }
-    }
-    if (!g_err && _stricmp(l, r) == 0) g_err = STR_CMP_TWO;
-    if (!g_err && !fc_address(addr, sizeof(addr), l, r, g_content, 0)) g_err = STR_CMP_FAIL;
-    if (g_err) { g_dirty = 1; return; }
-    snprintf(g_nav_path, sizeof(g_nav_path), "%s", addr);   // navigation differee : dans le panneau actif
-    foldercmp_close();
-}
-
-// ---------------------------------------------------------------- choisir dans le panneau
-// "Parcourir..." : la carte s'efface et le PANNEAU ACTIF devient le selecteur. On y navigue comme
-// d'habitude (barre laterale, favoris, recents, fil d'Ariane) ; un bandeau, entre l'en-tete de
-// colonnes et la liste, dit pour quel cote on choisit et porte "Choisir ce dossier". Annuler (ou
-// Echap) ramene le panneau ou il etait et rend la carte telle quelle.
-static char  g_pick_orig[1024];        // dossier du panneau avant le choix
-static float g_px, g_py, g_pw, g_ph;   // bandeau de la derniere image (survol)
-
-int foldercmp_picking(void) { return g_pick >= 0; }
-float foldercmp_pick_h(void) { return g_pick >= 0 ? 44.0f * g_dpi_scale : 0.0f; }
-int foldercmp_pick_over(void) {
-    return g_pick >= 0 && g_mouse_x >= g_px && g_mouse_x < g_px + g_pw && g_mouse_y >= g_py && g_mouse_y < g_py + g_ph;
-}
+static char  g_first[1024], g_second[1024];
+static float g_tx, g_ty, g_tw, g_th;   // encart de la derniere image (survol)
+static int   g_tvis;
 
 // Un vrai dossier du disque (ni vue, ni interieur d'archive).
 static int fc_real(const char *d) {
     char zp[1024], zi[1024];
-    return d[0] && !(d[0] == ':' && d[1] == ':') && !zip_split_path(d, zp, sizeof(zp), zi, sizeof(zi));
+    return d && d[0] && !(d[0] == ':' && d[1] == ':') && !zip_split_path(d, zp, sizeof(zp), zi, sizeof(zi));
 }
 
-static void fc_pick_start(int side) {
-    g_pick = side;
-    snprintf(g_pick_orig, sizeof(g_pick_orig), "%s", P->dir);
-    g_fc_open = 0;
-    // Le panneau part du dossier deja saisi, s'il existe.
-    char cur[1024];
-    snprintf(cur, sizeof(cur), "%s", g_buf[side]);
-    fc_norm(cur);
-    if (fc_isdir(cur) && _stricmp(cur, P->dir) != 0) snprintf(g_nav_path, sizeof(g_nav_path), "%s", cur);
+// Sans toucher au disque : le menu s'ouvre sur un element deja connu comme dossier, et un partage
+// injoignable figerait l'ouverture du menu. Un dossier disparu entre-temps, la comparaison le dit.
+int foldercmp_can_pick(const char *path) { return fc_real(path); }
+
+const char *foldercmp_first(void) { return g_first; }
+
+void foldercmp_pick(const char *path) {
+    if (!foldercmp_can_pick(path)) return;
+    if (!g_first[0] || _stricmp(g_first, path) == 0) { snprintf(g_first, sizeof(g_first), "%s", path); g_second[0] = 0; }
+    else snprintf(g_second, sizeof(g_second), "%s", path);
     g_dirty = 1;
 }
 
-static void fc_pick_end(int take) {
-    if (g_pick < 0) return;
-    if (take) {
-        snprintf(g_buf[g_pick], sizeof(g_buf[g_pick]), "%s", P->dir);
-        ef_reset(&g_ef[g_pick]); ef_end(&g_ef[g_pick], g_buf[g_pick], 0);
-        g_focus = g_pick;
-        g_err = 0;
-    } else if (g_pick_orig[0] && _stricmp(g_pick_orig, P->dir) != 0) {
-        snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_pick_orig);   // on revient ou on etait
-    }
-    g_pick = -1;
-    g_fc_open = 1;
-    g_dirty = 1;
+void foldercmp_cancel(void) { g_first[0] = g_second[0] = 0; g_dirty = 1; }
+
+static void fc_launch(const char *l, const char *r) {
+    char addr[1024];
+    if (!fc_address(addr, sizeof(addr), l, r, 0, 0)) { app_toast("%s", tr(STR_CMP_FAIL)); return; }
+    snprintf(g_nav_path, sizeof(g_nav_path), "%s", addr);   // navigation differee : dans le panneau actif
+    foldercmp_cancel();
 }
 
-int foldercmp_pick_draw(const Theme *th, float x, float y, float w, int sw, int sh) {
-    if (g_pick < 0) return 0;
+void foldercmp_pick_both(const char *a, const char *b) {
+    if (foldercmp_can_pick(a) && foldercmp_can_pick(b) && _stricmp(a, b) != 0) fc_launch(a, b);
+}
+
+float foldercmp_tray_h(void) { return g_first[0] ? 48.0f * g_dpi_scale : 0.0f; }
+
+int foldercmp_tray_over(void) {
+    return g_tvis && g_mouse_x >= g_tx && g_mouse_x < g_tx + g_tw && g_mouse_y >= g_ty && g_mouse_y < g_ty + g_th;
+}
+
+// L'encart : "projet <-> sauvegarde [Comparer] [x]", ou, tant que le second manque, "projet <->
+// choisissez le second dossier [x]". En bas, au-dessus des messages, la ou se pose aussi la carte
+// d'avancement (qui monte alors d'un cran, cf. zipops_progress_draw).
+int foldercmp_tray_draw(const Theme *th, int w, int h) {
+    g_tvis = 0;
+    if (!g_first[0]) return 0;
     int cnt = 0;
-    float s = g_dpi_scale, h = foldercmp_pick_h(), lh = g_font.line_height, bh = 28.0f * s, pad = 10.0f * s;
-    g_px = x; g_py = y; g_pw = w; g_ph = h;
-    Color wash = th->accent; wash.a = 0.16f;
-    cnt += push_rect(&g_frame_arena, x, y, w, h, COL(th->panel), 0, 0, 0, (float)sw, (float)sh);
-    cnt += push_rect(&g_frame_arena, x, y + 2.0f * s, w, h - 4.0f * s, COL(wash), 6.0f * s, 0, 0, (float)sw, (float)sh);
-    int ok = fc_real(P->dir) && !P->is_thispc;
-    // Boutons a droite : Choisir ce dossier, Annuler.
-    const char *go = tr(STR_CMP_PICK), *no = tr(STR_ZIP_CANCEL);
-    float gw = font_text_width(&g_font, go) + 28.0f * s, nw = font_text_width(&g_font, no) + 28.0f * s;
-    float by = y + (h - bh) * 0.5f, gx = x + w - pad - gw, nx = gx - 8.0f * s - nw;
-    int r = button_text(&g_frame_arena, &g_font, th, &BTN_PRIMARY, gx, by, gw, bh, go, ok ? 0 : BTN_DISABLED, 1.0f,
-                        x, y, w, h, &cnt, 0);
-    if (ok && (r & BTN_CLICKED)) { fc_pick_end(1); return cnt; }
-    if (button_text(&g_frame_arena, &g_font, th, &BTN_SECONDARY, nx, by, nw, bh, no, 0, 1.0f, x, y, w, h, &cnt, 0) & BTN_CLICKED) {
-        fc_pick_end(0); return cnt;
+    float s = g_dpi_scale, pad = 12.0f * s, lh = g_font.line_height, bh = 28.0f * s, cb = 28.0f * s;
+    float ch = foldercmp_tray_h() - 8.0f * s;
+    char a[300], b[300];
+    fc_side_name(g_first, a, sizeof(a));
+    if (g_second[0]) fc_side_name(g_second, b, sizeof(b));
+    else snprintf(b, sizeof(b), "%s", tr(STR_CMP_SECOND));
+    const char *go = tr(STR_CMP_GO), *arrow = "\xE2\x86\x94";
+    float iw = 18.0f * s, aw = font_text_width(&g_font, a), arw = font_text_width(&g_font, arrow), bw = font_text_width(&g_font, b);
+    float gw = g_second[0] ? font_text_width(&g_font, go) + 28.0f * s : 0.0f;
+    float cw = pad + iw + 8.0f * s + aw + 10.0f * s + arw + 10.0f * s + bw + 14.0f * s + (gw > 0 ? gw + 6.0f * s : 0.0f) + cb + pad * 0.5f;
+    float maxw = (float)w - 32.0f * s;
+    if (cw > maxw) {   // noms trop longs : chacun cede la meme part
+        float over = cw - maxw, cut = over * 0.5f + 1.0f;
+        aw = aw - cut < 40.0f * s ? 40.0f * s : aw - cut;
+        bw = bw - cut < 40.0f * s ? 40.0f * s : bw - cut;
+        cw = maxw;
     }
-    // "Dossier de droite : sauvegarde" (le dossier ou l'on est).
-    char nm[300], msg[400], cut[400];
-    fc_side_name(ok ? P->dir : "?", nm, sizeof(nm));
-    snprintf(msg, sizeof(msg), tr(g_pick ? STR_CMP_PICK_RIGHT : STR_CMP_PICK_LEFT), ok ? nm : "\xE2\x80\x94");
-    text_ellide(&g_font, cut, (int)sizeof(cut), msg, nx - x - 2.0f * pad);
-    cnt += font_emit_text(&g_frame_arena, &g_font, cut, x + pad + 4.0f * s, y + (h - lh) * 0.5f,
-                          COL(th->text), x, y, nx - x - pad, h);
-    if (foldercmp_pick_over() && g_click) g_click = 0;   // un clic sur le bandeau ne touche pas la liste
-    return cnt;
-}
-
-int foldercmp_key(unsigned vk, int ctrl, int shift, HWND hwnd) {
-    (void)hwnd;
-    if (g_pick >= 0 && vk == VK_ESCAPE) { fc_pick_end(0); return 1; }   // le reste va au panneau
-    if (!g_fc_open) return 0;
-    EditField *e = &g_ef[g_focus];
-    char *b = g_buf[g_focus];
-    switch (vk) {
-        case VK_ESCAPE: foldercmp_close(); break;
-        case VK_RETURN: fc_go(); break;
-        case VK_TAB:    g_focus ^= 1; break;
-        case VK_UP:     g_focus = 0; break;
-        case VK_DOWN:   g_focus = 1; break;
-        case VK_LEFT:   ef_left(e, b, ctrl, shift); break;
-        case VK_RIGHT:  ef_right(e, b, ctrl, shift); break;
-        case VK_HOME:   ef_home(e, shift); break;
-        case VK_END:    ef_end(e, b, shift); break;
-        case VK_DELETE: ef_delete(e, b); g_err = 0; break;
-        case 'A':       if (ctrl) ef_select_all(e, b); break;
-        case 'V':
-            if (ctrl) {
-                char t[1024];
-                if (fileops_paste_text(t, sizeof(t))) {
-                    for (char *q = t; *q; q++) if (*q == '\r' || *q == '\n') *q = 0;   // une ligne
-                    ef_insert_text(e, b, (int)sizeof(g_buf[0]), t);
-                    g_err = 0;
-                }
-            }
-            break;
-        default: break;
+    float cx = (float)(int)(((float)w - cw) * 0.5f), cy = (float)(int)((float)h - ch - 96.0f * s);
+    g_tx = cx; g_ty = cy; g_tw = cw; g_th = ch; g_tvis = 1;
+    cnt += push_card(&g_frame_arena, th, &CARD_POPUP, cx, cy, cw, ch, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);
+    float x = cx + pad, ty = cy + (ch - lh) * 0.5f;
+    cnt += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_VIEWCOL, x, cy, iw, ch, 13.0f * s, COL(th->accent), cx, cy, cw, ch);
+    x += iw + 8.0f * s;
+    char cut[300];
+    text_ellide(&g_font, cut, (int)sizeof(cut), a, aw);
+    cnt += font_emit_text(&g_frame_arena, &g_font, cut, x, ty, COL(th->text), cx, cy, cw, ch);
+    x += aw + 10.0f * s;
+    cnt += font_emit_text(&g_frame_arena, &g_font, arrow, x, ty, COL(th->text_dim), cx, cy, cw, ch);
+    x += arw + 10.0f * s;
+    text_ellide(&g_font, cut, (int)sizeof(cut), b, bw);
+    cnt += font_emit_text(&g_frame_arena, &g_font, cut, x, ty, COL(g_second[0] ? th->text : th->text_faint), cx, cy, cw, ch);
+    float rx = cx + cw - pad * 0.5f - cb, by = cy + (ch - bh) * 0.5f;
+    if (button_icon(&g_frame_arena, &g_font, th, &BTN_CARD_CLOSE, rx, cy + (ch - cb) * 0.5f, cb, cb, ICON_WIN_CLOSE, 12.0f * s,
+                    0, 1.0f, cx, cy, cw, ch, &cnt, 0) & BTN_CLICKED) { foldercmp_cancel(); return cnt; }
+    if (g_second[0] && (button_text(&g_frame_arena, &g_font, th, &BTN_PRIMARY, rx - 6.0f * s - gw, by, gw, bh, go, 0, 1.0f,
+                                    cx, cy, cw, ch, &cnt, 0) & BTN_CLICKED)) {
+        char l[1024], r[1024];
+        snprintf(l, sizeof(l), "%s", g_first);
+        snprintf(r, sizeof(r), "%s", g_second);
+        fc_launch(l, r);
+        return cnt;
     }
-    g_dirty = 1;
-    return 1;   // carte modale : tout le clavier lui revient
-}
-
-int foldercmp_char(unsigned cp) {
-    if (!g_fc_open) return 0;
-    if (cp == '\b') { ef_backspace(&g_ef[g_focus], g_buf[g_focus]); g_err = 0; }
-    else if (cp >= 32 && cp != 127 && (cp < 0xD800 || cp > 0xDFFF)) {
-        ef_insert_cp(&g_ef[g_focus], g_buf[g_focus], (int)sizeof(g_buf[0]), cp);
-        g_err = 0;
-    }
-    g_dirty = 1;
-    return 1;
-}
-
-static int fc_button(const Theme *th, const ButtonStyle *st, float rx, float y, float bh, const char *txt,
-                     float clw, float clh, int *cnt, float *out_w) {
-    float bw = font_text_width(&g_font, txt) + 28.0f * g_dpi_scale;
-    if (bw < 96.0f * g_dpi_scale) bw = 96.0f * g_dpi_scale;
-    *out_w = bw;
-    return button_text(&g_frame_arena, &g_font, th, st, rx - bw, y, bw, bh, txt, 0, 1.0f, 0, 0, clw, clh, cnt, 0);
-}
-
-int foldercmp_draw(const Theme *th, int w, int h) {
-    if (!g_fc_open) return 0;
-    int cnt = 0;
-    float s = g_dpi_scale, pad = 18.0f * s, lh = g_font.line_height;
-    float fh = UI_H_FIELD * s, bh = 28.0f * s, gap = 10.0f * s;
-    float cw = 620.0f * s;
-    if (cw > (float)w - 32.0f * s) cw = (float)w - 32.0f * s;
-    float chh = pad + lh + 14.0f * s + 2.0f * (lh + 4.0f * s + fh + gap) + bh + 4.0f * s + lh + 14.0f * s + bh + pad;
-    float cx = (float)(int)(((float)w - cw) * 0.5f), cy = (float)(int)(((float)h - chh) * 0.38f);
-    g_cx = cx; g_cy = cy; g_cw = cw; g_chh = chh;
-    cnt += push_card(&g_frame_arena, th, &CARD_DIALOG, cx, cy, cw, chh, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);
-
-    // Titre, fermer.
-    float y = cy + pad;
-    cnt += font_emit_text(&g_frame_arena, &g_font, tr(STR_CMP_TITLE), cx + pad, y, COL(th->text), cx, cy, cw, chh);
-    float cb = 28.0f * s;
-    if (button_icon(&g_frame_arena, &g_font, th, &BTN_CARD_CLOSE, cx + cw - pad + 4.0f * s - cb, y - 6.0f * s, cb, cb,
-                    ICON_WIN_CLOSE, 13.0f * s, 0, 1.0f, cx, cy, cw, chh, &cnt, 0) & BTN_CLICKED) {
-        foldercmp_close(); return cnt;
-    }
-    y += lh + 14.0f * s;
-
-    // Les deux champs, chacun avec "Parcourir...".
-    const char *browse = tr(STR_CMP_BROWSE);
-    float brw = font_text_width(&g_font, browse) + 28.0f * s;
-    float fx = cx + pad, fw = cw - 2.0f * pad - brw - 8.0f * s, tpad = UI_FIELD_PAD_X * s;
-    for (int i = 0; i < 2; i++) {
-        cnt += font_emit_text(&g_frame_arena, &g_font, tr(i ? STR_CMP_RIGHT : STR_CMP_LEFT), fx, y,
-                              COL(th->text_dim), cx, cy, cw, chh);
-        y += lh + 4.0f * s;
-        int foc = g_focus == i;
-        field_frame(&g_frame_arena, th, fx, y, fw, fh, foc, 1.0f, cx, cy, cw, chh, &cnt);
-        if (foc) ui_modal_field(fx, y, fw, fh);
-        field_text(&g_frame_arena, &g_font, th, &g_ef[i], g_buf[i], NULL, fx + tpad, y, fw - 2.0f * tpad, fh,
-                   foc ? FIELD_FOCUS : 0, 1.0f, cx, cy, cw, chh, &cnt);
-        if ((g_click || g_dblclick) && g_mouse_x >= fx && g_mouse_x < fx + fw && g_mouse_y >= y && g_mouse_y < y + fh) {
-            g_focus = i;
-            float relx = (float)g_mouse_x - (fx + tpad);
-            if (g_dblclick) ef_click_word(&g_ef[i], &g_font, g_buf[i], relx);
-            else            ef_click(&g_ef[i], &g_font, g_buf[i], relx);
-            g_click = g_dblclick = 0;
-            g_dirty = 1;
-        }
-        if (button_text(&g_frame_arena, &g_font, th, &BTN_SECONDARY, fx + fw + 8.0f * s, y + (fh - bh) * 0.5f, brw, bh,
-                        browse, 0, 1.0f, cx, cy, cw, chh, &cnt, 0) & BTN_CLICKED) {
-            fc_pick_start(i);   // le panneau devient le selecteur
-            return cnt;
-        }
-        y += fh + gap;
-    }
-
-    // Verifier le contenu.
-    {
-        float bs = 16.0f * s, by = y + (bh - bs) * 0.5f;
-        const char *lbl = tr(STR_CMP_CONTENT);
-        float lw = font_text_width(&g_font, lbl);
-        cnt += push_checkbox(&g_font, fx, by, bs, g_content, th, cx, cy, cw, chh);
-        cnt += font_emit_text(&g_frame_arena, &g_font, lbl, fx + bs + 8.0f * s, y + (bh - lh) * 0.5f,
-                              COL(th->text), cx, cy, cw, chh);
-        int hov = g_mouse_x >= fx && g_mouse_x < fx + bs + 8.0f * s + lw && g_mouse_y >= y && g_mouse_y < y + bh;
-        if (hov) g_hover_link = 1;
-        if (hov && g_click) { g_content = !g_content; g_click = 0; g_dirty = 1; }
-        y += bh + 4.0f * s;
-    }
-
-    // Motif d'un refus.
-    if (g_err) {
-        char msg[600];
-        if (g_err == STR_CMP_BAD) snprintf(msg, sizeof(msg), tr(STR_CMP_BAD), g_errarg);
-        else snprintf(msg, sizeof(msg), "%s", tr(g_err));
-        cnt += font_emit_text(&g_frame_arena, &g_font, msg, fx, y, COL(foldercmp_tone(3, th->text)), cx, cy, cw - pad, chh);
-    }
-    y += lh + 14.0f * s;
-
-    // Comparer / Annuler.
-    float bw = 0.0f, rx = cx + cw - pad;
-    if (fc_button(th, &BTN_PRIMARY, rx, y, bh, tr(STR_CMP_GO), cx + cw, cy + chh, &cnt, &bw) & BTN_CLICKED) fc_go();
-    rx -= bw + 8.0f * s;
-    if (g_fc_open && (fc_button(th, &BTN_SECONDARY, rx, y, bh, tr(STR_ZIP_CANCEL), cx + cw, cy + chh, &cnt, &bw) & BTN_CLICKED))
-        foldercmp_close();
+    if (foldercmp_tray_over() && g_click) g_click = 0;   // un clic sur l'encart ne touche rien dessous
     return cnt;
 }
 
@@ -608,12 +424,6 @@ void foldercmp_action(int act) {
         case ACT_CMP_SHOW_RIGHT: fc_show(0); break;
         case ACT_CMP_SAME:       fc_toggle(1); break;
         case ACT_CMP_CONTENT:    fc_toggle(0); break;
-        case ACT_CMP_NEW: {
-            char l[1024], r[1024];
-            int content = 0, same = 0;
-            if (foldercmp_parse(P->dir, l, sizeof(l), r, sizeof(r), &content, &same)) foldercmp_open(l, r, content);
-            break;
-        }
         default: break;
     }
     g_dirty = 1;

@@ -10,9 +10,8 @@
 // plus ses deux cotes (FileList.cmp) : trois colonnes propres a la vue, Gauche | Etat | Droite,
 // remplacent le jeu de colonnes global.
 //
-// On la lance par une carte ou l'on designe les deux dossiers (prerenseignee avec le panneau actif
-// et l'autre panneau visible ; "Parcourir..." fait choisir dans le panneau actif). Dans la vue, les
-// lignes se recopient d'un cote a l'autre.
+// On la lance par le menu contextuel : un premier dossier est retenu (un encart le montre), un
+// second le rejoint, et Comparer. Dans la vue, les lignes se recopient d'un cote a l'autre.
 
 #include <windows.h>
 #include "files.h"
@@ -44,19 +43,16 @@ const char *foldercmp_header(int col);   // COL_CMP_*
 int   foldercmp_cell(const FileList *fl, int ei, int col, char *out, int cap);
 Color foldercmp_tone(int tone, Color normal);
 
-// --- Carte "Comparer des dossiers" ---
-extern int g_fc_open;
-void foldercmp_open(const char *left, const char *right, int content);
-int  foldercmp_draw(const Theme *th, int w, int h);
-int  foldercmp_key(unsigned vk, int ctrl, int shift, HWND hwnd);   // 1 = touche prise
-int  foldercmp_char(unsigned cp);
-int  foldercmp_over(void);
-void foldercmp_close(void);
-// "Parcourir..." : le panneau actif devient le selecteur (bandeau "Choisir ce dossier").
-int   foldercmp_picking(void);
-float foldercmp_pick_h(void);   // hauteur du bandeau (a reserver au-dessus de la liste du panneau actif)
-int   foldercmp_pick_over(void);
-int   foldercmp_pick_draw(const Theme *th, float x, float y, float w, int sw, int sh);
+// --- Choix des deux dossiers (menu contextuel + encart en bas de la fenetre) ---
+int         foldercmp_can_pick(const char *path);   // un vrai dossier du disque
+const char *foldercmp_first(void);                  // premier dossier retenu ("" = aucun)
+// Retient `path` : premier dossier, ou second si un premier (different) est deja retenu.
+void        foldercmp_pick(const char *path);
+void        foldercmp_pick_both(const char *a, const char *b);   // deux dossiers d'un coup : lance
+void        foldercmp_cancel(void);
+int         foldercmp_tray_draw(const Theme *th, int w, int h);
+int         foldercmp_tray_over(void);
+float       foldercmp_tray_h(void);                 // place prise en bas (0 sans encart)
 
 // --- Actions de la vue (panneau actif) ---
 // La selection a-t-elle des elements presents a gauche / a droite ? (menu)

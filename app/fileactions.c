@@ -396,9 +396,17 @@ void menu_action(int action) {
     // COMPARAISON de dossiers. Une ligne y designe DEUX elements, un de chaque cote : couper,
     // supprimer, renommer ou coller n'auraient pas de cible claire. On garde ce qui n'a qu'un sens
     // (ouvrir et copier visent le cote present a gauche, sinon a droite) et les actions de la vue.
-    if (action == ACT_CMP_NEW && !foldercmp_is(P->dir)) { command_app_action(CMDA_COMPARE); return; }
+    if (action == ACT_CMP_PICK) {   // l'element vise, ou le dossier courant pour le menu du fond
+        foldercmp_pick(g_menu_target >= 0 && g_menu_path[0] ? g_menu_path : P->dir);
+        return;
+    }
+    if (action == ACT_CMP_BOTH) {
+        const char **pp = NULL;
+        if (collect_selected_paths(&pp) == 2) foldercmp_pick_both(pp[0], pp[1]);
+        return;
+    }
     if (foldercmp_is(P->dir)) {
-        if (action >= ACT_CMP_TO_RIGHT && action <= ACT_CMP_NEW) { foldercmp_action(action); return; }
+        if (action >= ACT_CMP_TO_RIGHT && action <= ACT_CMP_CONTENT) { foldercmp_action(action); return; }
         if (action != ACT_OPEN && action != ACT_REFRESH && action != ACT_COPYPATH && action != ACT_COPY) return;
     }
     // CORBEILLE. Les chemins qu'on y rassemble sont des chemins d'ORIGINE : ils ne designent

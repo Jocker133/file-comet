@@ -2901,12 +2901,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     return 0;
                 }
             }
-            // Comparaison de dossiers : carte modale, elle prend TOUT le clavier.
-            if (foldercmp_key((unsigned)wparam, (GetKeyState(VK_CONTROL) & 0x8000) != 0,
-                              (GetKeyState(VK_SHIFT) & 0x8000) != 0, hwnd)) {
-                if (g_ready) render_frame(hwnd);
-                return 0;
-            }
             // Renommage multiple securise : carte modale, elle prend TOUT le clavier.
             if (saferename_key((unsigned)wparam, (GetKeyState(VK_CONTROL) & 0x8000) != 0,
                                (GetKeyState(VK_SHIFT) & 0x8000) != 0, hwnd)) {
@@ -3637,7 +3631,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 c = 0x10000u + ((s_hi - 0xD800u) << 10) + (c - 0xDC00u);
             }
             s_hi = 0;   // toujours oublier un haut en attente (bas isole / caractere normal)
-            if (foldercmp_char(c)) { if (g_ready) render_frame(hwnd); return 0; }
             if (saferename_char(c)) { g_dirty = 1; if (g_ready) render_frame(hwnd); return 0; }
             if (g_zc_open) return 0;   // carte de conflit : ses touches sont prises en WM_KEYDOWN
 
@@ -4715,33 +4708,8 @@ static int current_item_path(char *ap, int cap) {
     return 1;
 }
 
-// Un panneau montre-t-il un vrai dossier du disque (ni vue, ni archive) ?
-static int fc_real_dir(const Pane *p) {
-    char zp[1024], zi[1024];
-    return !p->is_thispc && p->dir[0] && !(p->dir[0] == ':' && p->dir[1] == ':') &&
-           !zip_split_path(p->dir, zp, sizeof(zp), zi, sizeof(zi));
-}
-
-// Carte "Comparer des dossiers", prerenseignee : le dossier du panneau actif a gauche, celui de
-// l'autre panneau visible a droite -- le meme choix que "copier vers l'autre panneau". Depuis une
-// comparaison : ses deux dossiers et ses options.
-static void fc_compare_open(void) {
-    char l[1024] = "", r[1024] = "";
-    int content = 0, same = 0;
-    if (foldercmp_parse(P->dir, l, sizeof(l), r, sizeof(r), &content, &same)) { foldercmp_open(l, r, content); return; }
-    if (fc_real_dir(P)) snprintf(l, sizeof(l), "%s", P->dir);
-    PaneNode *dst = (g_prev_leaf && g_prev_leaf->used && g_prev_leaf->kind == NODE_LEAF &&
-                     g_prev_leaf != g_focus_leaf && g_prev_leaf->ntabs > 0) ? g_prev_leaf : NULL;
-    if (!dst)
-        for (int i = 0; i < MAX_NODES; i++)
-            if (g_nodes[i].used && g_nodes[i].kind == NODE_LEAF && &g_nodes[i] != g_focus_leaf &&
-                g_nodes[i].ntabs > 0) { dst = &g_nodes[i]; break; }
-    if (dst) {
-        const Pane *dp = &g_tabs[dst->tabs[dst->active]];
-        if (fc_real_dir(dp) && _stricmp(dp->dir, l) != 0) snprintf(r, sizeof(r), "%s", dp->dir);
-    }
-    foldercmp_open(l, r, 0);
-}
+// Palette "Comparer des dossiers" : le dossier courant est retenu (ou rejoint le premier).
+static void fc_compare_open(void) { foldercmp_pick(P->dir); }
 
 void command_app_action(int what) {
     switch (what) {
@@ -5846,9 +5814,6 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     // Viewport de la liste : sous les deux en-tetes. Le panneau qui touche le BAS de la fenetre
     // reserve un pied (PANE_FOOTER) pour le cluster compteurs/affichage ; les autres non.
     float list_y = colhead_y + ROW_H + COLHEAD_GAP;
-    // Choix d'un dossier pour une comparaison : le bandeau "Choisir ce dossier" prend sa place
-    // au-dessus de la liste du panneau actif (cf. foldercmp_pick_draw).
-    if (pane == P) list_y += foldercmp_pick_h();
     float bottom_reserve = ((content->y + content->h) >= (float)h - 11.0f) ? PANE_FOOTER : PAD;
     float list_h = (content->y + content->h - bottom_reserve) - list_y;
     if (list_h < 0.0f) list_h = 0.0f;
@@ -14686,11 +14651,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     }
 
     count += saferename_draw(th, w, h);
-    count += foldercmp_draw(th, w, h);
-    if (foldercmp_picking() && g_focus_leaf && g_focus_leaf->view) {
-        const PaneView *fv = g_focus_leaf->view;
-        count += foldercmp_pick_draw(th, fv->list_x, fv->list_y - foldercmp_pick_h(), fv->inner_w, w, h);
-    }
+    count += foldercmp_tray_draw(th, w, h);   // dossiers retenus pour une comparaison
     count += zipops_progress_draw(th, w, h);   // sous la carte de conflit : une question passe devant
     count += zipops_card_draw(th, w, h);
     if (g_bm_confirm && g_bm_confirm_idx >= 0 && g_bm_confirm_idx < g_bm_n) {
@@ -16237,7 +16198,6 @@ static Popup g_popups[] = {
     { &g_grepop_open,     mouse_over_grepop,   grepop_close,        POPUP_MODAL },
     { &g_bm_confirm,      fc_over_bm_confirm,  fc_bm_confirm_close, POPUP_MODAL },
     { &g_sr_open,         saferename_over,     saferename_close_request, POPUP_MODAL },
-    { &g_fc_open,         foldercmp_over,      foldercmp_close,     POPUP_MODAL },
     { &g_zc_open,         zipops_card_over,    zipops_card_close,   POPUP_MODAL },
 };
 
@@ -16247,7 +16207,7 @@ static void fc_popups_register(void) {
 
 // Le survol et la molette s'arretent ici : sur un popup, sous un popup modal, ou sur le popup de
 // taille d'affichage (affiche au survol, il n'a pas d'ouverture a gerer).
-static int fc_hover_blocked(void) { return popup_blocks() || mouse_over_viewpop() || zipops_progress_over() || foldercmp_pick_over(); }
+static int fc_hover_blocked(void) { return popup_blocks() || mouse_over_viewpop() || zipops_progress_over() || foldercmp_tray_over(); }
 
 // Position de la fenetre a l'ecran, pour la regle de la bande de titre (cf. popup.h).
 static void fc_popup_title_resolve(HWND hwnd) {

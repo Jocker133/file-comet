@@ -16,6 +16,7 @@
 #include "ui.h"         // push_rect (barre d'avancement)
 #include "widgets.h"    // push_card, button_text, push_checkbox, name_ellide, focus_*
 #include "dragdrop.h"   // dragdrop_progress : la carte montre aussi un collage de fichiers virtuels
+#include "foldercmp.h"  // foldercmp_tray_h : l'encart de comparaison occupe deja le bas
 
 int zipops_split(const char *path, char *zp, int zcap, char *inner, int icap) {
     if (!path || !path[0] || path[0] == ':') return 0;
@@ -811,7 +812,7 @@ int zipops_progress_draw(const Theme *th, int w, int h) {
     if (cw > (float)w - 32.0f * s) cw = (float)w - 32.0f * s;
     float chh = pad + bh + 10.0f * s + barh + 10.0f * s + lh + pad;
     float cx = (float)(int)(((float)w - cw) * 0.5f);
-    float cy = (float)(int)((float)h - chh - 96.0f * s);   // au-dessus de la ligne des messages
+    float cy = (float)(int)((float)h - chh - 96.0f * s - foldercmp_tray_h());   // au-dessus des messages (et de l'encart)
     g_zp_x = cx; g_zp_y = cy; g_zp_w = cw; g_zp_h = chh;
     g_zp_vis = 1;
     cnt += push_card(&g_frame_arena, th, &CARD_POPUP, cx, cy, cw, chh, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);

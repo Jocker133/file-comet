@@ -54,9 +54,9 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
        // ou tout vider. Les seules actions qui aient un sens sur ce qui n'est plus nulle part.
        ACT_BIN_RESTORE = 800, ACT_BIN_PURGE, ACT_BIN_EMPTY,
        // COMPARAISON de dossiers (app/foldercmp.c) : recopier d'un cote a l'autre, aller voir un
-       // cote, bascules de la vue, nouvelle comparaison (aussi depuis un dossier ordinaire).
+       // cote, bascules de la vue ; retenir un dossier a comparer, ou en comparer deux pris ensemble.
        ACT_CMP_TO_RIGHT = 820, ACT_CMP_TO_LEFT, ACT_CMP_SHOW_LEFT, ACT_CMP_SHOW_RIGHT,
-       ACT_CMP_SAME, ACT_CMP_CONTENT, ACT_CMP_NEW,
+       ACT_CMP_SAME, ACT_CMP_CONTENT, ACT_CMP_PICK, ACT_CMP_BOTH,
        // Ligne d'INFORMATION (toujours grisee, ne fait rien) : ex. "Introuvable" en tete du menu
        // d'un element disparu depuis son affichage.
        ACT_INFO = 900 };
