@@ -15,6 +15,7 @@
 #include "i18n.h"
 #include "ui.h"         // push_rect (barre d'avancement)
 #include "widgets.h"    // push_card, button_text, push_checkbox, name_ellide, focus_*
+#include "dragdrop.h"   // dragdrop_progress : la carte montre aussi un collage de fichiers virtuels
 
 int zipops_split(const char *path, char *zp, int zcap, char *inner, int icap) {
     if (!path || !path[0] || path[0] == ':') return 0;
@@ -760,8 +761,18 @@ static int compress_as(const char *const *paths, int n, const char *clicked, con
 // Annuler. Non bloquante : on continue a naviguer pendant ce temps.
 #define ZP_SHOW_MS 1000
 
-static float g_zp_x, g_zp_y, g_zp_w, g_zp_h;
-static int   g_zp_vis, g_zp_cancel_asked;
+static float     g_zp_x, g_zp_y, g_zp_w, g_zp_h;
+static int       g_zp_vis, g_zp_cancel_asked;
+static ULONGLONG g_zp_cancel_t0;   // le travail dont l'abandon est demande (un autre peut suivre)
+
+// Le travail montre : celui d'archive, sinon une ecriture de fichiers virtuels (collage depuis une
+// session distante, depot d'un navigateur). `title` : le titre tout fait de ce dernier.
+static int zp_get(FopZipProgress *pr, int *virt, char *title, size_t cap) {
+    *virt = 0;
+    if (fileops_zip_progress(pr)) return 1;
+    if (dragdrop_progress(title, cap, &pr->done, &pr->total, &pr->t0)) { *virt = 1; return 1; }
+    return 0;
+}
 
 int zipops_progress_over(void) {
     return g_zp_vis && g_mouse_x >= g_zp_x && g_mouse_x < g_zp_x + g_zp_w &&
@@ -770,7 +781,9 @@ int zipops_progress_over(void) {
 
 double zipops_progress_due_ms(void) {
     FopZipProgress pr;
-    if (!fileops_zip_progress(&pr)) return g_zp_vis ? 0.0 : -1.0;   // une derniere frame pour l'effacer
+    char vt[400];
+    int virt;
+    if (!zp_get(&pr, &virt, vt, sizeof(vt))) return g_zp_vis ? 0.0 : -1.0;   // une derniere frame pour l'effacer
     ULONGLONG el = GetTickCount64() - pr.t0;
     return el < ZP_SHOW_MS ? (double)(ZP_SHOW_MS - el) : 100.0;     // puis 10 fois par seconde
 }
@@ -785,8 +798,11 @@ static void zp_dur(char *out, size_t cap, double s) {
 
 int zipops_progress_draw(const Theme *th, int w, int h) {
     FopZipProgress pr;
+    char vt[400];
+    int virt;
     g_zp_vis = 0;
-    if (!fileops_zip_progress(&pr)) { g_zp_cancel_asked = 0; return 0; }
+    if (!zp_get(&pr, &virt, vt, sizeof(vt))) { g_zp_cancel_asked = 0; return 0; }
+    if (g_zp_cancel_asked && pr.t0 != g_zp_cancel_t0) g_zp_cancel_asked = 0;
     ULONGLONG el = GetTickCount64() - pr.t0;
     if (el < ZP_SHOW_MS) return 0;
     int cnt = 0;
@@ -807,6 +823,7 @@ int zipops_progress_draw(const Theme *th, int w, int h) {
     char nm[300], title[600];
     name_ellide(nm, sizeof(nm), leaf_of(pr.zip), cw - bw - 3.0f * pad - 140.0f * s);
     if (g_zp_cancel_asked) snprintf(title, sizeof(title), "%s", tr(STR_ZIP_CANCELING));
+    else if (virt) snprintf(title, sizeof(title), "%s", vt);
     else snprintf(title, sizeof(title), tr(pr.extract ? STR_ZIPX_WORKING : STR_ZIP_WORKING), nm);
     float ty = cy + pad;
     cnt += font_emit_text(&g_frame_arena, &g_font, title, cx + pad, ty + (bh - lh) * 0.5f, COL(th->text),
@@ -815,7 +832,10 @@ int zipops_progress_draw(const Theme *th, int w, int h) {
         int r = button_text(&g_frame_arena, &g_font, th, &BTN_SECONDARY, cx + cw - pad - bw, ty, bw, bh, cl, 0, 1.0f,
                             0, 0, (float)w, (float)h, &cnt, 0);
         if (r & BTN_HOVERED) g_hover_link = 1;
-        if (r & BTN_CLICKED) { fileops_zip_cancel(); g_zp_cancel_asked = 1; g_dirty = 1; }
+        if (r & BTN_CLICKED) {
+            if (virt) dragdrop_cancel(); else fileops_zip_cancel();
+            g_zp_cancel_asked = 1; g_zp_cancel_t0 = pr.t0; g_dirty = 1;
+        }
     }
 
     // Barre et pourcentage.

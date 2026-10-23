@@ -15,6 +15,16 @@ void dragdrop_unregister(HWND hwnd);   // attend aussi (3 s au plus) les ecritur
 // Fil UI : reprend les depots de fichiers VIRTUELS ecrits en fond (messages, rafraichissement).
 void dragdrop_pump(void);
 
+// Coller des fichiers VIRTUELS (presse-papier d'une session Bureau a distance, de RustDesk, d'une
+// piece jointe...) dans `dest` (dossier, ou dossier d'archive) : ecrits en fond, comme un depot.
+// 1 = pris en charge (ou refuse avec un message), 0 = le presse-papier n'en porte pas.
+int  dragdrop_paste_virtual(const char *dest);
+// Avancement de la plus ancienne ecriture de fichiers virtuels en cours (depot ou collage), pour
+// la carte d'avancement. 1 si une tourne et se montre.
+int  dragdrop_progress(char *title, size_t cap, unsigned long long *done, unsigned long long *total, ULONGLONG *t0);
+// Annuler sur la carte : l'ecriture s'arrete et retire tout ce qu'elle avait pose.
+void dragdrop_cancel(void);
+
 // Demarre un drag OLE SORTANT des chemins donnes (UTF-8). BLOQUE (boucle modale DoDragDrop)
 // jusqu'au lacher ; notre fenetre continue de rendre (messages pompes). Les chemins doivent
 // etre STABLES pendant l'appel (pas l'arene de frame !). Renvoie 0=annule, 1=copie, 2=deplace.

@@ -1138,7 +1138,8 @@ void menu_open_for_bg(int w, int h) {
     }
     // Coller : grise quand le presse-papiers ne contient pas de fichiers.
     last = mroot_add(tr(STR_MENU_PASTE), ACT_PASTE, ICON_M_PASTE, sc_paste_bg);
-    last->dis = !IsClipboardFormatAvailable(CF_HDROP);
+    // Des fichiers, ou des fichiers VIRTUELS (session Bureau a distance, pieces jointes...).
+    last->dis = !IsClipboardFormatAvailable(CF_HDROP) && !IsClipboardFormatAvailable(RegisterClipboardFormatW(L"FileGroupDescriptorW"));
 
     // Verbes du FOND de dossier (Ouvrir dans le Terminal, Git Bash here, Ouvrir avec Code...).
     // On saute les sous-menus (Affichage/Trier/Nouveau = bruit) et les verbes deja fournis.

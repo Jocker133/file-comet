@@ -203,14 +203,18 @@ static HANDLE virt_create_unique(const wchar_t *path, wchar_t *got, size_t gotca
     return INVALID_HANDLE_VALUE;
 }
 
-// Cree les dossiers intermediaires de `full` (chemin de fichier ou de dossier) sous `base`.
-static void virt_make_dirs(const wchar_t *full, size_t base_len, int include_last) {
+struct VirtJob;
+static void virt_note_dir(struct VirtJob *j, const wchar_t *dir);
+
+// Cree les dossiers intermediaires de `full` (chemin de fichier ou de dossier) sous `base`. Ceux
+// qu'il a CREES (pas ceux qui existaient deja) sont notes : une annulation les retire.
+static void virt_make_dirs(struct VirtJob *j, const wchar_t *full, size_t base_len, int include_last) {
     wchar_t tmp[1100];
     wcsncpy_s(tmp, 1100, full, _TRUNCATE);
     for (wchar_t *p = tmp + base_len + 1; *p; p++) {
-        if (*p == L'\\') { *p = 0; CreateDirectoryW(tmp, NULL); *p = L'\\'; }
+        if (*p == L'\\') { *p = 0; if (CreateDirectoryW(tmp, NULL)) virt_note_dir(j, tmp); *p = L'\\'; }
     }
-    if (include_last) CreateDirectoryW(tmp, NULL);
+    if (include_last && CreateDirectoryW(tmp, NULL)) virt_note_dir(j, tmp);
 }
 
 // --- Ecriture des fichiers deposes, HORS du Drop -------------------------------------------
@@ -236,6 +240,7 @@ typedef struct {
     IStream        *marsh;     // ... ou flux MARSHALE vers lui (pris pendant le Drop)
     unsigned char  *mem;       // kind 3 : copie du bloc memoire
     size_t          memlen;
+    wchar_t        *out;       // fichier ecrit (une annulation le retire)
 } VirtItem;
 
 typedef struct VirtJob {
@@ -246,20 +251,42 @@ typedef struct VirtJob {
     UINT      n;
     VirtItem *it;
     int       async;           // source asynchrone : le data object est marshale vers le fil
+    int       late;            // collage : noms et flux demandes sur le fil (cf. dragdrop_paste_virtual)
     IStream  *dobj_marsh;
-    unsigned long long total;  // taille annoncee par le descripteur (message d'attente)
+    unsigned long long total;  // taille annoncee par le descripteur (carte d'avancement)
+    volatile LONG64 done;      // octets ecrits
+    volatile LONG cancel;      // Annuler, sur la carte d'avancement
+    volatile LONG labeled;     // `label` est pret (la carte peut se montrer)
+    char      label[400];      // titre de la carte
+    wchar_t **made;            // dossiers crees par ce travail
+    int       nmade, capmade;
+    int       canceled;
     // Resultat
     int       written, refused, failed;
     char      first[260];      // nom du premier fichier ecrit (message de fin)
     ULONGLONG t0, ms;
     struct VirtJob *next;
+    struct VirtJob *run_next;  // travaux en cours (carte d'avancement)
 } VirtJob;
+
+static void virt_note_dir(VirtJob *j, const wchar_t *dir) {
+    if (j->nmade == j->capmade) {
+        int nc = j->capmade ? j->capmade * 2 : 16;
+        wchar_t **nv = (wchar_t **)realloc(j->made, sizeof(wchar_t *) * (size_t)nc);
+        if (!nv) return;
+        j->made = nv; j->capmade = nc;
+    }
+    if ((j->made[j->nmade] = _wcsdup(dir)) != NULL) j->nmade++;
+}
+
+#define VIRT_STOP(j) (s_virt_abort || (j)->cancel)
 
 static volatile LONG    s_virt_inflight;   // ecritures en cours (attendues a la fermeture)
 static volatile LONG    s_virt_abort;      // fermeture : lacher, et ne rien laisser a moitie
 static CRITICAL_SECTION s_virt_lock;
 static INIT_ONCE        s_virt_once = INIT_ONCE_STATIC_INIT;
 static VirtJob         *s_virt_done;       // ecritures terminees, reprises par dragdrop_pump
+static VirtJob         *s_virt_run;        // ecritures en cours (la plus recente en tete)
 
 static BOOL CALLBACK virt_lock_init(PINIT_ONCE io, void *p, void **c) {
     (void)io; (void)p; (void)c;
@@ -272,8 +299,11 @@ static void virt_job_free(VirtJob *j) {
         if (j->it[i].stm) j->it[i].stm->lpVtbl->Release(j->it[i].stm);
         if (j->it[i].marsh) { CoReleaseMarshalData(j->it[i].marsh); j->it[i].marsh->lpVtbl->Release(j->it[i].marsh); }
         free(j->it[i].mem);
+        free(j->it[i].out);
     }
     free(j->it);
+    for (int k = 0; k < j->nmade; k++) free(j->made[k]);
+    free(j->made);
     if (j->dobj_marsh) { CoReleaseMarshalData(j->dobj_marsh); j->dobj_marsh->lpVtbl->Release(j->dobj_marsh); }
     free(j);
 }
@@ -331,9 +361,10 @@ static void virt_write(VirtJob *j) {
         wchar_t full[1100];
         _snwprintf_s(full, 1100, _TRUNCATE, L"%ls\\%ls", j->wdest, v->fd.cFileName);
         for (wchar_t *p = full; *p; p++) if (*p == L'/') *p = L'\\';
-        if (v->kind == 1) { virt_make_dirs(full, j->dl, 1); continue; }
-        if (v->kind == 4 || !buf || s_virt_abort) { j->failed++; continue; }
-        virt_make_dirs(full, j->dl, 0);
+        if (VIRT_STOP(j)) break;
+        if (v->kind == 1) { virt_make_dirs(j, full, j->dl, 1); continue; }
+        if (v->kind == 4 || !buf) { j->failed++; continue; }
+        virt_make_dirs(j, full, j->dl, 0);
         if (v->marsh) {
             IStream *s2 = NULL;
             HRESULT hr = CoGetInterfaceAndReleaseStream(v->marsh, &IID_IStream, (void **)&s2);
@@ -347,21 +378,23 @@ static void virt_write(VirtJob *j) {
             ok = 1;
             if (v->kind == 2 && v->stm) {
                 for (;;) {
-                    if (s_virt_abort) { ok = 0; break; }
+                    if (VIRT_STOP(j)) { ok = 0; break; }
                     ULONG rd = 0;
                     HRESULT hr = v->stm->lpVtbl->Read(v->stm, buf, 1u << 20, &rd);
                     DWORD wr = 0;
                     if (rd > 0 && (!WriteFile(h, buf, rd, &wr, NULL) || wr != rd)) { ok = 0; break; }
+                    InterlockedExchangeAdd64(&j->done, (LONG64)rd);
                     if (FAILED(hr)) { ok = 0; break; }
                     if (rd == 0 || hr == S_FALSE) break;   // fin du flux
                 }
             } else if (v->kind == 3) {
                 size_t off = 0;
                 while (ok && off < v->memlen) {
-                    if (s_virt_abort) { ok = 0; break; }
+                    if (VIRT_STOP(j)) { ok = 0; break; }
                     DWORD k = (DWORD)((v->memlen - off) > (1u << 24) ? (1u << 24) : (v->memlen - off)), wr = 0;
                     if (!WriteFile(h, v->mem + off, k, &wr, NULL) || wr != k) ok = 0;
                     off += k;
+                    InterlockedExchangeAdd64(&j->done, (LONG64)k);
                 }
             } else ok = 0;
             if (ok && (v->fd.dwFlags & FD_WRITESTIME)) SetFileTime(h, NULL, NULL, &v->fd.ftLastWriteTime);
@@ -375,10 +408,33 @@ static void virt_write(VirtJob *j) {
                 const wchar_t *lf = wcsrchr(got, L'\\');
                 WideCharToMultiByte(CP_UTF8, 0, lf ? lf + 1 : got, -1, j->first, sizeof(j->first), NULL, NULL);
             }
+            v->out = _wcsdup(got);
             j->written++;
-        } else j->failed++;
+        } else if (!VIRT_STOP(j)) j->failed++;
     }
     free(buf);
+    // Annuler : rien ne reste -- ni les fichiers deja ecrits, ni les dossiers que CE travail a
+    // crees (un dossier qui existait avant n'est jamais touche).
+    if (j->cancel) {
+        for (UINT i = 0; i < j->n; i++) if (j->it[i].out) DeleteFileW(j->it[i].out);
+        for (int k = j->nmade - 1; k >= 0; k--) RemoveDirectoryW(j->made[k]);
+        j->canceled = 1;
+        j->written = 0;
+    }
+}
+
+// Titre de la carte d'avancement, une fois les noms connus.
+static void virt_label(VirtJob *j) {
+    UINT nf = 0;
+    const wchar_t *nm = NULL;
+    for (UINT i = 0; i < j->n; i++) if (j->it[i].kind >= 2) { nf++; if (!nm) nm = j->it[i].fd.cFileName; }
+    if (nf == 1 && nm) {
+        char n8[260];
+        const wchar_t *lf = wcsrchr(nm, L'\\');
+        WideCharToMultiByte(CP_UTF8, 0, lf ? lf + 1 : nm, -1, n8, sizeof(n8), NULL, NULL);
+        snprintf(j->label, sizeof(j->label), tr(STR_DROP_WRITING), n8);
+    } else snprintf(j->label, sizeof(j->label), trn(STR_DROP_WRITING_N, (int)nf), (int)nf);
+    InterlockedExchange(&j->labeled, 1);
 }
 
 static DWORD WINAPI virt_thread(LPVOID arg) {
@@ -386,14 +442,15 @@ static DWORD WINAPI virt_thread(LPVOID arg) {
     HRESULT hco = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     IDataObject *dobj = NULL;
     IDataObjectAsyncCapability *aac = NULL;
-    if (j->async) {
+    if (j->async || j->late) {
         IStream *m = j->dobj_marsh;
         j->dobj_marsh = NULL;
         if (SUCCEEDED(CoGetInterfaceAndReleaseStream(m, &IID_IDataObject, (void **)&dobj)) && dobj) {
-            dobj->lpVtbl->QueryInterface(dobj, &s_IID_DropAsync, (void **)&aac);
+            if (j->async) dobj->lpVtbl->QueryInterface(dobj, &s_IID_DropAsync, (void **)&aac);
             virt_collect(dobj, j, 0);
         }
     }
+    if (!j->labeled) virt_label(j);
     virt_write(j);
     // Fin de l'operation annoncee a la source asynchrone : elle peut liberer ce qu'elle tenait.
     if (aac) {
@@ -409,6 +466,7 @@ static DWORD WINAPI virt_thread(LPVOID arg) {
     if (SUCCEEDED(hco)) CoUninitialize();
     j->ms = GetTickCount64() - j->t0;
     EnterCriticalSection(&s_virt_lock);
+    for (VirtJob **pp = &s_virt_run; *pp; pp = &(*pp)->run_next) if (*pp == j) { *pp = j->run_next; break; }
     j->next = s_virt_done;
     s_virt_done = j;
     LeaveCriticalSection(&s_virt_lock);
@@ -417,8 +475,10 @@ static DWORD WINAPI virt_thread(LPVOID arg) {
     return 0;
 }
 
-// Pendant le Drop : recueille et lance l'ecriture. 1 = le depot est pris en charge.
-static int dnd_drop_virtual(IDataObject *dobj, const char *dest) {
+// Pendant le Drop : recueille et lance l'ecriture. 1 = le depot est pris en charge. `late` (un
+// collage) : noms et flux sont demandes sur le fil d'ecriture -- a travers une session distante,
+// chaque demande traverse le reseau, et des milliers figeraient l'interface.
+static int dnd_drop_virtual(IDataObject *dobj, const char *dest, int late) {
     InitOnceExecuteOnce(&s_virt_once, virt_lock_init, NULL, NULL);
     VirtJob *j = (VirtJob *)calloc(1, sizeof(VirtJob));
     if (!j) return 0;
@@ -457,8 +517,18 @@ static int dnd_drop_virtual(IDataObject *dobj, const char *dest) {
         else aac->lpVtbl->EndOperation(aac, E_FAIL, NULL, DROPEFFECT_NONE);
     }
     if (aac) aac->lpVtbl->Release(aac);
-    if (!j->async && !virt_collect(dobj, j, 1)) { virt_job_free(j); return 0; }
+    if (!j->async && late && SUCCEEDED(CoMarshalInterThreadInterfaceInStream(&IID_IDataObject, (IUnknown *)dobj, &j->dobj_marsh)))
+        j->late = 1;
+    if (!j->async && !j->late) {
+        if (!virt_collect(dobj, j, 1)) { virt_job_free(j); return 0; }
+        virt_label(j);
+    }
 
+    // Un gros depot se voit sur la carte d'avancement (apres une seconde), avec Annuler.
+    EnterCriticalSection(&s_virt_lock);
+    j->run_next = s_virt_run;
+    s_virt_run = j;
+    LeaveCriticalSection(&s_virt_lock);
     InterlockedIncrement(&s_virt_inflight);
     HANDLE t = CreateThread(NULL, 0, virt_thread, j, 0, NULL);
     if (!t) {
@@ -467,19 +537,47 @@ static int dnd_drop_virtual(IDataObject *dobj, const char *dest) {
         return 1;
     }
     CloseHandle(t);
-    // Un gros depot s'annonce : le fichier n'apparaitra qu'une fois ecrit.
-    if (j->async || j->total >= (32ull << 20) || j->n > 50) {
-        UINT nf = 0;
-        const wchar_t *nm = NULL;
-        for (UINT i = 0; i < j->n; i++) if (j->it[i].kind >= 2) { nf++; if (!nm) nm = j->it[i].fd.cFileName; }
-        if (nf == 1 && nm) {
-            char n8[260];
-            const wchar_t *lf = wcsrchr(nm, L'\\');
-            WideCharToMultiByte(CP_UTF8, 0, lf ? lf + 1 : nm, -1, n8, sizeof(n8), NULL, NULL);
-            app_toast(tr(STR_DROP_WRITING), n8);
-        } else if (nf > 1) app_toast(trn(STR_DROP_WRITING_N, (int)nf), (int)nf);
-    }
     return 1;
+}
+
+int dragdrop_paste_virtual(const char *dest) {
+    if (!dest || !dest[0] || dest[0] == ':' || !IsClipboardFormatAvailable(cf_fgd_w())) return 0;
+    if (zipops_readonly(dest, 1)) return 1;   // un .7z / .tar.xz ne recoit rien : dit d'avance
+    IDataObject *d = NULL;
+    if (FAILED(OleGetClipboard(&d)) || !d) return 0;
+    int ok = dt_query_virtual(d) && dnd_drop_virtual(d, dest, 1);
+    d->lpVtbl->Release(d);
+    return ok;
+}
+
+// La plus ancienne ecriture en cours (celle que montre la carte).
+static VirtJob *virt_oldest(void) {
+    VirtJob *o = NULL;
+    for (VirtJob *j = s_virt_run; j; j = j->run_next) if (j->labeled && !j->cancel) o = j;
+    return o;
+}
+
+int dragdrop_progress(char *title, size_t cap, unsigned long long *done, unsigned long long *total, ULONGLONG *t0) {
+    if (!s_virt_run) return 0;
+    InitOnceExecuteOnce(&s_virt_once, virt_lock_init, NULL, NULL);
+    EnterCriticalSection(&s_virt_lock);
+    VirtJob *j = virt_oldest();
+    if (j) {
+        snprintf(title, cap, "%s", j->label);
+        *done = (unsigned long long)j->done;
+        *total = j->total;
+        *t0 = j->t0;
+    }
+    LeaveCriticalSection(&s_virt_lock);
+    return j != NULL;
+}
+
+void dragdrop_cancel(void) {
+    InitOnceExecuteOnce(&s_virt_once, virt_lock_init, NULL, NULL);
+    EnterCriticalSection(&s_virt_lock);
+    VirtJob *j = virt_oldest();
+    if (j) InterlockedExchange(&j->cancel, 1);
+    LeaveCriticalSection(&s_virt_lock);
 }
 
 void dragdrop_pump(void) {
@@ -494,7 +592,10 @@ void dragdrop_pump(void) {
         list = j->next;
         LOG("dnd: %u fichier(s) virtuel(s) depose(s) dans \"%s\" : %d ecrit(s), %d refuse(s) (nom dangereux), %d echec(s), %llu ms%s",
             j->n, j->dest, j->written, j->refused, j->failed, j->ms, j->async ? " (source asynchrone)" : "");
-        if (j->zipdest[0]) {
+        if (j->canceled) {
+            app_toast("%s", tr(STR_DROP_CANCELED));
+            if (j->zipdest[0]) fileops_tree_drop(j->dest);
+        } else if (j->zipdest[0]) {
             // Depot dans une ARCHIVE : ce qui est ecrit (au premier niveau du dossier temporaire)
             // y entre par le chemin ordinaire, carte de conflit comprise.
             FopStrs got;
@@ -732,7 +833,7 @@ static HRESULT STDMETHODCALLTYPE dt_Drop(IDropTarget *self, IDataObject *dobj, D
     // object n'est valide que pendant ce Drop -- et ils s'ecrivent sur un fil a part. Pas de menu
     // "Copier / Deplacer ici" : il n'y a que copier.
     if (dt->virt) {
-        if (!dnd_drop_virtual(dobj, dest)) *eff = DROPEFFECT_NONE;
+        if (!dnd_drop_virtual(dobj, dest, 0)) *eff = DROPEFFECT_NONE;
         dnd_drag_end(1);
         dnd_after_drop(dest);
         return S_OK;

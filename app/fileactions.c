@@ -26,6 +26,7 @@
 #include "undo.h"       // journal d'annulation
 #include "zipops.h"     // ecrire DANS une archive .zip ouverte comme un dossier
 #include "arcclip.h"    // copier / couper des elements d'archive pour les autres applications
+#include "dragdrop.h"   // coller des fichiers virtuels (session Bureau a distance...)
 #include "settings.h"   // settings_mark_dirty (la couleur est persistee)
 #include "arena.h"
 
@@ -522,6 +523,9 @@ void menu_action(int action) {
                 fileops_paths_free(cp, cn);
                 if (into || virt) break;
             }
+            // Fichiers VIRTUELS (copies dans une session Bureau a distance, RustDesk, une piece
+            // jointe...) : ils n'existent sur aucun disque d'ici, c'est nous qui les ecrivons.
+            if (!IsClipboardFormatAvailable(CF_HDROP) && dragdrop_paste_virtual(P->dir)) break;
             FopCtx c = {0};
             c.pane = g_active;
             snprintf(c.dir, sizeof(c.dir), "%s", P->dir);
