@@ -442,9 +442,9 @@ static char   g_toast_text[256] = "";
 static double g_toast_t0 = -1.0;                     // instant d'affichage (double, convention temps)
 
 // Navigation-selection DIFFEREE (Emplacement clique en recherche, cible d'un .lnk) :
-// aller a g_locnav_dir puis y selectionner g_locnav_name a l'arrivee du scan.
-static char g_locnav_dir[1024] = "";
-static char g_locnav_name[520] = "";
+// aller a g_locnav_dir puis y selectionner g_locnav_name a l'arrivee du scan. -- extern dans ui_state.h
+char g_locnav_dir[1024] = "";
+char g_locnav_name[520] = "";
 
 // Drag-and-drop d'un onglet vers un panneau.
 static int   g_drag_armed   = 0;   // bouton enfonce sur un onglet (pas encore un drag)
@@ -2020,6 +2020,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
         case WM_MOUSEWHEEL: {
             int delta = GET_WHEEL_DELTA_WPARAM(wparam);          // multiple de 120
+            if (g_fcp_open) {           // popup de comparaison : modale, sa liste et rien derriere
+                if (foldercmp_over()) { foldercmp_wheel(delta); if (g_ready) render_frame(hwnd); }
+                return 0;
+            }
             if (g_sr_open) {            // renommage multiple securise : modal, sa liste et rien derriere
                 if (saferename_over()) { saferename_wheel(delta); if (g_ready) render_frame(hwnd); }
                 return 0;
@@ -2650,6 +2654,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 if (popup_button_down(1, 0, rw.left, rw.top) == POPUP_INSIDE) {
                     // Dedans : le menu du drag droit s'annule ; ailleurs, pas de menu par-dessus.
                     if (g_rdrop_pending) dnd_rdrop_finish(0);
+                    if (g_fcp_open) foldercmp_rclick();   // la popup de comparaison a son menu a elle
                     g_rdown_consumed = 1;
                     g_dirty = 1; if (g_ready) render_frame(hwnd);
                     return 0;
@@ -2901,6 +2906,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     return 0;
                 }
             }
+            // Comparaison de dossiers : popup modale, elle prend TOUT le clavier.
+            if (foldercmp_key((unsigned)wparam)) { if (g_ready) render_frame(hwnd); return 0; }
             // Renommage multiple securise : carte modale, elle prend TOUT le clavier.
             if (saferename_key((unsigned)wparam, (GetKeyState(VK_CONTROL) & 0x8000) != 0,
                                (GetKeyState(VK_SHIFT) & 0x8000) != 0, hwnd)) {
@@ -3631,6 +3638,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 c = 0x10000u + ((s_hi - 0xD800u) << 10) + (c - 0xDC00u);
             }
             s_hi = 0;   // toujours oublier un haut en attente (bas isole / caractere normal)
+            if (g_fcp_open) return 0;   // popup de comparaison : ses touches sont prises en WM_KEYDOWN
             if (saferename_char(c)) { g_dirty = 1; if (g_ready) render_frame(hwnd); return 0; }
             if (g_zc_open) return 0;   // carte de conflit : ses touches sont prises en WM_KEYDOWN
 
@@ -4362,9 +4370,7 @@ static void do_navigate_into(int index) {
     FileEntry e = P->files.entries[index];   // copie : P->files peut changer ensuite
 
     char path[1024];
-    // Comparaison : la ligne vit dans un des deux dossiers compares (le gauche s'il y est).
-    if (foldercmp_is(P->dir) && P->files.dirs) files_path_join(path, sizeof(path), P->files.dirs[index], e.name);
-    else files_path_join(path, sizeof(path), P->dir, e.name);
+    files_path_join(path, sizeof(path), P->dir, e.name);
     if (e.is_dir || zip_is_archive_name(e.name)) navigate_to(path);   // dossier OU archive .zip : on y entre
     else          open_file_reported(path);  // fichier : on l'ouvre avec l'appli par defaut
 }
@@ -5192,21 +5198,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         // La CORBEILLE pose la meme question : ses elements viennent de partout, et le chemin
         // qu'elle montre est celui d'ou ils ont ete retires.
         int in_col = col_path_id(pane->dir) >= 0 || strcmp(pane->dir, BIN_PATH) == 0;
-        // COMPARAISON : un jeu a part, fixe -- Nom (le chemin relatif), les deux cotes et l'etat
-        // entre eux. Les colonnes du jeu global decrivent UN fichier ; une ligne en a deux.
-        int cmpv = foldercmp_is(pane->dir);
-        if (cmpv) {
-            static const int   cids[4] = { COL_NAME, COL_CMP_LEFT, COL_CMP_STATE, COL_CMP_RIGHT };
-            static const float cfr[4]  = { 0.0f, 0.22f, 0.15f, 0.22f };
-            for (int i = 0; i < 4; i++) {
-                vcol_id[vncol] = cids[i];
-                vcol_w[vncol]  = cfr[i] * inner_w;
-                if (cids[i] == COL_NAME) name_k = vncol;
-                else                     fixed_w += vcol_w[vncol];
-                vncol++;
-            }
-        }
-        for (int i = 0; !cmpv && i < COL_COUNT; i++) {
+        for (int i = 0; i < COL_COUNT; i++) {
             ColId cid = g_cols[i].id;
             int   vis = g_cols[i].visible;
             if (in_col) {
@@ -5621,7 +5613,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
 
     // Zones des barres de separation, pour le curseur <-> (WM_SETCURSOR) : k>=1, la premiere
     // colonne n'a pas de barre. Enregistrees CHAQUE frame (positions finales).
-    if (!pane->search_mode && !foldercmp_is(pane->dir))
+    if (!pane->search_mode)
         for (int k = 1; k < vncol && g_colbar_n < COLBAR_MAX; k++) {
             g_colbar_x[g_colbar_n]  = vcol_x[k] - 6.0f;
             g_colbar_y0[g_colbar_n] = colhead_y;
@@ -5631,7 +5623,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
 
     // Press sur une BARRE (±4px) = debut du redimensionnement. PRIORITAIRE sur le press de
     // titre (tri/drag), d'ou sa place AVANT la chaine de clics -- il consomme g_click/g_dblclick.
-    if (colhead_hit && !pane->search_mode && !foldercmp_is(pane->dir) && !g_hdrag_on && !g_colresize_on) {
+    if (colhead_hit && !pane->search_mode && !g_hdrag_on && !g_colresize_on) {
         for (int k = 1; k < vncol; k++) {
             float rbx = vcol_x[k] - 6.0f;
             if (g_mouse_x < rbx - 4.0f || g_mouse_x > rbx + 4.0f) continue;
@@ -5715,7 +5707,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     // Ne consomme QUE ce qui le concerne : le meme bouton ouvre desormais un dossier dans un
     // onglet d'arriere-plan, et avaler le clic ici prive les lignes de leur geste. Le drapeau est
     // remis a zero en fin de frame, avec les autres boutons.
-    if (g_mclick && colhead_hit && !pane->search_mode && !foldercmp_is(pane->dir)) {
+    if (g_mclick && colhead_hit && !pane->search_mode) {
         int rep = colseg_at(vncol, vcol_id, vcol_x, x_name, list_x + row_w, (float)g_mouse_x, NULL, NULL);
         if (rep != COL_NAME) { cols_toggle((ColId)rep); settings_mark_dirty(); }
         g_mclick = 0;
@@ -5734,7 +5726,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
                 if (flt[i] == sel_e) { pane->selected = i; break; }
         pane->anchor = pane->selected;
     }
-    if (colhead_hit && g_rclick && !pane->search_mode && !foldercmp_is(pane->dir)) {   // clic DROIT sur un en-tete -> menu de colonne
+    if (colhead_hit && g_rclick && !pane->search_mode) {   // clic DROIT sur un en-tete -> menu de colonne
         // Colonne visee = segment d'en-tete sous le curseur (ColId ; COL_NAME si zone Nom).
         g_colpop_col = colseg_at(vncol, vcol_id, vcol_x, x_name, list_x + row_w, (float)g_mouse_x, NULL, NULL);
         g_colpop_pane = (int)(pane - g_tabs);   // ce panneau dessinera l'en-tete "enfonce"
@@ -5772,11 +5764,6 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
             else if (g_mouse_x >= x_size - c_date_w) col = SORT_DATE;   // "Modifie le" adossee a Taille
             else if (g_mouse_x >= x_type)            do_sort = 0;       // bande "Emplacement"
             else                                     col = SORT_NAME;
-        }
-        else if (foldercmp_is(pane->dir)) {
-            // Comparaison : seul le Nom (chemin relatif) se trie ; les autres colonnes sont fixes.
-            int rep = colseg_at(vncol, vcol_id, vcol_x, x_name, list_x + row_w, (float)g_mouse_x, NULL, NULL);
-            do_sort = rep == COL_NAME;
         }
         else {
             // Mode normal : le press n'agit PLUS tout de suite. Il ARME un drag potentiel de
@@ -5973,7 +5960,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         // Pas dans la corbeille : un dossier supprime n'a plus de contenu a deplier.
         float indent = (float)depth * TREE_INDENT;
         int on_chevron = 0;
-        if (pane->disp_active && !pane->group_date && r_is_dir && strcmp(pane->dir, BIN_PATH) != 0 && !foldercmp_is(pane->dir)) {
+        if (pane->disp_active && !pane->group_date && r_is_dir && strcmp(pane->dir, BIN_PATH) != 0) {
             float chx = x_name + indent;
             on_chevron = (g_mouse_x >= chx - 2.0f && g_mouse_x < chx + TREE_CHEV_W);
         }
@@ -7729,8 +7716,7 @@ static void emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
         const char *leaf = pane->dir;
         for (const char *p = pane->dir; *p; p++) if ((*p == '\\' || *p == '/') && p[1]) leaf = p + 1;
         char msg[512], msgs[512], tbuf[32];
-        if (foldercmp_is(pane->dir)) foldercmp_loading((int)(pane - g_tabs), msg, sizeof(msg));
-        else snprintf(msg, sizeof(msg), tr(STR_EMPTY_LOADING), leaf);
+        snprintf(msg, sizeof(msg), tr(STR_EMPTY_LOADING), leaf);
         ellide_menu(msgs, sizeof(msgs), msg, clw - 24.0f * g_dpi_scale);
         unsigned long long el = GetTickCount64() - pane->nav_t0;
         tbuf[0] = 0;
@@ -7764,7 +7750,6 @@ static void emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
     switch (k) {
         case EMPTY_GONE: {
             icon = ICON_CANCEL;
-            if (foldercmp_is(pane->dir)) { snprintf(msg, sizeof(msg), "%s", tr(STR_CMP_FAIL)); break; }
             snprintf(msg, sizeof(msg), "%s", tr(STR_EMPTY_GONE));
             // On ne propose de remonter que s'il y a UN cran au-dessus : a la racine d'un
             // volume, files_path_up est un point fixe et l'action ne menerait nulle part.
@@ -7799,7 +7784,7 @@ static void emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
             break;
         default:
             icon = ICON_BFOLDER;
-            snprintf(msg, sizeof(msg), "%s", tr(foldercmp_is(pane->dir) ? STR_CMP_NONE : STR_EMPTY_DIR));
+            snprintf(msg, sizeof(msg), "%s", tr(STR_EMPTY_DIR));
             break;
     }
 
@@ -8152,11 +8137,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // La CORBEILLE prend la meme pastille : elle n'est pas davantage un endroit du disque.
         int col_here = col_path_id(pane->dir);
         int bin_here = strcmp(pane->dir, BIN_PATH) == 0;
-        int cmp_here = foldercmp_is(pane->dir);   // une comparaison non plus : deux dossiers a la fois
-        if (col_here >= 0 || bin_here || cmp_here) {
-            char lbl[600];
-            if (cmp_here) foldercmp_label(pane->dir, lbl, sizeof(lbl));
-            else snprintf(lbl, sizeof(lbl), "%s", bin_here ? tr(STR_FOLDER_RECYCLEBIN) : col_name(col_here));
+        if (col_here >= 0 || bin_here) {
+            char lbl[COL_NAME_MAX + 8];
+            snprintf(lbl, sizeof(lbl), "%s", bin_here ? tr(STR_FOLDER_RECYCLEBIN) : col_name(col_here));
             float sw = font_text_width(&g_menu_font, lbl);
             float pw = seg_pad + 16.0f * ds + sw + seg_pad;
             int hov = !g_bcpop_open && g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h &&
@@ -8164,7 +8147,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             Color fill = th->accent; fill.a = hov ? 0.30f : 0.18f;
             count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw, pill_h, COL(fill), 8.0f * ds,
                                bx, tb_y, bc_right - bx, tb_h + 2.0f);
-            count += font_emit_icon_sized(&g_frame_arena, &g_font, cmp_here ? ICON_VIEWCOL : bin_here ? ICON_TRASH : ICON_COLLECTION,
+            count += font_emit_icon_sized(&g_frame_arena, &g_font, bin_here ? ICON_TRASH : ICON_COLLECTION,
                                           bcx + seg_pad, pill_y, 14.0f * ds, pill_h, 11.0f * ds,
                                           COL(th->accent), bx, tb_y, bc_right - bx, tb_h + 2.0f);
             font_emit_text(&g_small_arena, &g_menu_font, lbl, bcx + seg_pad + 16.0f * ds, ty_tb,
@@ -8181,7 +8164,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // Racine "Ce PC" devant un chemin de lecteur LOCAL ("X:\..."). Cliquable -> vue "Ce PC".
         // (Plus tard les emplacements reseau auront une autre racine : le fil d'Ariane distinguera.)
         int bc_root_open = 0;
-                if (col_here < 0 && !bin_here && !cmp_here && (pane->is_thispc || (p[0] && p[1] == ':'))) {
+                if (col_here < 0 && !bin_here && (pane->is_thispc || (p[0] && p[1] == ':'))) {
             const char *root = tr(STR_SIDEBAR_DRIVES);
             float sw = font_text_width(&g_menu_font, root);
             float pw = seg_pad + sw + seg_pad;
@@ -8223,7 +8206,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // Une collection ne parcourt AUCUN segment : la pastille au-dessus dit tout, et le
         // trail memorise (crumb) est celui du dernier vrai dossier -- l'afficher derriere le
         // nom de la collection donnerait a croire qu'on est encore quelque part sur le disque.
-        const char *trail = (col_here >= 0 || bin_here || cmp_here) ? ""
+        const char *trail = (col_here >= 0 || bin_here) ? ""
                           : (g_breadcrumbs && pane->crumb[0]) ? pane->crumb
                                                              : (pane->is_thispc ? "" : pane->dir);
         p = trail;                                         // itere sur le TRAIL (la racine est deja rendue)
@@ -8983,8 +8966,6 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 // c'est celle-la que le listing y met, et l'en-tete doit le dire.
                 if (id == COL_DATEMODIFIED && strcmp(pane->dir, BIN_PATH) == 0)
                     snprintf(lbl, sizeof(lbl), "%s", tr(STR_BIN_DELETED_ON));
-                else if (id > COL_COUNT)   // colonnes de la comparaison de dossiers
-                    snprintf(lbl, sizeof(lbl), "%s", foldercmp_header(id));
                 else
                     snprintf(lbl, sizeof(lbl), "%s", col_label((ColId)id));
                 count += font_emit_text(&g_frame_arena, &g_font, lbl, cx + tdx, hy,
@@ -9308,7 +9289,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
 
         // Chevron de pliage (dossiers seulement, mode arbre -- pas en chronologie, ni dans la
         // corbeille ou un dossier supprime n'a plus rien a montrer).
-        if (pane->disp_active && !pane->group_date && e->is_dir && strcmp(pane->dir, BIN_PATH) != 0 && !foldercmp_is(pane->dir)) {
+        if (pane->disp_active && !pane->group_date && e->is_dir && strcmp(pane->dir, BIN_PATH) != 0) {
             float chx = x_name + indent;
             Color cc = rsel ? sel_t : th->text_dim;
             count += font_emit_icon_sized(&g_frame_arena, &g_font,
@@ -9547,14 +9528,6 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 int   id = vcol_id[j];
                 float cx = vcol_x[j] + v->vcol_dx[j], cw = vcol_w[j];   // + offset d'animation (dessin)
                 if (id == COL_NAME) continue;   // la cellule du nom (icone+texte) est dessinee plus haut
-                if (id > COL_COUNT) {           // comparaison : un cote, ou l'etat entre les deux
-                    const FileList *cfl = pane_list(pane);
-                    char ct[200];
-                    int tone = foldercmp_cell(cfl, (int)(e - cfl->entries), id, ct, sizeof(ct));
-                    Color tc = rsel ? sel_d : foldercmp_tone(tone, cdim);
-                    font_emit_text(&g_small_arena, &g_menu_font, ct, cx, ty_s, COL(tc), cx, cy, cw - 6, ch);
-                    continue;
-                }
                 if (id == COL_TYPE) {
                     char tp[40]; files_type_label(e, tp, sizeof(tp));
                     font_emit_text(&g_small_arena, &g_menu_font, tp, cx, ty_s, COL(cdim), cx, cy, cw - 6, ch);
@@ -14652,6 +14625,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
     count += saferename_draw(th, w, h);
     count += foldercmp_tray_draw(th, w, h);   // dossiers retenus pour une comparaison
+    count += foldercmp_draw(th, w, h);        // ... et leur comparaison
     count += zipops_progress_draw(th, w, h);   // sous la carte de conflit : une question passe devant
     count += zipops_card_draw(th, w, h);
     if (g_bm_confirm && g_bm_confirm_idx >= 0 && g_bm_confirm_idx < g_bm_n) {
@@ -15285,15 +15259,12 @@ static void fileops_pump(void) {
         // panneau qui la montre est relu, que l'operation ait abouti ou non -- interrompue en
         // route, elle a quand meme bouge une partie du lot.
         for (int t = 0; t < MAX_TABS; t++) {
-            // Une COMPARAISON non plus : relue quand l'operation a touche un de ses deux dossiers
-            // (une recopie d'un cote a l'autre, typiquement).
-            int is_bin = g_tab_used[t] && strcmp(g_tabs[t].dir, BIN_PATH) == 0;
-            int is_cmp = g_tab_used[t] && foldercmp_touches(g_tabs[t].dir, d.dir);
-            if (!is_bin && !is_cmp) continue;
-            if (is_bin && d.ok && t == g_active && d.pane == g_active) continue;   // deja relu juste au-dessus
-            char bp[1024]; snprintf(bp, sizeof(bp), "%s", g_tabs[t].dir);   // kick_scan refuse l'alias de pane->dir
+            if (!g_tab_used[t] || strcmp(g_tabs[t].dir, BIN_PATH) != 0) continue;
+            if (d.ok && t == g_active && d.pane == g_active) continue;   // deja relu juste au-dessus
+            char bp[16]; snprintf(bp, sizeof(bp), "%s", BIN_PATH);   // kick_scan refuse l'alias de pane->dir
             kick_scan(&g_tabs[t], t, bp);
         }
+        foldercmp_after_op(d.dir);   // la popup de comparaison se relit si l'operation l'a touchee
         free(d.sel);
         free(d.moves);
         g_dirty = 1;
@@ -16198,6 +16169,7 @@ static Popup g_popups[] = {
     { &g_grepop_open,     mouse_over_grepop,   grepop_close,        POPUP_MODAL },
     { &g_bm_confirm,      fc_over_bm_confirm,  fc_bm_confirm_close, POPUP_MODAL },
     { &g_sr_open,         saferename_over,     saferename_close_request, POPUP_MODAL },
+    { &g_fcp_open,        foldercmp_over,      foldercmp_click_outside,  POPUP_MODAL },
     { &g_zc_open,         zipops_card_over,    zipops_card_close,   POPUP_MODAL },
 };
 
@@ -16604,6 +16576,7 @@ int main(int argc, char **argv) {
     appwin_run(hwnd);   // boucle du kit : rend sur g_dirty, plafonnee a la dalle, dort au repos
 
     arcclip_shutdown();   // elements d'archive copies : leurs flux ne seraient plus servis
+    foldercmp_shutdown();
     watcher_stop();
     gitstat_stop();
     fileops_zip_shutdown(3000);   // une ecriture d'archive en cours lache, sans rien laisser derriere

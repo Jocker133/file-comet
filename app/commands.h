@@ -59,7 +59,7 @@ enum {
     CMDA_GREP_OPEN,                     // chercher dans le CONTENU des fichiers (le popup)
     CMDA_QUICKLOOK,                     // apercu QuickLook de l'element courant (app/quicklook.c)
     CMDA_SAFERENAME,                    // renommage multiple securise (app/saferename.c)
-    CMDA_COMPARE,                       // carte "Comparer des dossiers" (app/foldercmp.c)
+    CMDA_COMPARE,                       // retenir le dossier courant pour une comparaison (app/foldercmp.c)
     // Video / son de l'apercu. Sans rien a lire, la touche n'est PAS prise (cf. command_dispatch).
     CMDA_MEDIA_PLAY, CMDA_MEDIA_BACK, CMDA_MEDIA_FORWARD, CMDA_MEDIA_VOLUP, CMDA_MEDIA_VOLDOWN,
     CMDA_MEDIA_MUTE,

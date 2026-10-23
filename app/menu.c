@@ -864,26 +864,6 @@ void menu_open_for_item(int ei, int w, int h) {
     MNode *last;
     menu_fill_shortcuts();
 
-    // COMPARAISON : une ligne, c'est un element de CHAQUE cote. On le recopie d'un cote a l'autre
-    // ou l'on va le voir chez lui ; les actions d'un seul fichier n'ont pas de cible claire.
-    if (foldercmp_is(P->dir)) {
-        int hl = 0, hr = 0;
-        g_menu_target = ei;   // lu par foldercmp_sides quand rien n'est selectionne
-        foldercmp_sides(&hl, &hr);
-        last = mroot_add(tr(STR_MENU_OPEN), ACT_OPEN, ICON_M_OPEN, NULL); last->sep_after = 1;
-        last = mroot_add(tr(STR_CMP_TO_RIGHT), ACT_CMP_TO_RIGHT, ICON_M_COPY, NULL); last->dis = !hl;
-        last = mroot_add(tr(STR_CMP_TO_LEFT),  ACT_CMP_TO_LEFT,  ICON_M_COPY, NULL); last->dis = !hr; last->sep_after = 1;
-        last = mroot_add(tr(STR_CMP_SHOW_LEFT),  ACT_CMP_SHOW_LEFT,  ICON_M_OPEN, NULL); last->dis = !hl;
-        last = mroot_add(tr(STR_CMP_SHOW_RIGHT), ACT_CMP_SHOW_RIGHT, ICON_M_OPEN, NULL); last->dis = !hr; last->sep_after = 1;
-        mroot_add(tr(STR_MENU_COPYPATH), ACT_COPYPATH, ICON_M_COPYPATH, NULL);
-        g_shellitem_n = 0;
-        menu_reflatten();
-        menu_compute_width(w);
-        g_menu_target = ei;
-        menu_place((float)g_mouse_x, (float)g_mouse_y, w, h);
-        return;
-    }
-
     // CORBEILLE : ce qui s'y trouve n'est plus nulle part. On ne l'ouvre pas, on ne le copie
     // pas, aucun verbe du shell ne s'y applique par son chemin -- il n'existe plus. Deux
     // actions ont un sens : le ramener la ou il etait, ou l'effacer pour de bon.
@@ -1149,23 +1129,6 @@ void menu_open_for_bg(int w, int h) {
     g_menu_searchable = 1; g_menu_search[0] = 0; g_menu_cur = -1;
     menu_fill_shortcuts();
     MNode *last;
-
-    // COMPARAISON : ses deux bascules (chacune relance la comparaison), une nouvelle comparaison,
-    // Actualiser. Ni Coller ni Nouveau : la vue n'est pas un dossier.
-    if (foldercmp_is(P->dir)) {
-        int fsame = 0, fcont = 0;
-        foldercmp_flags(&fsame, &fcont);
-        last = mroot_add(tr(STR_CMP_SHOW_SAME), ACT_CMP_SAME, 0, NULL);    last->check = fsame ? 2 : 1;
-        last = mroot_add(tr(STR_CMP_CONTENT),   ACT_CMP_CONTENT, 0, NULL); last->check = fcont ? 2 : 1;
-        last->sep_after = 1;
-        mroot_add(tr(STR_CMDA_REFRESH), ACT_REFRESH, 0, sc_refresh);
-        g_shellitem_n = 0;
-        menu_reflatten();
-        menu_compute_width(w);
-        g_menu_target = -1;
-        menu_place((float)g_mouse_x, (float)g_mouse_y, w, h);
-        return;
-    }
 
     // Structure du menu du FOND : categories en ACCORDEON
     // (Affichage / Trier par / Regrouper par), Actualiser, puis Coller (grise si presse-papiers

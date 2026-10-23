@@ -28,10 +28,7 @@ typedef enum {
                         // Elle prend son sens des que le listing rassemble des elements de
                         // plusieurs endroits -- une collection l'affiche d'office.
     COL_EMPTY1, COL_EMPTY2, COL_EMPTY3, COL_EMPTY4,
-    COL_COUNT,
-    // Colonnes PROPRES a la comparaison de dossiers, HORS du modele (ni popup, ni JSON) : la vue
-    // les impose a la place du jeu global (cf. app/foldercmp.c).
-    COL_CMP_LEFT = COL_COUNT + 1, COL_CMP_STATE, COL_CMP_RIGHT
+    COL_COUNT
 } ColId;
 
 typedef struct {
