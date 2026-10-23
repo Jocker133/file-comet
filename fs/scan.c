@@ -22,6 +22,7 @@
 #include "itemorder.h" // ordre manuel d'un dossier (prime sur le tri par colonne)
 #include "zipfmt.h"    // navigation DANS les archives .zip (chemins virtuels)
 #include "collections.h" // ensembles nommes : leurs membres deviennent un listing
+#include "foldercmp.h"   // comparaison de deux dossiers : ses differences deviennent un listing
 #include "arena.h"
 
 // --- Boite aux lettres worker -> UI (verrou Initialize/Delete dans main()) ---
@@ -196,11 +197,13 @@ void CALLBACK scan_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
     Arena arena   = arena_create(256 * 1024 * 1024);   // entrees (FileEntry)
     Arena arena_s = arena_create(256 * 1024 * 1024);   // noms (longueur variable)
     FileList list;
-    {   // Quatre producteurs, choisis par l'ADRESSE demandee : une collection, la corbeille, une
-        // archive, ou un dossier. Aucun ne sait que les autres existent.
+    {   // Cinq producteurs, choisis par l'ADRESSE demandee : une collection, la corbeille, une
+        // comparaison de dossiers, une archive, ou un dossier. Aucun ne sait que les autres existent.
         char zpath[1024], zinner[1024];
         if (req->items)
             list = col_scan(&arena, &arena_s, req->items, req->items_n);
+        else if (foldercmp_is(req->path))
+            list = foldercmp_scan(&arena, &arena_s, req->path, req->pane, req->gen);
         else if (strcmp(req->path, BIN_PATH) == 0)
             list = bin_scan(&arena, &arena_s);
         else if (zip_split_path(req->path, zpath, sizeof(zpath), zinner, sizeof(zinner)))

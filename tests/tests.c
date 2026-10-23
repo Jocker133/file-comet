@@ -3323,6 +3323,7 @@ static void test_deflate(void) {
 
 // --- Ecriture zip (fs/zipwrite.c), relue par le lecteur maison ---
 #include "zipwrite.h"
+#include "dircmp.h"
 
 static int zw_write_file(const char *path, const void *data, size_t n) {
     FILE *f = fopen(path, "wb");
@@ -3807,6 +3808,124 @@ static void test_tarwrite(void) {
     RemoveDirectoryA(sub); RemoveDirectoryA(dir);
 }
 
+// --- Comparaison de dossiers (fs/dircmp.c) ---
+static void dc_file(const char *dir, const char *rel, const char *data, unsigned long long mt) {
+    char p[MAX_PATH];
+    snprintf(p, sizeof(p), "%s\\%s", dir, rel);
+    CHECK(zw_write_file(p, data, strlen(data)));
+    HANDLE h = CreateFileA(p, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    FILETIME ft; ft.dwLowDateTime = (DWORD)mt; ft.dwHighDateTime = (DWORD)(mt >> 32);
+    if (h != INVALID_HANDLE_VALUE) { SetFileTime(h, NULL, NULL, &ft); CloseHandle(h); }
+}
+static void dc_mkdir(const char *dir, const char *rel) {
+    char p[MAX_PATH];
+    snprintf(p, sizeof(p), "%s\\%s", dir, rel);
+    CreateDirectoryA(p, NULL);
+}
+static const DcRow *dc_find(const DcResult *r, const char *rel) {
+    for (int i = 0; i < r->n; i++) if (strcmp(dircmp_rel(r, i), rel) == 0) return &r->rows[i];
+    return NULL;
+}
+static int dc_state(const DcResult *r, const char *rel) { const DcRow *w = dc_find(r, rel); return w ? w->state : -1; }
+static int dc_index(const DcResult *r, const char *rel) { for (int i = 0; i < r->n; i++) if (strcmp(dircmp_rel(r, i), rel) == 0) return i; return -1; }
+static void dc_rmtree(const char *d) {
+    char pat[MAX_PATH]; snprintf(pat, sizeof(pat), "%s\\*", d);
+    WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
+            char c[MAX_PATH]; snprintf(c, sizeof(c), "%s\\%s", d, fd.cFileName);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) dc_rmtree(c); else DeleteFileA(c);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryA(d);
+}
+
+static void test_dircmp(void) {
+    const unsigned long long T = 133400000000000000ull, S = 10000000ull;   // une date, une seconde
+    // Verdict pur.
+    CHECK_EQ(dircmp_verdict(10, T, 10, T, -1), DC_SAME);
+    CHECK_EQ(dircmp_verdict(10, T, 10, T + S, -1), DC_SAME);              // 1 s : precision FAT
+    CHECK_EQ(dircmp_verdict(10, T + 5 * S, 10, T, -1), DC_LEFT_NEWER);
+    CHECK_EQ(dircmp_verdict(10, T, 12, T + 9 * S, -1), DC_RIGHT_NEWER);
+    CHECK_EQ(dircmp_verdict(10, T, 12, T, -1), DC_DIFF);
+    CHECK_EQ(dircmp_verdict(10, T, 10, T + 9 * S, 1), DC_SAME);           // contenu relu : meme
+    CHECK_EQ(dircmp_verdict(10, T, 10, T, 0), DC_DIFF);
+
+    char base[MAX_PATH], L[MAX_PATH], R[MAX_PATH];
+    if (!GetTempPathA(MAX_PATH, base)) return;
+    strcat_s(base, sizeof(base), "fc_dircmp");
+    snprintf(L, sizeof(L), "%s\\gauche", base);
+    snprintf(R, sizeof(R), "%s\\droite", base);
+    dc_rmtree(base);
+    CreateDirectoryA(base, NULL); CreateDirectoryA(L, NULL); CreateDirectoryA(R, NULL);
+    dc_file(L, "same.txt", "abc", T);            dc_file(R, "same.txt", "abc", T);
+    dc_file(L, "newer.txt", "abc", T + 60 * S);  dc_file(R, "newer.txt", "abd", T);
+    dc_file(L, "diff.txt", "abcd", T);           dc_file(R, "diff.txt", "ab", T);
+    dc_file(L, "samesize.txt", "xyz", T);        dc_file(R, "samesize.txt", "xyw", T);
+    dc_file(L, "redate.txt", "pqr", T);          dc_file(R, "redate.txt", "pqr", T + 3600 * S);
+    dc_file(L, "Case.txt", "k", T);              dc_file(R, "case.TXT", "k", T);
+    dc_file(L, "onlyL.txt", "l", T);             dc_file(R, "onlyR.txt", "r", T);
+    dc_mkdir(L, "dirL"); dc_file(L, "dirL\\a.txt", "0123456789", T); dc_file(L, "dirL\\b.txt", "01234", T);
+    dc_file(L, "kind", "f", T);                  dc_mkdir(R, "kind");
+    dc_mkdir(L, "sub"); dc_mkdir(L, "sub\\deep"); dc_file(L, "sub\\deep\\x.txt", "x", T);
+    dc_mkdir(R, "sub"); dc_mkdir(R, "sub\\deep"); dc_file(R, "sub\\deep\\x.txt", "x", T);
+    dc_mkdir(L, "sub2"); dc_mkdir(L, "sub2\\deep"); dc_file(L, "sub2\\deep\\y.txt", "y1", T);
+    dc_mkdir(R, "sub2"); dc_mkdir(R, "sub2\\deep"); dc_file(R, "sub2\\deep\\y.txt", "y22", T);
+
+    DcOptions o;
+    memset(&o, 0, sizeof(o));
+    DcResult r;
+    CHECK(dircmp_run(L, R, &o, &r));
+    CHECK_EQ(dc_state(&r, "same.txt"), DC_SAME);
+    CHECK_EQ(dc_state(&r, "newer.txt"), DC_LEFT_NEWER);
+    CHECK_EQ(dc_state(&r, "diff.txt"), DC_DIFF);
+    CHECK_EQ(dc_state(&r, "samesize.txt"), DC_SAME);      // non relu : taille et date egales
+    CHECK_EQ(dc_state(&r, "redate.txt"), DC_RIGHT_NEWER);
+    CHECK_EQ(dc_state(&r, "Case.txt"), DC_SAME);          // casse ignoree, nom de gauche
+    CHECK_EQ(dc_state(&r, "onlyL.txt"), DC_LEFT_ONLY);
+    CHECK_EQ(dc_state(&r, "onlyR.txt"), DC_RIGHT_ONLY);
+    CHECK_EQ(dc_state(&r, "kind"), DC_KIND);
+    CHECK_EQ(dc_state(&r, "sub"), DC_SAME);
+    CHECK_EQ(dc_state(&r, "sub\\deep\\x.txt"), DC_SAME);
+    CHECK_EQ(dc_state(&r, "sub2"), DC_DIFF);              // remonte de deux niveaux
+    CHECK_EQ(dc_state(&r, "sub2\\deep"), DC_DIFF);
+    CHECK_EQ(dc_state(&r, "sub2\\deep\\y.txt"), DC_DIFF);
+    {
+        const DcRow *d = dc_find(&r, "dirL");
+        CHECK(d && d->is_dir && d->state == DC_LEFT_ONLY && d->lsize == 15 && d->litems == 2);
+        CHECK(dc_find(&r, "dirL\\a.txt") == NULL);         // une seule ligne pour un dossier d'un cote
+        const DcRow *x = dc_find(&r, "sub\\deep\\x.txt");
+        CHECK(x && x->depth == 2);
+    }
+    CHECK(dc_index(&r, "sub") < dc_index(&r, "sub\\deep") && dc_index(&r, "sub\\deep") < dc_index(&r, "sub\\deep\\x.txt"));
+    CHECK(dc_index(&r, "onlyL.txt") < dc_index(&r, "onlyR.txt"));
+    CHECK_EQ(r.ndiff, 8);   // newer, diff, redate, onlyL, onlyR, dirL, kind, y.txt (les dossiers parents ne comptent pas)
+    dircmp_free(&r);
+
+    // Contenu relu : la meme taille et la meme date ne cachent plus rien ; une date changee seule
+    // n'est plus une difference.
+    o.content = 1;
+    CHECK(dircmp_run(L, R, &o, &r));
+    CHECK_EQ(dc_state(&r, "samesize.txt"), DC_DIFF);
+    CHECK_EQ(dc_state(&r, "redate.txt"), DC_SAME);
+    CHECK_EQ(dc_state(&r, "same.txt"), DC_SAME);
+    CHECK_EQ(dc_state(&r, "newer.txt"), DC_LEFT_NEWER);
+    CHECK(r.bytes > 0);
+    dircmp_free(&r);
+
+    // Abandon : rien n'est rendu. Dossier absent : refus.
+    volatile long stop = 1;
+    o.cancel = &stop;
+    CHECK(!dircmp_run(L, R, &o, &r));
+    CHECK_EQ(r.n, 0);
+    o.cancel = NULL;
+    char none[MAX_PATH]; snprintf(none, sizeof(none), "%s\\absent", base);
+    CHECK(!dircmp_run(L, none, &o, &r));
+    dc_rmtree(base);
+}
+
 // --- Zip64 (fs/zipfmt.c + fs/zipwrite.c). Seuils abaisses : les structures 64 bits (extras
 // 0x0001 locaux et centraux, fin de repertoire 64 bits) sur de petites archives. ---
 static int zz_has_z64_eocd(const char *zip) {
@@ -4017,6 +4136,7 @@ int main(void) {
     RUN_TEST(test_zipextract);
     RUN_TEST(test_zipcopy);
     RUN_TEST(test_tarwrite);
+    RUN_TEST(test_dircmp);
     RUN_TEST(test_zip64);
     RUN_TEST(test_i18n_completeness_all);
 

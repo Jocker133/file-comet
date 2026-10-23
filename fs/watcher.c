@@ -65,6 +65,29 @@ static void entry_close(WatchEntry *e) {
     e->armed = 0;
 }
 
+// Une entree va changer de place dans le tableau : sa lecture en cours doit etre annulee avant.
+// Le noyau tient l'ADRESSE de son OVERLAPPED et de son tampon ; deplacee armee, la lecture etait
+// perdue (CancelIoEx ne la retrouvait plus a sa nouvelle adresse : la fermeture l'attendait sans
+// fin), et le noyau ecrivait dans un emplacement que le tableau avait reutilise. Elle sera
+// re-armee au tour suivant, a sa nouvelle place. Si elle s'etait terminee AVANT l'annulation, ce
+// qu'elle avait vu est rendu : le dossier est signale comme change.
+static void entry_quiesce(WatchEntry *e) {
+    if (!e->armed || e->handle == INVALID_HANDLE_VALUE) return;
+    CancelIoEx(e->handle, &e->ov);
+    WaitForSingleObject(e->io, INFINITE);
+    DWORD n = 0;
+    if (GetOverlappedResult(e->handle, &e->ov, &n, FALSE)) {
+        EnterCriticalSection(&g_lock);
+        int dup = 0;
+        for (int c = 0; c < g_changed_n; c++) if (strcmp(g_changed[c], e->dir) == 0) { dup = 1; break; }
+        if (!dup && g_changed_n < WATCH_MAX) snprintf(g_changed[g_changed_n++], 1024, "%s", e->dir);
+        g_chfile_lost = 1;   // le detail n'est pas relu : la fin du dossier vaut pour tout
+        LeaveCriticalSection(&g_lock);
+        PostMessageW(g_hwnd, g_msg, 0, 0);
+    }
+    e->armed = 0;
+}
+
 // Signale une disparition a l'UI, une seule fois par dossier.
 static void gone_report(const char *dir) {
     EnterCriticalSection(&g_lock);
@@ -105,7 +128,9 @@ static DWORD WINAPI watcher_proc(LPVOID arg) {
             // definitivement de se rafraichir tout seul. entry_close libere aussi son
             // evenement, qui fuyait au passage.
             if (!keep || ent[i].handle == INVALID_HANDLE_VALUE) {
-                entry_close(&ent[i]); ent[i] = ent[nent - 1]; nent--;
+                entry_close(&ent[i]);
+                if (i != nent - 1) { entry_quiesce(&ent[nent - 1]); ent[i] = ent[nent - 1]; }
+                nent--;
             }
             else i++;
         }

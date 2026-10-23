@@ -27,6 +27,7 @@
 #include "zipops.h"     // ecrire DANS une archive .zip ouverte comme un dossier
 #include "arcclip.h"    // copier / couper des elements d'archive pour les autres applications
 #include "dragdrop.h"   // coller des fichiers virtuels (session Bureau a distance...)
+#include "foldercmp.h"  // vue de comparaison de dossiers : ses propres actions
 #include "settings.h"   // settings_mark_dirty (la couleur est persistee)
 #include "arena.h"
 
@@ -98,6 +99,7 @@ void start_rename(int ei) {
     if (ei < 0 || ei >= P->files.count) return;
     if (strcmp(P->dir, BIN_PATH) == 0) return;   // un element de la corbeille n'a plus de nom a changer
     if (zipops_readonly(P->dir, 1)) return;      // ni un element d'un .7z / .tar.xz
+    if (foldercmp_is(P->dir)) return;            // ni une ligne de comparaison (deux fichiers a la fois)
     g_rename_active = 1;
     g_rename_creating = 0;   // par defaut un renommage n'est PAS une creation (F2/menu) ; le flux
                              // de creation (consume_scan_result) repositionne le flag a 1 apres.
@@ -391,6 +393,14 @@ void create_new_entry(int is_dir) {
 
 // Execute l'action du menu contextuel (par id ACT_*, pas par position).
 void menu_action(int action) {
+    // COMPARAISON de dossiers. Une ligne y designe DEUX elements, un de chaque cote : couper,
+    // supprimer, renommer ou coller n'auraient pas de cible claire. On garde ce qui n'a qu'un sens
+    // (ouvrir et copier visent le cote present a gauche, sinon a droite) et les actions de la vue.
+    if (action == ACT_CMP_NEW && !foldercmp_is(P->dir)) { command_app_action(CMDA_COMPARE); return; }
+    if (foldercmp_is(P->dir)) {
+        if (action >= ACT_CMP_TO_RIGHT && action <= ACT_CMP_NEW) { foldercmp_action(action); return; }
+        if (action != ACT_OPEN && action != ACT_REFRESH && action != ACT_COPYPATH && action != ACT_COPY) return;
+    }
     // CORBEILLE. Les chemins qu'on y rassemble sont des chemins d'ORIGINE : ils ne designent
     // plus rien sur le disque. Copier, couper, ouvrir, renommer, en lire les proprietes
     // agiraient sur un fantome -- on ne garde que ce qui parle a la corbeille elle-meme.

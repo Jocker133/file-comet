@@ -56,6 +56,9 @@ typedef struct FileList {
     // Le tableau vit dans la MEME arene que les entrees, et voyage donc avec elles.
     // Les producteurs qui partent d'un `{ 0 }` le laissent a NULL sans avoir a le savoir.
     char     **dirs;
+    // Vue de COMPARAISON de dossiers (app/foldercmp.c) : les deux cotes de chaque entree (etat,
+    // tailles, dates), meme indice que `entries`. NULL partout ailleurs. Meme arene que `dirs`.
+    const struct DcRow *cmp;
 } FileList;
 
 // Colonne de tri.
