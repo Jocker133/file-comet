@@ -11856,6 +11856,7 @@ typedef struct {
     int         id;            // identifiant STABLE (enum OPT_*) -- l'identite du reglage
     StrId       title;         // libelle traduit
     StrId       desc;          // description traduite
+    StrId       kw;            // mots-cles caches de la recherche (traduits, separes par des virgules)
     int         kind;          // 0 interrupteur, 1 valeur, 2 pas-a-pas
     int         wired;         // 1 = branche, 0 = affichage seul
     const char *pv;            // kind 1 (affichage seul) : valeur montree
@@ -11866,72 +11867,72 @@ typedef struct {
 } OptRow;
 static const OptRow g_optrows[] = {
     // --- Nos reglages, reellement branches (a garder) ---
-    { OPT_THEME, STR_OPT_THEME, STR_OPTD_THEME, 1, 1, 0, 0, 0 },
-    { OPT_LANG, STR_OPT_LANG, STR_OPTD_LANG, 1, 1, 0, 0, 0 },
-    { OPT_ANIM, STR_OPT_ANIM, STR_OPTD_ANIM, 0, 1, 0, 0, 0 },
-    { OPT_FONTSIZE, STR_OPT_FONTSIZE, STR_OPTD_FONTSIZE, 2, 1, 0, 0, 0 },
-    { OPT_VSYNC, STR_OPT_VSYNC, STR_OPTD_VSYNC, 0, 1, 0, 0, 0 },
-    { OPT_FPSCAP, STR_OPT_FPSCAP, STR_OPTD_FPSCAP, 2, 1, 0, 0, 0 },
-    { OPT_RECENTS, STR_OPT_RECENTS, STR_OPTD_RECENTS, 0, 1, 0, 0, 0 },
-    { OPT_THUMBS, STR_OPT_THUMBS, STR_OPTD_THUMBS, 0, 1, 0, 0, 0 },
-    { OPT_ATTACH, STR_OPT_ATTACH, STR_OPTD_ATTACH, 0, 1, 0, 0, 0 },
+    { OPT_THEME, STR_OPT_THEME, STR_OPTD_THEME, STR_OPTK_THEME, 1, 1, 0, 0, 0 },
+    { OPT_LANG, STR_OPT_LANG, STR_OPTD_LANG, STR_OPTK_LANG, 1, 1, 0, 0, 0 },
+    { OPT_ANIM, STR_OPT_ANIM, STR_OPTD_ANIM, STR_OPTK_ANIM, 0, 1, 0, 0, 0 },
+    { OPT_FONTSIZE, STR_OPT_FONTSIZE, STR_OPTD_FONTSIZE, STR_OPTK_FONTSIZE, 2, 1, 0, 0, 0 },
+    { OPT_VSYNC, STR_OPT_VSYNC, STR_OPTD_VSYNC, STR_OPTK_VSYNC, 0, 1, 0, 0, 0 },
+    { OPT_FPSCAP, STR_OPT_FPSCAP, STR_OPTD_FPSCAP, STR_OPTK_FPSCAP, 2, 1, 0, 0, 0 },
+    { OPT_RECENTS, STR_OPT_RECENTS, STR_OPTD_RECENTS, STR_OPTK_RECENTS, 0, 1, 0, 0, 0 },
+    { OPT_THUMBS, STR_OPT_THUMBS, STR_OPTD_THUMBS, STR_OPTK_THUMBS, 0, 1, 0, 0, 0 },
+    { OPT_ATTACH, STR_OPT_ATTACH, STR_OPTD_ATTACH, STR_OPTK_ATTACH, 0, 1, 0, 0, 0 },
 
     // --- Apparence & polices (affichage seul pour l'instant) ---
-    { OPT_FONT, STR_OPTL_FONT, STR_OPTD_FONT, 1, 1, "Segoe UI", 0, 0 },
-    { OPT_CLEARTYPE, STR_OPTL_CLEARTYPE, STR_OPTD_CLEARTYPE, 0, 1, 0, 0, 0 },
+    { OPT_FONT, STR_OPTL_FONT, STR_OPTD_FONT, STR_OPTK_FONT, 1, 1, "Segoe UI", 0, 0 },
+    { OPT_CLEARTYPE, STR_OPTL_CLEARTYPE, STR_OPTD_CLEARTYPE, STR_OPTK_CLEARTYPE, 0, 1, 0, 0, 0 },
     // Pas de police/taille propres a l'inspecteur : "Taille de police" ci-dessus agrandit DEJA
     // son texte (g_font_delta s'applique aux deux polices, et l'inspecteur dessine en
     // g_menu_font) -- l'accessibilite est donc couverte. Une police dediee voudrait dire une
     // 3e taille, donc un 3e atlas de glyphes, donc une PASSE DE RENDU de plus. Si on veut un
     // jour agrandir le contenu sans grossir l'interface, ce sera un zoom Ctrl+molette dans
     // l'inspecteur, pas une ligne d'options.
-    { OPT_SPACING, STR_OPTL_SPACING, STR_OPTD_SPACING, 2, 1, 0, 0, "4" },
-    { OPT_ROUNDCORNERS, STR_OPTL_ROUNDCORNERS, STR_OPTD_ROUNDCORNERS, 0, 1, 0, 1, 0 },
-    { OPT_SYSSCHEME, STR_OPTL_SYSSCHEME, STR_OPTD_SYSSCHEME, 0, 1, 0, 0, 0 },
-    { OPT_SCHEME_LIGHT, STR_OPTL_SCHEME_LIGHT, STR_OPTD_SCHEME_LIGHT, 1, 1, "Clair", 0, 0 },
-    { OPT_SCHEME_DARK, STR_OPTL_SCHEME_DARK, STR_OPTD_SCHEME_DARK, 1, 1, "Umbra", 0, 0 },
-    { OPT_ALTROWS, STR_OPTL_ALTROWS, STR_OPTD_ALTROWS, 0, 1, 0, 0, 0 },
-    { OPT_INACTIVE_OPACITY, STR_OPTL_INACTIVE_OPACITY, STR_OPTD_INACTIVE_OPACITY, 2, 1, 0, 0, "60%" },
+    { OPT_SPACING, STR_OPTL_SPACING, STR_OPTD_SPACING, STR_OPTK_SPACING, 2, 1, 0, 0, "4" },
+    { OPT_ROUNDCORNERS, STR_OPTL_ROUNDCORNERS, STR_OPTD_ROUNDCORNERS, STR_OPTK_ROUNDCORNERS, 0, 1, 0, 1, 0 },
+    { OPT_SYSSCHEME, STR_OPTL_SYSSCHEME, STR_OPTD_SYSSCHEME, STR_OPTK_SYSSCHEME, 0, 1, 0, 0, 0 },
+    { OPT_SCHEME_LIGHT, STR_OPTL_SCHEME_LIGHT, STR_OPTD_SCHEME_LIGHT, STR_OPTK_SCHEME_LIGHT, 1, 1, "Clair", 0, 0 },
+    { OPT_SCHEME_DARK, STR_OPTL_SCHEME_DARK, STR_OPTD_SCHEME_DARK, STR_OPTK_SCHEME_DARK, 1, 1, "Umbra", 0, 0 },
+    { OPT_ALTROWS, STR_OPTL_ALTROWS, STR_OPTD_ALTROWS, STR_OPTK_ALTROWS, 0, 1, 0, 0, 0 },
+    { OPT_INACTIVE_OPACITY, STR_OPTL_INACTIVE_OPACITY, STR_OPTD_INACTIVE_OPACITY, STR_OPTK_INACTIVE_OPACITY, 2, 1, 0, 0, "60%" },
 
     // --- Affichage des fichiers & chemins ---
-    { OPT_SHOW_EXT, STR_OPTL_SHOW_EXT, STR_OPTD_SHOW_EXT, 0, 1, 0, 1, 0 },
+    { OPT_SHOW_EXT, STR_OPTL_SHOW_EXT, STR_OPTD_SHOW_EXT, STR_OPTK_SHOW_EXT, 0, 1, 0, 1, 0 },
     // A FAIRE : cette ligne doit devenir GRISEE (inactive) avec, au survol, une infobulle
     // expliquant qu'il faut lancer l'application en administrateur pour l'activer -- l'etat
     // "chemins longs" tient a un interrupteur SYSTEME du registre (droits admin) ET a une
     // declaration du manifeste, figee a la compilation. Laissee telle quelle en attendant.
-    { OPT_LONGPATHS, STR_OPTL_LONGPATHS, STR_OPTD_LONGPATHS, 0, 0, 0, 0, 0, 1 },
-    { OPT_COMPACT_PATHS, STR_OPTL_COMPACT_PATHS, STR_OPTD_COMPACT_PATHS, 0, 1, 0, 0, 0 },
-    { OPT_BREADCRUMBS, STR_OPTL_BREADCRUMBS, STR_OPTD_BREADCRUMBS, 0, 1, 0, 1, 0 },
-    { OPT_HIDDEN_FILES, STR_OPTL_HIDDEN_FILES, STR_OPTD_HIDDEN_FILES, 0, 1, 0, 0, 0 },
-    { OPT_SYSTEM_FILES, STR_OPTL_SYSTEM_FILES, STR_OPTD_SYSTEM_FILES, 0, 1, 0, 0, 0 },
-    { OPT_GIT_STATUS, STR_OPTL_GIT_STATUS, STR_OPTD_GIT_STATUS, 0, 1, 0, 0, 0 },
+    { OPT_LONGPATHS, STR_OPTL_LONGPATHS, STR_OPTD_LONGPATHS, STR_OPTK_LONGPATHS, 0, 0, 0, 0, 0, 1 },
+    { OPT_COMPACT_PATHS, STR_OPTL_COMPACT_PATHS, STR_OPTD_COMPACT_PATHS, STR_OPTK_COMPACT_PATHS, 0, 1, 0, 0, 0 },
+    { OPT_BREADCRUMBS, STR_OPTL_BREADCRUMBS, STR_OPTD_BREADCRUMBS, STR_OPTK_BREADCRUMBS, 0, 1, 0, 1, 0 },
+    { OPT_HIDDEN_FILES, STR_OPTL_HIDDEN_FILES, STR_OPTD_HIDDEN_FILES, STR_OPTK_HIDDEN_FILES, 0, 1, 0, 0, 0 },
+    { OPT_SYSTEM_FILES, STR_OPTL_SYSTEM_FILES, STR_OPTD_SYSTEM_FILES, STR_OPTK_SYSTEM_FILES, 0, 1, 0, 0, 0 },
+    { OPT_GIT_STATUS, STR_OPTL_GIT_STATUS, STR_OPTD_GIT_STATUS, STR_OPTK_GIT_STATUS, 0, 1, 0, 0, 0 },
 
     // --- Récents ---
-    { OPT_SORT_RECENTS, STR_OPTL_SORT_RECENTS, STR_OPTD_SORT_RECENTS, 0, 0, 0, 0, 0 },
+    { OPT_SORT_RECENTS, STR_OPTL_SORT_RECENTS, STR_OPTD_SORT_RECENTS, STR_OPTK_SORT_RECENTS, 0, 0, 0, 0, 0 },
 
     // --- Taille des dossiers ---
-    { OPT_CALC_SIZES, STR_OPTL_CALC_SIZES, STR_OPTD_CALC_SIZES, 0, 1, 0, 1, 0 },
-    { OPT_CALC_SSD, STR_OPTL_CALC_SSD, STR_OPTD_CALC_SSD, 0, 1, 0, 1, 0 },
-    { OPT_CALC_HDD, STR_OPTL_CALC_HDD, STR_OPTD_CALC_HDD, 0, 1, 0, 0, 0 },
-    { OPT_CALC_NET, STR_OPTL_CALC_NET, STR_OPTD_CALC_NET, 0, 1, 0, 0, 0 },
+    { OPT_CALC_SIZES, STR_OPTL_CALC_SIZES, STR_OPTD_CALC_SIZES, STR_OPTK_CALC_SIZES, 0, 1, 0, 1, 0 },
+    { OPT_CALC_SSD, STR_OPTL_CALC_SSD, STR_OPTD_CALC_SSD, STR_OPTK_CALC_SSD, 0, 1, 0, 1, 0 },
+    { OPT_CALC_HDD, STR_OPTL_CALC_HDD, STR_OPTD_CALC_HDD, STR_OPTK_CALC_HDD, 0, 1, 0, 0, 0 },
+    { OPT_CALC_NET, STR_OPTL_CALC_NET, STR_OPTD_CALC_NET, STR_OPTK_CALC_NET, 0, 1, 0, 0, 0 },
 
     // --- Interaction ---
-    { OPT_TOOLTIPS, STR_OPTL_TOOLTIPS, STR_OPTD_TOOLTIPS, 0, 1, 0, 1, 0 },
-    { OPT_CHECKBOXES, STR_OPTL_CHECKBOXES, STR_OPTD_CHECKBOXES, 0, 1, 0, 1, 0 },
-    { OPT_SINGLECLICK, STR_OPTL_SINGLECLICK, STR_OPTD_SINGLECLICK, 0, 1, 0, 0, 0 },
-    { OPT_SINGLECLICK_DIRS, STR_OPTL_SINGLECLICK_DIRS, STR_OPTD_SINGLECLICK_DIRS, 0, 1, 0, 0, 0 },
-    { OPT_HOVER_SELECT, STR_OPTL_HOVER_SELECT, STR_OPTD_HOVER_SELECT, 0, 1, 0, 0, 0 },
-    { OPT_HOVER_UNDERLINE, STR_OPTL_HOVER_UNDERLINE, STR_OPTD_HOVER_UNDERLINE, 0, 1, 0, 0, 0 },
-    { OPT_DBLCLICK_PARENT, STR_OPTL_DBLCLICK_PARENT, STR_OPTD_DBLCLICK_PARENT, 0, 1, 0, 0, 0 },
-    { OPT_OVERSCROLL, STR_OPTL_OVERSCROLL, STR_OPTD_OVERSCROLL, 0, 1, 0, 0, 0 },
-    { OPT_REVERSE_SCROLL, STR_OPTL_REVERSE_SCROLL, STR_OPTD_REVERSE_SCROLL, 0, 1, 0, 0, 0 },
-    { OPT_CHARKEY, STR_OPTL_CHARKEY, STR_OPTD_CHARKEY, 1, 1, "Send To Filter", 0, 0 },
+    { OPT_TOOLTIPS, STR_OPTL_TOOLTIPS, STR_OPTD_TOOLTIPS, STR_OPTK_TOOLTIPS, 0, 1, 0, 1, 0 },
+    { OPT_CHECKBOXES, STR_OPTL_CHECKBOXES, STR_OPTD_CHECKBOXES, STR_OPTK_CHECKBOXES, 0, 1, 0, 1, 0 },
+    { OPT_SINGLECLICK, STR_OPTL_SINGLECLICK, STR_OPTD_SINGLECLICK, STR_OPTK_SINGLECLICK, 0, 1, 0, 0, 0 },
+    { OPT_SINGLECLICK_DIRS, STR_OPTL_SINGLECLICK_DIRS, STR_OPTD_SINGLECLICK_DIRS, STR_OPTK_SINGLECLICK_DIRS, 0, 1, 0, 0, 0 },
+    { OPT_HOVER_SELECT, STR_OPTL_HOVER_SELECT, STR_OPTD_HOVER_SELECT, STR_OPTK_HOVER_SELECT, 0, 1, 0, 0, 0 },
+    { OPT_HOVER_UNDERLINE, STR_OPTL_HOVER_UNDERLINE, STR_OPTD_HOVER_UNDERLINE, STR_OPTK_HOVER_UNDERLINE, 0, 1, 0, 0, 0 },
+    { OPT_DBLCLICK_PARENT, STR_OPTL_DBLCLICK_PARENT, STR_OPTD_DBLCLICK_PARENT, STR_OPTK_DBLCLICK_PARENT, 0, 1, 0, 0, 0 },
+    { OPT_OVERSCROLL, STR_OPTL_OVERSCROLL, STR_OPTD_OVERSCROLL, STR_OPTK_OVERSCROLL, 0, 1, 0, 0, 0 },
+    { OPT_REVERSE_SCROLL, STR_OPTL_REVERSE_SCROLL, STR_OPTD_REVERSE_SCROLL, STR_OPTK_REVERSE_SCROLL, 0, 1, 0, 0, 0 },
+    { OPT_CHARKEY, STR_OPTL_CHARKEY, STR_OPTD_CHARKEY, STR_OPTK_CHARKEY, 1, 1, "Send To Filter", 0, 0 },
 
     // --- Démarrage, disposition, moteur graphique ---
-    { OPT_INSPECTOR_LAYOUT, STR_OPTL_INSPECTOR_LAYOUT, STR_OPTD_INSPECTOR_LAYOUT, 1, 1, "Auto", 0, 0 },
-    { OPT_VIDEO_AUTOPLAY, STR_OPTL_VIDEO_AUTOPLAY, STR_OPTD_VIDEO_AUTOPLAY, 0, 1, 0, 0, 0 },
-    { OPT_STARTUP, STR_OPTL_STARTUP, STR_OPTD_STARTUP, 1, 1, "Last Session", 0, 0 },
-    { OPT_NEWTAB, STR_OPTL_NEWTAB, STR_OPTD_NEWTAB, 1, 1, "Home", 0, 0 },
+    { OPT_INSPECTOR_LAYOUT, STR_OPTL_INSPECTOR_LAYOUT, STR_OPTD_INSPECTOR_LAYOUT, STR_OPTK_INSPECTOR_LAYOUT, 1, 1, "Auto", 0, 0 },
+    { OPT_VIDEO_AUTOPLAY, STR_OPTL_VIDEO_AUTOPLAY, STR_OPTD_VIDEO_AUTOPLAY, STR_OPTK_VIDEO_AUTOPLAY, 0, 1, 0, 0, 0 },
+    { OPT_STARTUP, STR_OPTL_STARTUP, STR_OPTD_STARTUP, STR_OPTK_STARTUP, 1, 1, "Last Session", 0, 0 },
+    { OPT_NEWTAB, STR_OPTL_NEWTAB, STR_OPTD_NEWTAB, STR_OPTK_NEWTAB, 1, 1, "Home", 0, 0 },
     // Pas de reglage "moteur graphique" : le backend GPU est un choix de PLATEFORME fixe a la
     // compilation (Direct3D 11 sous Windows, OpenGL pour le portage Linux), pas une option
     // utilisateur -- un seul backend est lie dans le binaire, il n'y aurait rien a basculer.
@@ -12289,7 +12290,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
                 int n = 0;
                 for (int i = 0; i < OPT_N; i++) {
                     int sc = 0;
-                    if (fuzzy_score_item(g_opt_search, tr(g_optrows[i].title), tr(g_optrows[i].desc), NULL,
+                    if (fuzzy_score_item(g_opt_search, tr(g_optrows[i].title), tr(g_optrows[i].desc), tr(g_optrows[i].kw),
                                          &sc, &g_opt_tm[i], &g_opt_dm[i]) && sc > 0) {
                         rk[n].item = i; rk[n].score = sc; n++;
                     }

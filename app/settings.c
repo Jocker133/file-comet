@@ -631,15 +631,22 @@ void restore_window(HWND hwnd) {
         }
     }
 
+    // Lance "sans activer" (STARTUPINFO, ex. `start` d'un script, un lanceur de tests) : la
+    // fenetre se montre SANS prendre le focus a la fenetre ou l'utilisateur est en train de
+    // taper. Windows n'applique pas cette demande tout seul a SetWindowPlacement. Maximiser
+    // active toujours : dans ce cas la fenetre s'ouvre a sa taille normale.
+    STARTUPINFOW si; GetStartupInfoW(&si);
+    int noact = (si.dwFlags & STARTF_USESHOWWINDOW) &&
+                (si.wShowWindow == SW_SHOWNOACTIVATE || si.wShowWindow == SW_SHOWNA);
     if (have) {
         WINDOWPLACEMENT wp; memset(&wp, 0, sizeof(wp));
         wp.length = sizeof(wp);
         wp.rcNormalPosition = rc;
-        wp.showCmd = wmax ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+        wp.showCmd = noact ? SW_SHOWNOACTIVATE : wmax ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
         SetWindowPlacement(hwnd, &wp);   // positionne ET affiche (clampe a un ecran valide)
         return;
     }
-    ShowWindow(hwnd, SW_SHOW);
+    ShowWindow(hwnd, noact ? SW_SHOWNOACTIVATE : SW_SHOW);
 }
 
 void settings_save(HWND hwnd) {

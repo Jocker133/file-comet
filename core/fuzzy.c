@@ -188,13 +188,15 @@ int fuzzy_score_item(const char *query, const char *title, const char *desc, con
     int ts, ds;
     int any = fz_fields(query, s_t, tl, s_d, dl, &ts, &ds, tm, dm);
     int total = ts + ds;
-    // Mots-cles : chacun se note comme un titre, sans description ; ne compte que s'il a servi.
+    // Mots-cles : chacun se note comme un titre, sans description ; ne compte que s'il a servi,
+    // et seulement en bien. Un mot-cle est invisible : s'il pouvait faire BAISSER une option
+    // (lettres eparpillees, gros ecarts), le classement deviendrait inexplicable a l'ecran.
     for (const char *k = keywords; k && *k; ) {
         const char *e = k;
         while (*e && *e != ',') e++;
         if (e > k) {
             int kl = utf8_to_u32(k, (int)(e - k), s_t, FZ_MAXLEN), kts, kds;
-            if (fz_fields(query, s_t, kl, s_d, 0, &kts, &kds, NULL, NULL)) { total += kts; any = 1; }
+            if (fz_fields(query, s_t, kl, s_d, 0, &kts, &kds, NULL, NULL) && kts > 0) { total += kts; any = 1; }
         }
         k = *e ? e + 1 : e;
     }
