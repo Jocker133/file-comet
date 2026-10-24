@@ -378,6 +378,7 @@ void settings_load(void) {
         if (g_inactive_opacity < 20)  g_inactive_opacity = 20;
         if (g_inactive_opacity > 100) g_inactive_opacity = 100;
         g_round_corners     = json_get_int(g_sroot, "round_corners", 1);
+    g_cleartype         = json_get_int(g_sroot, "cleartype", 0) != 0;
         g_calc_sizes        = json_get_int(g_sroot, "calc_sizes", 0);
         g_calc_ssd          = json_get_int(g_sroot, "calc_ssd", 1);
         g_calc_hdd          = json_get_int(g_sroot, "calc_hdd", 1);
@@ -674,6 +675,7 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "row_spacing", g_row_spacing);
     json_w_kv_int(&w, "inactive_opacity", g_inactive_opacity);
     json_w_kv_int(&w, "round_corners", g_round_corners);
+    json_w_kv_int(&w, "cleartype", g_cleartype);
     json_w_kv_int(&w, "calc_sizes", g_calc_sizes);
     json_w_kv_int(&w, "calc_ssd", g_calc_ssd);
     json_w_kv_int(&w, "calc_hdd", g_calc_hdd);

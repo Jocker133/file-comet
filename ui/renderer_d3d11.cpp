@@ -51,7 +51,8 @@ static ID3D11Buffer           *g_quad   = NULL;   // 6 sommets (coins du carre u
 static ID3D11Buffer           *g_inst   = NULL;   // une Shape par instance (dynamique)
 static int                     g_inst_cap = 0;    // capacite (en Shapes) du buffer d'instances
 static ID3D11Buffer           *g_cb     = NULL;   // constant buffer : taille d'ecran
-static ID3D11BlendState       *g_blend  = NULL;
+static ID3D11BlendState       *g_blend  = NULL;   // melange alpha habituel
+static ID3D11BlendState       *g_blend2 = NULL;   // melange a deux sources (texte ClearType)
 static ID3D11RasterizerState  *g_rast   = NULL;
 static ID3D11SamplerState     *g_samp   = NULL;
 
@@ -71,7 +72,7 @@ static RTex g_textures[MAX_RTEX];   // slot 0 jamais utilise
 
 // --- Shaders HLSL (traduction directe du GLSL du backend GL) ---
 static const char *HLSL_SRC =
-"cbuffer CB : register(b0) { float2 u_screen; float2 _pad; };\n"
+"cbuffer CB : register(b0) { float2 u_screen; float u_dual; float _pad; };\n"
 "struct VSIn {\n"
 "    float2 corner  : CORNER;\n"
 "    float4 rect    : IRECT;\n"
@@ -124,11 +125,18 @@ static const char *HLSL_SRC =
 "    float2 q = abs(p) - b + rr;\n"
 "    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rr;\n"
 "}\n"
-"float4 ps_main(PSIn i) : SV_Target {\n"
+"float4 shade(PSIn i, inout float3 sub) {\n"
 "    float2 duvx = ddx(i.uv), duvy = ddy(i.uv);\n"   // AVANT tout discard ou branche (cf. PREVIEW)
 "    if (i.pixel.x < i.clip.x || i.pixel.x > i.clip.x + i.clip.z ||\n"
 "        i.pixel.y < i.clip.y || i.pixel.y > i.clip.y + i.clip.w)\n"
 "        discard;\n"
+"    if (i.use_tex > 9.5) {\n"   // glyphe SOUS-PIXEL (ClearType) : une couverture par canal
+"        float3 c = i.color.a * u_atlas.Sample(samp0, i.uv).rgb;\n"
+"        float m = max(c.r, max(c.g, c.b));\n"
+"        if (m <= 0.0) discard;\n"
+"        sub = c;\n"
+"        return float4(to_lin(i.color.rgb), m);\n"
+"    }\n"
 "    if (i.use_tex > 8.5) {\n"   // glyphe COULEUR (emoji) : couleurs premultipliees, sRGB, dans l'atlas
 "        float4 t = u_atlas.Sample(samp0, i.uv);\n"
 "        float a = i.color.a * t.a;\n"
@@ -201,6 +209,23 @@ static const char *HLSL_SRC =
 "    }\n"
 "    if (alpha <= 0.0) discard;\n"
 "    return float4(to_lin(i.color.rgb), alpha);\n"
+"}\n"
+// MELANGE A DEUX SOURCES (u_dual = 1) : la 2e sortie dit, canal par canal, combien garder du
+// fond (fond * (1 - c1)). Une forme ordinaire y met son alpha dans les trois canaux ; un glyphe
+// ClearType y met la couverture de chaque sous-pixel. Sans glyphe ClearType dans l'image
+// (u_dual = 0), le melange alpha habituel, couleur NON premultipliee : la cible sRGB arrondit
+// la couleur sortie du nuanceur avant de melanger, et premultiplier deplacait cet arrondi d'un
+// niveau sur les fonds translucides.
+"struct PSOut { float4 c0 : SV_Target0; float4 c1 : SV_Target1; };\n"
+"PSOut ps_main(PSIn i) {\n"
+"    float3 sub = float3(-1.0, -1.0, -1.0);\n"
+"    float4 c = shade(i, sub);\n"
+"    PSOut o;\n"
+"    if (u_dual < 0.5) { o.c0 = c; o.c1 = c.aaaa; return o; }\n"
+"    float3 k = (sub.x < 0.0) ? c.aaa : sub;\n"
+"    o.c0 = float4(c.rgb * k, c.a);\n"
+"    o.c1 = float4(k, c.a);\n"
+"    return o;\n"
 "}\n";
 
 static ID3DBlob *compile_hlsl(const char *entry, const char *target) {
@@ -507,6 +532,13 @@ int renderer_create(void *hwnd) {
         bd.RenderTarget[0].BlendOpAlpha          = D3D11_BLEND_OP_ADD;
         bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
         g_dev->CreateBlendState(&bd, &g_blend);
+        // Melange a DEUX SOURCES (cf. ps_main) : resultat = c0 + fond * (1 - c1), canal par canal,
+        // c0 premultiplie. Pris pour les images qui portent du texte ClearType. (Niveau 10_0
+        // minimum : c'est le notre.)
+        bd.RenderTarget[0].SrcBlend              = D3D11_BLEND_ONE;
+        bd.RenderTarget[0].DestBlend             = D3D11_BLEND_INV_SRC1_COLOR;
+        bd.RenderTarget[0].DestBlendAlpha        = D3D11_BLEND_INV_SRC1_ALPHA;
+        g_dev->CreateBlendState(&bd, &g_blend2);
     }
 
     // Rasterizer : pas de culling (nos quads sont 2D, l'ordre d'enroulement importe peu).
@@ -735,6 +767,7 @@ void renderer_destroy(void) {
     if (g_samp)   { g_samp->Release();   g_samp   = NULL; }
     if (g_rast)   { g_rast->Release();   g_rast   = NULL; }
     if (g_blend)  { g_blend->Release();  g_blend  = NULL; }
+    if (g_blend2) { g_blend2->Release(); g_blend2 = NULL; }
     if (g_cb)     { g_cb->Release();     g_cb     = NULL; }
     if (g_inst)   { g_inst->Release();   g_inst   = NULL; }
     g_inst_cap = 0;
@@ -830,8 +863,12 @@ void renderer_draw(const Shape *shapes, int count, int screen_w, int screen_h) {
         memcpy(map.pData, shapes, (size_t)count * sizeof(Shape));
         g_ctx->Unmap(g_inst, 0);
     }
+    // Du texte ClearType dans l'image ? Alors melange a deux sources (cf. ps_main), sinon l'habituel.
+    int dual = 0;
+    for (int i = 0; i < count && !dual; i++) dual = shapes[i].use_texture > 9.5f;
+    if (dual && !g_blend2) dual = 0;
     if (SUCCEEDED(g_ctx->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) {
-        float cb[4] = { (float)screen_w, (float)screen_h, 0, 0 };
+        float cb[4] = { (float)screen_w, (float)screen_h, dual ? 1.0f : 0.0f, 0 };
         memcpy(map.pData, cb, sizeof(cb));
         g_ctx->Unmap(g_cb, 0);
     }
@@ -846,6 +883,7 @@ void renderer_draw(const Shape *shapes, int count, int screen_w, int screen_h) {
     g_ctx->VSSetShader(g_vs, NULL, 0);
     g_ctx->VSSetConstantBuffers(0, 1, &g_cb);
     g_ctx->PSSetShader(g_ps, NULL, 0);
+    g_ctx->PSSetConstantBuffers(0, 1, &g_cb);
     g_ctx->PSSetSamplers(0, 1, &g_samp);
 
     // Glyphes sur t0, icones sur t1, preview sur t2, miniatures sur t3 (handles -> vues).
@@ -858,7 +896,7 @@ void renderer_draw(const Shape *shapes, int count, int screen_w, int screen_h) {
     g_ctx->PSSetShaderResources(0, 4, srvs);
 
     float blend_factor[4] = { 0, 0, 0, 0 };
-    g_ctx->OMSetBlendState(g_blend, blend_factor, 0xFFFFFFFF);
+    g_ctx->OMSetBlendState(dual ? g_blend2 : g_blend, blend_factor, 0xFFFFFFFF);
     g_ctx->RSSetState(g_rast);
 
     g_ctx->DrawInstanced(6, (UINT)count, 0, 0);

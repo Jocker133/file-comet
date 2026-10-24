@@ -24,6 +24,7 @@ PFN_glVertexAttribPointer     glVertexAttribPointer     = NULL;
 PFN_glVertexAttribDivisor     glVertexAttribDivisor     = NULL;
 PFN_glDrawArraysInstanced     glDrawArraysInstanced     = NULL;
 PFN_glGetUniformLocation      glGetUniformLocation      = NULL;
+PFN_glUniform1f               glUniform1f               = NULL;
 PFN_glUniform2f               glUniform2f               = NULL;
 PFN_glActiveTexture           glActiveTexture           = NULL;
 PFN_glUniform1i               glUniform1i               = NULL;
@@ -56,6 +57,7 @@ void gl_load_functions(void) {
     LOAD(PFN_glVertexAttribDivisor,     glVertexAttribDivisor);
     LOAD(PFN_glDrawArraysInstanced,     glDrawArraysInstanced);
     LOAD(PFN_glGetUniformLocation,      glGetUniformLocation);
+    LOAD(PFN_glUniform1f,               glUniform1f);
     LOAD(PFN_glUniform2f,               glUniform2f);
     LOAD(PFN_glActiveTexture,           glActiveTexture);
     LOAD(PFN_glUniform1i,               glUniform1i);

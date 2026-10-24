@@ -285,6 +285,7 @@ int          g_show_ext        = 1;       // afficher l'extension des fichiers
 int          g_row_spacing     = 6;       // marge verticale d'une ligne (px de design) -> ROW_H
 int          g_inactive_opacity = 100;    // opacite du contenu des panneaux INACTIFS (%)
 int          g_round_corners   = 1;       // coins arrondis de l'interface (0 = angles vifs)
+int          g_cleartype       = 0;       // lissage ClearType du texte (0 = niveaux de gris)
 int          g_calc_sizes      = 0;       // calculer la taille des dossiers : OFF par defaut,
                                           // un parcours recursif de chaque dossier affiche coute du
                                           // CPU et du disque a qui ne regarde pas ces chiffres
@@ -4626,6 +4627,7 @@ static void dpi_rebuild_fonts(void) {
     if (g_font.dw_factory)      font_shutdown(&g_font);
     if (g_menu_font.dw_factory) font_shutdown(&g_menu_font);
     const char *fam = g_font_name[0] ? g_font_name : "Segoe UI";
+    font_set_cleartype(g_cleartype);
     font_init(&g_font,      fam, (int)((float)(FONT_MAIN_PX + g_font_delta) * g_dpi_scale + 0.5f), 0);
     font_init(&g_menu_font, fam, (int)((float)(FONT_MENU_PX + g_font_delta) * g_dpi_scale + 0.5f), 1);
     // Une police, une bande : celle que render_frame dessine avec son atlas (cf. Font::band).
@@ -11847,7 +11849,7 @@ enum {
     OPT_CALC_SSD, OPT_CALC_HDD, OPT_CALC_NET, OPT_TOOLTIPS, OPT_CHECKBOXES, OPT_SINGLECLICK,
     OPT_SINGLECLICK_DIRS, OPT_HOVER_SELECT, OPT_HOVER_UNDERLINE, OPT_DBLCLICK_PARENT,
     OPT_OVERSCROLL, OPT_REVERSE_SCROLL, OPT_CHARKEY, OPT_INSPECTOR_LAYOUT, OPT_STARTUP,
-    OPT_NEWTAB, OPT_VIDEO_AUTOPLAY, OPT_GIT_STATUS
+    OPT_NEWTAB, OPT_VIDEO_AUTOPLAY, OPT_GIT_STATUS, OPT_CLEARTYPE
 };
 
 typedef struct {
@@ -11876,6 +11878,7 @@ static const OptRow g_optrows[] = {
 
     // --- Apparence & polices (affichage seul pour l'instant) ---
     { OPT_FONT, STR_OPTL_FONT, STR_OPTD_FONT, 1, 1, "Segoe UI", 0, 0 },
+    { OPT_CLEARTYPE, STR_OPTL_CLEARTYPE, STR_OPTD_CLEARTYPE, 0, 1, 0, 0, 0 },
     // Pas de police/taille propres a l'inspecteur : "Taille de police" ci-dessus agrandit DEJA
     // son texte (g_font_delta s'applique aux deux polices, et l'inspecteur dessine en
     // g_menu_font) -- l'accessibilite est donc couverte. Une police dediee voudrait dire une
@@ -11975,6 +11978,7 @@ static int opt_toggle_state(int id) {
         case OPT_BREADCRUMBS:      return g_breadcrumbs;
         case OPT_SYSSCHEME:        return g_sys_scheme;
         case OPT_COMPACT_PATHS:    return g_compact_paths;
+        case OPT_CLEARTYPE:        return g_cleartype;
     }
     return 0;
 }
@@ -12076,6 +12080,11 @@ static void opt_activate_id(int id, int dir) {
             }
             break;
         }
+        case OPT_CLEARTYPE:   // lissage du texte : nouvelles polices, rebuild DIFFERE en debut de frame
+            g_cleartype = !g_cleartype;
+            g_font_rebuild_pending = 1;
+            settings_mark_dirty();
+            break;
         case OPT_VSYNC:   // vsync
             g_vsync_on = !g_vsync_on;
             renderer_set_vsync(g_vsync_on);
@@ -16530,8 +16539,9 @@ int main(int argc, char **argv) {
     // settings_load vient de charger font_delta / vsync... mais les polices et le renderer
     // ont ete initialises AVANT (dpi_rebuild_fonts / renderer_set_vsync plus haut) : on
     // re-applique les valeurs chargees, sinon elles n'agissent qu'au prochain clic Options.
-    if (g_font_delta != 0) dpi_rebuild_fonts();
-    else                   row_h_recompute();     // l'espacement charge change ROW_H
+    // (Taille, lissage ClearType ou famille : tout ce qui fait la police.)
+    if (g_font_delta != 0 || g_cleartype || _stricmp(g_font_name, "Segoe UI") != 0) dpi_rebuild_fonts();
+    else row_h_recompute();     // l'espacement charge change ROW_H
     renderer_set_vsync(g_vsync_on);
     ui_set_corner_radius_scale(g_round_corners ? 1.0f : 0.0f);
     inspector_set_layout(g_inspector_layout);

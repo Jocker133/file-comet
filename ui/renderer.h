@@ -28,7 +28,9 @@ typedef struct Shape {
     //     ecran ; demi-epaisseur dans tex_u0 (== tex_u1 -> constante sous interpolation) ; x/y/w/h = bbox ;
     // 7 = contour de rect arrondi ; 8 = miniature (atlas t3) ;
     // 9 = glyphe COULEUR (emoji) : couleurs prises dans l'atlas de la police (premultipliees,
-    //     sRGB), l'alpha de la shape ne module que la transparence.
+    //     sRGB), l'alpha de la shape ne module que la transparence ;
+    // 10 = glyphe SOUS-PIXEL (ClearType) : une couverture par canal (.rgb de l'atlas), melangee
+    //     canal par canal (melange a deux sources, cf. les backends).
     float use_texture;
 } Shape;
 

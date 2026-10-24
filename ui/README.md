@@ -38,7 +38,7 @@ a lui. A lancer apres chaque synchronisation, et dans les tests de chaque applic
 | `ui_frame` | Etat de frame : echelle, souris, clics, arenes de formes, polices, invalidation, horloge des animations, journal |
 | `ui` | Formes (`Shape`), primitives de dessin, flux de formes (`ShapeStream`) |
 | `widgets`, `metrics.h` | Carte, boutons, ligne de menu, focus clavier, case a cocher, interrupteur, rouet... ; echelle d'espacements |
-| `font` | Texte DirectWrite : atlas de glyphes, repli de police systeme (CJK), emoji |
+| `font` | Texte DirectWrite : atlas de glyphes, repli de police systeme (CJK, ecritures complexes), emoji en couleur, ClearType en option |
 | `glyphs.h` | Codes des icones Segoe Fluent |
 | `theme` | Palettes de couleurs |
 | `editfield`, `textedit` | Champ de saisie : curseur, selection, mots, presse-papiers |

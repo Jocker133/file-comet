@@ -16,7 +16,8 @@ typedef struct Glyph {
     float w, h;               // taille du bitmap du glyphe, en pixels
     float offset_x, offset_y; // decalage depuis le curseur (haut-gauche du glyphe)
     float advance;            // de combien avancer le curseur apres ce glyphe
-    int   color;              // 1 = glyphe COULEUR (emoji) : couleurs dans l'atlas, pas de teinte
+    int   color;              // 0 = gris (teinte par la couleur du texte) ; 1 = COULEUR (emoji,
+                              // couleurs dans l'atlas) ; 2 = SOUS-PIXEL (ClearType, une couverture par canal)
 } Glyph;
 
 #define FONT_MAX_GLYPHS 4096
@@ -45,7 +46,9 @@ typedef struct Font {
     // castes dans font.c -- evite de faire fuiter dwrite.h dans tout le projet).
     void  *dw_factory;        // IDWriteFactory*
     void  *dw_rt;             // IDWriteBitmapRenderTarget* (DIB ou DWrite rasterise)
-    void  *dw_params;         // IDWriteRenderingParams* (gamma / contraste / grayscale)
+    void  *dw_params;         // IDWriteRenderingParams* du texte (gamma / contraste / ClearType)
+    void  *dw_params_gray;    // idem, toujours en niveaux de gris : icones (reduites a l'emission)
+                              // et calques d'emoji (composes en couleur)
     void  *dw_face;           // IDWriteFontFace* (texte)
     void  *dw_analyzer;       // IDWriteTextAnalyzer* (shaping des ecritures complexes), cree a la demande
     float  em_size;           // taille de la police en pixels (= DIP, 1 DIP = 1 px)
@@ -110,6 +113,10 @@ typedef struct Font {
 // Renvoie le nombre ecrit. Les familles dont le nom ne tient pas sont ignorees.
 // Sert au selecteur de police des reglages ; independante de toute police deja construite.
 int font_list_families(char out[][FONT_FAMILY_MAX], int cap);
+
+// ClearType (lissage SOUS-PIXEL) : reglage global, lu par font_init -- a poser AVANT de
+// (re)construire les polices. 0 par defaut : niveaux de gris.
+void font_set_cleartype(int on);
 
 // Construit la police (atlas vide ; les glyphes sont rasterises a la demande). `crisp` = 1
 // -> rendu accroche a la grille de pixels (GDI_CLASSIC), recommande pour le PETIT texte UI

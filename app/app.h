@@ -271,6 +271,7 @@ extern int       g_show_ext;            // afficher l'extension des fichiers
 extern int       g_row_spacing;         // marge verticale d'une ligne (px de design)
 extern int       g_inactive_opacity;    // opacite du contenu des panneaux inactifs (%)
 extern int       g_round_corners;       // coins arrondis de l'interface
+extern int       g_cleartype;           // lissage ClearType du texte (0 = niveaux de gris)
 extern int       g_calc_sizes;          // calculer la taille des dossiers
 extern int       g_calc_ssd;            // ...sur les SSD
 extern int       g_calc_hdd;            // ...sur les disques a plateaux

@@ -167,9 +167,26 @@ Two quality features live in the shader:
   per-codepoint (contextual letter forms, ligatures, right-to-left). `font_emit_text` detects
   such codepoints (`needs_shaping`) and routes through **IDWriteTextAnalyzer**: script + bidi
   analysis → uniform runs → UAX#9 visual reordering → `GetGlyphs`/`GetGlyphPlacements` →
-  glyphs rasterized *by glyph index* (second cache, `lookup_gi`). Latin & co. keep the fast
-  per-codepoint path. Known limits: no font fallback yet (Indic needs Nirmala UI), and
-  `name_ellide` re-shapes truncated prefixes (approximate for RTL).
+  glyphs rasterized *by glyph index*. Each run is split again **by font** with the system font
+  fallback (`IDWriteFontFallback::MapCharacters`): Thai goes to Leelawadee UI, Devanagari to
+  Nirmala UI, emoji to Segoe UI Emoji; the glyph cache is keyed by (font slot, glyph index),
+  and 128 shaped strings are cached (a list measures then draws every name each frame).
+  Composed emoji (ZWJ families, skin tones, variation selectors, keycaps, region tags) take the
+  shaping path too, so the emoji font assembles them. Advances are rounded one by one, like the
+  per-codepoint path: Latin inside a shaped string is drawn pixel for pixel like elsewhere.
+  Latin & co. keep the fast per-codepoint path. Known limit: `name_ellide` re-shapes truncated
+  prefixes (approximate for RTL).
+- **Color emoji** (`font.cpp`): a color font describes an emoji as a stack of layers (COLR),
+  each an ordinary glyph with its color (`TranslateColorGlyphRun`). Each layer is rasterized
+  in grayscale and composited in software; the result goes into the font atlas, which is
+  BGRA (`RTEX_BGRA`, linear, no mips): ordinary glyphs keep their coverage in `.a`. Shape mode
+  9 takes its colors from the atlas, the text alpha only fades it.
+- **ClearType** (`font_set_cleartype`, Options, off by default): glyphs carry one coverage per
+  subpixel (B, G, R in the atlas, display orientation read from the system), shape mode 10.
+  Mixing them needs **dual-source blending** (`SV_Target1` / `index = 1`): result = c0 + dst *
+  (1 - c1), channel by channel. The renderer picks it per frame, only when a ClearType glyph is
+  present: otherwise the usual alpha blend, bit for bit the earlier image. Icons and emoji
+  layers always stay grayscale.
 
 ### CPU-side clipping
 
@@ -251,7 +268,7 @@ Files that are **already self-contained** (one concept = one file):
 | `arena.c/.h` | Arena (bump) allocator. The memory foundation. |
 | `ui.c/.h` | Immediate-mode layout: the `Box` tree, scroll/split helpers (pure, tested). |
 | `renderer.c/.h` | Sends `Shape`s to the GPU (instanced quads, atlas). |
-| `font.cpp/.h` | Text rasterization via DirectWrite; glyph atlas. |
+| `font.cpp/.h` | Text rasterization via DirectWrite; glyph atlas (BGRA); shaping with font fallback; color emoji; optional ClearType. |
 | `files.c/.h` | Folder scan, sorting (NLS sort keys), size/date formatting, paths. |
 | `filter.c/.h` | Current-folder filter (delegates to the matcher). |
 | `search_match.c/.h` | **Unicode** substring search (case + accent insensitive), ASCII fast path. |

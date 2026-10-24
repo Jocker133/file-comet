@@ -41,6 +41,7 @@ static GLuint g_vao           = 0;
 static GLuint g_quad_vbo      = 0;   // geometrie partagee (un carre unite)
 static GLuint g_instance_vbo  = 0;   // une Shape par instance
 static GLint  g_u_screen      = -1;  // uniform u_screen
+static GLint  g_u_dual        = -1;  // uniform u_dual (melange a deux sources, cf. renderer_draw)
 static GLint  g_u_atlas       = -1;  // uniform sampler u_atlas (glyphes)
 static GLint  g_u_icons       = -1;  // uniform sampler u_icons (icones RGBA)
 static GLint  g_u_preview     = -1;  // uniform sampler u_preview (image inspector)
@@ -67,6 +68,10 @@ static GLuint g_thumbs        = 0;   // texture de l'atlas des MINIATURES (vue g
 #endif
 #ifndef GL_LINEAR_MIPMAP_LINEAR
 #define GL_LINEAR_MIPMAP_LINEAR 0x2703
+#endif
+
+#ifndef GL_ONE_MINUS_SRC1_COLOR
+#define GL_ONE_MINUS_SRC1_COLOR 0x88FA            // GL 3.3 (ARB_blend_func_extended), absent de gl.h 1.1
 #endif
 
 // glGenerateMipmap est moderne (absent de gl.h 1.1) : charge a la main comme le reste.
@@ -168,38 +173,44 @@ static void renderer_init_pipeline(void) {
         "uniform sampler2D u_icons;\n"
         "uniform sampler2D u_preview;\n"
         "uniform sampler2D u_thumbs;\n"
-        "out vec4 frag_color;\n"
+        "uniform float u_dual;\n"   // 1 = texte ClearType dans l'image : melange a deux sources
+        "layout(location = 0, index = 0) out vec4 frag_color;\n"   // melange a deux sources (cf. main)
+        "layout(location = 0, index = 1) out vec4 frag_blend;\n"
         "float sd_round_box(vec2 p, vec2 b, vec4 r) {\n"
         "    // Choix du rayon selon le coin ou se trouve p (r = tl, tr, br, bl).\n"
         "    float rr = (p.x > 0.0) ? ((p.y > 0.0) ? r.z : r.y) : ((p.y > 0.0) ? r.w : r.x);\n"
         "    vec2 q = abs(p) - b + rr;\n"
         "    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rr;\n"
         "}\n"
-        "void main() {\n"
+        "vec4 shade(inout vec3 sub) {\n"
         "    vec2 duvx = dFdx(v_uv), duvy = dFdy(v_uv);\n"   // AVANT tout discard ou branche
         "    if (v_pixel.x < v_clip.x || v_pixel.x > v_clip.x + v_clip.z ||\n"
         "        v_pixel.y < v_clip.y || v_pixel.y > v_clip.y + v_clip.w)\n"
         "        discard;\n"
+        "    if (v_use_tex > 9.5) {\n"   // glyphe SOUS-PIXEL (ClearType) : une couverture par canal
+        "        vec3 c = v_color.a * texture(u_atlas, v_uv).rgb;\n"
+        "        float m = max(c.r, max(c.g, c.b));\n"
+        "        if (m <= 0.0) discard;\n"
+        "        sub = c;\n"
+        "        return vec4(v_color.rgb, m);\n"
+        "    }\n"
         "    if (v_use_tex > 8.5) {\n"   // glyphe COULEUR (emoji) : couleurs premultipliees dans l'atlas
         "        vec4 t = texture(u_atlas, v_uv);\n"
         "        float a = v_color.a * t.a;\n"
         "        if (a <= 0.0) discard;\n"
-        "        frag_color = vec4(t.rgb / max(t.a, 1e-4), a);\n"
-        "        return;\n"
+        "        return vec4(t.rgb / max(t.a, 1e-4), a);\n"
         "    }\n"
         "    if (v_use_tex > 7.5) {\n"   // MINIATURE (vue grille) : atlas dedie, l'alpha de la shape module
         "        vec4 t = texture(u_thumbs, v_uv);\n"
         "        float a = v_color.a * t.a;\n"
         "        if (a <= 0.0) discard;\n"
-        "        frag_color = vec4(t.rgb, a);\n"
-        "        return;\n"
+        "        return vec4(t.rgb, a);\n"
         "    }\n"
         "    if (v_use_tex > 6.5) {\n"   // CONTOUR de rect arrondi : trait AA (demi-epaisseur uv.x)
         "        float d = sd_round_box(v_local, v_halfsize, v_radius);\n"   // geometrie ELARGIE (cf. push_ring4)
         "        float a = v_color.a * (1.0 - smoothstep(0.0, 1.0, abs(d + v_uv.y) + 0.5 - v_uv.x));\n"
         "        if (a <= 0.0) discard;\n"
-        "        frag_color = vec4(v_color.rgb, a);\n"
-        "        return;\n"
+        "        return vec4(v_color.rgb, a);\n"
         "    }\n"
         "    if (v_use_tex > 5.5) {\n"   // SEGMENT : trait AA de P0 (radius.xy) a P1 (radius.zw)
         "        vec2 ba = v_radius.zw - v_radius.xy;\n"
@@ -208,15 +219,13 @@ static void renderer_init_pipeline(void) {
         "        float d = length(pa - ba * hseg) - v_uv.x;\n"   // demi-epaisseur dans uv.x
         "        float a = v_color.a * (1.0 - smoothstep(0.0, 1.0, d));\n"
         "        if (a <= 0.0) discard;\n"
-        "        frag_color = vec4(v_color.rgb, a);\n"
-        "        return;\n"
+        "        return vec4(v_color.rgb, a);\n"
         "    }\n"
         "    if (v_use_tex > 4.5) {\n"   // DAMIER de transparence (procedural ; case dans tex_u0)
         "        float cell = max(v_uv.x, 4.0);\n"
         "        float k = mod(floor(v_pixel.x / cell) + floor(v_pixel.y / cell), 2.0);\n"
         "        vec3 c = v_color.rgb * (k < 0.5 ? 1.0 : 0.93);\n"
-        "        frag_color = vec4(c, v_color.a);\n"
-        "        return;\n"
+        "        return vec4(c, v_color.a);\n"
         "    }\n"
         "    if (v_use_tex > 3.5) {\n"   // image de PREVIEW
         // Lisse -> pixels nets en agrandissant : meme formule que le backend D3D11.
@@ -228,8 +237,7 @@ static void renderer_init_pipeline(void) {
         "        vec4 t = textureGrad(u_preview, (q + 0.5) / sz, duvx, duvy);\n"
         "        float a = v_color.a * t.a;\n"
         "        if (a <= 0.0) discard;\n"
-        "        frag_color = vec4(t.rgb, a);\n"
-        "        return;\n"
+        "        return vec4(t.rgb, a);\n"
         "    }\n"
         "    if (v_use_tex > 2.5) {\n"   // OMBRE portee (halo doux ; flou dans tex_u0)
         "        float blur = max(v_uv.x, 0.5);\n"
@@ -237,15 +245,13 @@ static void renderer_init_pipeline(void) {
         "        float t = clamp(1.0 - (d + blur) / (2.0 * blur), 0.0, 1.0);\n"
         "        float a = v_color.a * t * t;\n"
         "        if (a <= 0.003) discard;\n"
-        "        frag_color = vec4(v_color.rgb, a);\n"
-        "        return;\n"
+        "        return vec4(v_color.rgb, a);\n"
         "    }\n"
         "    if (v_use_tex > 1.5) {\n"                              // icone : texture RGBA
         "        vec4 t = texture(u_icons, v_uv);\n"
         "        float a = v_color.a * t.a;\n"
         "        if (a <= 0.0) discard;\n"
-        "        frag_color = vec4(v_color.rgb * t.rgb, a);\n"
-        "        return;\n"
+        "        return vec4(v_color.rgb * t.rgb, a);\n"
         "    }\n"
         "    float alpha;\n"
         "    if (v_use_tex > 0.5) {\n"
@@ -255,7 +261,15 @@ static void renderer_init_pipeline(void) {
         "        alpha = v_color.a * (1.0 - smoothstep(0.0, 1.0, d));\n"
         "    }\n"
         "    if (alpha <= 0.0) discard;\n"
-        "    frag_color = vec4(v_color.rgb, alpha);\n"
+        "    return vec4(v_color.rgb, alpha);\n"
+        "}\n"
+        "void main() {\n"   // resultat = frag_color + fond * (1 - frag_blend), canal par canal
+        "    vec3 sub = vec3(-1.0);\n"
+        "    vec4 c = shade(sub);\n"
+        "    if (u_dual < 0.5) { frag_color = c; frag_blend = vec4(c.a); return; }\n"   // melange habituel
+        "    vec3 k = (sub.x < 0.0) ? vec3(c.a) : sub;\n"
+        "    frag_color = vec4(c.rgb * k, c.a);\n"
+        "    frag_blend = vec4(k, c.a);\n"
         "}\n";
 
     GLuint vs = compile_shader(GL_VERTEX_SHADER, vs_src);
@@ -265,13 +279,14 @@ static void renderer_init_pipeline(void) {
     glDeleteShader(fs);
 
     g_u_screen  = glGetUniformLocation(g_program, "u_screen");
+    g_u_dual    = glGetUniformLocation(g_program, "u_dual");
     g_u_atlas   = glGetUniformLocation(g_program, "u_atlas");
     g_u_icons   = glGetUniformLocation(g_program, "u_icons");
     g_u_preview = glGetUniformLocation(g_program, "u_preview");
     g_u_thumbs  = glGetUniformLocation(g_program, "u_thumbs");
 
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);   // a deux sources s'il y a du ClearType (renderer_draw)
 
     float quad[] = {
         0.0f, 0.0f,   1.0f, 0.0f,   1.0f, 1.0f,
@@ -466,6 +481,11 @@ void renderer_draw(const Shape *shapes, int count, int screen_w, int screen_h) {
 
     glUseProgram(g_program);
     glUniform2f(g_u_screen, (float)screen_w, (float)screen_h);
+    int dual = 0;   // du texte ClearType dans l'image ? (cf. le nuanceur)
+    for (int i = 0; i < count && !dual; i++) dual = shapes[i].use_texture > 9.5f;
+    glUniform1f(g_u_dual, dual ? 1.0f : 0.0f);
+    if (dual) glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC1_COLOR);
+    else      glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
     // Atlas de glyphes sur l'unite 0, atlas d'icones sur l'unite 1.
     glActiveTexture(GL_TEXTURE0);

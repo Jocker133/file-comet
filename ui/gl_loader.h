@@ -52,6 +52,7 @@ typedef void   (APIENTRY *PFN_glVertexAttribPointer)(GLuint index, GLint size, G
 typedef void   (APIENTRY *PFN_glVertexAttribDivisor)(GLuint index, GLuint divisor);
 typedef void   (APIENTRY *PFN_glDrawArraysInstanced)(GLenum mode, GLint first, GLsizei count, GLsizei instancecount);
 typedef GLint  (APIENTRY *PFN_glGetUniformLocation)(GLuint program, const GLchar *name);
+typedef void   (APIENTRY *PFN_glUniform1f)(GLint location, GLfloat v0);
 typedef void   (APIENTRY *PFN_glUniform2f)(GLint location, GLfloat v0, GLfloat v1);
 typedef void   (APIENTRY *PFN_glActiveTexture)(GLenum texture);
 typedef void   (APIENTRY *PFN_glUniform1i)(GLint location, GLint v0);
@@ -79,6 +80,7 @@ extern PFN_glVertexAttribPointer     glVertexAttribPointer;
 extern PFN_glVertexAttribDivisor     glVertexAttribDivisor;
 extern PFN_glDrawArraysInstanced     glDrawArraysInstanced;
 extern PFN_glGetUniformLocation      glGetUniformLocation;
+extern PFN_glUniform1f               glUniform1f;
 extern PFN_glUniform2f               glUniform2f;
 extern PFN_glActiveTexture           glActiveTexture;
 extern PFN_glUniform1i               glUniform1i;
