@@ -72,8 +72,35 @@ extern float     g_grepop_rowh;        // hauteur d'une ligne de resultat (molet
 extern int       g_grepop_reveal;      // la selection a bouge au clavier : l'amener a l'ecran
 
 // --- Resultats de la derniere passe terminee ---
+// Ils SURVIVENT a la fermeture du popup : on va voir un resultat, on revient a la liste (le
+// raccourci la rouvre telle quelle), ou l'on passe au suivant sans la rouvrir (F8).
 extern GrepResults g_grepop_res;
 extern GrepNeedle  g_grepop_needle;    // celle des resultats affiches (surlignage de l'apercu)
+
+// --- Historique des phrases cherchees (persiste), la plus recente en tete ---
+#define GREPOP_HIST_N 20
+extern char g_grepop_hist[GREPOP_HIST_N][GREP_NEEDLE];
+extern int  g_grepop_hist_n;
+extern int  g_grepop_hist_open;        // la liste de l'historique est deroulee
+extern int  g_grepop_hist_cur;         // sa ligne courante au clavier (-1 = aucune)
+void grepop_hist_push(const char *q);  // en tete, sans doublon
+void grepop_hist_pick(int i);          // reprend la phrase i : elle part tout de suite
+
+// --- Reglages (persistes) ---
+extern int   g_grepop_max_mb;          // fichiers plus gros : sautes (Mo)
+extern float g_grepop_split;           // part de la liste dans liste + apercu (separateur)
+#define GREPOP_MAX_MB_DEFAULT 8
+// Pas du reglage, en Mo : de quoi viser un journal sans relire un disque de videos.
+extern const int g_grepop_max_mb_steps[];
+extern const int g_grepop_max_mb_nsteps;
+
+// Relance tout : la portee est reparcourue (des fichiers ont pu changer), puis la passe repart.
+void grepop_rerun(void);
+// Des resultats sont la (popup ouvert ou non).
+int  grepop_has_results(void);
+// Correspondance suivante (+1) / precedente (-1), popup FERME : la selection avance (en boucle)
+// et la navigation part comme pour Entree. 0 s'il n'y a rien a parcourir.
+int  grepop_step(int dir);
 
 // Ouvre sur `root`. `folders` = points de depart des portees Dossier/Sous-dossiers (le dossier
 // courant, ou les membres d'une collection) ; `sel` = la selection, pour la portee Selection.
@@ -110,8 +137,11 @@ int  grepop_preview_line(int line, char *out, int cap);
 
 // ACTIVATION (Entree, double-clic) : le popup se ferme et laisse une demande de navigation que
 // main.c consomme hors emission -- aller au dossier, selectionner le fichier, ouvrir l'apercu
-// a la ligne.
+// a la ligne. Le dossier ou l'on arrive est retenu : y rouvrir le popup reprend CETTE recherche
+// au lieu d'en commencer une dans le dossier du resultat.
 void grepop_activate(int i);
+// Meme chose pour une adresse ou l'on est envoye depuis le popup (collection des resultats).
+void grepop_remember_dest(const char *dir);
 extern char g_grepop_go_dir[1024];
 extern char g_grepop_go_name[520];
 extern int  g_grepop_go_line;   // 0 = rien a faire

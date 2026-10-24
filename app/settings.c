@@ -388,6 +388,29 @@ void settings_load(void) {
         g_hover_select      = json_get_int(g_sroot, "hover_select", 0);
         // Exclusions de la recherche dans le contenu : un bit par choix de la table (grepop.c).
         g_grepop_excl       = (unsigned)json_get_int(g_sroot, "grep_exclude", (int)grepop_excl_default());
+        // Le reste du popup se retrouve tel qu'on l'a laisse : options, portee, masque,
+        // phrases deja cherchees, partage liste / apercu, plafond de taille.
+        g_grepop_case       = json_get_int(g_sroot, "grep_case", 0) != 0;
+        g_grepop_word       = json_get_int(g_sroot, "grep_word", 0) != 0;
+        g_grepop_scope      = json_get_int(g_sroot, "grep_scope", GREPOP_SCOPE_TREE);
+        if (g_grepop_scope < 0 || g_grepop_scope > GREPOP_SCOPE_SEL) g_grepop_scope = GREPOP_SCOPE_TREE;
+        snprintf(g_grepop_mask, sizeof(g_grepop_mask), "%s", json_get_str(g_sroot, "grep_mask", ""));
+        {   int sp = json_get_int(g_sroot, "grep_split", 550);   // pour mille
+            if (sp < 150 || sp > 850) sp = 550;
+            g_grepop_split = (float)sp / 1000.0f;
+        }
+        {   // Hors de l'echelle (fichier edite a la main) : le pas juste au-dessus.
+            int mb = json_get_int(g_sroot, "grep_max_mb", GREPOP_MAX_MB_DEFAULT), k = 0;
+            while (k < g_grepop_max_mb_nsteps - 1 && g_grepop_max_mb_steps[k] < mb) k++;
+            g_grepop_max_mb = g_grepop_max_mb_steps[k];
+        }
+        {   JsonValue *gh = json_obj_get(g_sroot, "grep_history");
+            g_grepop_hist_n = 0;
+            for (int i = 0, c = json_arr_count(gh); i < c && g_grepop_hist_n < GREPOP_HIST_N; i++) {
+                const char *q = json_str(json_arr_at(gh, i), NULL);
+                if (q && q[0]) snprintf(g_grepop_hist[g_grepop_hist_n++], GREP_NEEDLE, "%s", q);
+            }
+        }
         inspector_set_sel_sort(json_get_int(g_sroot, "insp_sel_sort", 0));
         g_inspector_layout  = json_get_int(g_sroot, "inspector_layout", 0);
         if (g_inspector_layout < 0 || g_inspector_layout > 2) g_inspector_layout = 0;
@@ -691,6 +714,16 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "single_click_dirs", g_single_click_dirs);
     json_w_kv_int(&w, "hover_select", g_hover_select);
     json_w_kv_int(&w, "grep_exclude", (int)g_grepop_excl);
+    json_w_kv_int(&w, "grep_case", g_grepop_case);
+    json_w_kv_int(&w, "grep_word", g_grepop_word);
+    json_w_kv_int(&w, "grep_scope", g_grepop_scope);
+    json_w_kv_str(&w, "grep_mask", g_grepop_mask);
+    json_w_kv_int(&w, "grep_split", (int)(g_grepop_split * 1000.0f + 0.5f));
+    json_w_kv_int(&w, "grep_max_mb", g_grepop_max_mb);
+    json_w_key(&w, "grep_history");
+    json_w_arr_begin(&w);
+    for (int i = 0; i < g_grepop_hist_n; i++) json_w_str(&w, g_grepop_hist[i]);
+    json_w_arr_end(&w);
     json_w_kv_int(&w, "inspector_layout", g_inspector_layout);
     json_w_kv_int(&w, "insp_sel_sort", inspector_sel_sort());
     json_w_kv_int(&w, "newtab_show", g_newtab_show);

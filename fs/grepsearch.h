@@ -26,9 +26,6 @@
 
 #define GREP_PER_FILE    200          // correspondances gardees par fichier
 #define GREP_HITS_MAX    200000       // au total (~55 Mo d'extraits) ; au-dela on s'arrete, et on le dit
-#define GREP_MAX_BYTES   (8u << 20)   // fichier plus gros : saute. Un texte de plus de 8 Mo est un
-                                      // journal ou un export, rarement ce qu'on cherche ; ce sera
-                                      // un reglage, pas une constante
 
 typedef struct GrepRun GrepRun;   // une passe en vol (opaque)
 

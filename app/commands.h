@@ -57,6 +57,7 @@ enum {
     CMDA_ORDER_UP, CMDA_ORDER_DOWN,     // ranger a la main : monter/descendre la selection d'un cran
     CMDA_UNDO, CMDA_REDO,               // journal d'annulation des operations sur fichiers
     CMDA_GREP_OPEN,                     // chercher dans le CONTENU des fichiers (le popup)
+    CMDA_GREP_NEXT, CMDA_GREP_PREV,     // correspondance suivante / precedente, popup ferme
     CMDA_QUICKLOOK,                     // apercu QuickLook de l'element courant (app/quicklook.c)
     CMDA_SAFERENAME,                    // renommage multiple securise (app/saferename.c)
     CMDA_COMPARE,                       // retenir le dossier courant pour une comparaison (app/foldercmp.c)

@@ -112,6 +112,33 @@ GrepNeedle  g_grepop_needle;
 char g_grepop_go_dir[1024] = "";
 char g_grepop_go_name[520] = "";
 int  g_grepop_go_line = 0;
+static char s_last_dest[1024];   // ou le popup nous a envoyes en dernier (cf. grepop_activate)
+
+int   g_grepop_max_mb = GREPOP_MAX_MB_DEFAULT;
+float g_grepop_split  = 0.55f;
+const int g_grepop_max_mb_steps[] = { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512 };
+const int g_grepop_max_mb_nsteps  = (int)(sizeof(g_grepop_max_mb_steps) / sizeof(g_grepop_max_mb_steps[0]));
+
+static size_t max_bytes(void) {
+    int mb = g_grepop_max_mb > 0 ? g_grepop_max_mb : GREPOP_MAX_MB_DEFAULT;
+    return (size_t)mb << 20;
+}
+
+// --- Historique ---------------------------------------------------------------------------------
+char g_grepop_hist[GREPOP_HIST_N][GREP_NEEDLE];
+int  g_grepop_hist_n    = 0;
+int  g_grepop_hist_open = 0;
+int  g_grepop_hist_cur  = -1;
+
+void grepop_hist_push(const char *q) {
+    if (!q || !q[0]) return;
+    int at = g_grepop_hist_n < GREPOP_HIST_N ? g_grepop_hist_n : GREPOP_HIST_N - 1;   // la plus vieille s'en va
+    for (int i = 0; i < g_grepop_hist_n; i++)
+        if (strcmp(g_grepop_hist[i], q) == 0) { at = i; break; }                     // deja la : remonte
+    if (at == g_grepop_hist_n) g_grepop_hist_n++;
+    for (int i = at; i > 0; i--) memcpy(g_grepop_hist[i], g_grepop_hist[i - 1], GREP_NEEDLE);
+    snprintf(g_grepop_hist[0], GREP_NEEDLE, "%s", q);
+}
 
 // --- Points de depart, copies a l'ouverture ---------------------------------------------------
 static char **s_folders; static int s_nfolders;
@@ -260,7 +287,7 @@ static GrepRun *s_run;
 static Arena    s_hits_arena, s_idx_arena;
 static char     s_run_query[GREP_NEEDLE];   // ce que la passe en vol (ou finie) cherche
 static char     s_run_mask[128];
-static int      s_run_case, s_run_word;
+static int      s_run_case, s_run_word, s_run_max_mb;
 static char     s_seen_query[GREP_NEEDLE];  // derniere frappe vue, pour l'anti-rebond
 static char     s_seen_mask[128];
 static double   s_seen_t;
@@ -328,7 +355,8 @@ static void run_start(void) {
     if (!g_grepop_query[0] || !s_set) return;
     GrepOpts o; memset(&o, 0, sizeof(o));
     o.match_case = g_grepop_case; o.whole_word = g_grepop_word;
-    o.accents = 1; o.max_bytes = GREP_MAX_BYTES;
+    o.accents = 1; o.max_bytes = max_bytes();
+    s_run_max_mb = g_grepop_max_mb;
     grep_prepare(&g_grepop_needle, g_grepop_query, &o);
     if (g_grepop_needle.len <= 0) return;
     s_run = grep_run_start(s_set, &g_grepop_needle, g_grepop_mask, &s_idx);
@@ -384,7 +412,7 @@ int grepop_preview_load(int i) {
     preview_drop();
     snprintf(s_pv_path, sizeof(s_pv_path), "%s", path);
     int err = 0;
-    s_pv_text = grep_load_text(path, GREP_MAX_BYTES, &s_pv_len, &err);
+    s_pv_text = grep_load_text(path, max_bytes(), &s_pv_len, &err);
     if (!s_pv_text) return 0;
     int cap = 256, n = 0;
     s_pv_lines = (int *)malloc(sizeof(int) * (size_t)cap);
@@ -424,31 +452,62 @@ int grepop_preview_line(int line, char *out, int cap) {
 }
 
 // --- API --------------------------------------------------------------------------------------
+static int strs_same(char **a, int na, const char *const *b, int nb) {
+    if (na != nb) return 0;
+    for (int i = 0; i < na; i++) if (_stricmp(a[i], b[i]) != 0) return 0;
+    return 1;
+}
+
 void grepop_open(const char *root, const char *const *folders, int nfolders,
                  const char *const *sel, int nsel) {
-    snprintf(g_grepop_root, sizeof(g_grepop_root), "%s", root ? root : "");
-    strs_copy(&s_folders, &s_nfolders, folders, nfolders);
-    strs_copy(&s_sel, &s_nsel, sel, nsel);
-    g_grepop_selcount = nsel;
-    // Une selection sous la main est ce qu'on veut fouiller ; sinon, le sous-arbre.
-    if (g_grepop_scope == GREPOP_SCOPE_SEL && nsel == 0) g_grepop_scope = GREPOP_SCOPE_TREE;
+    if (!root) root = "";
+    // REPRENDRE plutot que recommencer : meme portee qu'avant, ou retour la ou le popup nous a
+    // envoyes (on est alle voir un resultat, on revient a la liste). Ouvrir ailleurs, c'est une
+    // autre recherche : l'ensemble se rebatit.
+    int same_scope = _stricmp(root, g_grepop_root) == 0 && strs_same(s_folders, s_nfolders, folders, nfolders) &&
+                     (g_grepop_scope != GREPOP_SCOPE_SEL || strs_same(s_sel, s_nsel, sel, nsel));
+    int back = s_last_dest[0] && _stricmp(root, s_last_dest) == 0 && g_grepop_res.n > 0;
+    int resume = s_set && (same_scope || back);
+    if (!resume) {
+        snprintf(g_grepop_root, sizeof(g_grepop_root), "%s", root);
+        strs_copy(&s_folders, &s_nfolders, folders, nfolders);
+        strs_copy(&s_sel, &s_nsel, sel, nsel);
+        g_grepop_selcount = nsel;
+        // Une selection sous la main est ce qu'on veut fouiller ; sinon, le sous-arbre.
+        if (g_grepop_scope == GREPOP_SCOPE_SEL && nsel == 0) g_grepop_scope = GREPOP_SCOPE_TREE;
+        s_need_set = 1;
+    } else {
+        g_grepop_reveal = 1;   // la ligne qu'on a quittee, a l'ecran
+    }
     g_grepop_open  = 1;
     g_grepop_focus = 0;
     ef_select_all(&g_grepop_ef, g_grepop_query);
     ef_clamp(&g_grepop_mask_ef, g_grepop_mask);
     g_grepop_excl_open = 0;
-    s_need_set = 1;
+    g_grepop_hist_open = 0;
     g_grepop_go_line = 0;
 }
 
 void grepop_close(void) {
     if (!g_grepop_open) return;
     g_grepop_open = 0;
-    set_drop();
+    g_grepop_hist_open = 0;
+    grepop_hist_push(g_grepop_query);
+    settings_mark_dirty();   // phrase, masque, options : on les retrouve au prochain lancement
+    // Les resultats et leur ensemble RESTENT (cf. grepop.h). Ce qui tournait encore s'arrete :
+    // un parcours interrompu laisse un ensemble incomplet, qu'on rebatira ; une passe
+    // interrompue garde ce qu'elle a trouve, et repartira a la reouverture.
+    if (s_build) { set_drop(); s_need_set = 1; }
+    else if (s_run) { run_cancel(); s_run_query[0] = 0; }
     preview_drop();
-    strs_free(&s_folders, &s_nfolders);
-    strs_free(&s_sel, &s_nsel);
 }
+
+void grepop_rerun(void) {
+    s_need_set = 1;          // l'ensemble se rebatit (cf. grepop_tick), ce qui vide les resultats
+    s_run_query[0] = 0;      // et la passe repart des qu'il commence
+}
+
+int grepop_has_results(void) { return s_set && g_grepop_res.n > 0; }
 
 void grepop_set_scope(int scope) {
     if (scope == GREPOP_SCOPE_SEL && g_grepop_selcount == 0) return;
@@ -510,11 +569,12 @@ void grepop_tick(void) {
         snprintf(s_seen_mask,  sizeof(s_seen_mask),  "%s", g_grepop_mask);
         s_seen_t = now;
     }
+    int opts_changed = s_run_case != g_grepop_case || s_run_word != g_grepop_word ||
+                       (s_run_query[0] && s_run_max_mb != g_grepop_max_mb);
     int changed = strcmp(s_run_query, g_grepop_query) != 0 || strcmp(s_run_mask, g_grepop_mask) != 0 ||
-                  s_run_case != g_grepop_case || s_run_word != g_grepop_word;
+                  opts_changed;
     if (changed) {
-        int settled = (now - s_seen_t >= GREPOP_DEBOUNCE_MS) ||
-                      s_run_case != g_grepop_case || s_run_word != g_grepop_word;
+        int settled = (now - s_seen_t >= GREPOP_DEBOUNCE_MS) || opts_changed;
         if (!g_grepop_query[0]) run_start();          // vide : on efface sans attendre
         else if (settled && s_set) run_start();       // l'ensemble peut encore grandir : tant mieux
         g_dirty = 1;   // on attend encore (pose) : revenir voir
@@ -566,10 +626,41 @@ void grepop_hit_reldir(int i, char *out, int cap) {
     } else snprintf(out, (size_t)cap, "%s", d);
 }
 
-void grepop_activate(int i) {
-    if (i < 0 || i >= g_grepop_res.n) return;
+void grepop_remember_dest(const char *dir) {
+    snprintf(s_last_dest, sizeof(s_last_dest), "%s", dir ? dir : "");
+}
+
+static void go_to_hit(int i) {
     snprintf(g_grepop_go_dir,  sizeof(g_grepop_go_dir),  "%s", grepop_hit_dir(i));
     snprintf(g_grepop_go_name, sizeof(g_grepop_go_name), "%s", grepop_hit_name(i));
     g_grepop_go_line = g_grepop_res.hits[i].line;
+    grepop_remember_dest(g_grepop_go_dir);
+}
+
+void grepop_activate(int i) {
+    if (i < 0 || i >= g_grepop_res.n) return;
+    go_to_hit(i);
     grepop_close();
+}
+
+int grepop_step(int dir) {
+    int n = g_grepop_res.n;
+    if (!grepop_has_results() || n <= 0) return 0;
+    int i = g_grepop_sel < 0 ? (dir > 0 ? 0 : n - 1) : (g_grepop_sel + (dir > 0 ? 1 : -1) + n) % n;
+    g_grepop_sel = i;
+    g_grepop_reveal = 1;
+    go_to_hit(i);
+    g_dirty = 1;
+    return 1;
+}
+
+void grepop_hist_pick(int i) {
+    if (i < 0 || i >= g_grepop_hist_n) return;
+    snprintf(g_grepop_query, sizeof(g_grepop_query), "%s", g_grepop_hist[i]);
+    ef_select_all(&g_grepop_ef, g_grepop_query);
+    g_grepop_hist_open = 0;
+    g_grepop_focus = 0;
+    // Pas d'anti-rebond : on a choisi, on ne tape pas (cf. grepop_tick).
+    snprintf(s_seen_query, sizeof(s_seen_query), "%s", g_grepop_query);
+    s_seen_t = -1e9;
 }

@@ -54,6 +54,9 @@ Command g_commands[] = {
     { "ui.goto",      STR_HAM_GOTO,      MODK_CTRL, 'P',                 cmd_app, CMDA_OPEN_GOTO },
     // Chercher dans le CONTENU des fichiers : le raccourci que tout le monde connait deja.
     { "search.content", STR_CMD_GREP,    MODK_CTRL | MODK_SHIFT, 'F',    cmd_app, CMDA_GREP_OPEN },
+    // Parcourir les resultats sans rouvrir le popup : la touche des editeurs de code.
+    { "search.content.next", STR_CMD_GREP_NEXT, 0,         VK_F8,        cmd_app, CMDA_GREP_NEXT },
+    { "search.content.prev", STR_CMD_GREP_PREV, MODK_SHIFT, VK_F8,       cmd_app, CMDA_GREP_PREV },
     // Espace seul reste a l'inspecteur (apercu integre) ; QuickLook, application tierce
     // optionnelle, prend Maj+Espace.
     { "file.quicklook", STR_CMD_QUICKLOOK, MODK_SHIFT, VK_SPACE,         cmd_app, CMDA_QUICKLOOK },
