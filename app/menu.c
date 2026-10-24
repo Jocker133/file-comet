@@ -595,6 +595,11 @@ void menu_move_cur(int dir) {
 }
 
 // Execute l'item `it` du menu. Renvoie 1 si le menu doit se FERMER, 0 s'il reste ouvert.
+// Le dossier ou colle le "Coller" du menu courant : retenu A L'OUVERTURE, car g_menu_path
+// n'est pas pose par tous les menus (il garderait alors celui du menu precedent).
+static char s_menu_paste_into[1024];
+char g_paste_dest[1024];
+
 int menu_activate(int it, int w) {
     if (it < 0 || it >= g_menu_count) return 1;
     MenuItem *mi = &g_menu_items[it];
@@ -647,6 +652,7 @@ int menu_activate(int it, int w) {
         menu_bg_sync_radios(); menu_reflatten(); g_dirty = 1;
         return 0;
     }
+    if (mi->action == ACT_PASTE) snprintf(g_paste_dest, sizeof(g_paste_dest), "%s", s_menu_paste_into);
     menu_action(mi->action);
     return 1;
 }
@@ -863,6 +869,8 @@ void menu_open_for_item(int ei, int w, int h) {
     g_menu_searchable = 1; g_menu_search[0] = 0; g_menu_cur = -1;   // palette de commandes : champ de recherche en haut
     MNode *last;
     menu_fill_shortcuts();
+    // Menu d'un DOSSIER : on y colle (un fichier, lui, n'a rien a recevoir : le dossier courant).
+    snprintf(s_menu_paste_into, sizeof(s_menu_paste_into), "%s", (g_menu_is_dir && g_menu_path[0]) ? g_menu_path : "");
 
     // CORBEILLE : ce qui s'y trouve n'est plus nulle part. On ne l'ouvre pas, on ne le copie
     // pas, aucun verbe du shell ne s'y applique par son chemin -- il n'existe plus. Deux
@@ -1122,6 +1130,7 @@ static void menu_bg_sync_radios(void) {
 }
 
 void menu_open_for_bg(int w, int h) {
+    s_menu_paste_into[0] = 0;   // le fond : on colle dans le dossier courant
     if (!g_menu_arena.base) g_menu_arena = arena_create(2 * 1024 * 1024);
     else                    arena_reset(&g_menu_arena);
     g_menu_nroots = 0;
@@ -1261,6 +1270,7 @@ void menu_open_for_bg(int w, int h) {
 // Menu contextuel dans la vue virtuelle "Ce PC" : agit sur un CHEMIN (lecteur "C:\" ou objet
 // shell "Ce PC"), pas sur une entree de liste. with_open=1 ajoute "Ouvrir" (navigation interne).
 void menu_open_for_drive(const char *path, int with_open, int w, int h) {
+    s_menu_paste_into[0] = 0;
     if (!g_menu_arena.base) g_menu_arena = arena_create(2 * 1024 * 1024);
     else                    arena_reset(&g_menu_arena);
     g_menu_nroots = 0;
@@ -1308,6 +1318,7 @@ void menu_open_for_drive(const char *path, int with_open, int w, int h) {
 // Menu de l'historique de navigation (ouvert au clic sur le chevron de la barre d'outils).
 // Liste la pile "precedent" du plus recent au plus ancien ; clic -> navigation vers le chemin.
 void menu_open_for_recent(Pane *pane, float mx, float my, int w, int h) {
+    s_menu_paste_into[0] = 0;
     int n = 0;
     for (int i = pane->back_n - 1; i >= 0 && n < MENU_MAX; i--, n++) {
         snprintf(g_menu_paths[n], sizeof(g_menu_paths[n]), "%s", pane->back[i]);
@@ -1329,6 +1340,7 @@ void menu_open_for_recent(Pane *pane, float mx, float my, int w, int h) {
 // bascules d'affichage rapides. Cinq blocs. Les bascules montrent leur etat par une CASE a
 // cocher et gardent le menu ouvert (traitees dans menu_activate) ; les actions le ferment.
 void menu_open_for_path(Pane *pane, float mx, float my, int w, int h) {
+    s_menu_paste_into[0] = 0;
     int n = 0;
     MenuItem *it;
     // Raccourcis : demandes a la table des commandes quand la commande existe (le libelle suit
@@ -1407,6 +1419,7 @@ void menu_open_for_path(Pane *pane, float mx, float my, int w, int h) {
 // Menu de selection de langue (ouvert au clic sur la ligne "Langue" de la sidebar).
 // Chaque item = nom natif de la langue + action ACT_LANG_BASE + index.
 void menu_open_for_lang(float mx, float my, int w, int h) {
+    s_menu_paste_into[0] = 0;
     int n = LANG_COUNT < MENU_MAX ? LANG_COUNT : MENU_MAX;
     for (int l = 0; l < n; l++)
         g_menu_items[l] = (MenuItem){ i18n_lang_label((Lang)l), ACT_LANG_BASE + l };

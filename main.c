@@ -6153,6 +6153,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
                 } else {
                     g_menu_tree = 0;
                     entry_abs_path(pane, flt[di], g_menu_path, sizeof(g_menu_path));
+                    g_menu_is_dir = r_is_dir;
                     menu_open_for_item(flt[di], w, h);
                 }
                 rclick_on_row = 1;
@@ -6178,6 +6179,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
             } else {
                 g_menu_tree = 0;
                 entry_abs_path(pane, flt[di], g_menu_path, sizeof(g_menu_path));
+                g_menu_is_dir = r_is_dir;
                 menu_open_for_item(flt[di], w, h);
             }
             menu_place(x_name + 60.0f, ry + row_h, w, h);   // sous la ligne, cote nom

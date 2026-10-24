@@ -521,6 +521,12 @@ void menu_action(int action) {
                 fileops_clipboard_set(paths, n, action == ACT_CUT, g_hwnd);
             break;
         case ACT_PASTE: {
+            // Destination : le dossier clique si "Coller" vient de SON menu (g_paste_dest, a
+            // usage unique), sinon le dossier courant.
+            char dst[1024];
+            snprintf(dst, sizeof(dst), "%s", g_paste_dest[0] ? g_paste_dest : P->dir);
+            int into_cur = !g_paste_dest[0] || _stricmp(g_paste_dest, P->dir) == 0;
+            g_paste_dest[0] = 0;
             // Dossier d'ARCHIVE : c'est nous qui ecrivons dans le zip (app/zipops.c). Elements
             // d'archive dans le presse-papier : c'est nous qui les extrayons (Couper = deplacer).
             {
@@ -529,20 +535,20 @@ void menu_action(int action) {
                 int cmove = 0, cn = fileops_clipboard_get(g_hwnd, &cp, &cmove);
                 int virt = 0;
                 for (int i = 0; i < cn && !virt; i++) virt = zipops_item(cp[i], zp_, sizeof(zp_), zi_, sizeof(zi_));
-                int into = cn > 0 && zipops_split(P->dir, zp_, sizeof(zp_), zi_, sizeof(zi_));
-                if (into)      zipops_add(P->dir, (const char *const *)cp, cn, cmove);
-                else if (virt) zipops_extract(P->dir, (const char *const *)cp, cn, cmove);
+                int into = cn > 0 && zipops_split(dst, zp_, sizeof(zp_), zi_, sizeof(zi_));
+                if (into)      zipops_add(dst, (const char *const *)cp, cn, cmove);
+                else if (virt) zipops_extract(dst, (const char *const *)cp, cn, cmove);
                 fileops_paths_free(cp, cn);
                 if (into || virt) break;
             }
             // Fichiers VIRTUELS (copies dans une session Bureau a distance, RustDesk, une piece
             // jointe...) : ils n'existent sur aucun disque d'ici, c'est nous qui les ecrivons.
-            if (!IsClipboardFormatAvailable(CF_HDROP) && dragdrop_paste_virtual(P->dir)) break;
+            if (!IsClipboardFormatAvailable(CF_HDROP) && dragdrop_paste_virtual(dst)) break;
             FopCtx c = {0};
             c.pane = g_active;
-            snprintf(c.dir, sizeof(c.dir), "%s", P->dir);
-            if (fileops_paste(P->dir, g_hwnd, &c)) {
-                if (P->search_mode) {
+            snprintf(c.dir, sizeof(c.dir), "%s", dst);
+            if (fileops_paste(dst, g_hwnd, &c)) {
+                if (P->search_mode && into_cur) {
                     // Le fichier est colle dans le dossier de depart de la recherche
                     // (search_root = P->dir), INVISIBLE dans la vue resultats. On QUITTE donc
                     // la recherche pour que le user voie le collage. Cette sortie est

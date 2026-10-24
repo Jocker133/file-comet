@@ -164,6 +164,10 @@ extern int   g_menu_target;        // entree (dans P->files) sur laquelle le men
 extern int   g_menu_tree;
 extern char  g_menu_path[1024];
 extern int   g_menu_is_dir;
+// Destination de "Coller" choisi DANS un menu (pose par menu_activate, lu puis vide par
+// l'action) : le DOSSIER clique, comme dans l'Explorateur. Vide = le dossier courant -- le
+// raccourci clavier, le menu du fond, et le menu d'un fichier.
+extern char  g_paste_dest[1024];
 extern int   g_menu_rename_idx;
 extern MenuItem g_menu_items[MENU_MAX];
 extern Arena g_menu_arena;
