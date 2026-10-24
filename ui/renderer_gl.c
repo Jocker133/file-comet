@@ -9,7 +9,7 @@
 // ECART CONNU AVEC LE BACKEND D3D11 : le blending GAMMA-CORRECT.
 // La version D3D11 (RENDERER_SRGB) presente sa cible en sRGB : le materiel convertit
 // sRGB <-> lineaire, les melanges alpha se calculent en LINEAIRE (physiquement juste), et
-// le shader linearise les couleurs de theme (pow 2.2) avant ecriture. Ici, les melanges se
+// le shader linearise les couleurs de theme (courbe sRGB) avant ecriture. Ici, les melanges se
 // font directement en sRGB. Consequence MESUREE (diff pixel des deux binaires sur la meme
 // vue) : les aplats sont identiques, l'ecart se concentre sur les bords ANTI-ALIASES
 // (glyphes, icones, filets) -- exactement la ou l'alpha intervient. ~4,6 % des pixels.

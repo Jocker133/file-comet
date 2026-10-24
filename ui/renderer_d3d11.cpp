@@ -34,9 +34,18 @@
 // 1 = blending GAMMA-CORRECT : la cible de rendu est vue en sRGB (le materiel convertit
 // lineaire <-> sRGB), les melanges alpha (survols, selections, ombres, anti-aliasing) se
 // calculent en LINEAIRE -- physiquement juste, degrades plus propres. Les couleurs des
-// themes restant des valeurs sRGB, le shader les linearise (pow 2.2) avant ecriture.
+// themes restant des valeurs sRGB, le shader les linearise avant ecriture -- avec la courbe
+// sRGB EXACTE, celle que le materiel applique au retour : une approximation (pow 2.2) ne se
+// compense pas a l'encodage et assombrissait les tons fonces (#17191A affiche #101213).
 // Mettre a 0 pour retrouver exactement l'ancien rendu (blending direct en sRGB).
 #define RENDERER_SRGB 1
+
+#if RENDERER_SRGB
+// La meme courbe que le shader (to_lin), pour la couleur d'effacement.
+static float srgb_to_lin(float c) {
+    return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f);
+}
+#endif
 
 // --- Etat global du backend (une seule fenetre, comme le backend GL) ---
 static ID3D11Device           *g_dev    = NULL;
@@ -115,7 +124,10 @@ static const char *HLSL_SRC =
 "Texture2D    u_thumbs  : register(t3);\n"   // atlas des miniatures de la vue grille
 "SamplerState samp0     : register(s0);\n"
 "#if SRGB\n"
-"float3 to_lin(float3 c) { return pow(abs(c), 2.2); }\n"   // couleurs de theme sRGB -> lineaire
+"float3 to_lin(float3 c) {\n"   // couleurs de theme sRGB -> lineaire (courbe exacte, cf. en tete)
+"    c = abs(c);\n"
+"    return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);\n"
+"}\n"
 "#else\n"
 "float3 to_lin(float3 c) { return c; }\n"
 "#endif\n"
@@ -625,7 +637,7 @@ void renderer_begin(int w, int h, float r, float g, float b, float a) {
     g_ctx->OMSetRenderTargets(1, &g_rtv, NULL);
 #if RENDERER_SRGB
     // La couleur de fond (theme) est une valeur sRGB ; la cible attend du lineaire.
-    float col[4] = { powf(r, 2.2f), powf(g, 2.2f), powf(b, 2.2f), a };
+    float col[4] = { srgb_to_lin(r), srgb_to_lin(g), srgb_to_lin(b), a };
 #else
     float col[4] = { r, g, b, a };
 #endif
