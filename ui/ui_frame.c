@@ -20,11 +20,24 @@ int   g_dirty         = 1;
 
 void (*ui_log)(const char *fmt, ...) = 0;
 
-float g_anim_dt      = 0.0f;
-int   g_anim_enabled = 1;
+float  g_anim_dt      = 0.0f;
+int    g_anim_enabled = 1;
+double g_anim_now_ms  = 0.0;
+static double s_wake_at = -1.0;   // instant absolu du reveil demande (-1 = aucun)
+
+void ui_wake_in(double ms) {
+    double at = g_anim_now_ms + (ms > 0.0 ? ms : 0.0);
+    if (s_wake_at < 0.0 || at < s_wake_at) s_wake_at = at;
+}
+double ui_wake_due_ms(double now_ms) {
+    if (s_wake_at < 0.0) return -1.0;
+    return s_wake_at > now_ms ? s_wake_at - now_ms : 0.0;
+}
 
 void ui_anim_tick(double now_ms) {
     static double prev = 0.0;   // un instant absolu : double, jamais float
+    g_anim_now_ms = now_ms;
+    s_wake_at = -1.0;
     g_anim_dt = (prev > 0.0) ? (float)((now_ms - prev) / 1000.0) : 0.0f;
     if (g_anim_dt > 0.1f) g_anim_dt = 0.1f;
     if (g_anim_dt < 0.0f) g_anim_dt = 0.0f;

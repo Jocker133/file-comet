@@ -43,6 +43,13 @@ extern int   g_anim_enabled;
 // appwin_clock_ms) : pose g_anim_dt. Borne a 0,1 s -- apres une pause, une animation reprend
 // la ou elle en etait au lieu de sauter a sa fin.
 void ui_anim_tick(double now_ms);
+extern double g_anim_now_ms;   // heure de la frame en cours (ms), posee par ui_anim_tick
+// REVEIL : un element qui change avec le TEMPS sans que rien d'autre ne bouge (un curseur qui
+// pulse) demande la frame suivante a l'heure voulue, au lieu de redessiner en continu -- au repos,
+// une frame par echeance, pas une par periode de la dalle. Oublie a chaque frame : qui veut encore
+// etre reveille le redemande. ui_wake_due_ms : ms avant le reveil demande, -1 si aucun.
+void   ui_wake_in(double ms);
+double ui_wake_due_ms(double now_ms);
 // Fait avancer *v vers `target` par lissage exponentiel (ease-out), au meme rythme quelle que
 // soit la cadence d'images. `speed` : constante de vitesse (1/s) ; `snap` : ecart sous lequel on
 // accroche la cible. Animations coupees : saut immediat. Renvoie 1 tant que ca bouge -- poser

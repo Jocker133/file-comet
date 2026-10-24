@@ -465,6 +465,8 @@ int appwin_run(HWND hwnd) {
             // et on redemande une frame en sortant : c'est elle qui decidera.
             DWORD tmo = 2000;
             double due = s_app.deadline_ms ? s_app.deadline_ms() : -1.0;
+            double uw  = ui_wake_due_ms(now);   // un element du kit anime dans le temps (curseur)
+            if (uw >= 0.0 && (due < 0.0 || uw < due)) due = uw;
             if (due >= 0.0 && due < (double)tmo) tmo = (DWORD)due + 1;
             // SCAN DIRECT (fenetre agrandie : l'ecran lit notre image sans passer par le bureau).
             // Un ecran a rafraichissement variable se cale alors sur nos Present, et au repos on
@@ -501,6 +503,7 @@ int appwin_run(HWND hwnd) {
             // une tant qu'elle est simplement EN ATTENTE ferait tourner la boucle a pleine
             // cadence pendant tout le delai -- exactement ce qu'on cherche a eviter.
             if (s_app.deadline_ms && s_app.deadline_ms() == 0.0) g_dirty = 1;
+            if (ui_wake_due_ms(appwin_clock_ms()) == 0.0) g_dirty = 1;
             // Reveil par l'horloge, rien a rendre : on represente. Un message en attente passe
             // d'abord (il peut demander une vraie frame) ; sans image gardee, on en rend une.
             if ((direct < 0 || s_vrr) && wr == WAIT_TIMEOUT && !g_dirty && !renderer_present_repeat()) g_dirty = 1;

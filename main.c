@@ -12220,6 +12220,15 @@ static const char *opt_drop_label(void *ud, int i) {
     return src == 1 ? g_themes[i].name : src == 2 ? g_opt_fonts[i] : i18n_lang_label((Lang)i);
 }
 
+// Hauteur de la carte des Options quand le filtre change le nombre de lignes : elle GLISSE vers
+// la nouvelle (le haut reste en place, le bas monte ou descend), lissage exponentiel. Mesure :
+// la moitie du chemin restant toutes les ~18 ms, fini en 130-180 ms. Le contenu, lui, change
+// d'un coup : c'est la carte qui devoile ou cache les lignes.
+#define OPT_H_SPEED 38.0f
+static float      g_opt_ph_a;     // hauteur affichee (animee)
+static float      g_opt_bar_a;    // opacite de la barre de defilement (fondu)
+static ScrollView g_opt_sv_last;  // derniere barre affichee : sert a son fondu de sortie
+
 static void draw_options_popup(const Theme *th, int w, int h) {
     if (!g_opt_open) return;
     Font *f = &g_menu_font;
@@ -12251,14 +12260,22 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     float content_h = (float)g_opt_vn * rowh;              // hauteur totale des lignes RETENUES
     float chrome    = pad + fieldh + 1.0f + 6.0f * dpi + 6.0f * dpi + footh + pad;   // + champ + filet
     float max_ph    = (float)h - 96.0f * dpi;              // la carte ne depasse pas l'ecran
-    float ph = chrome + content_h;
-    if (ph > max_ph) ph = max_ph;                           // trop de lignes -> liste defilante
+    float ph_t = chrome + content_h;                        // hauteur VISEE
+    if (ph_t > max_ph) ph_t = max_ph;                       // trop de lignes -> liste defilante
     float px = ((float)w - pw) * 0.5f;
-    float py = ((float)h - ph) * 0.5f; if (py < 32.0f * dpi) py = 32.0f * dpi;
+    // Ancree par le HAUT, a la place qu'elle a pleine : quand le filtre la raccourcit, seul son
+    // bas bouge -- recentree, elle sauterait vers le milieu a chaque lettre.
+    float py = ((float)h - max_ph) * 0.5f; if (py < 32.0f * dpi) py = 32.0f * dpi;
 
     float slide;
-    if (g_opt_open_t <= 0.0f)   // ouverture : les interrupteurs se posent sans glisser
-        for (int i = 0; i < OPT_N; i++) g_opt_sw_t[i] = -1.0f;
+    if (g_opt_open_t <= 0.0f) {   // ouverture : les interrupteurs se posent sans glisser, la
+        for (int i = 0; i < OPT_N; i++) g_opt_sw_t[i] = -1.0f;   // carte a sa taille d'emblee
+        g_opt_ph_a = ph_t;
+        g_opt_bar_a = 0.0f;
+    } else if (ui_anim(&g_opt_ph_a, ph_t, OPT_H_SPEED, 0.5f)) {
+        g_dirty = 1;
+    }
+    float ph = g_opt_ph_a;
     float ao = popup_open_anim(&g_opt_open_t, &slide);   // fondu + glissement (cf. popup_open_anim)
     py += slide;
     g_opt_rx = px; g_opt_ry = py; g_opt_rw = pw; g_opt_rh = ph;
@@ -12302,16 +12319,23 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     float rows_y0 = py + pad + fieldh + 1.0f + 6.0f * dpi;   // sous le champ et son filet
     float rows_y1 = py + ph - footh - pad * 0.5f - 6.0f * dpi;
     float vh = rows_y1 - rows_y0;
-    g_opt_rows_y0 = rows_y0; g_opt_rows_vh = vh;
+    // Fenetre des lignes une fois la carte ARRIVEE : c'est elle qui decide de la barre et des
+    // bornes du defilement. Pendant que la carte grandit, la fenetre animee est plus petite que
+    // le contenu sans qu'il y ait rien a faire defiler -- une barre n'y ferait que clignoter.
+    float vh_t = vh + (ph_t - ph);
+    g_opt_rows_y0 = rows_y0; g_opt_rows_vh = vh_t;
     if (g_opt_scroll_to_sel) {   // nav clavier : garder la ligne selectionnee visible
-        g_opt_scroll = scroll_reveal(g_opt_scroll, vh, (float)g_opt_sel * rowh, rowh);
+        g_opt_scroll = scroll_reveal(g_opt_scroll, vh_t, (float)g_opt_sel * rowh, rowh);
         g_opt_scroll_to_sel = 0;
     }
     // Barre de defilement (style CARTE) : bornes, glisser, clic sur la piste -- pas tant qu'une
     // liste de valeurs est ouverte par-dessus.
-    scroll_layout(&g_opt_sv, &SCROLL_CARD, &g_opt_scroll, px, rows_y0, pw, vh, content_h);
+    scroll_layout(&g_opt_sv, &SCROLL_CARD, &g_opt_scroll, px, rows_y0, pw, vh_t, content_h);
     if (g_opt_drop < 0) scroll_input(&g_opt_sv, &SCROLL_CARD);
     float sbw = g_opt_sv.has_bar ? scroll_gutter(&SCROLL_CARD) : 0.0f;   // largeur reservee a la barre
+    // La barre apparait et s'efface en fondu, au rythme de la carte.
+    if (g_opt_sv.has_bar) g_opt_sv_last = g_opt_sv;
+    if (ui_anim(&g_opt_bar_a, g_opt_sv.has_bar ? 1.0f : 0.0f, OPT_H_SPEED, 0.01f)) g_dirty = 1;
 
     int lang_fr = (i18n_get_lang() == LANG_FR);
     int   dis_tip = -1; float dis_tip_y = 0.0f;   // ligne inactive survolee (infobulle en fin de rendu)
@@ -12433,7 +12457,9 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     }
 
     // Barre de defilement dans la gouttiere de droite.
-    scroll_draw(&g_small_arena, th, &SCROLL_CARD, &g_opt_sv, ao, px, rows_y0, pw, vh, NULL);
+    if (g_opt_bar_a > 0.0f)   // la barre courante, ou la derniere pendant son fondu de sortie
+        scroll_draw(&g_small_arena, th, &SCROLL_CARD, g_opt_sv.has_bar ? &g_opt_sv : &g_opt_sv_last,
+                    ao * g_opt_bar_a, px, rows_y0, pw, vh, NULL);
 
     // Infobulle d'une ligne INACTIVE : dit POURQUOI elle l'est. Sans elle, une ligne grisee
     // est une impasse -- l'utilisateur voit un reglage qu'il ne peut pas toucher, sans motif.
