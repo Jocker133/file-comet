@@ -649,6 +649,7 @@ static int g_swap_media_tried = 0;
 static ID3D11Texture2D *g_keep = NULL;
 static UINT g_keep_w = 0, g_keep_h = 0;
 static long g_repeat_count = 0;
+static int  g_keep_forced = 0;   // garder aussi en composition (cf. renderer_keep_frames)
 
 static void present_mode_probe(void);   // definie plus bas, apres l'etat qu'elle sonde
 int renderer_direct_scanout(void) {
@@ -734,7 +735,7 @@ void renderer_present(void) {
     // En scan direct -- ou tant qu'on ne sait pas encore --, l'image part aussi dans la copie
     // gardee AVANT le Present : apres, le modele flip ne garantit plus le contenu du backbuffer.
     // En composition, rien n'est copie.
-    if (renderer_direct_scanout() != 0) keep_copy();
+    if (renderer_direct_scanout() != 0 || g_keep_forced) keep_copy();
     HRESULT hr = g_swap->Present(g_vsync ? 1 : 0, 0);   // 1 = attendre la synchro verticale (vsync)
     if (g_sim_loss == 1) { g_sim_loss = 0; hr = DXGI_ERROR_DEVICE_REMOVED; LOG("gpu: perte SIMULEE sur Present"); }
     if (hr_device_lost(hr))
@@ -744,6 +745,11 @@ void renderer_present(void) {
 }
 
 int renderer_device_lost(void) { return g_dev_lost; }
+
+void renderer_keep_frames(int on) {
+    g_keep_forced = on;
+    if (!on && renderer_direct_scanout() == 0) keep_drop();   // plus rien a representer
+}
 
 void renderer_set_vsync(int on) {
     g_vsync = on;

@@ -80,6 +80,10 @@ int  renderer_direct_scanout(void);
 // Represente la DERNIERE image telle quelle, sans rien redessiner (une copie GPU). 1 si une
 // image etait gardee ; 0 sinon, et il faut alors rendre une vraie frame.
 int  renderer_present_repeat(void);
+// Garder une copie de chaque image MEME en composition par le bureau (1), pour pouvoir la
+// representer : c'est le cas d'un pilote qui cale l'ecran sur une fenetre ordinaire (G-Sync
+// "fenetre"). 0 = seulement en scan direct, comme par defaut. Sans effet en GL.
+void renderer_keep_frames(int on);
 // Temps (ms) entre deux balayages de l'ecran qui porte la fenetre, MESURE en les attendant
 // (bloque le temps de deux balayages). C'est ce qui dit si un ecran a rafraichissement
 // variable s'est cale sur nous : au repos, l'intervalle s'allonge bien au-dela de la periode

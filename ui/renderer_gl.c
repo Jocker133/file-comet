@@ -474,6 +474,7 @@ void renderer_simulate_loss(int where) { (void)where; }   // pas de perte de dev
 // Pas de scan direct connu en GL : la composition du bureau fait le travail.
 int renderer_direct_scanout(void) { return 0; }
 int renderer_present_repeat(void) { return 0; }
+void renderer_keep_frames(int on) { (void)on; }
 double renderer_vblank_interval_ms(void) { return -1.0; }
 
 void renderer_draw(const Shape *shapes, int count, int screen_w, int screen_h) {

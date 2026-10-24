@@ -411,6 +411,8 @@ static double frame_period_ms(HWND hwnd) {
 int appwin_run(HWND hwnd) {
     double last_render = 0.0;
     int    s_vrr = 0;               // l'ecran suit nos Present : on represente
+    int    s_vrr_mode = 0;          // ce qu'on surveille : 1 scan direct, 2 composition au premier plan
+    int    s_vrr_logged = 0;        // verdict "stable" deja note pour ce mode
     double s_vrr_probe_t = 0.0;
     for (;;) {
         MSG msg;
@@ -484,16 +486,32 @@ int appwin_run(HWND hwnd) {
             // detecte. Le retour en composition remet tout a zero. Tant que le mode n'est PAS SU (DXGI ne repond qu'apres une
             // composition), on represente a faible cadence : c'est ce qui fait venir la reponse.
             const double PROBE_MS = 250.0, VRR_PROBE_MS = 3000.0;
+            //
+            // FENETRE ORDINAIRE, composee par le bureau : un pilote peut aussi y caler l'ecran
+            // (le "G-Sync fenetre" de NVIDIA traite toute application Direct3D au premier plan
+            // comme un jeu). Meme mesure, meme remede, mais seulement AU PREMIER PLAN : c'est la
+            // seule fenetre que le pilote suit, et ailleurs la mesure ne serait que du temps perdu
+            // (deux balayages attendus sur ce fil, toutes les VRR_PROBE_MS). Il faut alors aussi
+            // demander au rendu de garder chaque image (renderer_keep_frames) : en composition, il
+            // ne le fait pas. Changer de mode -- perdre le premier plan, passer en scan direct --
+            // remet tout a zero, et le verdict "stable" n'est note qu'une fois par mode.
             int direct = renderer_direct_scanout();
-            if (direct <= 0) s_vrr = 0;
-            else if (!s_vrr && now - s_vrr_probe_t >= VRR_PROBE_MS) {
+            int mode = direct > 0 ? 1 : (direct == 0 && GetForegroundWindow() == hwnd) ? 2 : 0;
+            if (mode != s_vrr_mode) {
+                if (s_vrr) { s_vrr = 0; renderer_keep_frames(0); }
+                s_vrr_mode = mode; s_vrr_logged = 0; s_vrr_probe_t = now;
+            }
+            if (mode && !s_vrr && now - s_vrr_probe_t >= VRR_PROBE_MS) {
                 s_vrr_probe_t = now;
                 double vb = renderer_vblank_interval_ms();
+                const char *where = mode == 1 ? "scan direct" : "fenetre composee";
                 if (vb > FRAME_MS * 2.0 + 4.0) {
                     s_vrr = 1;
-                    KLOG("gpu: l'ecran s'est cale sur nous (%.1f ms entre deux balayages, dalle a %.1f ms) : on represente a cadence fixe", vb, FRAME_MS);
-                } else {
-                    KLOG("gpu: scan direct, rafraichissement stable (%.1f ms entre deux balayages) : rien a faire", vb);
+                    if (mode == 2) renderer_keep_frames(1);
+                    KLOG("gpu: %s : l'ecran s'est cale sur nous (%.1f ms entre deux balayages, dalle a %.1f ms) : on represente a cadence fixe", where, vb, FRAME_MS);
+                } else if (!s_vrr_logged) {
+                    s_vrr_logged = 1;
+                    KLOG("gpu: %s, rafraichissement stable (%.1f ms entre deux balayages) : rien a faire", where, vb);
                 }
             }
             if (direct < 0 || s_vrr) {
