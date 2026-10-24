@@ -29,6 +29,7 @@
 #include "pool.h"
 #include "animframes.h"
 #include <stdint.h>
+#include <stdlib.h>    // atoi
 #include <wchar.h>
 #include <psapi.h>     // GetProcessMemoryInfo (pic de memoire engagee)
 
@@ -415,6 +416,46 @@ static void test_files_sort_by_name(void) {
     CHECK_STR(list.entries[idx[2]].name, "banana.txt");
     CHECK_STR(list.entries[idx[3]].name, "adam.txt");
     arena_destroy(&a);
+}
+
+// Tri NATUREL, comme l'Explorateur : symboles, puis nombres par valeur, puis lettres. Les deux
+// voies de tri (comparaison directe, cles precalculees au-dela de 5000 entrees) doivent concorder.
+static void test_files_sort_natural(void) {
+    static const char *want[] = { "_modele", "~projet", "=haut", "9 plan", "45 plan", "123 plan",
+                                  "alpha", "fichier2", "fichier10", "Zeta" };
+    enum { N = (int)(sizeof(want) / sizeof(want[0])) };
+    static const int shuffled[N] = { 7, 3, 9, 0, 5, 8, 1, 4, 6, 2 };
+    Arena a = arena_create(1 << 16);
+    FileList list;
+    list.count = N;
+    list.entries = arena_push_array(&a, FileEntry, N);
+    for (int i = 0; i < N; i++) set_entry(&list.entries[i], want[shuffled[i]], 0);
+    int idx[N];
+    for (int i = 0; i < N; i++) idx[i] = i;
+    files_sort_indices(&list, idx, N, SORT_NAME, 0);
+    for (int i = 0; i < N; i++) CHECK_STR(list.entries[idx[i]].name, want[i]);
+    arena_destroy(&a);
+
+    // Grande liste : la voie par cles. "n1" .. "n6000" melanges doivent ressortir dans l'ordre
+    // des nombres (en tri de texte, "n10" passerait avant "n2").
+    enum { M = 6000 };
+    Arena b = arena_create(1 << 20);
+    FileList big;
+    big.count = M;
+    big.entries = arena_push_array(&b, FileEntry, M);
+    char *names = (char *)arena_push(&b, (size_t)M * 8, 1);
+    int *bi = arena_push_array(&b, int, M);
+    for (int i = 0; i < M; i++) {
+        int v = (int)(((unsigned long long)i * 2654435761ull) % M) + 1;   // permutation de 1..M
+        snprintf(names + i * 8, 8, "n%d", v);
+        set_entry(&big.entries[i], names + i * 8, 0);
+        bi[i] = i;
+    }
+    files_sort_indices(&big, bi, M, SORT_NAME, 0);
+    int ok = 1;
+    for (int i = 0; i < M && ok; i++) ok = atoi(big.entries[bi[i]].name + 1) == i + 1;
+    CHECK(ok);
+    arena_destroy(&b);
 }
 
 static void test_files_sort_by_size(void) {
@@ -4181,6 +4222,7 @@ int main(void) {
 
     RUN_TEST(test_format_size);
     RUN_TEST(test_files_sort_by_name);
+    RUN_TEST(test_files_sort_natural);
     RUN_TEST(test_files_sort_by_size);
     RUN_TEST(test_files_sort_by_dates);
     RUN_TEST(test_extension);

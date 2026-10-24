@@ -13,12 +13,13 @@
 #include <string.h>   // strlen, strrchr
 
 // Comparaison de noms UTF-8 selon la langue de l'utilisateur (accents bien classes,
-// insensible a la casse). On convertit en UTF-16 pour CompareStringW.
+// insensible a la casse, nombres par valeur : cf. FILES_NAME_COLLATE). On convertit en UTF-16
+// pour CompareStringW.
 static int name_cmp(const char *a, const char *b) {
     wchar_t wa[768], wb[768];
     MultiByteToWideChar(CP_UTF8, 0, a, -1, wa, 768);
     MultiByteToWideChar(CP_UTF8, 0, b, -1, wb, 768);
-    int r = CompareStringW(LOCALE_USER_DEFAULT, NORM_IGNORECASE, wa, -1, wb, -1);
+    int r = CompareStringW(LOCALE_USER_DEFAULT, FILES_NAME_COLLATE, wa, -1, wb, -1);
     return r - 2;   // CSTR_LESS_THAN=1 -> -1, EQUAL=2 -> 0, GREATER=3 -> 1
 }
 
@@ -172,7 +173,7 @@ static int sort_by_name_keys(const FileList *list, int *indices, int count, int 
         if (MultiByteToWideChar(CP_UTF8, 0, list->entries[i].name, -1, wname, 768) <= 0)
             wname[0] = 0;
         // cchDest=0 -> nombre d'OCTETS requis pour la cle (SORTKEY ecrit des octets).
-        int klen = LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_SORTKEY | NORM_IGNORECASE, wname, -1, NULL, 0);
+        int klen = LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_SORTKEY | FILES_NAME_COLLATE, wname, -1, NULL, 0);
         if (klen <= 0) klen = 1;
         if (pos + (size_t)klen > cap) {
             size_t ncap = cap * 2;
@@ -182,7 +183,7 @@ static int sort_by_name_keys(const FileList *list, int *indices, int count, int 
                        g_sk_blob = NULL; g_sk_off = NULL; g_sk_len = NULL; return 0; }
             g_sk_blob = nb; cap = ncap;
         }
-        LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_SORTKEY | NORM_IGNORECASE, wname, -1,
+        LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_SORTKEY | FILES_NAME_COLLATE, wname, -1,
                      (wchar_t *)(g_sk_blob + pos), klen);
         g_sk_off[i] = pos; g_sk_len[i] = klen; pos += (size_t)klen;
     }

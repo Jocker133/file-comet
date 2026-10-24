@@ -139,6 +139,12 @@ void files_path_join(char *out, int out_size, const char *dir, const char *name)
 
 // Remonte d'un cran dans le chemin (modifie `path` en place). S'arrete a la racine.
 void files_path_up(char *path);
+// Collation des NOMS, partout ou l'on trie par nom (comparaison directe ET cles LCMAP_SORTKEY :
+// les deux chemins doivent donner le meme ordre). Celle de l'Explorateur : regles de la langue
+// de l'utilisateur, sans casse, et les NOMBRES compares par leur valeur ("fichier2" avant
+// "fichier10"). Les symboles (_ ~ = ! #...) passent avant les chiffres, eux-memes avant les
+// lettres : c'est ce qui permet de garder un "_modele" ou un "~projet" en tete de liste.
+#define FILES_NAME_COLLATE (NORM_IGNORECASE | SORT_DIGITSASNUMBERS)
 // Forme CANONIQUE d'un chemin venu de l'exterieur (ligne de commande, saisie, session) : '/'
 // -> '\', separateurs doubles fusionnes (les deux de tete d'un chemin reseau gardes), pas de
 // '\' final sauf a la racine d'un lecteur ("C:" -> "C:\"). Les vues virtuelles ("::...") et

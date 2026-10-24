@@ -207,7 +207,7 @@ static void search_emit(SearchCtx *c, const wchar_t *wname, const char *nameu8, 
     // NB : pour LCMAP_SORTKEY, cchDest est en OCTETS et la destination recoit des octets
     // (le prototype wchar_t* de l'API est historique).
     unsigned char kscratch[1024];
-    int klen = LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_SORTKEY | NORM_IGNORECASE, wname, -1,
+    int klen = LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_SORTKEY | FILES_NAME_COLLATE, wname, -1,
                             (wchar_t *)kscratch, (int)sizeof(kscratch));
     unsigned char *kr;
     if (klen > 0) {          // cas chaud : la cle tient dans le scratch -> memcpy dans l'arene
@@ -215,12 +215,12 @@ static void search_emit(SearchCtx *c, const wchar_t *wname, const char *nameu8, 
         memcpy(kr, &klen, sizeof(int));
         memcpy(kr + sizeof(int), kscratch, (size_t)klen);
     } else {                 // deborde (ERROR_INSUFFICIENT_BUFFER) : mesurer puis remplir (rare)
-        klen = LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_SORTKEY | NORM_IGNORECASE, wname, -1, NULL, 0);
+        klen = LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_SORTKEY | FILES_NAME_COLLATE, wname, -1, NULL, 0);
         if (klen <= 0) klen = 1;
         kr = (unsigned char *)arena_push(&wl->keys_arena, sizeof(int) + (size_t)klen, _Alignof(int));
         memcpy(kr, &klen, sizeof(int));
         kr[sizeof(int)] = 0;   // si le remplissage echoue aussi : cle d'un octet nul, deterministe
-        LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_SORTKEY | NORM_IGNORECASE, wname, -1,
+        LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_SORTKEY | FILES_NAME_COLLATE, wname, -1,
                      (wchar_t *)(kr + sizeof(int)), klen);
     }
     unsigned char **kp = arena_push_struct(&wl->keyp_arena, unsigned char *);
