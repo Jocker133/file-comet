@@ -136,10 +136,12 @@ static int index_cmp(const void *pa, const void *pb) {
     return g_sort_desc ? -c : c;
 }
 
-// --- Tri par nom rapide pour les GRANDES listes (recherche recursive) ---
+// --- Tri par nom : par CLES ---
 // On precalcule une CLE DE TRI binaire par entree (LCMapStringW/LCMAP_SORTKEY), puis on
-// compare par memcmp. Ca remplace des millions d'appels CompareStringW (O(n log n), tres
-// lents, qui gelaient l'UI a la fin d'une grosse recherche) par O(n) appels + un tri memcmp.
+// compare par memcmp : n appels NLS au lieu de ~n log n (CompareStringW a chaque comparaison).
+// Mesure, nombres compares par valeur : 1,7 ms contre 3,9 sur les 4969 noms de System32,
+// 46 ms contre 210 sur 100 000 noms -- plus rapide, meme, qu'une comparaison naturelle ecrite
+// a la main en ASCII (2,5 et 150 ms). D'ou les cles pour TOUTE liste, sans seuil de taille.
 static unsigned char *g_sk_blob;   // toutes les cles concatenees
 static size_t        *g_sk_off;    // offset (dans g_sk_blob) de la cle, par index d'entree
 static int           *g_sk_len;    // longueur (octets) de la cle, par index d'entree
@@ -195,8 +197,10 @@ static int sort_by_name_keys(const FileList *list, int *indices, int count, int 
 }
 
 void files_sort_indices(const FileList *list, int *indices, int count, SortCol col, int desc) {
-    // Grandes listes triees par nom : voie rapide par cles (sinon CompareStringW gele l'UI).
-    if (col == SORT_NAME && count > 5000 && sort_by_name_keys(list, indices, count, desc))
+    // Par nom : les cles, quelle que soit la taille. La comparaison directe (index_cmp) ne sert
+    // plus qu'en repli si l'allocation des cles echoue, et a departager les ex aequo des autres
+    // colonnes.
+    if (col == SORT_NAME && count > 1 && sort_by_name_keys(list, indices, count, desc))
         return;
     g_sort_list = list;
     g_sort_key  = col;

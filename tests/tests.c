@@ -418,8 +418,8 @@ static void test_files_sort_by_name(void) {
     arena_destroy(&a);
 }
 
-// Tri NATUREL, comme l'Explorateur : symboles, puis nombres par valeur, puis lettres. Les deux
-// voies de tri (comparaison directe, cles precalculees au-dela de 5000 entrees) doivent concorder.
+// Tri NATUREL, comme l'Explorateur : symboles, puis nombres par valeur, puis lettres, sur une
+// petite liste comme sur une grande (les deux passent par les cles de tri).
 static void test_files_sort_natural(void) {
     static const char *want[] = { "_modele", "~projet", "=haut", "9 plan", "45 plan", "123 plan",
                                   "alpha", "fichier2", "fichier10", "Zeta" };
@@ -436,8 +436,8 @@ static void test_files_sort_natural(void) {
     for (int i = 0; i < N; i++) CHECK_STR(list.entries[idx[i]].name, want[i]);
     arena_destroy(&a);
 
-    // Grande liste : la voie par cles. "n1" .. "n6000" melanges doivent ressortir dans l'ordre
-    // des nombres (en tri de texte, "n10" passerait avant "n2").
+    // Grande liste : "n1" .. "n6000" melanges doivent ressortir dans l'ordre des nombres (en
+    // tri de texte, "n10" passerait avant "n2").
     enum { M = 6000 };
     Arena b = arena_create(1 << 20);
     FileList big;
