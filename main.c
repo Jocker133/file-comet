@@ -11765,7 +11765,7 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
                 const char *sc = e->sc;
                 if (bind_i >= 0) {
                     if (g_rebind_cmd == bind_i)
-                        sc = (i18n_get_lang() == LANG_FR) ? "Appuyez sur une touche" : "Press a key";
+                        sc = tr(STR_KEY_PRESS);
                     else {
                         command_shortcut(&g_commands[bind_i], scbuf, sizeof(scbuf));
                         sc = scbuf[0] ? scbuf : "+";
@@ -11836,7 +11836,7 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
                         int other = command_conflicts(bind_i);
                         char tipb[160];
                         snprintf(tipb, sizeof(tipb), "%s %s",
-                                 (i18n_get_lang() == LANG_FR) ? "En conflit avec :" : "Conflicts with:",
+                                 tr(STR_KEY_CONFLICT),
                                  tr(g_commands[other].label));
                         float tw2 = font_text_width(&g_menu_font, tipb) + 16.0f * dpi, th3 = lh + 8.0f * dpi;
                         float tx2 = kcx1 - tw2; if (tx2 < px + 8.0f) tx2 = px + 8.0f;
@@ -12579,7 +12579,6 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     if (g_opt_sv.has_bar) g_opt_sv_last = g_opt_sv;
     if (ui_anim(&g_opt_bar_a, g_opt_sv.has_bar ? 1.0f : 0.0f, OPT_H_SPEED, 0.01f)) g_dirty = 1;
 
-    int lang_fr = (i18n_get_lang() == LANG_FR);
     int   tip_key = -1; float tip_y = 0.0f; StrId tip_str = STR_COUNT;   // infobulle (dessinee apres la boucle)
     for (int k = 0; k < g_opt_vn; k++) {
         int i = g_opt_vis[k];                                  // ligne REELLE dans la table
@@ -12771,8 +12770,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     { Color sl = th->text_faint; sl.a = 0.22f;
       push_rect(&g_small_arena, px + 1.0f, footy0, pw - 2.0f, 1.0f, COL(goa(sl, ao)), 0, px, py, pw, ph); }
     {
-        const char *hint = lang_fr ? "Haut/Bas naviguer  ·  Gauche/Droite modifier  ·  Échap fermer"
-                                   : "Up/Down navigate  ·  Left/Right change  ·  Esc close";
+        const char *hint = tr(STR_OPT_HINT);
         float tw3 = font_text_width(f, hint);
         font_emit_text(&g_small_arena, f, hint, px + (pw - tw3) * 0.5f, footy0 + (footh - lh) * 0.5f + 2.0f * dpi,
                        COL(goa(th->text_faint, ao)), px, py, pw, ph);
@@ -14232,7 +14230,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                         if (on_trash) { g_bm_confirm = 1; g_bm_confirm_idx = bi; g_bm_confirm_x = trx; g_bm_confirm_y = sy + row_h;
                                        focus_set(FOC_BM_YES); }   // Entree confirme, comme un clic sur "Oui"
                         else if (g_bm_dead[bi])   // mort : pas de navigation (la poubelle reste active)
-                            toast((i18n_get_lang() == LANG_FR) ? "Emplacement introuvable" : "Location not found");
+                            toast(tr(STR_LOC_NOT_FOUND));
                         else          snprintf(g_nav_path, sizeof(g_nav_path), "%s", b->path);
                     }
                     sy += row_h;

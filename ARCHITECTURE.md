@@ -278,7 +278,7 @@ Files that are **already self-contained** (one concept = one file):
 | `icons.c/.h` | System (shell) icon atlas; per-file icons. |
 | `places.c/.h` | Sidebar shortcuts (known folders, drives). |
 | `theme.c/.h` | Color palettes. |
-| `i18n.c/.h` | Translations (14 languages), plural forms (`trn`). |
+| `i18n.c/.h` | Translations (31 languages; Arabic, Hebrew and Persian as text only, the layout is not mirrored), plural forms (`trn`, up to 6 forms), regional variants detected from the full LANGID (Traditional Chinese, Brazilian Portuguese). |
 | `shellmenu.c/.h` | Windows context menu (shell verbs, submenus). |
 | `inspector.c/.h` | Preview pane (Space bar): WIC image decoding → preview texture (shape mode 4), procedural transparency checkerboard (mode 5), fit/1:1/fill zoom + % badge, auto/right/bottom placement with draggable divider, and a 2-level info card (basic + full shell property store). Plays animated images and videos (below). |
 | `animframes.c/.h` | Animated images, pure part (unit-tested): WebP animation container parsing, single-frame WebP rebuild, frame compositing (blend / replace / GIF binary transparency), disposal, rotation. |

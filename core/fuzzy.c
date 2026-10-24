@@ -28,7 +28,17 @@ static u32 fz_lower(u32 c) {
     if ((c >= 0x41 && c <= 0x5A) || (c >= 0xC0 && c <= 0xD6) || (c >= 0xD8 && c <= 0xDE) ||
         (c >= 0x410 && c <= 0x42F)) return c + 0x20;
     if (c >= 0x400 && c <= 0x40F) return c + 0x50;
-    if (!(c & 1) && ((c >= 0x100 && c < 0x180) || (c >= 0x460 && c < 0x530) ||
+    // Grec : majuscules simples (0x3A2 n'existe pas), puis celles a accent tonique.
+    if (c >= 0x391 && c <= 0x3A9 && c != 0x3A2) return c + 0x20;
+    if (c == 0x386) return 0x3AC;
+    if (c >= 0x388 && c <= 0x38A) return c + 0x25;
+    if (c == 0x38C) return 0x3CC;
+    if (c == 0x38E || c == 0x38F) return c + 0x3F;
+    // Paires (majuscule paire, minuscule impaire) : latin etendu A, s/t a virgule du roumain,
+    // latin etendu additionnel (vietnamien), cyrillique etendu.
+    if (!(c & 1) && ((c >= 0x100 && c < 0x180) || (c >= 0x218 && c < 0x21C) ||
+                     (c >= 0x1E00 && c < 0x1E96) || (c >= 0x1EA0 && c < 0x1F00) ||   // 1E96-1E9F : hors paires
+                     (c >= 0x460 && c < 0x530) ||
                      (c >= 0xA640 && c < 0xA66E) || (c >= 0xA680 && c < 0xA69C))) return c + 1;
     return c;
 }

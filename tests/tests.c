@@ -1857,6 +1857,26 @@ static void test_i18n_plural(void) {
     for (int i = 0; i < (int)(sizeof(pl) / sizeof(pl[0])); i++) CHECK_EQ(i18n_plural_form(LANG_PL, pl[i][0]), pl[i][1]);
     CHECK_EQ(i18n_plural_form(LANG_JA, 5), 0); CHECK_EQ(i18n_plural_form(LANG_ZH, 1), 0);
     CHECK_EQ(i18n_plural_form(LANG_TR, 5), 0);   // "5 dosya" : singulier apres un nombre
+    // Tcheque 1 | 2-4 | reste ; roumain 1 | 0, 2-19, x01-x19 | 20+ ; hebreu 1 | 2 | reste.
+    static const int cs[][2] = { {1,0},{2,1},{4,1},{0,2},{5,2},{22,2} };
+    for (int i = 0; i < (int)(sizeof(cs) / sizeof(cs[0])); i++) CHECK_EQ(i18n_plural_form(LANG_CS, cs[i][0]), cs[i][1]);
+    static const int ro[][2] = { {1,0},{0,1},{2,1},{19,1},{20,2},{100,2},{101,1},{119,1},{120,2} };
+    for (int i = 0; i < (int)(sizeof(ro) / sizeof(ro[0])); i++) CHECK_EQ(i18n_plural_form(LANG_RO, ro[i][0]), ro[i][1]);
+    static const int he[][2] = { {1,0},{2,1},{0,2},{3,2},{20,2} };
+    for (int i = 0; i < (int)(sizeof(he) / sizeof(he[0])); i++) CHECK_EQ(i18n_plural_form(LANG_HE, he[i][0]), he[i][1]);
+    // Arabe : 0 | 1 | 2 | 3-10 | 11-99 | 100+ (lus sur les deux derniers chiffres : 103 comme 3).
+    static const int ar[][2] = { {0,0},{1,1},{2,2},{3,3},{10,3},{11,4},{99,4},{100,5},{102,5},{103,3},{111,4} };
+    for (int i = 0; i < (int)(sizeof(ar) / sizeof(ar[0])); i++) CHECK_EQ(i18n_plural_form(LANG_AR, ar[i][0]), ar[i][1]);
+    CHECK_EQ(i18n_plural_form(LANG_PT_BR, 0), 0); CHECK_EQ(i18n_plural_form(LANG_HI, 1), 0);
+    CHECK_EQ(i18n_plural_form(LANG_HI, 2), 1);    CHECK_EQ(i18n_plural_form(LANG_VI, 7), 0);
+    // Variantes regionales : la sous-langue choisit la table.
+    CHECK_EQ(i18n_lang_from_langid_full(0x0404), LANG_ZH_TW);   // zh-TW
+    CHECK_EQ(i18n_lang_from_langid_full(0x0C04), LANG_ZH_TW);   // zh-HK
+    CHECK_EQ(i18n_lang_from_langid_full(0x0804), LANG_ZH);      // zh-CN
+    CHECK_EQ(i18n_lang_from_langid_full(0x0416), LANG_PT_BR);   // pt-BR
+    CHECK_EQ(i18n_lang_from_langid_full(0x0816), LANG_PT);      // pt-PT
+    CHECK_EQ(i18n_lang_from_langid_full(0x0401), LANG_AR);      // ar-SA
+    CHECK_EQ(i18n_lang_from_langid_full(0x040D), LANG_HE);      // he-IL
 
     Lang saved = i18n_get_lang();
     i18n_set_lang(LANG_RU);
@@ -1870,8 +1890,10 @@ static void test_i18n_plural(void) {
     static const StrId ids[] = { STR_EMPTY_HIDDEN, STR_SEL_ITEMS, STR_SEL_FOLDERS, STR_SEL_FILES, STR_SEL_MORE };
     for (int l = 0; l < LANG_COUNT; l++) {
         i18n_set_lang((Lang)l);
-        int want = (l == LANG_PL || l == LANG_RU || l == LANG_UK) ? 3
-                 : (l == LANG_ZH || l == LANG_JA || l == LANG_KO || l == LANG_TR) ? 1 : 2;
+        int want = (l == LANG_PL || l == LANG_RU || l == LANG_UK || l == LANG_CS || l == LANG_RO || l == LANG_HE) ? 3
+                 : (l == LANG_AR) ? 6
+                 : (l == LANG_ZH || l == LANG_JA || l == LANG_KO || l == LANG_TR || l == LANG_VI || l == LANG_ID ||
+                    l == LANG_TH || l == LANG_ZH_TW) ? 1 : 2;
         for (int k = 0; k < (int)(sizeof(ids) / sizeof(ids[0])); k++) {
             const char *s = tr(ids[k]);
             int forms = 1, pct = 0;

@@ -26,6 +26,23 @@ typedef enum {
     LANG_JA,
     LANG_KO,
     LANG_TR,
+    LANG_CS,
+    LANG_SV,
+    LANG_DA,
+    LANG_NB,
+    LANG_FI,
+    LANG_HU,
+    LANG_RO,
+    LANG_EL,
+    LANG_VI,
+    LANG_ID,
+    LANG_TH,
+    LANG_HI,
+    LANG_ZH_TW,   // chinois TRADITIONNEL (Taiwan)
+    LANG_PT_BR,   // portugais du Bresil (LANG_PT = Portugal)
+    LANG_AR,      // ecrites de droite a gauche : texte seulement, interface NON miroir
+    LANG_HE,
+    LANG_FA,
     LANG_COUNT
 } Lang;
 
@@ -137,7 +154,7 @@ typedef enum {
     STR_GREP_EXCL_FONTS,
     // Menu du fond de dossier (structure : sous-menus par categorie)
     STR_MENU_SORTBY, STR_MENU_GROUPBY, STR_MENU_NEW, STR_MENU_NONE,
-    STR_MENU_FOLDER, STR_MENU_SHORTCUT, STR_NEW_PREFIX,
+    STR_MENU_FOLDER, STR_MENU_SHORTCUT, STR_NEW_FMT,
     // Options et palette de commandes : libelles et descriptions. Ils vivaient EN DUR dans
     // leurs tables, anglais et francais cote a cote -- une forme qui ne peut pas contenir une
     // troisieme langue. Ils passent par la table comme tout le reste.
@@ -259,6 +276,11 @@ typedef enum {
     STR_OPTN_SCHEME, STR_OPTN_INACTIVE_OPACITY, STR_OPTN_LONGPATHS,
     // Calcul de taille A LA DEMANDE (Alt+R, ou clic sur un "--").
     STR_CMDA_FOLDER_STATS,
+    // Noms des langues ajoutees en meme temps que leurs tables (cf. i18n_lang_label).
+    STR_LANGNAME_CS, STR_LANGNAME_SV, STR_LANGNAME_DA, STR_LANGNAME_NB, STR_LANGNAME_FI, STR_LANGNAME_HU, STR_LANGNAME_RO, STR_LANGNAME_EL, STR_LANGNAME_VI,
+    STR_LANGNAME_ID, STR_LANGNAME_TH, STR_LANGNAME_HI, STR_LANGNAME_ZH_TW, STR_LANGNAME_PT_BR, STR_LANGNAME_AR, STR_LANGNAME_HE, STR_LANGNAME_FA,
+    // Textes qui etaient ecrits en dur en francais / anglais dans le code.
+    STR_OPT_HINT, STR_KEY_PRESS, STR_KEY_CONFLICT, STR_LOC_NOT_FOUND,
     STR_COUNT
 } StrId;
 
@@ -293,6 +315,9 @@ const char *trn(StrId id, int n);
 
 // Mappe un PRIMARYLANGID Windows vers notre Lang. Pure (testable sans Win32).
 Lang i18n_lang_from_langid(unsigned short primary_langid);
+// Meme chose a partir du LANGID COMPLET : distingue en plus les variantes qui ont leur propre
+// table (chinois traditionnel, portugais du Bresil). C'est ce que lit i18n_detect_default.
+Lang i18n_lang_from_langid_full(unsigned short langid);
 
 // Detecte la langue par defaut depuis la locale UI Windows (appelle le systeme).
 Lang i18n_detect_default(void);

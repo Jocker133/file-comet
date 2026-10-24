@@ -348,7 +348,7 @@ void create_new_from_template(int idx) {
         return;
     }
     char stem[256];
-    snprintf(stem, sizeof(stem), "%s %s", tr(STR_NEW_PREFIX), g_shellnew_label[idx]);
+    snprintf(stem, sizeof(stem), tr(STR_NEW_FMT), g_shellnew_label[idx]);   // "Nouveau %s" : l'ordre est celui de la langue
 
     char name[768], path[1024];
     int n = 1;
