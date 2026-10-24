@@ -737,20 +737,6 @@ static int mouse_over_colpanel(void) {
            g_mouse_y >= g_colpanel_y && g_mouse_y < g_colpanel_y + g_colpanel_h;
 }
 
-// EXTENSION D'UNE PLAGE A LA POIGNEE. Le crochet a des bouts ; un aplat n'en avait pas. Sa
-// forme devient donc une prise : on attrape une extremite et on tire, comme le bord d'une
-// colonne. L'apparence et le geste disent la meme chose, ce qui est le signe d'une bonne
-// commande -- et c'est ce qui justifie le crochet mieux que n'importe quel argument visuel.
-//
-// La poignee vit sur la FRONTIERE entre deux lignes, dans la largeur du crochet, et nulle part
-// ailleurs : sur le corps de la ligne, tirer deplace le fichier, comme avant. Cinq pixels de
-// haut -- plus, elle mangerait le deplacement ; moins, on ne la trouverait pas.
-static int   g_selrun_drag  = 0;    // extension en cours
-static int   g_selrun_pane  = -1;
-static int   g_selrun_fixed = 0;    // extremite qui NE bouge pas
-static int   g_selrun_lo = 0, g_selrun_hi = -1;   // plage actuellement peinte
-static int   g_selrun_hot   = 0;    // poignee sous le curseur cette image -> curseur de taille
-
 static int   g_lockpop_open = 0;
 // Derniere ligne DESIGNEE, qui n'est pas la derniere ligne survolee : le curseur qui ressort du
 // popup ne desdesigne rien. Sinon la barre revenait a la ligne courante des qu'on effleurait le
@@ -842,8 +828,6 @@ static void  refresh_pane(int idx);
 
 static void  hist_phrase(const UndoInfo *u, char *out, int cap);
 static void  hist_when(double when, char *out, int cap);
-
-static void  selrun_paint(Pane *p, int lo, int hi, int on);
 
 // --- BANDEAU DE PASTILLES DU BAS ---------------------------------------------------------------
 // Le portrait du dossier : ce qu'il contient, par nature, avec les comptes exacts. Seules les
@@ -2519,12 +2503,6 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (g_activate_pending == WM_LBUTTONDOWN) { g_activate_pending = 0; SetForegroundWindow(hwnd); }
             fc_popup_title_resolve(hwnd);   // appui dans la bande de titre qui n'a pas pris la fenetre (onglets)
             g_fdrag_arm = 0;   // press sur une ligne relache sans mouvement : simple clic
-            if (g_selrun_drag) {   // fin de l'extension d'une plage (deja peinte, image par image)
-                g_selrun_drag = 0; g_selrun_pane = -1;
-                ReleaseCapture();
-                g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
-            }
             if (g_cbsweep_on) {   // fin du balayage de selection (la selection est deja posee)
                 cbsweep_end();
                 ReleaseCapture();
@@ -2838,10 +2816,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     SetCursor(LoadCursor(NULL, dn->dir == SPLIT_V ? IDC_SIZEWE : IDC_SIZENS));
                     return TRUE;
                 }
-                // (Pas appwin_hover_cursor : la poignee de selection s'intercale entre le champ
-                // texte, prioritaire, et le lien.)
                 if (g_hover_text) { SetCursor(LoadCursor(NULL, IDC_IBEAM)); return TRUE; }
-                if (g_selrun_hot || g_selrun_drag) { SetCursor(LoadCursor(NULL, IDC_SIZENS)); return TRUE; }
                 if (g_hover_link) { SetCursor(LoadCursor(NULL, IDC_HAND)); return TRUE; }
                 // La barre d'onglets (onglets ET zone vide) garde la fleche STANDARD : on laisse
                 // tomber sur le curseur par defaut de la fenetre (pas de SIZEALL ; le glissement
@@ -6112,62 +6087,6 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         int hovered = mouse_in_list && g_mouse_x < list_x + row_w &&
                       g_mouse_y >= ry && g_mouse_y < ry + row_h;
 
-        // --- Poignee d'extension de plage (cf. g_selrun_drag) ---
-        // Le test porte sur la frontiere HAUTE de cette ligne, donc sur le couple (di-1, di).
-        // Une frontiere n'est une poignee que si la selection change d'etat en la traversant :
-        // au milieu d'une plage il n'y a rien a attraper.
-        if (mouse_in_list && !g_selrun_drag && !g_marq_on && !g_rename_active) {
-            // La poignee, c'est le CROCHET DE GAUCHE : son montant et ses retours (3 + 11 px), a
-            // six pixels de part et d'autre de la frontiere. Sur toute la largeur de la ligne, le
-            // curseur de taille surgissait des qu'on effleurait le haut d'une ligne choisie -- au
-            // milieu d'un nom, la ou l'on veut cliquer ou glisser le fichier. Les autres facons
-            // d'etendre une selection (Ctrl, Maj, le lasso) ne passent pas par ici.
-            float cx0 = list_x, ckw = (3.0f + 3.0f + 11.0f) * g_dpi_scale;
-            int in_x = g_mouse_x >= (int)cx0 && g_mouse_x < (int)(cx0 + ckw);
-            int in_y = (float)g_mouse_y >= ry - 6.0f * g_dpi_scale &&
-                       (float)g_mouse_y <  ry + 6.0f * g_dpi_scale;
-            if (in_x && in_y) {
-                FileEntry *up = pane_disp_entry(pane, di - 1);
-                int up_sel = up && up->selected, dn_sel = e && e->selected;
-                if (up_sel != dn_sel) {
-                    g_selrun_hot = 1;
-                    if (g_click) {
-                        // Le bout qui bouge est celui qui touche la frontiere ; le bout FIXE est
-                        // l'autre extremite de la plage, qu'on va chercher de proche en proche.
-                        int moving = up_sel ? di - 1 : di;
-                        int step   = up_sel ? -1 : +1;
-                        int fixed  = moving;
-                        for (;;) {
-                            FileEntry *nx = pane_disp_entry(pane, fixed + step);
-                            if (!nx || !nx->selected) break;
-                            fixed += step;
-                        }
-                        g_selrun_drag  = 1;
-                        g_selrun_pane  = (int)(pane - g_tabs);
-                        g_selrun_fixed = fixed;
-                        g_selrun_lo    = fixed < moving ? fixed : moving;
-                        g_selrun_hi    = fixed < moving ? moving : fixed;
-                        g_click = 0; click_on_row = 1;
-                        SetCapture(g_hwnd);
-                    }
-                }
-            }
-        }
-        // Pendant le glissement : la plage va du bout fixe a la ligne survolee. On ne repeint que
-        // la DIFFERENCE -- les autres plages de la selection ne doivent pas bouger d'un pouce.
-        if (g_selrun_drag && g_selrun_pane == (int)(pane - g_tabs) && hovered) {
-            int nlo = g_selrun_fixed < di ? g_selrun_fixed : di;
-            int nhi = g_selrun_fixed < di ? di : g_selrun_fixed;
-            if (nlo != g_selrun_lo || nhi != g_selrun_hi) {
-                if (nlo > g_selrun_lo) selrun_paint(pane, g_selrun_lo, nlo - 1, 0);
-                if (nhi < g_selrun_hi) selrun_paint(pane, nhi + 1, g_selrun_hi, 0);
-                selrun_paint(pane, nlo, nhi, 1);
-                g_selrun_lo = nlo; g_selrun_hi = nhi;
-                pane->selected = di; pane->anchor = g_selrun_fixed;
-                g_sel_gen++;
-                g_dirty = 1;
-            }
-        }
         // Balayage en cours : la bande va de la ligne PRESSEE a celle-ci. On la recalcule en
         // entier plutot que d'ajouter la seule ligne survolee -- c'est ce qui permet de
         // RECULER (les lignes depassees sortent de la bande) et, accessoirement, de ne rien
@@ -6672,15 +6591,6 @@ static void lockpop_choose(int row) {
 //   - l'action destructive DERRIERE ce depliage, jamais a nu au bord d'une liste qu'on parcourt.
 // Le depliage sert les deux derniers d'un seul mecanisme : le detail et les actions arrivent
 // ensemble, et il faut un geste de plus pour atteindre "Annuler".
-// Peint (ou depeint) une tranche de lignes affichees. Ecriture directe, comme le reste des
-// gestes de selection : cf. l'invariant de g_sel_gen.
-static void selrun_paint(Pane *p, int lo, int hi, int on) {
-    for (int i = lo; i <= hi; i++) {
-        FileEntry *x = pane_disp_entry(p, i);
-        if (x) x->selected = (unsigned char)(on ? 1 : 0);
-    }
-}
-
 // La liste des collections : une COLONNE DE RECTANGLES SEPARES, pas une carte continue. Chacun
 // est une destination a part entiere, et bientot une cible de depot -- des blocs distincts se
 // visent mieux qu'une liste dense, et se lisent comme des endroits plutot que comme un menu.
@@ -9825,21 +9735,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                   g_mouse_y >= row->y && g_mouse_y < row->y + row_h &&
                   !(g_texp_path[0] && g_texp_pane == (int)(pane - g_tabs) && (first + k) > v->anim_P) &&   // pas de survol sur les lignes EN MOUVEMENT (le dossier parent survole GARDE son hover)
                   !fc_hover_blocked();
-        // Une ligne en edition ne porte NI crochet NI lavis de selection : le champ dit deja
-        // qu'elle est prise, et pendant un lot le crochet doublerait exactement la rangee de
-        // champs. Les deux ensemble donnaient un empilement illisible.
+        // Une ligne en edition ne porte pas le fond de selection : le champ dit deja qu'elle
+        // est prise, et pendant un lot les deux ensemble donnaient un empilement illisible.
         int is_rename_row = row_rename || row_echo;
-        // Voisinage de SELECTION : une plage contigue se dessine comme un seul crochet, donc
-        // chaque ligne doit savoir si elle en ouvre le haut, en ferme le bas, ou n'est qu'un
-        // maillon du milieu. Calcule ici, et pas dans le bloc de surlignage : le trait
-        // separateur, plus bas, doit lui aussi eviter de couper le montant en deux.
-        int sel_open_top = 0, sel_open_bot = 0;
-        if (e && e->selected && !is_rename_row) {
-            FileEntry *pe = pane_disp_entry(pane, first + k - 1);
-            FileEntry *ne = pane_disp_entry(pane, first + k + 1);
-            sel_open_top = !(pe && pe->selected);
-            sel_open_bot = !(ne && ne->selected);
-        }
         if (!is_rename_row) {
             float cm = 3.0f;                                   // marge horizontale de la carte
             float cardx = v->list_x + cm;
@@ -9851,52 +9749,12 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             float cardy = row->y, cardh = row_h - 1.0f, cardr = 7.0f;
             int is_focus = (first + k) == pane->selected;
             if (e->selected) {
-                // SELECTION : un CROCHET par plage contigue, pas une carte par ligne.
-                //
-                // L'aplat plein disait "cette ligne est prise", et rien de plus : quinze lignes
-                // eparpillees dans une longue liste donnaient quinze bandes qu'il fallait compter
-                // une par une. Le crochet, lui, n'ecrit ses retours horizontaux qu'aux EXTREMITES
-                // d'une plage -- la FORME de la selection se lit alors d'un coup d'oeil : deux
-                // ici, une la, cinq plus bas.
-                //
-                // Le fond reste un lavis tres retenu : c'est le crochet qui porte le signal, pas
-                // la surface. Le texte garde donc ses couleurs normales (cf. sel_t/sel_d plus
-                // bas) au lieu de s'inverser en blanc, et la ligne reste lisible.
-                (void)is_focus; (void)cardr;
-                float t   = 3.0f * g_dpi_scale;    // epaisseur du montant
-                float ret = 11.0f * g_dpi_scale;   // longueur des retours horizontaux
-                // Dose d'accent dans le fond. A 16 % la plage se distinguait a peine de ses
-                // voisines sur un theme sombre : le crochet portait seul le signal, et un trait
-                // ne se voit pas d'un coup d'oeil comme une surface. L'aplat plein avait ce
-                // merite-la, et lui seul -- on garde donc la surface, assez forte pour accrocher,
-                // assez retenue pour laisser le texte lisible par-dessus.
-                const float wm = 0.42f;
-                Color wash = { th->panel.r + (th->accent.r - th->panel.r) * wm,
-                               th->panel.g + (th->accent.g - th->panel.g) * wm,
-                               th->panel.b + (th->accent.b - th->panel.b) * wm, 1.0f };
-                Color ink = th->accent; ink.a = 1.0f;
+                // SELECTION : la carte pleine, en accent. Le texte passe en clair par-dessus
+                // (cf. sel_t plus bas). (void)is_focus : la carte dit deja tout.
+                (void)is_focus;
+                Color fill = th->accent; fill.a = 1.0f;
                 count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh,
-                                   COL(wash), 0, row->clip_x, cy, row->clip_w, ch);
-                // Les montants courent sur CHAQUE ligne de la plage : c'est ce qui les fait se
-                // rejoindre sans couture d'une ligne a l'autre. Ils descendent jusqu'au bas REEL
-                // de la ligne tant que la plage continue, pour enjamber le trait separateur.
-                float sh = sel_open_bot ? cardh : row_h;
-                count += push_rect(&g_frame_arena, cardx, cardy, t, sh,
-                                   COL(ink), 0, row->clip_x, cy, row->clip_w, ch);
-                count += push_rect(&g_frame_arena, cardx + cardw - t, cardy, t, sh,
-                                   COL(ink), 0, row->clip_x, cy, row->clip_w, ch);
-                if (sel_open_top) {
-                    count += push_rect(&g_frame_arena, cardx, cardy, ret, t,
-                                       COL(ink), 0, row->clip_x, cy, row->clip_w, ch);
-                    count += push_rect(&g_frame_arena, cardx + cardw - ret, cardy, ret, t,
-                                       COL(ink), 0, row->clip_x, cy, row->clip_w, ch);
-                }
-                if (sel_open_bot) {
-                    count += push_rect(&g_frame_arena, cardx, cardy + cardh - t, ret, t,
-                                       COL(ink), 0, row->clip_x, cy, row->clip_w, ch);
-                    count += push_rect(&g_frame_arena, cardx + cardw - ret, cardy + cardh - t, ret, t,
-                                       COL(ink), 0, row->clip_x, cy, row->clip_w, ch);
-                }
+                                   COL(fill), cardr, row->clip_x, cy, row->clip_w, ch);
             } else if (is_focus) {
                 // Contour de FOCUS : trait NET de 1px (, plus net que l'ancien
                 // anneau mou de 1.5px a alpha 0.5). Interieur = fond panneau, ou le bleu de survol
@@ -9928,15 +9786,6 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         {
             Color line = th->row_rule;
             float lx = v->list_x, lw = v->inner_w - (v->has_bar ? SBAR_W : 0.0f);
-            // Au MILIEU d'une plage selectionnee, le trait s'arrete avant les montants du
-            // crochet : sinon il les hacherait d'un pixel a chaque ligne, et un montant
-            // pointille ne se lit plus comme un trait continu.
-            if (e && e->selected && !sel_open_bot) {
-                float cm2 = 3.0f, t2 = 2.0f * g_dpi_scale;
-                float cw2 = v->inner_w - 2.0f * cm2 - (v->has_bar ? SBAR_W : 0.0f);
-                lx = v->list_x + cm2 + t2;
-                lw = cw2 - 2.0f * t2;
-            }
             count += push_rect(&g_frame_arena, lx, row->y + row_h - 1.0f, lw, 1.0f,
                                COL(line), 0, row->clip_x, cy, row->clip_w, ch);
         }
@@ -9969,11 +9818,12 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                                COL(labelcolor_to_color(lcol)), 0,
                                row->clip_x, cy, row->clip_w, ch);
         }
-        // Ligne SELECTIONNEE : le fond est un lavis tres clair, plus un aplat d'accent. Le texte
-        // garde donc ses couleurs normales -- le blanc y serait illisible, et surtout le nom n'a
-        // plus besoin de s'inverser pour se distinguer : c'est le crochet qui porte la selection.
-        Color sel_t = th->text;                              // nom
-        Color sel_d = th->text_dim;                          // colonnes secondaires
+        // Ligne SELECTIONNEE (accent plein) : TOUTES les colonnes dans une seule couleur claire.
+        // Le texte du theme s'il est deja clair (themes sombres) ; du blanc sinon -- le texte
+        // fonce d'un theme clair disparaitrait sur l'accent.
+        float sel_lum = 0.299f * th->text.r + 0.587f * th->text.g + 0.114f * th->text.b;
+        Color sel_t = sel_lum >= 0.5f ? th->text : (Color){ 1.0f, 1.0f, 1.0f, 1.0f };
+        Color sel_d = sel_t;
 
         // Decalage horizontal de l'arbre : profondeur + colonne du chevron (reservee meme
         // pour les fichiers, pour aligner les icones). Nul hors mode arbre.
@@ -10014,12 +9864,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 float cbx2 = (float)(int)(x_name_r + 0.5f);
                 float cby2 = (float)(int)(row->y + (row_h - cbsz) * 0.5f + 0.5f);
                 if (rsel) {
-                    // La case porte desormais la couleur du CROCHET, pas du blanc. Le fond d'une
-                    // ligne selectionnee n'est plus un aplat d'accent mais un lavis tres clair :
-                    // une coche blanche y serait lisible sur un theme sombre et invisible sur un
-                    // theme clair. L'accent, lui, contraste avec son propre lavis dans les deux
-                    // cas -- c'est justement ce qui en fait un accent.
-                    Color ck = th->accent; ck.a = 1.0f;
+                    // Sur l'accent plein de la selection : anneau et coche de la couleur du texte
+                    // selectionne -- clairs sur tous les themes.
+                    Color ck = sel_t;
                     count += push_ring4(&g_frame_arena, cbx2 + 0.5f, cby2 + 0.5f, cbsz - 1.0f, cbsz - 1.0f,
                                         ck.r, ck.g, ck.b, 0.95f, 5.0f, 5.0f, 5.0f, 5.0f, 1.2f,
                                         x_name, cy, x_nameend - x_name - 6, ch);
@@ -14214,7 +14061,6 @@ static TfHdr tfpop_hdr(float px, float py, float pw) {
 static Shape *build_frame_ui(int w, int h, int *out_count) {
     g_dnd_rects_n = 0; g_dnd_views_n = 0;   // cibles fines du drag : re-enregistrees par CETTE frame
     ui_frame_begin();              // kit : arenes videes, survols (lien, texte) et champ modal oublies
-    g_selrun_hot = 0;              // un survol ne survit pas a l'image qui l'a constate
     tooltip_begin_frame();         // infobulles : la cible se re-declare a chaque frame
     g_colbar_n = 0;               // zones des barres d'en-tete : re-enregistrees par CETTE frame
 
