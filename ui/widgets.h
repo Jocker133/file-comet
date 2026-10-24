@@ -163,6 +163,23 @@ float stepper_box_w(Font *f, const char *val);
 int   stepper_box(Arena *a, Font *f, const Theme *th, float x, float y, const char *val, int hot, int held,
                   float *anim, Color bg, float opacity, float clx, float cly, float clw, float clh, int *cnt);
 
+// --- CURSEUR A GLISSER ---
+// Piste UI_W_SLIDER x UI_H_SLIDER posee en x, centree sur cy, remplie d'accent jusqu'a la
+// poignee placee a `frac` (0..1). Sous la souris ou saisie (`drag`), la poignee s'eclaircit et
+// une bulle montre `val` au-dessus d'elle. `anim` : 2 flottants gardes par l'appelant (position
+// affichee, -1 au depart ; bulle, 0). Renvoie 2 = souris sur la poignee, 1 = sur la piste,
+// 0 = ailleurs ; saisir et deplacer appartiennent a l'appelant. La bulle peut deborder au-dessus
+// du clip, jusqu'a `bubble_top` (la poignee d'une premiere ligne la pousserait hors de vue).
+int slider_box(Arena *a, Font *f, const Theme *th, float x, float cy, float frac, const char *val,
+               int hot, int drag, float *anim, Color bg, float opacity,
+               float clx, float cly, float clw, float clh, float bubble_top, int *cnt);
+
+// --- FLECHE "REMETTRE PAR DEFAUT" ---
+// Dessinee centree en (cx, cy) ; `hot` : la souris est sur sa zone (UI_W_RESET x UI_H_RESET),
+// qui prend alors un fond. Dessin seul : le clic appartient a l'appelant.
+int reset_icon(Arena *a, const Theme *th, float cx, float cy, int hot, Color bg, float opacity,
+               float clx, float cly, float clw, float clh, int *cnt);
+
 // Tronque `src` (UTF-8) pour tenir dans `maxw` px ; ajoute "..." si coupe. Ecrit dans out (cap octets).
 // name_ellide mesure dans la police principale (g_font), text_ellide dans la police `f` -- celle
 // qui dessinera le texte, sans quoi la coupe tombe a cote.

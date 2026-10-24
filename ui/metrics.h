@@ -31,6 +31,17 @@
 #define UI_W_STEPPER_BTN  30.0f   // bouton, lisere compris
 #define UI_W_STEPPER_VAL 102.0f   // case de la valeur (s'elargit pour une valeur plus longue)
 
+// Curseur a glisser (cf. slider_box) : piste en pilule, poignee ronde qui deborde de la piste.
+#define UI_W_SLIDER      160.0f
+#define UI_H_SLIDER       12.0f
+#define UI_SLIDER_THUMB   20.0f
+
+// Fleche "remettre par defaut" (cf. reset_icon) : son centre a UI_RESET_GAP du bord gauche du
+// controle qu'elle accompagne ; UI_W_RESET x UI_H_RESET = zone cliquable (et fond au survol).
+#define UI_RESET_GAP      20.0f
+#define UI_W_RESET        26.0f
+#define UI_H_RESET        22.0f
+
 // Ligne de menu (cf. menu_row) : abscisses comptees depuis le bord gauche du menu.
 #define UI_MENU_SEL_X      4.0f   // retrait lateral du surlignage
 #define UI_MENU_SEL_R      5.0f   // rayon du surlignage

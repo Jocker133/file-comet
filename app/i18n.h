@@ -253,6 +253,10 @@ typedef enum {
     // Valeurs des reglages a choix fixe (demarrage, nouvel onglet, touches, inspecteur).
     STR_OPTV_LAST_SESSION, STR_OPTV_HOME, STR_OPTV_THISPC, STR_OPTV_CURRENT, STR_OPTV_FILTER,
     STR_OPTV_TYPEAHEAD, STR_OPTV_HOTKEY, STR_OPTV_AUTO, STR_OPTV_RIGHT, STR_OPTV_BOTTOM,
+    // Infobulles des Options : la fleche "remettre par defaut", et les NOTES de certaines
+    // lignes (une dependance a un autre reglage, une limite), montrees apres un temps de survol.
+    STR_OPT_RESET_TIP, STR_OPTN_SIZES_OFF, STR_OPTN_SSD, STR_OPTN_NET, STR_OPTN_SINGLECLICK_DIRS,
+    STR_OPTN_SCHEME, STR_OPTN_INACTIVE_OPACITY, STR_OPTN_LONGPATHS,
     STR_COUNT
 } StrId;
 

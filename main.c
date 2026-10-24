@@ -1019,6 +1019,7 @@ static float g_opt_open_t = 0.0f;
 static float g_opt_rx, g_opt_ry, g_opt_rw, g_opt_rh;
 static int   g_opt_drop = -1;              // ligne dont le DROPDOWN est ouvert (-1 = aucun)
 static int   g_lbtn_held = 0;              // bouton gauche tenu (etat "appuye" des controles)
+static int   g_opt_slide = -1;             // ligne des Options dont le curseur est saisi (-1 = aucune)
 static float g_opt_dropx, g_opt_dropy, g_opt_dropw, g_opt_droph;   // pilule du dropdown ouvert
 static DropList g_opt_dl;                  // sa liste de valeurs (cf. ui/dropdown.h)
 // Filtre du popup Options. La liste passe 39 lignes : sans filtre, trouver un reglage demande
@@ -2461,6 +2462,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
         case WM_LBUTTONUP:
             g_lbtn_held = 0;
+            if (g_opt_slide >= 0) { g_opt_slide = -1; ReleaseCapture(); g_dirty = 1; }   // curseur lache
             // L'appui n'avait pas active la fenetre (cf. WM_MOUSEACTIVATE) : c'etait un clic,
             // pas un glissement, elle vient devant maintenant.
             if (g_activate_pending == WM_LBUTTONDOWN) { g_activate_pending = 0; SetForegroundWindow(hwnd); }
@@ -11861,7 +11863,7 @@ typedef struct {
     StrId       title;         // libelle traduit
     StrId       desc;          // description traduite
     StrId       kw;            // mots-cles caches de la recherche (traduits, separes par des virgules)
-    int         kind;          // 0 interrupteur, 1 valeur, 2 pas-a-pas
+    int         kind;          // 0 interrupteur, 1 valeur, 2 pas-a-pas, 3 curseur a glisser
     int         wired;         // 1 = branche, 0 = affichage seul
     const char *pv;            // kind 1 (affichage seul) : valeur montree
     int         def_on;        // kind 0 (affichage seul) : position de l'interrupteur
@@ -11890,13 +11892,13 @@ static const OptRow g_optrows[] = {
     // 3e taille, donc un 3e atlas de glyphes, donc une PASSE DE RENDU de plus. Si on veut un
     // jour agrandir le contenu sans grossir l'interface, ce sera un zoom Ctrl+molette dans
     // l'inspecteur, pas une ligne d'options.
-    { OPT_SPACING, STR_OPTL_SPACING, STR_OPTD_SPACING, STR_OPTK_SPACING, 2, 1, 0, 0, "4" },
+    { OPT_SPACING, STR_OPTL_SPACING, STR_OPTD_SPACING, STR_OPTK_SPACING, 3, 1, 0, 0, "4" },
     { OPT_ROUNDCORNERS, STR_OPTL_ROUNDCORNERS, STR_OPTD_ROUNDCORNERS, STR_OPTK_ROUNDCORNERS, 0, 1, 0, 1, 0 },
     { OPT_SYSSCHEME, STR_OPTL_SYSSCHEME, STR_OPTD_SYSSCHEME, STR_OPTK_SYSSCHEME, 0, 1, 0, 0, 0 },
     { OPT_SCHEME_LIGHT, STR_OPTL_SCHEME_LIGHT, STR_OPTD_SCHEME_LIGHT, STR_OPTK_SCHEME_LIGHT, 1, 1, "Clair", 0, 0 },
     { OPT_SCHEME_DARK, STR_OPTL_SCHEME_DARK, STR_OPTD_SCHEME_DARK, STR_OPTK_SCHEME_DARK, 1, 1, "Umbra", 0, 0 },
     { OPT_ALTROWS, STR_OPTL_ALTROWS, STR_OPTD_ALTROWS, STR_OPTK_ALTROWS, 0, 1, 0, 0, 0 },
-    { OPT_INACTIVE_OPACITY, STR_OPTL_INACTIVE_OPACITY, STR_OPTD_INACTIVE_OPACITY, STR_OPTK_INACTIVE_OPACITY, 2, 1, 0, 0, "60%" },
+    { OPT_INACTIVE_OPACITY, STR_OPTL_INACTIVE_OPACITY, STR_OPTD_INACTIVE_OPACITY, STR_OPTK_INACTIVE_OPACITY, 3, 1, 0, 0, "60%" },
 
     // --- Affichage des fichiers & chemins ---
     { OPT_SHOW_EXT, STR_OPTL_SHOW_EXT, STR_OPTD_SHOW_EXT, STR_OPTK_SHOW_EXT, 0, 1, 0, 1, 0 },
@@ -11946,6 +11948,14 @@ static const OptRow g_optrows[] = {
 static float g_opt_sw_t[OPT_N];   // position animee de chaque interrupteur (cf. toggle_switch)
 static float g_opt_sw_g[OPT_N];   // grossissement de son pouce sous la souris
 static float g_opt_st_a[OPT_N][4];   // pas-a-pas : survol et appui de chaque bouton (cf. stepper_box)
+static float g_opt_sl_a[OPT_N][2];   // curseurs : position affichee et bulle (cf. slider_box)
+static int   g_opt_def[OPT_N];       // valeur PAR DEFAUT de chaque reglage (cf. opt_capture_defaults)
+// Infobulle des Options (note d'une ligne ou fleche "par defaut") : ce qu'elle designe, depuis
+// quand la souris y est, et son fondu.
+static int    g_opt_tip_key = -1;
+static double g_opt_tip_t0  = 0.0;
+static float  g_opt_tip_a   = 0.0f;
+#define OPT_TIP_DELAY_MS 740.0
 
 static int mouse_over_opt(void) {
     return g_opt_open && g_mouse_x >= g_opt_rx && g_mouse_x < g_opt_rx + g_opt_rw &&
@@ -12220,6 +12230,94 @@ static void opt_activate(int row, int dir) {
     opt_activate_id(g_optrows[row].id, dir);
 }
 
+// Valeur d'un reglage sous forme d'entier comparable (interrupteur, choix, pas, index de theme).
+// 0 = ce reglage ne se ramene pas a un entier (langue, police : traites a part) ou n'est pas branche.
+static int opt_value(const OptRow *r, int *v) {
+    if (!r->wired) return 0;
+    if (r->kind == 0) { *v = opt_toggle_state(r->id); return 1; }
+    int *ev = opt_enum_var(r->id);
+    if (ev) { *v = *ev; return 1; }
+    switch (r->id) {
+        case OPT_THEME:            *v = g_theme_idx;        return 1;
+        case OPT_SCHEME_LIGHT:     *v = g_scheme_light;     return 1;
+        case OPT_SCHEME_DARK:      *v = g_scheme_dark;      return 1;
+        case OPT_FONTSIZE:         *v = g_font_delta;       return 1;
+        case OPT_SPACING:          *v = g_row_spacing;      return 1;
+        case OPT_INACTIVE_OPACITY: *v = g_inactive_opacity; return 1;
+        case OPT_FPSCAP:           *v = g_fps_cap;          return 1;
+    }
+    return 0;
+}
+
+// Amene le reglage a `target` par les MEMES pas que les fleches du clavier : chaque effet de
+// bord (relayout, police reconstruite, theme systeme reapplique) passe donc par son chemin
+// habituel. Borne, et arrete des qu'un pas ne change plus rien (valeur hors d'atteinte).
+static void opt_set_value(const OptRow *r, int target) {
+    for (int guard = 0; guard < 128; guard++) {
+        int cur;
+        if (!opt_value(r, &cur) || cur == target) return;
+        opt_activate_id(r->id, cur < target ? +1 : -1);
+        int now;
+        if (!opt_value(r, &now) || now == cur) return;
+    }
+}
+
+// Les defauts sont les valeurs des variables AVANT le chargement des reglages : c'est ce que
+// voit un premier lancement, et settings_load retombe sur les memes quand une cle manque.
+static void opt_capture_defaults(void) {
+    for (int i = 0; i < OPT_N; i++) {
+        int v = 0;
+        g_opt_def[i] = opt_value(&g_optrows[i], &v) ? v : 0;
+    }
+}
+
+static int opt_is_default(int row) {
+    const OptRow *r = &g_optrows[row];
+    if (!r->wired || r->dis) return 1;
+    if (r->id == OPT_LANG) return !g_lang_explicit || i18n_get_lang() == i18n_detect_default();
+    if (r->id == OPT_FONT) return !g_font_name[0] || _stricmp(g_font_name, "Segoe UI") == 0;
+    int v;
+    return !opt_value(r, &v) || v == g_opt_def[row];
+}
+
+static void opt_reset(int row) {
+    const OptRow *r = &g_optrows[row];
+    if (r->id == OPT_LANG) {   // retour a "suivre Windows" : la cle disparait du JSON
+        i18n_set_lang(i18n_detect_default()); g_lang_explicit = 0;
+        places_init();
+        settings_mark_dirty();
+    } else if (r->id == OPT_FONT) {
+        g_font_name[0] = 0;
+        g_font_rebuild_pending = 1;
+        settings_mark_dirty();
+    } else {
+        opt_set_value(r, g_opt_def[row]);
+    }
+    g_dirty = 1;
+}
+
+// Bornes et pas d'un curseur, par id.
+static void opt_slider_range(int id, int *mn, int *mx, int *st) {
+    if (id == OPT_INACTIVE_OPACITY) { *mn = 20; *mx = 100; *st = 5; }
+    else                            { *mn = 0;  *mx = 20;  *st = 1; }   // OPT_SPACING
+}
+
+// NOTE d'une ligne, montree en infobulle apres un temps de survol : ce que la description ne
+// dit pas (une dependance a un autre reglage, une limite). STR_COUNT = pas de note.
+static StrId opt_note(int id) {
+    switch (id) {
+        case OPT_CALC_SSD:          return STR_OPTN_SSD;
+        case OPT_CALC_HDD:          return STR_OPTN_SIZES_OFF;
+        case OPT_CALC_NET:          return STR_OPTN_NET;
+        case OPT_SINGLECLICK_DIRS:  return STR_OPTN_SINGLECLICK_DIRS;
+        case OPT_SCHEME_LIGHT:
+        case OPT_SCHEME_DARK:       return STR_OPTN_SCHEME;
+        case OPT_INACTIVE_OPACITY:  return STR_OPTN_INACTIVE_OPACITY;
+        case OPT_LONGPATHS:         return STR_OPTN_LONGPATHS;
+    }
+    return STR_COUNT;
+}
+
 // Libelle de la valeur i de la liste deroulante. `ud` : la source (0 langues, 1 themes,
 // 2 polices, 3 choix fixes du reglage `id`).
 typedef struct { int src, id; } OptDropSrc;
@@ -12333,6 +12431,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         for (int i = 0; i < OPT_N; i++) {                         // carte a sa taille d'emblee
             g_opt_sw_t[i] = g_opt_sw_g[i] = -1.0f;
             memset(g_opt_st_a[i], 0, sizeof(g_opt_st_a[i]));
+            g_opt_sl_a[i][0] = -1.0f; g_opt_sl_a[i][1] = 0.0f;
         }
         g_opt_ph_a = ph_t;
         g_opt_bar_a = 0.0f;
@@ -12407,7 +12506,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     if (ui_anim(&g_opt_bar_a, g_opt_sv.has_bar ? 1.0f : 0.0f, OPT_H_SPEED, 0.01f)) g_dirty = 1;
 
     int lang_fr = (i18n_get_lang() == LANG_FR);
-    int   dis_tip = -1; float dis_tip_y = 0.0f;   // ligne inactive survolee (infobulle en fin de rendu)
+    int   tip_key = -1; float tip_y = 0.0f; StrId tip_str = STR_COUNT;   // infobulle (dessinee apres la boucle)
     for (int k = 0; k < g_opt_vn; k++) {
         int i = g_opt_vis[k];                                  // ligne REELLE dans la table
         const OptRow *r = &g_optrows[i];
@@ -12463,6 +12562,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         // --- Controle a droite ---
         float cxr = px + pw - 16.0f * dpi - sbw;   // bord droit des controles
         float ccy = y + rowh * 0.5f;
+        float ctl_l = cxr;                          // bord gauche du controle (fleche "par defaut")
         if (r->kind == 0) {                  // INTERRUPTEUR
             // Etat : lignes branchees -> vrai etat ; affichage-seul -> position par defaut figee.
             int on = r->wired ? opt_toggle_state(r->id) : r->def_on;
@@ -12471,6 +12571,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
                         g_mouse_y >= (int)swy && g_mouse_y < (int)(swy + UI_H_SWITCH * dpi);
             toggle_switch(&g_small_arena, th, swx, swy, on, swhot, &g_opt_sw_t[i], &g_opt_sw_g[i],
                           th->menu_bg, ra, cx, cyv, cw, chv, NULL);
+            ctl_l = swx;
         } else if (r->kind == 1) {           // VALEUR : liste deroulante (pilule)
             const char *val = r->wired ? opt_pill_value(r->id, th) : r->pv;
             if (!val) val = "";
@@ -12483,6 +12584,37 @@ static void draw_options_popup(const Theme *th, int w, int h) {
             dropdown_button(&g_small_arena, f, th, DROP_PILL, bx2, by2, bw2, bh2, val, dfl, ra,
                             cx, cyv, cw, chv, NULL);
             if (i == g_opt_drop) { g_opt_dropx = bx2; g_opt_dropy = by2; g_opt_dropw = bw2; g_opt_droph = bh2; }
+            ctl_l = bx2;
+        } else if (r->kind == 3) {           // CURSEUR A GLISSER
+            int mn, mx, st, v = 0;
+            opt_slider_range(r->id, &mn, &mx, &st);
+            opt_value(r, &v);
+            char vals[24];
+            opt_stepper_value(r->id, vals, (int)sizeof(vals));
+            // La poignee deborde de la piste : la piste se cale pour qu'elle reste dans la zone.
+            float slw = UI_W_SLIDER * dpi, over = (UI_SLIDER_THUMB - UI_H_SLIDER) * 0.5f * dpi;
+            float slx = cxr - over - slw, srad = UI_H_SLIDER * 0.5f * dpi;
+            ctl_l = slx;
+            int drag = (g_opt_slide == i);
+            int sh = slider_box(&g_small_arena, f, th, slx, ccy, (float)(v - mn) / (float)(mx - mn), vals,
+                                hov && r->wired && g_opt_drop < 0 && (g_opt_slide < 0 || drag), drag,
+                                g_opt_sl_a[i], th->menu_bg, ra, cx, cyv, cw, chv, py, NULL);
+            // Appui sur la piste ou la poignee : la valeur saute sous la souris, puis la suit tant
+            // que le bouton est tenu (capture : le relacher hors de la fenetre arrive quand meme).
+            if (r->wired && g_opt_drop < 0 && hov && g_click && sh) {
+                g_opt_slide = i; drag = 1;
+                SetCapture(g_hwnd);
+                g_opt_sel = k; g_click = 0;
+            }
+            if (drag) {
+                if (!g_lbtn_held) g_opt_slide = -1;
+                else if (g_mouse_x > -10000) {   // souris "sortie" (WM_MOUSELEAVE) : garder la valeur
+                    float fr = ((float)g_mouse_x - (slx + srad)) / (slw - 2.0f * srad);
+                    if (fr < 0.0f) fr = 0.0f;
+                    if (fr > 1.0f) fr = 1.0f;
+                    opt_set_value(r, mn + (int)floorf(fr * (float)(mx - mn) / (float)st + 0.5f) * st);
+                }
+            }
         } else {                             // PAS-A-PAS : [-] valeur [+]
             char vals[24];
             if (r->wired) opt_stepper_value(r->id, vals, (int)sizeof(vals));
@@ -12490,21 +12622,37 @@ static void draw_options_popup(const Theme *th, int w, int h) {
             // La case de la valeur garde sa largeur commune (les boutons s'alignent d'une ligne a
             // l'autre), et s'elargit pour une valeur qui n'y tient pas -- "Auto (165)".
             float stx = cxr - stepper_box_w(f, vals), sty = ccy - UI_H_STEPPER * dpi * 0.5f;
+            ctl_l = stx;
             int sb = stepper_box(&g_small_arena, f, th, stx, sty, vals, hov && r->wired && g_opt_drop < 0,
                                  g_lbtn_held, g_opt_st_a[i], th->menu_bg, ra, cx, cyv, cw, chv, NULL);
             // Clic sur - / + (lignes branchees seulement ; le reste de la ligne ne fait que focaliser).
             // La valeur change a l'APPUI, pas au relachement.
-            if (r->wired && g_opt_drop < 0 && hov && g_click) {
-                if (sb >= 0) opt_activate(i, sb ? +1 : -1);
+            if (r->wired && g_opt_drop < 0 && hov && g_click && sb >= 0) {
+                opt_activate(i, sb ? +1 : -1);
                 g_opt_sel = k; g_click = 0;
             }
         }
+        // Fleche "remettre par defaut", a gauche du controle, tant que la valeur n'est pas celle
+        // d'origine. Survolee : un fond, puis son infobulle ; cliquee : la valeur revient.
+        int rs_hot = 0;
+        if (!opt_is_default(i)) {
+            float rcx = ctl_l - (UI_RESET_GAP + (r->kind == 3 ? 6.0f : 0.0f)) * dpi;
+            float rw = UI_W_RESET * dpi, rh = UI_H_RESET * dpi;
+            rs_hot = hov && g_opt_drop < 0 && g_opt_slide < 0 &&
+                     g_mouse_x >= (int)(rcx - rw * 0.5f) && g_mouse_x < (int)(rcx + rw * 0.5f) &&
+                     g_mouse_y >= (int)(ccy - rh * 0.5f) && g_mouse_y < (int)(ccy + rh * 0.5f);
+            reset_icon(&g_small_arena, th, rcx, ccy, rs_hot, th->menu_bg, ra, cx, cyv, cw, chv, NULL);
+            if (rs_hot && g_click) { opt_reset(i); g_opt_sel = k; g_click = 0; }
+            if (rs_hot) { tip_key = 2 * i + 1; tip_y = ccy - rh * 0.5f; tip_str = STR_OPT_RESET_TIP; }
+        }
         // Clic sur la ligne. Lignes branchees : interrupteur -> bascule ; valeur -> ouvre le
         // dropdown. Lignes affichage-seul : le clic focalise seulement (controle non branche).
-        if (hov && r->dis) { dis_tip = i; dis_tip_y = y; }   // infobulle dessinee apres la boucle
+        if (hov && !rs_hot && g_opt_slide < 0 && opt_note(r->id) != STR_COUNT) {
+            tip_key = 2 * i; tip_y = y + 2.0f; tip_str = opt_note(r->id);
+        }
         if (hov && g_click) {
             if (r->dis) { g_opt_sel = k; g_click = 0; }        // inactive : focus seulement
-            else if (r->wired && g_opt_drop < 0 && r->kind != 2) {
+            else if (r->wired && g_opt_drop < 0 && r->kind < 2) {
                 if (r->kind == 0) opt_activate(i, +1);
                 else if (opt_has_dropdown(r->id)) { g_opt_drop = i; droplist_open(&g_opt_dl); }  // calee sur la valeur courante
                 else opt_activate(i, +1);        // pilule sans liste : le clic fait avancer la valeur
@@ -12519,22 +12667,29 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         scroll_draw(&g_small_arena, th, &SCROLL_CARD, g_opt_sv.has_bar ? &g_opt_sv : &g_opt_sv_last,
                     ao * g_opt_bar_a, px, rows_y0, pw, vh, NULL);
 
-    // Infobulle d'une ligne INACTIVE : dit POURQUOI elle l'est. Sans elle, une ligne grisee
-    // est une impasse -- l'utilisateur voit un reglage qu'il ne peut pas toucher, sans motif.
-    if (dis_tip >= 0) {
-        const char *why = lang_fr
-            ? "Lancez l'application en tant qu'administrateur pour activer ce réglage."
-            : "Run the application as administrator to enable this setting.";
+    // INFOBULLE (note d'une ligne, ou fleche "par defaut") : apres ~740 ms immobile sur le meme
+    // element, en fondu, centree sur la souris juste au-dessus de lui. Elle disparait d'un coup
+    // des que la souris le quitte. La note d'une ligne INACTIVE dit pourquoi elle l'est.
+    if (tip_key != g_opt_tip_key) { g_opt_tip_key = tip_key; g_opt_tip_t0 = now_ms(); g_opt_tip_a = 0.0f; }
+    if (tip_key >= 0) {
+        double el = now_ms() - g_opt_tip_t0;
+        if (el < OPT_TIP_DELAY_MS) ui_wake_in(OPT_TIP_DELAY_MS - el);
+        else if (ui_anim(&g_opt_tip_a, 1.0f, 38.0f, 0.01f)) g_dirty = 1;
+    }
+    if (tip_key >= 0 && g_opt_tip_a > 0.0f) {
+        const char *why = tr(tip_str);
         float tw4 = font_text_width(f, why);
         float tpad = 10.0f * dpi;
         float tw5 = tw4 + 2.0f * tpad, th5 = lh + 2.0f * tpad * 0.6f;
-        float txp = px + pw - 16.0f * dpi - tw5;      // aligne a droite, sous le controle
-        float typ = dis_tip_y + rowh - 6.0f * dpi;
-        if (typ + th5 > py + ph) typ = dis_tip_y - th5 + 6.0f * dpi;   // pas la place : au-dessus
+        float txp = (float)g_mouse_x - tw5 * 0.5f;
+        if (txp + tw5 > px + pw - 8.0f) txp = px + pw - 8.0f - tw5;
         if (txp < px + 8.0f) txp = px + 8.0f;
-        push_card(&g_small_arena, th, &CARD_TIP, txp, typ, tw5, th5, th->menu_bg, ao, 0, 0, (float)w, (float)h);
+        float typ = tip_y - th5 - 4.0f * dpi;
+        if (typ < rows_y0) typ = tip_y + (tip_key & 1 ? UI_H_RESET * dpi : rowh - 4.0f) + 4.0f * dpi;   // pas la place : dessous
+        float ta = ao * g_opt_tip_a;
+        push_card(&g_small_arena, th, &CARD_TIP, txp, typ, tw5, th5, th->menu_bg, ta, 0, 0, (float)w, (float)h);
         font_emit_text(&g_small_arena, f, why, txp + tpad, typ + (th5 - lh) * 0.5f,
-                       COL(goa(th->text, ao)), txp, typ, tw5, th5);
+                       COL(goa(th->text, ta)), txp, typ, tw5, th5);
     }
 
     // Pied : aides clavier.
@@ -16423,6 +16578,7 @@ static double fc_deadline_ms(void) {
 }
 
 int main(int argc, char **argv) {
+    opt_capture_defaults();   // AVANT tout chargement de reglages (cf. opt_capture_defaults)
     // Un DOSSIER peut etre passe en argument : c'est ainsi que "Ouvrir dans une nouvelle
     // fenetre" (popup du chemin) fait viser le bon dossier a la seconde instance. Sans lui,
     // elle rouvrirait la session enregistree. On ne fait que le MEMORISER ici : il est

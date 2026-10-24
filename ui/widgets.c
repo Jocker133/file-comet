@@ -430,6 +430,77 @@ int stepper_box(Arena *a, Font *f, const Theme *th, float x, float y, const char
     return over;
 }
 
+int slider_box(Arena *a, Font *f, const Theme *th, float x, float cy, float frac, const char *val,
+               int hot, int drag, float *anim, Color bg, float opacity,
+               float clx, float cly, float clw, float clh, float bubble_top, int *cnt) {
+    float s = g_dpi_scale, w = UI_W_SLIDER * s, h = UI_H_SLIDER * s, r = h * 0.5f, d = UI_SLIDER_THUMB * s;
+    float y = cy - h * 0.5f;
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    // anim[0] : position AFFICHEE (glisse vers la valeur, -1 = se cale) ; anim[1] : la bulle.
+    if (anim[0] < 0.0f || anim[0] > 1.0f) anim[0] = frac;
+    else if (ui_anim(&anim[0], frac, CTL_SPEED, 0.002f)) g_dirty = 1;
+    float tx = x + r + (w - 2.0f * r) * anim[0];
+    float dx = (float)g_mouse_x - tx, dy = (float)g_mouse_y - cy;
+    int over_thumb = hot && dx * dx + dy * dy <= d * d * 0.25f;
+    int over_box = hot && g_mouse_x >= (int)(x - d * 0.5f) && g_mouse_x < (int)(x + w + d * 0.5f) &&
+                   g_mouse_y >= (int)(cy - d * 0.5f) && g_mouse_y < (int)(cy + d * 0.5f);
+    int lit = over_thumb || drag;
+    if (ui_anim(&anim[1], lit ? 1.0f : 0.0f, CTL_SPEED, 0.005f)) g_dirty = 1;
+    Color bd = ctl_mix(bg, th->text, CTL_BORDER), fl = ctl_mix(bg, th->text, CTL_FILL);
+    int n = push_rect(a, x, y, w, h, bd.r, bd.g, bd.b, opacity, r, clx, cly, clw, clh);
+    n += push_rect(a, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, fl.r, fl.g, fl.b, opacity, r - 1.0f, clx, cly, clw, clh);
+    float fw = tx - x; if (fw < h) fw = h;   // la partie remplie va jusqu'au centre de la poignee
+    n += push_rect(a, x, y, fw, h, th->accent.r, th->accent.g, th->accent.b, opacity, r, clx, cly, clw, clh);
+    // Poignee : accent au repos ; sous la souris (ou saisie), claire cernee d'un pixel d'accent.
+    n += push_rect(a, tx - d * 0.5f, cy - d * 0.5f, d, d, th->accent.r, th->accent.g, th->accent.b, opacity,
+                   d * 0.5f, clx, cly, clw, clh);
+    if (lit)
+        n += push_rect(a, tx - d * 0.5f + 1.0f, cy - d * 0.5f + 1.0f, d - 2.0f, d - 2.0f,
+                       th->text.r, th->text.g, th->text.b, opacity, d * 0.5f - 1.0f, clx, cly, clw, clh);
+    // Bulle de la valeur, au-dessus de la poignee, en fondu.
+    if (anim[1] > 0.004f && val && val[0]) {
+        float tw = font_text_width(f, val), bw = tw + 14.0f * s, bh = 34.0f * s;
+        if (bw < 24.0f * s) bw = 24.0f * s;
+        float bx = tx - bw * 0.5f, by = cy - d * 0.5f - 6.0f * s - bh, al = opacity * anim[1];
+        float bcy = bubble_top < cly ? bubble_top : cly, bch = cly + clh - bcy;   // deborde vers le haut
+        Color bb = ctl_mix(bg, th->text, 0.15f), bf = ctl_mix(bg, th->text, 0.035f);
+        n += push_rect(a, bx, by, bw, bh, bb.r, bb.g, bb.b, al, 12.0f * s, clx, bcy, clw, bch);
+        n += push_rect(a, bx + 1.0f, by + 1.0f, bw - 2.0f, bh - 2.0f, bf.r, bf.g, bf.b, al, 12.0f * s - 1.0f,
+                       clx, bcy, clw, bch);
+        n += font_emit_text(a, f, val, bx + (bw - tw) * 0.5f, by + (bh - f->line_height) * 0.5f,
+                            th->text.r, th->text.g, th->text.b, al, clx, bcy, clw, bch);
+    }
+    if (cnt) *cnt += n;
+    return over_thumb ? 2 : over_box ? 1 : 0;
+}
+
+int reset_icon(Arena *a, const Theme *th, float cx, float cy, int hot, Color bg, float opacity,
+               float clx, float cly, float clw, float clh, int *cnt) {
+    float s = g_dpi_scale;
+    int n = 0;
+    Color under = bg;
+    if (hot) {   // fond au survol : 35 % d'accent, comme un bouton de pas-a-pas
+        under = ctl_mix(bg, th->accent, 0.35f);
+        n += push_rect(a, cx - UI_W_RESET * s * 0.5f, cy - UI_H_RESET * s * 0.5f, UI_W_RESET * s, UI_H_RESET * s,
+                       under.r, under.g, under.b, opacity, 5.0f * s, clx, cly, clw, clh);
+    }
+    Color ic = hot ? th->text : ctl_mix(bg, th->text, 0.66f);
+    // Un carre arrondi ouvert en haut, dont le bord droit se termine par une pointe de fleche
+    // vers la gauche : la valeur "revient".
+    float top = cy - 5.75f * s;
+    n += push_ring4(a, cx - 6.0f * s, top, 12.0f * s, 11.5f * s, ic.r, ic.g, ic.b, opacity,
+                    3.0f * s, 3.0f * s, 3.0f * s, 3.0f * s, 1.4f * s, clx, cly, clw, clh);
+    n += push_rect(a, cx - 2.8f * s, top - 1.5f * s, 2.8f * s, 3.0f * s, under.r, under.g, under.b, opacity, 0,
+                   clx, cly, clw, clh);
+    n += push_line(a, cx + 0.3f * s, top, cx + 2.4f * s, top - 2.4f * s, 0.5f * s, ic.r, ic.g, ic.b, opacity,
+                   clx, cly, clw, clh);
+    n += push_line(a, cx + 0.3f * s, top, cx + 2.4f * s, top + 2.6f * s, 0.5f * s, ic.r, ic.g, ic.b, opacity,
+                   clx, cly, clw, clh);
+    if (cnt) *cnt += n;
+    return n;
+}
+
 // Tronque `src` (UTF-8) pour tenir dans `maxw` px ; ajoute "..." si coupe. Ecrit dans out (cap octets).
 void name_ellide(char *out, int cap, const char *src, float maxw) {
     text_ellide(&g_font, out, cap, src, maxw);
