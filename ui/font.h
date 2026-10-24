@@ -23,6 +23,11 @@ typedef struct Glyph {
 // 512 pour quelques dizaines d'emoji distincts a l'ecran : taux de remplissage tres bas,
 // donc sondage court. Au-dela l'atlas se vide de toute facon (FONT_MAX_GLYPHS).
 #define FONT_ASTRAL_SLOTS 512
+// Cases du cache de la voie SHAPING, cle (police, index de glyphe). Puissance de 2.
+#define FONT_SHAPED_SLOTS 2048
+// Polices de la voie shaping : la case 0 est la police de texte, les autres viennent du repli
+// (thai, devanagari, emoji...). Pleine, on repart a zero (rare : une police par ecriture).
+#define FONT_RUN_FACES 16
 
 typedef struct Font {
     // BANDE de rendu de cette police : l'arene dessinee avec SON atlas. Un glyphe pousse dans
@@ -80,8 +85,14 @@ typedef struct Font {
     unsigned int astral_key[FONT_ASTRAL_SLOTS];
     int          astral_val[FONT_ASTRAL_SLOTS];
     // 2e table pour la voie SHAPING : la, on ne connait plus le codepoint, seulement
-    // l'INDEX DE GLYPHE choisi par le shaper (formes contextuelles arabes, ligatures...).
-    int    lookup_gi[0x10000];             // index de glyphe -> index dans glyphs (-1 = absent)
+    // l'INDEX DE GLYPHE choisi par le shaper (formes contextuelles arabes, ligatures...), et la
+    // POLICE qui le porte (un nom thai melange la police de texte et celle du thai). Hachage a
+    // adressage ouvert, cle = ((case de police + 1) << 16) | index (0 = case libre).
+    unsigned int shaped_key[FONT_SHAPED_SLOTS];
+    int          shaped_val[FONT_SHAPED_SLOTS];
+    void  *run_faces[FONT_RUN_FACES];      // IDWriteFontFace* ; [0] = dw_face (non possedee)
+    int    run_face_count;
+    void  *shape_cache;                    // chaines deja shapees (font.cpp), cree a la demande
     Glyph  glyphs[FONT_MAX_GLYPHS];
     int    glyph_count;
 

@@ -95,7 +95,7 @@ int font_list_families(char out[][FONT_FAMILY_MAX], int cap) {
 
 void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
     memset(f, 0, sizeof(*f));
-    for (int i = 0; i < 0x10000; i++) { f->lookup[i] = -1; f->lookup_gi[i] = -1; }
+    for (int i = 0; i < 0x10000; i++) f->lookup[i] = -1;
     f->em_size = (float)pixel_height;
     // Petit texte (crisp) : rendu GDI_CLASSIC accroche a la grille -> hampes nettes, pas pales.
     DWRITE_RENDERING_MODE rmode = crisp ? DWRITE_RENDERING_MODE_GDI_CLASSIC
@@ -154,6 +154,8 @@ void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
     f->dw_rt      = rt;
     f->dw_params  = params;
     f->dw_face    = face;
+    f->run_faces[0]    = face;   // voie shaping : la police de texte, case 0 (cf. run_face_slot)
+    f->run_face_count  = 1;
 
     // REPLI SYSTEME (cf. Font::dw_fallback) : le mecanisme de Windows et des navigateurs, qui
     // choisit la police d'un caractere selon l'ecriture et la langue. Absent avant 8.1.
@@ -255,8 +257,9 @@ void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
 // Appele quand l'atlas est plein (ex. dossier plein de noms CJK varies) : les glyphes se
 // re-rasterisent a la demande, seuls ceux reellement visibles reprennent une cellule.
 static void font_atlas_flush(Font *f) {
-    for (int i = 0; i < 0x10000; i++) { f->lookup[i] = -1; f->lookup_gi[i] = -1; f->mono_lookup[i] = -1; }
+    for (int i = 0; i < 0x10000; i++) { f->lookup[i] = -1; f->mono_lookup[i] = -1; }
     memset(f->astral_key, 0, sizeof(f->astral_key));   // 0 = case libre (cf. astral_slot)
+    memset(f->shaped_key, 0, sizeof(f->shaped_key));   // idem (cf. shaped_slot)
     f->glyph_count = 0;
     f->icon_count  = 0;
     f->pen_x = f->pen_y = f->row_h = 0;
@@ -296,6 +299,8 @@ void font_shutdown(Font *f) {
     if (f->dw_emoji_face)((IDWriteFontFace *)f->dw_emoji_face)->Release();
     if (f->dw_mono_face) ((IDWriteFontFace *)f->dw_mono_face)->Release();
     for (int i = 0; i < f->fb_count; i++) ((IDWriteFontFace *)f->fb_faces[i])->Release();
+    for (int i = 1; i < f->run_face_count; i++) ((IDWriteFontFace *)f->run_faces[i])->Release();
+    free(f->shape_cache);
     if (f->dw_fallback)  ((IDWriteFontFallback *)f->dw_fallback)->Release();
     if (f->dw_face)      ((IDWriteFontFace *)f->dw_face)->Release();
     if (f->dw_params)    ((IDWriteRenderingParams *)f->dw_params)->Release();
@@ -472,17 +477,34 @@ static Glyph *font_get_glyph_mono(Font *f, unsigned int cp) {
     return &f->glyphs[idx];
 }
 
-// Renvoie le glyphe d'un INDEX (voie shaping). Advance = 0 (le shaper fournit la sienne).
-static Glyph *glyph_by_index(Font *f, UINT16 gi) {
-    int idx = f->lookup_gi[gi];
-    if (idx >= 0) return &f->glyphs[idx];
-    if (f->glyph_count >= FONT_MAX_GLYPHS) font_atlas_flush(f);
+// Case de la cle (police `slot`, index `gi`) dans la table de la voie shaping : meme principe
+// qu'astral_slot. -1 = table pleine.
+static int shaped_slot(Font *f, int slot, UINT16 gi, int *found) {
+    unsigned int key = ((unsigned int)(slot + 1) << 16) | gi;
+    unsigned int i = (key * 2654435761u) & (FONT_SHAPED_SLOTS - 1);
+    for (int probe = 0; probe < FONT_SHAPED_SLOTS; probe++) {
+        if (f->shaped_key[i] == key) { *found = 1; return (int)i; }
+        if (f->shaped_key[i] == 0)   { *found = 0; return (int)i; }
+        i = (i + 1) & (FONT_SHAPED_SLOTS - 1);
+    }
+    *found = 0;
+    return -1;
+}
+
+// Renvoie le glyphe d'INDEX `gi` de la police `slot` (voie shaping). Advance = 0 (le shaper
+// fournit la sienne).
+static Glyph *glyph_by_index(Font *f, int slot, UINT16 gi) {
+    int found = 0, cell = shaped_slot(f, slot, gi, &found);
+    if (found) return &f->glyphs[f->shaped_val[cell]];
+    if (cell < 0 || f->glyph_count >= FONT_MAX_GLYPHS) font_atlas_flush(f);
 
     Glyph g = {0};
-    raster_glyph_index(f, f->dw_face, gi, &g);   // voie shaping : toujours la face de texte
-    idx = (f->glyph_count < FONT_MAX_GLYPHS) ? f->glyph_count++ : 0;
-    f->glyphs[idx]   = g;
-    f->lookup_gi[gi] = idx;
+    raster_glyph_index(f, f->run_faces[slot], gi, &g);
+    // Index relus APRES la rasterisation : elle a pu vider l'atlas (donc les tables).
+    int idx = (f->glyph_count < FONT_MAX_GLYPHS) ? f->glyph_count++ : 0;
+    f->glyphs[idx] = g;
+    cell = shaped_slot(f, slot, gi, &found);
+    if (cell >= 0) { f->shaped_key[cell] = ((unsigned int)(slot + 1) << 16) | gi; f->shaped_val[cell] = idx; }
     return &f->glyphs[idx];
 }
 
@@ -621,7 +643,17 @@ static int needs_shaping(const char *str) {
         if (cp >= 0x0900 && cp <= 0x0DFF) return 1;      // ecritures indiennes
         if (cp >= 0x0E00 && cp <= 0x0EFF) return 1;      // thai, lao (marques empilees)
         if (cp >= 0x0F00 && cp <= 0x109F) return 1;      // tibetain, birman
-        if (cp >= 0x1780 && cp <= 0x17FF) return 1;      // khmer
+        if (cp >= 0x1700 && cp <= 0x1CFF) return 1;      // khmer, mongol, balinais, javanais...
+        if (cp >= 0xA800 && cp <= 0xABFF) return 1;      // idem (extensions indiennes et d'Asie du Sud-Est)
+        if (cp >= 0x11000 && cp <= 0x11FFF) return 1;   // brahmi, chakma, sharada... (hors BMP)
+        // EMOJI composes : un seul dessin pour plusieurs codepoints (famille liee par ZWJ,
+        // couleur de peau, drapeau = deux lettres regionales, touche 1, sous-drapeau) -- c'est
+        // la police emoji qui les assemble, au shaping.
+        if (cp == 0x20E3) return 1;                      // touche (keycap)
+        if (cp >= 0xFE00 && cp <= 0xFE0F) return 1;      // selecteurs de variante (texte / emoji)
+        if (cp >= 0x1F1E6 && cp <= 0x1F1FF) return 1;    // lettres regionales (drapeaux)
+        if (cp >= 0x1F3FB && cp <= 0x1F3FF) return 1;    // couleurs de peau
+        if (cp >= 0xE0020 && cp <= 0xE007F) return 1;    // etiquettes (drapeaux de regions)
         if (cp >= 0x200C && cp <= 0x200F) return 1;      // ZWNJ/ZWJ/LRM/RLM
         if (cp >= 0x202A && cp <= 0x202E) return 1;      // bidi embeddings
         if (cp >= 0x2066 && cp <= 0x2069) return 1;      // bidi isolates
@@ -746,8 +778,66 @@ struct TextSink : IDWriteTextAnalysisSink {
     HRESULT STDMETHODCALLTYPE SetNumberSubstitution(UINT32, UINT32, IDWriteNumberSubstitution *) override { return S_OK; }
 };
 
-// Un glyphe shape, pret a poser : position RELATIVE a (0, haut de ligne) + index.
-typedef struct PlacedGlyph { UINT16 gi; float x, y; } PlacedGlyph;
+// Un glyphe shape, pret a poser : position RELATIVE a (0, haut de ligne), index et police.
+typedef struct PlacedGlyph { UINT16 gi; UINT16 slot; float x, y; } PlacedGlyph;
+
+// Deux faces sont-elles la MEME police ? DirectWrite rend souvent le meme objet pour la meme
+// police, sans le promettre : a defaut, meme fichier (cle de reference) et meme index.
+static int face_same(IDWriteFontFace *a, IDWriteFontFace *b) {
+    if (a == b) return 1;
+    if (a->GetIndex() != b->GetIndex() || a->GetSimulations() != b->GetSimulations()) return 0;
+    IDWriteFontFile *fa = NULL, *fb = NULL;
+    UINT32 n = 1;
+    if (FAILED(a->GetFiles(&n, &fa)) || !fa) return 0;
+    n = 1;
+    if (FAILED(b->GetFiles(&n, &fb)) || !fb) { fa->Release(); return 0; }
+    const void *ka = NULL, *kb = NULL; UINT32 la = 0, lb = 0;
+    int same = SUCCEEDED(fa->GetReferenceKey(&ka, &la)) && SUCCEEDED(fb->GetReferenceKey(&kb, &lb)) &&
+               la == lb && memcmp(ka, kb, la) == 0;
+    fa->Release(); fb->Release();
+    return same;
+}
+
+// Case de la police `font` parmi celles de la voie shaping (0 = police de texte). Pleine : la
+// police de texte, en attendant la remise a zero qui ouvre le prochain shaping (cf. font_shape).
+static int run_face_slot(Font *f, IDWriteFont *font) {
+    IDWriteFontFace *fc = NULL;
+    if (!font || FAILED(font->CreateFontFace(&fc)) || !fc) return 0;
+    for (int i = 0; i < f->run_face_count; i++)
+        if (face_same((IDWriteFontFace *)f->run_faces[i], fc)) { fc->Release(); return i; }
+    if (f->run_face_count == FONT_RUN_FACES) { fc->Release(); return 0; }
+    f->run_faces[f->run_face_count] = fc;
+    return f->run_face_count++;
+}
+
+// --- Cache des chaines shapees ---
+// Une liste redessine ses noms a chaque image, et chacun est mesure PUIS dessine : sans cache,
+// repli + shaping deux fois par nom et par image. Le resultat ne depend que du texte (les
+// positions, pas l'atlas) : il reste juste tant que les cases de police ne changent pas.
+#define SHC_ENTRIES 128   // puissance de 2 (adressage direct par l'empreinte)
+#define SHC_GLYPHS  96    // un nom de fichier courant ; au-dela, pas de cache
+#define SHC_TEXT    256
+typedef struct ShcEntry {
+    int   n;
+    float width;
+    char  text[SHC_TEXT];   // "" = case vide
+    PlacedGlyph g[SHC_GLYPHS];
+} ShcEntry;
+
+static unsigned int shc_hash(const char *s) {
+    unsigned int h = 2166136261u;                     // FNV-1a
+    for (; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
+    return h;
+}
+
+// Cases de police pleines : tout oublier (glyphes, atlas, chaines) et repartir de la seule
+// police de texte. Rare -- une police par ecriture, seize ecritures dans une session.
+static void run_faces_reset(Font *f) {
+    for (int i = 1; i < f->run_face_count; i++) ((IDWriteFontFace *)f->run_faces[i])->Release();
+    f->run_face_count = 1;
+    if (f->shape_cache) memset(f->shape_cache, 0, sizeof(ShcEntry) * SHC_ENTRIES);
+    font_atlas_flush(f);
+}
 
 // Shape `str` (UTF-8) : remplit `out` (positions relatives) et renvoie le nombre de
 // glyphes ; *out_width = largeur totale. Voie complete : analyse de script + bidi ->
@@ -763,29 +853,51 @@ static int font_shape(Font *f, const char *str, PlacedGlyph *out, float *out_wid
         f->dw_analyzer = an;
     }
     IDWriteTextAnalyzer *analyzer = (IDWriteTextAnalyzer *)f->dw_analyzer;
-    IDWriteFontFace     *face     = (IDWriteFontFace *)f->dw_face;
+    if (f->run_face_count == FONT_RUN_FACES) run_faces_reset(f);
 
     // UTF-8 -> UTF-16 (DirectWrite parle UTF-16).
     wchar_t wtext[SHAPE_MAX_CHARS];
     int wlen = MultiByteToWideChar(CP_UTF8, 0, str, -1, wtext, SHAPE_MAX_CHARS) - 1;
     if (wlen <= 0) return 0;
 
-    // Analyse : scripts + niveaux bidi, notes par caractere dans le sink.
-    TextSource src(wtext, (UINT32)wlen);
+    // Analyse : scripts + niveaux bidi, notes par caractere dans le sink. La langue de
+    // l'utilisateur sert au repli (un ideogramme se dessine differemment en chinois et en japonais).
+    static wchar_t loc[LOCALE_NAME_MAX_LENGTH];
+    static int     loc_ready;
+    if (!loc_ready) { if (!GetUserDefaultLocaleName(loc, LOCALE_NAME_MAX_LENGTH)) loc[0] = 0; loc_ready = 1; }
+    TextSource src(wtext, (UINT32)wlen, loc);
     TextSink   sink;
     if (FAILED(analyzer->AnalyzeScript(&src, 0, (UINT32)wlen, &sink))) return 0;
     analyzer->AnalyzeBidi(&src, 0, (UINT32)wlen, &sink);   // echec tolere : tout reste LTR
 
-    // Decoupe en RUNS uniformes (meme script + meme niveau bidi).
-    struct Run { UINT32 pos, len; UINT8 lvl; };
-    Run runs[32]; int nruns = 0;
-    for (int i = 0; i < wlen && nruns < 32; ) {
+    // Decoupe en RUNS uniformes : meme script, meme niveau bidi, et meme POLICE. La police de
+    // texte n'a ni le thai, ni le devanagari, ni les emoji : le repli de Windows dit, morceau par
+    // morceau, quelle police porte quels caracteres (il garde ensemble ce qui forme un seul
+    // dessin, une famille d'emoji par exemple). Decoupe AVANT le reordonnancement : des runs
+    // de meme niveau RTL s'y inversent comme les autres.
+    struct Run { UINT32 pos, len; UINT8 lvl; int slot; };
+    Run runs[64]; int nruns = 0;
+    IDWriteFontFallback *fb = (IDWriteFontFallback *)f->dw_fallback;
+    for (int i = 0; i < wlen && nruns < 64; ) {
         int j = i + 1;
         while (j < wlen && sink.level[j] == sink.level[i] &&
                sink.sa[j].script == sink.sa[i].script) j++;
-        runs[nruns].pos = (UINT32)i; runs[nruns].len = (UINT32)(j - i);
-        runs[nruns].lvl = sink.level[i];
-        nruns++; i = j;
+        for (int k = i; k < j && nruns < 64; ) {
+            UINT32 mapped = (UINT32)(j - k);
+            int slot = 0;
+            if (fb) {
+                IDWriteFont *mf = NULL; FLOAT sc = 1.0f;
+                fb->MapCharacters(&src, (UINT32)k, (UINT32)(j - k), NULL, f->family,
+                    DWRITE_FONT_WEIGHT_SEMI_LIGHT, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                    &mapped, &mf, &sc);
+                if (mf) { slot = run_face_slot(f, mf); mf->Release(); }
+                if (mapped == 0 || mapped > (UINT32)(j - k)) mapped = (UINT32)(j - k);
+            }
+            runs[nruns].pos = (UINT32)k; runs[nruns].len = mapped;
+            runs[nruns].lvl = sink.level[i]; runs[nruns].slot = slot;
+            nruns++; k += (int)mapped;
+        }
+        i = j;
     }
 
     // Reordonnancement VISUEL des runs (UAX#9 regle L2) : du niveau max vers 1, inverser
@@ -810,6 +922,7 @@ static int font_shape(Font *f, const char *str, PlacedGlyph *out, float *out_wid
         Run *run = &runs[rI];
         int isRtl = run->lvl & 1;
         DWRITE_SCRIPT_ANALYSIS rsa = sink.sa[run->pos];
+        IDWriteFontFace *face = (IDWriteFontFace *)f->run_faces[run->slot];
 
         UINT16 clusterMap[SHAPE_MAX_CHARS];
         DWRITE_SHAPING_TEXT_PROPERTIES  tprops[SHAPE_MAX_CHARS];
@@ -829,6 +942,9 @@ static int font_shape(Font *f, const char *str, PlacedGlyph *out, float *out_wid
                                           FALSE, (BOOL)isRtl, &rsa, L"", NULL, NULL, 0,
                                           advances, offsets);
         if (FAILED(hr)) continue;
+        // Avances arrondies UNE A UNE, comme la voie simple : sans cela, le latin d'une chaine
+        // shapee (le "empile" d'un nom thai) s'espacait autrement que le meme mot ailleurs.
+        for (UINT32 i = 0; i < nglyphs; i++) advances[i] = floorf(advances[i] + 0.5f);
 
         float run_w = 0.0f;
         for (UINT32 i = 0; i < nglyphs; i++) run_w += advances[i];
@@ -840,8 +956,9 @@ static int font_shape(Font *f, const char *str, PlacedGlyph *out, float *out_wid
         for (UINT32 i = 0; i < nglyphs && nout < SHAPE_MAX_GLYPHS; i++) {
             float gx = isRtl ? (pen + run_w - cum - advances[i] - offsets[i].advanceOffset)
                              : (pen + cum + offsets[i].advanceOffset);
-            out[nout].gi = gids[i];
-            out[nout].x  = gx;
+            out[nout].gi   = gids[i];
+            out[nout].slot = (UINT16)run->slot;
+            out[nout].x    = gx;
             out[nout].y  = -offsets[i].ascenderOffset;
             nout++;
             cum += advances[i];
@@ -852,6 +969,32 @@ static int font_shape(Font *f, const char *str, PlacedGlyph *out, float *out_wid
     return nout;
 }
 
+// font_shape, derriere le cache des chaines (cf. ShcEntry).
+static int font_shape_cached(Font *f, const char *str, PlacedGlyph *out, float *out_width) {
+    size_t len = strlen(str);
+    ShcEntry *e = NULL;
+    if (len < SHC_TEXT) {
+        if (!f->shape_cache) f->shape_cache = calloc(SHC_ENTRIES, sizeof(ShcEntry));
+        if (f->shape_cache) {
+            e = (ShcEntry *)f->shape_cache + (shc_hash(str) & (SHC_ENTRIES - 1));
+            if (strcmp(e->text, str) == 0 && e->text[0]) {
+                memcpy(out, e->g, sizeof(PlacedGlyph) * (size_t)e->n);
+                *out_width = e->width;
+                return e->n;
+            }
+        }
+    }
+    // (Une remise a zero des polices au debut de ce shaping vide le cache : la case reste bonne.)
+    int n = font_shape(f, str, out, out_width);
+    if (e && n <= SHC_GLYPHS) {
+        memcpy(e->text, str, len + 1);
+        e->n = n;
+        e->width = *out_width;
+        memcpy(e->g, out, sizeof(PlacedGlyph) * (size_t)n);
+    }
+    return n;
+}
+
 // Emission de texte shape : pose chaque glyphe (rasterise par INDEX, cache lookup_gi).
 static int font_emit_text_shaped(Arena *arena, Font *f, const char *str,
                                  float x, float y_top,
@@ -859,14 +1002,14 @@ static int font_emit_text_shaped(Arena *arena, Font *f, const char *str,
                                  float clip_x, float clip_y, float clip_w, float clip_h) {
     PlacedGlyph pg[SHAPE_MAX_GLYPHS];
     float width = 0.0f;
-    int n = font_shape(f, str, pg, &width);
+    int n = font_shape_cached(f, str, pg, &width);
 
     x     = floorf(x + 0.5f);
     y_top = floorf(y_top + 0.5f);
 
     int count = 0;
     for (int i = 0; i < n; i++) {
-        Glyph *gl = glyph_by_index(f, pg[i].gi);
+        Glyph *gl = glyph_by_index(f, pg[i].slot, pg[i].gi);
         if (gl->w <= 0.0f || gl->h <= 0.0f) continue;
         size_t save = arena->pos;
         Shape *s = arena_push_struct(arena, Shape);
@@ -974,7 +1117,7 @@ float font_text_width(Font *f, const char *str) {
         // simple -> reserve aux chaines qui le requierent vraiment.
         PlacedGlyph pg[SHAPE_MAX_GLYPHS];
         float width = 0.0f;
-        font_shape(f, str, pg, &width);
+        font_shape_cached(f, str, pg, &width);
         return width;
     }
     float w = 0.0f;
