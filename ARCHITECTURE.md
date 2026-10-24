@@ -28,6 +28,10 @@ An **arena** is a big memory block where you allocate by pushing a cursor
 `g_frame_arena` is **reset every frame**: everything the immediate-mode UI produces
 (the `Box` tree, the shapes to draw) is allocated there, then thrown away next frame.
 Zero fragmentation, zero leaks, near-free allocation. (See `arena.c`.)
+An arena never clears memory: in TEST builds (`-DARENA_POISON`, set by test.bat, fuzz.bat
+and ubsan.bat) every block from `arena_push` is filled with 0xCD and everything released by
+`arena_reset` / `arena_pop_to` with 0xDD, so a forgotten field or a read after reset shows up
+instead of working by luck. No cost in the shipped build.
 
 ### c) Batched GPU rendering: (almost) a single draw call
 We don't draw element by element. We **accumulate all the frame's shapes** (rounded

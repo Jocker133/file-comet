@@ -63,6 +63,16 @@ void mem_fatal(size_t want);
 // Toutes les allocations precedentes deviennent invalides en O(1).
 void arena_reset(Arena *a);
 
+// EMPOISONNEMENT (compilations de TEST seulement : -DARENA_POISON, cf. test.bat). Une arena ne
+// remet rien a zero : un champ oublie vaut "souvent" 0 (pages neuves du systeme), une donnee
+// lue apres le reset est "souvent" encore la. Ces bugs passent les tests et sortent un jour
+// sur une machine ou la memoire a deja servi. Avec ARENA_POISON, chaque bloc rendu par
+// arena_push est rempli d'ARENA_FRESH, et ce que reset / pop_to liberent, d'ARENA_DEAD : les
+// motifs du tas de debogage de Visual Studio, reconnaissables d'un coup d'oeil. Aucun cout
+// dans la version livree.
+#define ARENA_FRESH 0xCD
+#define ARENA_DEAD  0xDD
+
 // Ramene le curseur a une position sauvegardee (allocations temporaires a portee).
 void arena_pop_to(Arena *a, size_t pos);
 

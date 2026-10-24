@@ -121,14 +121,23 @@ void *arena_push(Arena *a, size_t size, size_t align) {
 
     void *ptr = a->base + aligned_pos;
     a->pos = new_pos;
+#ifdef ARENA_POISON
+    memset(ptr, ARENA_FRESH, size);   // jamais 0 "par chance" (cf. arena.h)
+#endif
     return ptr;
 }
 
 void arena_reset(Arena *a) {
+#ifdef ARENA_POISON
+    if (a->base && a->pos) memset(a->base, ARENA_DEAD, a->pos);
+#endif
     a->pos = 0;
 }
 
 void arena_pop_to(Arena *a, size_t pos) {
     assert(pos <= a->pos);
+#ifdef ARENA_POISON
+    if (a->base && pos < a->pos) memset(a->base + pos, ARENA_DEAD, a->pos - pos);
+#endif
     a->pos = pos;
 }
