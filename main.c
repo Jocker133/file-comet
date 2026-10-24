@@ -54,7 +54,8 @@
 #include "nameindex.h"  // index global des noms (recherche "tout le disque" du popup chemin)
 #include "dragdrop.h"   // drop OLE entrant (recevoir des fichiers de l'Explorateur & co)
 #include "arcclip.h"    // elements d'archive vers les autres applications (presse-papier)
-#include "foldercmp.h"  // comparaison de deux dossiers (vue de panneau + carte)
+#include "foldercmp.h"  // comparaison de deux dossiers (choix + popup du resultat)
+#include "fuzzy.h"      // appariement flou de la recherche des Options
 #include "search_match.h" // surlignage : position du match casse+ACCENTS (emit_text_hl)
 #include "thumbs.h"     // miniatures de la vue grille (extraction asynchrone + atlas LRU)
 #include "zipfmt.h"     // navigation DANS les archives .zip (E4 : un zip est un dossier)
@@ -3226,7 +3227,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     // d'un seul coup obligerait a tout retrouver au retour.
                     case VK_ESCAPE:
                         if (g_opt_drop >= 0)        g_opt_drop = -1;
-                        else if (g_opt_search[0]) { g_opt_search[0] = 0; g_opt_sel = 0; g_opt_scroll = 0.0f; }
+                        else if (g_opt_search[0]) { g_opt_search[0] = 0; }
                         else                        g_opt_open = 0;
                         break;
                     case VK_UP:     if (g_opt_sel > 0) g_opt_sel--; g_opt_scroll_to_sel = 1; break;
@@ -3660,12 +3661,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 if (c == '\b') {
                     if (g_opt_search[0]) {
                         int p = utf8_prev(g_opt_search, (int)strlen(g_opt_search));
-                        g_opt_search[p] = 0; g_opt_sel = 0; g_opt_scroll = 0.0f;
+                        g_opt_search[p] = 0;
                     }
                 } else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF)) {
                     utf8_insert_cp(g_opt_search, (int)sizeof(g_opt_search),
                                    (int)strlen(g_opt_search), c);
-                    g_opt_sel = 0; g_opt_scroll = 0.0f;
                 }
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;   // rien ne passe derriere le popup modal
@@ -12225,6 +12225,41 @@ static const char *opt_drop_label(void *ud, int i) {
 // la moitie du chemin restant toutes les ~18 ms, fini en 130-180 ms. Le contenu, lui, change
 // d'un coup : c'est la carte qui devoile ou cache les lignes.
 #define OPT_H_SPEED 38.0f
+// Recherche : lettres trouvees de chaque ligne (titre, description), requete et langue de la
+// derniere liste construite, centrage de la selection a faire.
+static FuzzyMarks g_opt_tm[OPT_N], g_opt_dm[OPT_N];
+static char       g_opt_q_built[sizeof(g_opt_search)];
+static int        g_opt_lang_built = -1;
+static int        g_opt_center;
+
+static int utf8_cps(const char *s) { int n = 0; while (*s) { utf8_decode(&s); n++; } return n; }
+
+// Texte dont certaines LETTRES (indices de caracteres) sont d'une autre couleur : celles que la
+// recherche a trouvees. Pose par morceaux de meme couleur, chacun a la suite du precedent.
+static void emit_text_marked(Font *f, const char *s, float x, float y, Color c, Color mc,
+                             const FuzzyMarks *mk, int upto, float clx, float cly, float clw, float clh) {
+    if (!mk || mk->n == 0) { font_emit_text(&g_small_arena, f, s, x, y, COL(c), clx, cly, clw, clh); return; }
+    char run[512];
+    int rn = 0, idx = 0, cur = -1;
+    float px = x;
+    for (const char *p = s; ; ) {
+        const char *q = p;
+        if (*p) utf8_decode(&q);
+        int m = 0;
+        if (*p && idx < upto)
+            for (int i = 0; i < mk->n; i++) if (mk->pos[i] == idx) { m = 1; break; }
+        if (rn && (!*p || m != cur || rn + (int)(q - p) >= (int)sizeof(run))) {
+            run[rn] = 0;
+            font_emit_text(&g_small_arena, f, run, px, y, COL(cur ? mc : c), clx, cly, clw, clh);
+            px += font_text_width(f, run);
+            rn = 0;
+        }
+        if (!*p) break;
+        memcpy(run + rn, p, (size_t)(q - p));
+        rn += (int)(q - p);
+        cur = m; idx++; p = q;
+    }
+}
 static float      g_opt_ph_a;     // hauteur affichee (animee)
 static float      g_opt_bar_a;    // opacite de la barre de defilement (fondu)
 static ScrollView g_opt_sv_last;  // derniere barre affichee : sert a son fondu de sortie
@@ -12235,19 +12270,36 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     float dpi = g_dpi_scale, lh = f->line_height;
     float fieldh = UI_H_FIELD * dpi;   // champ de filtre : meme hauteur que celui de la palette
 
-    // Liste FILTREE, refaite a chaque frame : 39 comparaisons, c'est gratuit devant le rendu,
-    // et ca evite d'avoir a l'invalider a chaque cause possible (frappe, langue, ouverture).
-    // On teste le libelle ET la description : c'est ce qui permet de trouver "VSync" en tapant
-    // "tearing", ou les miniatures en tapant "apercu".
+    // Liste RETENUE, refaite quand la requete (ou la langue) change. Sans requete : tout, dans
+    // l'ordre. Sinon, appariement flou classe par pertinence (core/fuzzy.c) : le titre compte
+    // plein, la description pour 3/4 -- c'est ce qui permet de trouver "VSync" en tapant
+    // "tearing" sans que les longues descriptions noient les titres. La selection SUIT l'element
+    // choisi s'il est encore la (sinon le premier), et la liste se centre dessus.
     {
-        g_opt_vn = 0;
-        for (int i = 0; i < OPT_N && g_opt_vn < (int)(sizeof(g_opt_vis) / sizeof(g_opt_vis[0])); i++) {
-            const OptRow *r = &g_optrows[i];
-            if (!g_opt_search[0]) { g_opt_vis[g_opt_vn++] = i; continue; }
-            const char *lab = tr(r->title);
-            const char *des = tr(r->desc);
-            if ((lab && smatch(lab, g_opt_search)) || (des && smatch(des, g_opt_search)))
-                g_opt_vis[g_opt_vn++] = i;
+        int lang = (int)i18n_get_lang();
+        if (g_opt_open_t <= 0.0f || lang != g_opt_lang_built || strcmp(g_opt_q_built, g_opt_search) != 0) {
+            int keep = (g_opt_open_t > 0.0f && g_opt_sel >= 0 && g_opt_sel < g_opt_vn) ? g_opt_vis[g_opt_sel] : -1;
+            snprintf(g_opt_q_built, sizeof(g_opt_q_built), "%s", g_opt_search);
+            g_opt_lang_built = lang;
+            g_opt_vn = 0;
+            if (!g_opt_search[0]) {
+                for (int i = 0; i < OPT_N; i++) { g_opt_vis[g_opt_vn++] = i; g_opt_tm[i].n = g_opt_dm[i].n = 0; }
+            } else {
+                FuzzyRank rk[OPT_N];
+                int n = 0;
+                for (int i = 0; i < OPT_N; i++) {
+                    int sc = 0;
+                    if (fuzzy_score_item(g_opt_search, tr(g_optrows[i].title), tr(g_optrows[i].desc), NULL,
+                                         &sc, &g_opt_tm[i], &g_opt_dm[i]) && sc > 0) {
+                        rk[n].item = i; rk[n].score = sc; n++;
+                    }
+                }
+                fuzzy_rank_sort(rk, n);
+                for (int k = 0; k < n; k++) g_opt_vis[g_opt_vn++] = rk[k].item;
+            }
+            g_opt_sel = 0;
+            for (int k = 0; k < g_opt_vn; k++) if (g_opt_vis[k] == keep) { g_opt_sel = k; break; }
+            g_opt_center = 1;
         }
     }
     if (g_opt_sel < 0) g_opt_sel = 0;
@@ -12324,6 +12376,11 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     // le contenu sans qu'il y ait rien a faire defiler -- une barre n'y ferait que clignoter.
     float vh_t = vh + (ph_t - ph);
     g_opt_rows_y0 = rows_y0; g_opt_rows_vh = vh_t;
+    if (g_opt_center) {   // la liste vient de changer : la selection au milieu (bornee par la suite)
+        g_opt_scroll = (float)g_opt_sel * rowh - (vh_t - rowh) * 0.5f;
+        g_opt_center = 0;
+        g_opt_scroll_to_sel = 0;
+    }
     if (g_opt_scroll_to_sel) {   // nav clavier : garder la ligne selectionnee visible
         g_opt_scroll = scroll_reveal(g_opt_scroll, vh_t, (float)g_opt_sel * rowh, rowh);
         g_opt_scroll_to_sel = 0;
@@ -12381,14 +12438,17 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         // En compact, le libelle se centre dans sa ligne resserree ; sinon il coiffe sa
         // description, comme avant.
         float laby = g_opt_dense ? (y + (rowh - lh) * 0.5f) : (y + 8.0f * dpi);
-        font_emit_text(&g_small_arena, f, label, tx, laby, COL(goa(th->text, ra)), cx, cyv, cw, chv);
+        emit_text_marked(f, label, tx, laby, goa(th->text, ra), goa(th->accent, ra), &g_opt_tm[i], 1 << 30,
+                         cx, cyv, cw, chv);
         if (!g_opt_dense) {
             // Description trop longue (une langue plus bavarde) : raccourcie avec "...", pas
             // coupee net au bord de la zone des controles.
             char dsc[400];
             text_ellide(f, dsc, (int)sizeof(dsc), tr(r->desc), cw - 200.0f * dpi - (tx - cx));
-            font_emit_text(&g_small_arena, f, dsc, tx, y + 8.0f * dpi + lh + 1.0f,
-                           COL(goa(th->text_faint, ra)), cx, cyv, cw - 200.0f * dpi, chv);
+            int upto = 1 << 30;   // raccourcie : rien a colorer dans les "..."
+            if (strcmp(dsc, tr(r->desc)) != 0) upto = utf8_cps(dsc) - 1;
+            emit_text_marked(f, dsc, tx, y + 8.0f * dpi + lh + 1.0f, goa(th->text_faint, ra),
+                             goa(th->accent, ra), &g_opt_dm[i], upto, cx, cyv, cw - 200.0f * dpi, chv);
         }
 
         // --- Controle a droite ---

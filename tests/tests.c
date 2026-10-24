@@ -3324,6 +3324,7 @@ static void test_deflate(void) {
 // --- Ecriture zip (fs/zipwrite.c), relue par le lecteur maison ---
 #include "zipwrite.h"
 #include "dircmp.h"
+#include "fuzzy.h"
 
 static int zw_write_file(const char *path, const void *data, size_t n) {
     FILE *f = fopen(path, "wb");
@@ -3842,6 +3843,95 @@ static void dc_rmtree(const char *d) {
     RemoveDirectoryA(d);
 }
 
+static void test_fuzzy(void) {
+    // Des reglages (titre, description, mots-cles) et le classement attendu par requete.
+    static const char *opt[][3] = {
+        { "Theme", "Color palette for the whole interface.", "colors,dark,light" },
+        { "Language", "Interface language.", NULL },
+        { "Animations", "Animates popups, scrolling and the text cursor.", "motion" },
+        { "Font Size", "Adjusts the size of every text.", NULL },
+        { "Font", "Typeface used for the whole interface.", "typeface" },
+        { "VSync", "Synchronizes rendering with the display to avoid tearing.", NULL },
+        { "Frame Rate Cap", "Maximum frames per second; Auto follows the display.", "fps" },
+        { "Recent Folders", "Remembers visited folders in the sidebar.", "history" },
+        { "Thumbnails", "Image, video and document previews in icon views.", "images,previews" },
+        { "Show Extensions", "Shows or hides the extension of every file name.", "suffix" },
+        { "Hidden Files", "Lists hidden files and dot files such as .gitignore.", "dotfiles" },
+        { "System Files", "Lists files the system marks as protected.", NULL },
+        { "Folder Sizes", "Calculates the total size of each folder.", "disk,usage" },
+        { "Single Click", "Opens items with a single click.", NULL },
+        { "Git Status", "Marks changed files, dims ignored ones, shows the branch.", "repository" },
+        { "Compact Paths", "Shortens long paths in the address bar.", NULL },
+        { "Alternating Rows", "Shades every other row so long rows stay readable.", "stripes" },
+        { "Rounded Corners", "Rounds the corners of popups, buttons and selections.", NULL },
+        { "Tooltips", "Shows a hint when hovering files and buttons.", "hints" },
+        { "Scroll Past End", "Lets the list scroll beyond its last item.", NULL },
+        { "Startup Layout", "Session, location or layout loaded at startup.", NULL },
+        { "Inactive Pane Opacity", "Dims the inactive pane so the active one stands out.", NULL },
+    };
+    enum { NOPT = (int)(sizeof(opt) / sizeof(opt[0])) };
+    static const char *q[] = { "f", "s", "e", "fs", "size", "font", "sh", "tgl", "pre", "ro", "dis", "zz" };
+    static const int want[][19] = {   // indices dans opt, -1 = fin
+        { 6, 4, 10, 3, 12, 11, 7, 9, 1, -1 },
+        { 9, 12, 16, 18, 8, 13, 20, 3, 14, 7, 11, 19, 10, 0, 15, 5, 6, 2, -1 },
+        { 12, 8, 16, 1, 10, 3, 0, 13, 4, 19, 9, 7, 11, 14, 6, 17, -1 },
+        { 3, 10, 6, 11, 12, -1 },
+        { 3, 12, 5, -1 },
+        { 3, 4, 7, -1 },
+        { 9, 15, 18, 16, 14, 3, -1 },
+        { 13, -1 },
+        { 8, 11, -1 },
+        { 17, 16, 19, 2, 11, 5, 14, -1 },
+        { 12, 6, 5, 10, 21, 14, -1 },
+        { -1 },
+    };
+    static const int wscore[][19] = {
+        { 228, 216, 130, 120, 95, 82, 69, 42, 31, 0 },
+        { 250, 249, 174, 170, 158, 127, 122, 113, 109, 107, 106, 99, 87, 80, 79, 73, 57, 41, 0 },
+        { 129, 122, 107, 104, 89, 79, 71, 66, 65, 53, 52, 44, 39, 13, 8, 4, 0 },
+        { 154, 138, 122, 87, 45, 0 },
+        { 1179, 1139, 181, 0 },
+        { 735, 719, 53, 0 },
+        { 470, 179, 166, 155, 90, 7, 0 },
+        { 37, 0 },
+        { 806, 132, 0 },
+        { 459, 393, 382, 110, 110, 98, 73, 0 },
+        { 617, 251, 248, 190, 152, 107, 0 },
+        { 0 },
+    };
+    for (int k = 0; k < (int)(sizeof(q) / sizeof(q[0])); k++) {
+        FuzzyRank r[NOPT];
+        int n = 0;
+        for (int i = 0; i < NOPT; i++) {
+            int sc = 0;
+            if (fuzzy_score_item(q[k], opt[i][0], opt[i][1], opt[i][2], &sc, NULL, NULL) && sc > 0) {
+                r[n].item = i; r[n].score = sc; n++;
+            }
+        }
+        fuzzy_rank_sort(r, n);
+        int m = 0;
+        while (want[k][m] >= 0) m++;
+        CHECK_EQ(n, m);
+        for (int i = 0; i < n && i < m; i++) { CHECK_EQ(r[i].item, want[k][i]); CHECK_EQ(r[i].score, wscore[k][i]); }
+    }
+    // Lettres surlignees : "tgl" dans "Toggle..." prend le SECOND g (lettres consecutives).
+    FuzzyMarks tm, dm;
+    int sc = 0;
+    CHECK(fuzzy_score_item("tgl", "Word Wrap", "Toggle wrapping of long lines.", NULL, &sc, &tm, &dm));
+    CHECK_EQ(tm.n, 0);
+    CHECK_EQ(dm.n, 3);
+    CHECK_EQ(dm.pos[0], 0); CHECK_EQ(dm.pos[1], 3); CHECK_EQ(dm.pos[2], 4);
+    // Sans casse ni accents ; positions en caracteres, pas en octets.
+    CHECK(fuzzy_score_item("apercu", "Aper\xC3\xA7u", "", NULL, &sc, &tm, NULL));
+    CHECK_EQ(tm.n, 6);
+    CHECK_EQ(tm.pos[5], 5);
+    CHECK(sc > 0);
+    // Rien : lettres absentes, requete vide.
+    CHECK(!fuzzy_score_item("xyz", "Font", "Size", NULL, &sc, NULL, NULL));
+    CHECK_EQ(sc, 0);
+    CHECK(!fuzzy_score_item("", "Font", "Size", NULL, &sc, NULL, NULL));
+}
+
 static void test_dircmp(void) {
     const unsigned long long T = 133400000000000000ull, S = 10000000ull;   // une date, une seconde
     // Verdict pur.
@@ -4137,6 +4227,7 @@ int main(void) {
     RUN_TEST(test_zipcopy);
     RUN_TEST(test_tarwrite);
     RUN_TEST(test_dircmp);
+    RUN_TEST(test_fuzzy);
     RUN_TEST(test_zip64);
     RUN_TEST(test_i18n_completeness_all);
 
