@@ -19,10 +19,17 @@
 
 #define UI_POPUP_MARGIN    4.0f   // ecart minimal entre un popup et le bord de la fenetre (popup_place)
 
-// Interrupteur (cf. toggle_switch) : piste arrondie, bouton rond en retrait de UI_SWITCH_PAD.
-#define UI_W_SWITCH       38.0f
-#define UI_H_SWITCH       20.0f
-#define UI_SWITCH_PAD      3.0f
+// Interrupteur (cf. toggle_switch) : piste en pilule, pouce rond CENTRE dans l'arrondi de
+// chaque bout (sa course vaut donc UI_W_SWITCH - UI_H_SWITCH), qui grossit sous la souris.
+#define UI_W_SWITCH       41.0f
+#define UI_H_SWITCH       22.0f
+#define UI_SWITCH_KNOB    16.0f
+#define UI_SWITCH_KNOB_HOT 18.0f
+
+// Pas-a-pas (cf. stepper_box) : un seul bloc cerne [ - | valeur | + ].
+#define UI_H_STEPPER      22.0f
+#define UI_W_STEPPER_BTN  30.0f   // bouton, lisere compris
+#define UI_W_STEPPER_VAL 102.0f   // case de la valeur (s'elargit pour une valeur plus longue)
 
 // Ligne de menu (cf. menu_row) : abscisses comptees depuis le bord gauche du menu.
 #define UI_MENU_SEL_X      4.0f   // retrait lateral du surlignage

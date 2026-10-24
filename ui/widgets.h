@@ -142,14 +142,26 @@ int push_checkbox(Font *f, float x, float y, float sz, int checked, const Theme 
                   float clx, float cly, float clw, float clh);
 
 // --- INTERRUPTEUR ---
-// Piste arrondie et bouton rond blanc, de taille fixe (UI_W_SWITCH x UI_H_SWITCH) pose en (x, y) ;
-// allume = piste accent, bouton a droite. Dessin seul : le clic appartient a l'appelant (dans les
-// Options, toute la ligne bascule). `t` : position ANIMEE du bouton, de 0 (eteint) a 1 (allume),
-// gardee par l'appelant, une par interrupteur -- comme le decalage d'une ScrollView. Elle glisse
-// vers `on` (instantane sans animations) ; hors de [0, 1] (-1 a l'ouverture), elle se cale sans
-// glisser : un interrupteur ne s'anime pas a sa premiere apparition. NULL : pas d'animation.
-void toggle_switch(Arena *a, const Theme *th, float x, float y, int on, float *t, float opacity,
-                   float clx, float cly, float clw, float clh, int *cnt);
+// Piste en pilule (UI_W_SWITCH x UI_H_SWITCH) posee en (x, y) sur un fond `bg` : allumee =
+// accent, eteinte = fond de controle cerne d'un lisere. Pouce rond centre dans l'arrondi du bout,
+// avec une coche (allume) ou une croix (eteint). Dessin seul : le clic appartient a l'appelant
+// (dans les Options, toute la ligne bascule). `hot` : la souris est SUR l'interrupteur (le pouce
+// grossit). `t` : position ANIMEE du pouce, de 0 (eteint) a 1 (allume), `grow` : grossissement
+// anime, gardes par l'appelant, un couple par interrupteur -- comme le decalage d'une
+// ScrollView. Hors de [0, 1] (-1 a l'ouverture), ils se calent sans glisser : un interrupteur
+// ne s'anime pas a sa premiere apparition. NULL : pas d'animation.
+void toggle_switch(Arena *a, const Theme *th, float x, float y, int on, int hot, float *t, float *grow,
+                   Color bg, float opacity, float clx, float cly, float clw, float clh, int *cnt);
+
+// --- PAS-A-PAS ---
+// Un bloc cerne [ - | valeur | + ] de hauteur UI_H_STEPPER pose en (x, y) sur le fond `bg`,
+// large de stepper_box_w(f, val). Un bouton s'eclaire sous la souris et passe a l'accent
+// tant qu'on l'appuie (`held` : bouton gauche tenu). `hot` : la ligne accepte la souris.
+// `anim` : 4 flottants gardes par l'appelant (survol et appui de chaque bouton, partant de 0).
+// Renvoie le bouton sous la souris : 0 = -, 1 = +, -1 = aucun ; le clic appartient a l'appelant.
+float stepper_box_w(Font *f, const char *val);
+int   stepper_box(Arena *a, Font *f, const Theme *th, float x, float y, const char *val, int hot, int held,
+                  float *anim, Color bg, float opacity, float clx, float cly, float clw, float clh, int *cnt);
 
 // Tronque `src` (UTF-8) pour tenir dans `maxw` px ; ajoute "..." si coupe. Ecrit dans out (cap octets).
 // name_ellide mesure dans la police principale (g_font), text_ellide dans la police `f` -- celle

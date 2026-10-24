@@ -1018,6 +1018,7 @@ static int   g_opt_sel = 0;
 static float g_opt_open_t = 0.0f;
 static float g_opt_rx, g_opt_ry, g_opt_rw, g_opt_rh;
 static int   g_opt_drop = -1;              // ligne dont le DROPDOWN est ouvert (-1 = aucun)
+static int   g_lbtn_held = 0;              // bouton gauche tenu (etat "appuye" des controles)
 static float g_opt_dropx, g_opt_dropy, g_opt_dropw, g_opt_droph;   // pilule du dropdown ouvert
 static DropList g_opt_dl;                  // sa liste de valeurs (cf. ui/dropdown.h)
 // Filtre du popup Options. La liste passe 39 lignes : sans filtre, trouver un reglage demande
@@ -1822,6 +1823,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         // fait sa part quand WM_MOUSEMOVE et WM_LBUTTONDOWN arrivent ici.)
 
         case WM_MOUSEMOVE:
+            g_lbtn_held = (wparam & MK_LBUTTON) != 0;   // relache hors de la fenetre : rattrape ici
             if (g_hdrag_armed && !g_hdrag_on) {   // drag d'un TITRE de colonne : demarre apres un seuil
                 if (!(wparam & MK_LBUTTON)) { g_hdrag_armed = 0; }
                 else if (g_hdrag_can &&
@@ -2117,6 +2119,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         }
 
         case WM_LBUTTONDOWN: {
+            g_lbtn_held = 1;
             // Double-clic detecte par le kit, une seule fois (cf. appwin.c). `is_dbl` ne sert
             // qu'aux rares gestes qui le VEULENT (ouvrir un fichier/dossier, selectionner un mot,
             // agrandir via le titre) ; pour tout le reste, chaque clic = 1 action.
@@ -2457,6 +2460,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         }
 
         case WM_LBUTTONUP:
+            g_lbtn_held = 0;
             // L'appui n'avait pas active la fenetre (cf. WM_MOUSEACTIVATE) : c'etait un clic,
             // pas un glissement, elle vient devant maintenant.
             if (g_activate_pending == WM_LBUTTONDOWN) { g_activate_pending = 0; SetForegroundWindow(hwnd); }
@@ -11940,6 +11944,8 @@ static const OptRow g_optrows[] = {
 };
 #define OPT_N ((int)(sizeof(g_optrows) / sizeof(g_optrows[0])))
 static float g_opt_sw_t[OPT_N];   // position animee de chaque interrupteur (cf. toggle_switch)
+static float g_opt_sw_g[OPT_N];   // grossissement de son pouce sous la souris
+static float g_opt_st_a[OPT_N][4];   // pas-a-pas : survol et appui de chaque bouton (cf. stepper_box)
 
 static int mouse_over_opt(void) {
     return g_opt_open && g_mouse_x >= g_opt_rx && g_mouse_x < g_opt_rx + g_opt_rw &&
@@ -12324,7 +12330,10 @@ static void draw_options_popup(const Theme *th, int w, int h) {
 
     float slide;
     if (g_opt_open_t <= 0.0f) {   // ouverture : les interrupteurs se posent sans glisser, la
-        for (int i = 0; i < OPT_N; i++) g_opt_sw_t[i] = -1.0f;   // carte a sa taille d'emblee
+        for (int i = 0; i < OPT_N; i++) {                         // carte a sa taille d'emblee
+            g_opt_sw_t[i] = g_opt_sw_g[i] = -1.0f;
+            memset(g_opt_st_a[i], 0, sizeof(g_opt_st_a[i]));
+        }
         g_opt_ph_a = ph_t;
         g_opt_bar_a = 0.0f;
     } else if (ui_anim(&g_opt_ph_a, ph_t, OPT_H_SPEED, 0.5f)) {
@@ -12413,15 +12422,12 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         // donc k, jamais i -- sinon, filtre actif, Gauche/Droite modifiaient un autre reglage.
         int focused = (k == g_opt_sel);
 
-        // Survol : voile clair ; focus clavier : anneau accent (les controles restent lisibles).
-        if (hov && !focused && !r->dis) {
-            push_rect(&g_small_arena, px + 5.0f * dpi, y + 2.0f, pw - 10.0f * dpi - sbw, rowh - 4.0f,
-                      COL(goa(theme_hover_fill(th), ao * 0.55f)), 7.0f, cx, cyv, cw, chv);
-        }
-        if (focused) {
-            Color oc = th->accent; oc.a = 0.9f;
+        // Survol et focus clavier : le MEME contour accent d'un pixel, sans voile -- il apparait
+        // d'un coup sous la souris, et la ligne focalisee garde le sien pendant ce temps.
+        if (focused || (hov && !r->dis)) {
+            Color oc = th->accent;
             push_ring4(&g_small_arena, px + 5.0f * dpi, y + 2.0f, pw - 10.0f * dpi - sbw, rowh - 4.0f,
-                       oc.r, oc.g, oc.b, oc.a * ao, 7.0f, 7.0f, 7.0f, 7.0f, 1.6f,
+                       oc.r, oc.g, oc.b, ao, 4.0f * dpi, 4.0f * dpi, 4.0f * dpi, 4.0f * dpi, 1.0f,
                        cx, cyv, cw, chv);
         }
         // Fin separateur sous chaque ligne (sauf la derniere).
@@ -12460,8 +12466,11 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         if (r->kind == 0) {                  // INTERRUPTEUR
             // Etat : lignes branchees -> vrai etat ; affichage-seul -> position par defaut figee.
             int on = r->wired ? opt_toggle_state(r->id) : r->def_on;
-            toggle_switch(&g_small_arena, th, cxr - UI_W_SWITCH * dpi, ccy - UI_H_SWITCH * dpi * 0.5f, on,
-                          &g_opt_sw_t[i], ra, cx, cyv, cw, chv, NULL);
+            float swx = cxr - UI_W_SWITCH * dpi, swy = ccy - UI_H_SWITCH * dpi * 0.5f;
+            int swhot = hov && !r->dis && g_mouse_x >= (int)swx && g_mouse_x < (int)(swx + UI_W_SWITCH * dpi) &&
+                        g_mouse_y >= (int)swy && g_mouse_y < (int)(swy + UI_H_SWITCH * dpi);
+            toggle_switch(&g_small_arena, th, swx, swy, on, swhot, &g_opt_sw_t[i], &g_opt_sw_g[i],
+                          th->menu_bg, ra, cx, cyv, cw, chv, NULL);
         } else if (r->kind == 1) {           // VALEUR : liste deroulante (pilule)
             const char *val = r->wired ? opt_pill_value(r->id, th) : r->pv;
             if (!val) val = "";
@@ -12479,29 +12488,15 @@ static void draw_options_popup(const Theme *th, int w, int h) {
             if (r->wired) opt_stepper_value(r->id, vals, (int)sizeof(vals));
             else          snprintf(vals, sizeof(vals), "%s", r->nv ? r->nv : "");
             // La case de la valeur garde sa largeur commune (les boutons s'alignent d'une ligne a
-            // l'autre), et s'elargit pour une valeur qui n'y tient pas -- "Auto (165)" passait
-            // sous le bouton -.
-            float vw = font_text_width(f, vals);
-            float bsz = 22.0f * dpi, vw2 = 48.0f * dpi;
-            if (vw + 16.0f * dpi > vw2) vw2 = vw + 16.0f * dpi;
-            float plusx = cxr - bsz, valx = plusx - vw2, minusx = valx - bsz;
-            const float bf = 0.20f;
-            Color border = { th->panel.r*(1-bf)+th->text.r*bf, th->panel.g*(1-bf)+th->text.g*bf, th->panel.b*(1-bf)+th->text.b*bf, 1.0f };
-            push_rect(&g_small_arena, minusx, ccy - bsz * 0.5f, bsz, bsz, COL(goa(border, ra)), 5.0f, cx, cyv, cw, chv);
-            push_rect(&g_small_arena, plusx,  ccy - bsz * 0.5f, bsz, bsz, COL(goa(border, ra)), 5.0f, cx, cyv, cw, chv);
-            push_rect(&g_small_arena, minusx + 1.0f, ccy - bsz * 0.5f + 1.0f, bsz - 2.0f, bsz - 2.0f, COL(goa(th->panel, ra)), 4.0f, cx, cyv, cw, chv);
-            push_rect(&g_small_arena, plusx  + 1.0f, ccy - bsz * 0.5f + 1.0f, bsz - 2.0f, bsz - 2.0f, COL(goa(th->panel, ra)), 4.0f, cx, cyv, cw, chv);
-            // signes - et + (traits nets)
-            Color sg = goa(th->text_dim, ra);
-            push_rect(&g_small_arena, minusx + 6.0f * dpi, ccy - 1.0f, bsz - 12.0f * dpi, 2.0f, COL(sg), 0, cx, cyv, cw, chv);
-            push_rect(&g_small_arena, plusx + 6.0f * dpi, ccy - 1.0f, bsz - 12.0f * dpi, 2.0f, COL(sg), 0, cx, cyv, cw, chv);
-            push_rect(&g_small_arena, plusx + bsz * 0.5f - 1.0f, ccy - (bsz - 12.0f * dpi) * 0.5f, 2.0f, bsz - 12.0f * dpi, COL(sg), 0, cx, cyv, cw, chv);
-            font_emit_text(&g_small_arena, f, vals, valx + (vw2 - vw) * 0.5f, ccy - lh * 0.5f, COL(goa(th->text, ra)), cx, cyv, cw, chv);
+            // l'autre), et s'elargit pour une valeur qui n'y tient pas -- "Auto (165)".
+            float stx = cxr - stepper_box_w(f, vals), sty = ccy - UI_H_STEPPER * dpi * 0.5f;
+            int sb = stepper_box(&g_small_arena, f, th, stx, sty, vals, hov && r->wired && g_opt_drop < 0,
+                                 g_lbtn_held, g_opt_st_a[i], th->menu_bg, ra, cx, cyv, cw, chv, NULL);
             // Clic sur - / + (lignes branchees seulement ; le reste de la ligne ne fait que focaliser).
+            // La valeur change a l'APPUI, pas au relachement.
             if (r->wired && g_opt_drop < 0 && hov && g_click) {
-                if      (g_mouse_x >= (int)minusx && g_mouse_x < (int)(minusx + bsz)) { opt_activate(i, -1); g_opt_sel = k; g_click = 0; }
-                else if (g_mouse_x >= (int)plusx  && g_mouse_x < (int)(plusx + bsz))  { opt_activate(i, +1); g_opt_sel = k; g_click = 0; }
-                else { g_opt_sel = k; g_click = 0; }
+                if (sb >= 0) opt_activate(i, sb ? +1 : -1);
+                g_opt_sel = k; g_click = 0;
             }
         }
         // Clic sur la ligne. Lignes branchees : interrupteur -> bascule ; valeur -> ouvre le

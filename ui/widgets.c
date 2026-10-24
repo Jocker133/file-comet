@@ -318,25 +318,116 @@ int push_checkbox(Font *f, float x, float y, float sz, int checked, const Theme 
     return n;
 }
 
-#define SWITCH_SPEED 25.0f   // ease-out : ~120 ms pour traverser la piste
+// Couleurs des controles, MELANGEES dans l'espace sRGB du theme puis posees opaques : notre
+// melange GPU est gamma-correct, un alpha y donnerait une autre teinte selon le fond. Fond du
+// controle = 16,5 % du texte sur le fond, lisere = 24 %.
+static Color ctl_mix(Color a, Color b, float t) {
+    Color c = { a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1.0f };
+    return c;
+}
+#define CTL_FILL   0.165f
+#define CTL_BORDER 0.24f
+// Survol, appui, pouce : meme lissage que le reste du kit (la moitie du chemin en ~18 ms).
+#define CTL_SPEED  38.0f
 
-void toggle_switch(Arena *a, const Theme *th, float x, float y, int on, float *t, float opacity,
-                   float clx, float cly, float clw, float clh, int *cnt) {
-    float s = g_dpi_scale, k = on ? 1.0f : 0.0f;
+void toggle_switch(Arena *a, const Theme *th, float x, float y, int on, int hot, float *t, float *grow,
+                   Color bg, float opacity, float clx, float cly, float clw, float clh, int *cnt) {
+    float s = g_dpi_scale, k = on ? 1.0f : 0.0f, gk = hot ? 1.0f : 0.0f;
     if (t) {
         if (*t < 0.0f || *t > 1.0f) *t = k;
-        else if (ui_anim(t, k, SWITCH_SPEED, 0.01f)) g_dirty = 1;
+        else if (ui_anim(t, k, CTL_SPEED, 0.01f)) g_dirty = 1;
         k = *t;
     }
-    float w = UI_W_SWITCH * s, h = UI_H_SWITCH * s, p = UI_SWITCH_PAD * s, d = h - 2.0f * p;
-    // Piste : du gris (eteint) a l'accent (allume), en suivant le bouton.
-    Color off = th->text_faint; off.a = 0.55f;
-    Color trk = { off.r + (th->accent.r - off.r) * k, off.g + (th->accent.g - off.g) * k,
-                  off.b + (th->accent.b - off.b) * k, (off.a + (1.0f - off.a) * k) * opacity };
-    int n = push_rect(a, x, y, w, h, COL(trk), h * 0.5f, clx, cly, clw, clh);
-    n += push_rect(a, x + p + (w - d - 2.0f * p) * k, y + p, d, d, 1.0f, 1.0f, 1.0f, opacity, d * 0.5f,
-                   clx, cly, clw, clh);
+    if (grow) {
+        if (*grow < 0.0f || *grow > 1.0f) *grow = gk;
+        else if (ui_anim(grow, gk, CTL_SPEED, 0.01f)) g_dirty = 1;
+        gk = *grow;
+    }
+    float w = UI_W_SWITCH * s, h = UI_H_SWITCH * s, r = h * 0.5f;
+    Color knob_on = th->text, knob_off = ctl_mix(bg, th->text, 0.43f);
+    int n = 0;
+    // Piste : sa couleur suit l'ETAT (pas le pouce) -- elle bascule d'un coup, seul le pouce glisse.
+    if (on) {
+        n += push_rect(a, x, y, w, h, th->accent.r, th->accent.g, th->accent.b, opacity, r, clx, cly, clw, clh);
+    } else {
+        Color bd = ctl_mix(bg, th->text, CTL_BORDER), fl = ctl_mix(bg, th->text, CTL_FILL);
+        n += push_rect(a, x, y, w, h, bd.r, bd.g, bd.b, opacity, r, clx, cly, clw, clh);
+        n += push_rect(a, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, fl.r, fl.g, fl.b, opacity, r - 1.0f,
+                       clx, cly, clw, clh);
+    }
+    // Pouce : centre dans l'arrondi du bout, de 16 a 18 px sous la souris. Allume : clair, coche
+    // de la teinte du pouce eteint ; eteint : l'inverse, avec une croix.
+    float d = (UI_SWITCH_KNOB + (UI_SWITCH_KNOB_HOT - UI_SWITCH_KNOB) * gk) * s;
+    float kx = x + r + (w - h) * k, ky = y + r;
+    Color kc = on ? knob_on : knob_off, ic = on ? knob_off : knob_on;
+    n += push_rect(a, kx - d * 0.5f, ky - d * 0.5f, d, d, kc.r, kc.g, kc.b, opacity, d * 0.5f, clx, cly, clw, clh);
+    float u = d / (UI_SWITCH_KNOB * s) * s;   // les pictos suivent la taille du pouce
+    // Epaisseurs passees a push_line : son antialiasing s'ajoute AU-DELA de la demi-epaisseur
+    // (un pixel de plus a l'oeil), d'ou 0,25 pour un trait vu a ~1,25 px et 0,5 pour ~1,5 px.
+    if (on) {
+        n += push_line(a, kx - 3.5f * u, ky - 0.3f * u, kx - 1.3f * u, ky + 1.9f * u, 0.5f * u,
+                       ic.r, ic.g, ic.b, opacity, clx, cly, clw, clh);
+        n += push_line(a, kx - 1.3f * u, ky + 1.9f * u, kx + 3.4f * u, ky - 2.6f * u, 0.5f * u,
+                       ic.r, ic.g, ic.b, opacity, clx, cly, clw, clh);
+    } else {
+        n += push_line(a, kx - 2.5f * u, ky - 2.5f * u, kx + 2.5f * u, ky + 2.5f * u, 0.25f * u,
+                       ic.r, ic.g, ic.b, opacity, clx, cly, clw, clh);
+        n += push_line(a, kx - 2.5f * u, ky + 2.5f * u, kx + 2.5f * u, ky - 2.5f * u, 0.25f * u,
+                       ic.r, ic.g, ic.b, opacity, clx, cly, clw, clh);
+    }
     if (cnt) *cnt += n;
+}
+
+float stepper_box_w(Font *f, const char *val) {
+    float s = g_dpi_scale, vw = font_text_width(f, val) + 16.0f * s;
+    if (vw < UI_W_STEPPER_VAL * s) vw = UI_W_STEPPER_VAL * s;
+    return vw + 2.0f * UI_W_STEPPER_BTN * s;
+}
+
+int stepper_box(Arena *a, Font *f, const Theme *th, float x, float y, const char *val, int hot, int held,
+                float *anim, Color bg, float opacity, float clx, float cly, float clw, float clh, int *cnt) {
+    float s = g_dpi_scale, w = stepper_box_w(f, val), h = UI_H_STEPPER * s, bw = UI_W_STEPPER_BTN * s;
+    int over = -1;
+    if (g_mouse_y >= (int)y && g_mouse_y < (int)(y + h)) {
+        if      (g_mouse_x >= (int)x && g_mouse_x < (int)(x + bw))         over = 0;
+        else if (g_mouse_x >= (int)(x + w - bw) && g_mouse_x < (int)(x + w)) over = 1;
+    }
+    if (!hot) over = -1;
+    Color bd = ctl_mix(bg, th->text, CTL_BORDER), base = ctl_mix(bg, th->text, CTL_FILL);
+    int n = push_rect(a, x, y, w, h, bd.r, bd.g, bd.b, opacity, 5.0f * s, clx, cly, clw, clh);
+    for (int i = 0; i < 2; i++) {
+        // anim[2i] = survol, anim[2i+1] = appui. Survol : 35 % d'accent ; appui : l'accent plein.
+        float *hv = &anim[2 * i], *pr = &anim[2 * i + 1];
+        if (ui_anim(hv, over == i ? 1.0f : 0.0f, CTL_SPEED, 0.005f)) g_dirty = 1;
+        if (ui_anim(pr, over == i && held ? 1.0f : 0.0f, CTL_SPEED, 0.005f)) g_dirty = 1;
+        float mixv = 0.35f * *hv;
+        mixv += (1.0f - mixv) * *pr;
+        Color fc = ctl_mix(base, th->accent, mixv);
+        float bx = i == 0 ? x + 1.0f : x + w - bw;   // le lisere exterieur reste visible
+        n += push_rect4(a, bx, y + 1.0f, bw - 1.0f, h - 2.0f, fc.r, fc.g, fc.b, opacity,
+                        i == 0 ? 4.0f * s : 0.0f, i == 0 ? 0.0f : 4.0f * s,
+                        i == 0 ? 0.0f : 4.0f * s, i == 0 ? 4.0f * s : 0.0f, clx, cly, clw, clh);
+        // Signe : traits de 2 px, texte a 59 % sur le bouton ; le croisement du + double la
+        // couverture (deux traits translucides superposes), d'ou un centre plus clair.
+        Color g1 = ctl_mix(fc, th->text, 0.59f), g2 = ctl_mix(fc, th->text, 0.83f);
+        float cx = bx + (bw - 1.0f) * 0.5f, cy = y + h * 0.5f, t = 2.0f * s;
+        if (i == 0) {
+            float l = 9.0f * s;
+            n += push_rect(a, cx - l * 0.5f, cy - t * 0.5f, l, t, g1.r, g1.g, g1.b, opacity, 0, clx, cly, clw, clh);
+        } else {
+            float l = 10.5f * s;
+            n += push_rect(a, cx - l * 0.5f, cy - t * 0.5f, l, t, g1.r, g1.g, g1.b, opacity, 0, clx, cly, clw, clh);
+            n += push_rect(a, cx - t * 0.5f, cy - l * 0.5f, t, l, g1.r, g1.g, g1.b, opacity, 0, clx, cly, clw, clh);
+            n += push_rect(a, cx - t * 0.5f, cy - t * 0.5f, t, t, g2.r, g2.g, g2.b, opacity, 0, clx, cly, clw, clh);
+        }
+    }
+    // Case de la valeur : le fond de la carte, entre les deux filets du lisere.
+    n += push_rect(a, x + bw, y + 1.0f, w - 2.0f * bw, h - 2.0f, bg.r, bg.g, bg.b, opacity, 0, clx, cly, clw, clh);
+    float tw = font_text_width(f, val);
+    n += font_emit_text(a, f, val, x + (w - tw) * 0.5f, y + (h - f->line_height) * 0.5f,
+                        th->text.r, th->text.g, th->text.b, opacity, clx, cly, clw, clh);
+    if (cnt) *cnt += n;
+    return over;
 }
 
 // Tronque `src` (UTF-8) pour tenir dans `maxw` px ; ajoute "..." si coupe. Ecrit dans out (cap octets).

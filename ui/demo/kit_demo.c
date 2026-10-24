@@ -35,6 +35,7 @@ static EditField g_ef;
 static int       g_text_focus = 1;
 static int       g_dark;            // interrupteur : theme sombre
 static float     g_dark_t = -1.0f;  // sa position animee (cf. toggle_switch)
+static float     g_dark_g = -1.0f;  // grossissement du pouce sous la souris
 static int       g_lang, g_lang_open;   // liste deroulante : la valeur, et si elle est deroulee
 static DropList  g_lang_dl;
 static const char *s_langs[] = { "Francais", "English", "Deutsch", "Italiano" };
@@ -111,7 +112,9 @@ static void frame(HWND hwnd) {
         float sh = UI_H_SWITCH * s;
         font_emit_text(&g_frame_arena, &g_font, "Theme sombre", x, y + (sh - g_font.line_height) * 0.5f,
                        COL(th->text), cx, cy, cw, ch);
-        toggle_switch(&g_frame_arena, th, x + fw - UI_W_SWITCH * s, y, g_dark, &g_dark_t, 1.0f,
+        float swx = x + fw - UI_W_SWITCH * s;
+        int swhot = g_mouse_x >= swx && g_mouse_x < swx + UI_W_SWITCH * s && g_mouse_y >= y && g_mouse_y < y + sh;
+        toggle_switch(&g_frame_arena, th, swx, y, g_dark, swhot, &g_dark_t, &g_dark_g, th->panel, 1.0f,
                       cx, cy, cw, ch, &cnt);
         if (g_click && g_mouse_x >= x && g_mouse_x < x + fw && g_mouse_y >= y && g_mouse_y < y + sh)
             { g_dark = !g_dark; g_click = 0; g_dirty = 1; }
