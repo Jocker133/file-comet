@@ -108,6 +108,28 @@ const Theme g_themes[] = {
         .dir        = { 0.88f, 0.95f, 0.93f, 1.0f },
         .file       = { 0.88f, 0.95f, 0.93f, 1.0f },
     },
+    {
+        // Le pendant neutre d'Umbra : des gris SANS teinte, un accent bleu-cyan. Deux niveaux
+        // de texte seulement a l'ecran (clair pour les noms, gris pour tout le reste), d'ou un
+        // texte "tres attenue" a peine en dessous de l'attenue.
+        .name = "Penumbra",                       // gris neutre (sombre)
+        .base       = { 0.1216f, 0.1333f, 0.1373f, 1.0f },   // #1F2223 : barre d'onglets, en-tetes
+        .sidebar    = { 0.1216f, 0.1333f, 0.1373f, 1.0f },   // #1F2223
+        .panel      = { 0.0980f, 0.1059f, 0.1098f, 1.0f },   // #191B1C : la liste
+        .accent     = { 0.0000f, 0.4745f, 0.6510f, 1.0f },   // #0079A6
+        .accent_dim = { 0.0392f, 0.3255f, 0.4353f, 1.0f },   // #0A536F : l'accent a 60 % sur la liste
+        .hover      = { 1.0f, 1.0f, 1.0f, 0.08f },
+        .stripe       = { 0.1216f, 0.1333f, 0.1412f, 1.0f }, // #1F2224 OPAQUE : dessine sous tout le reste
+        .row_rule     = { 1.0f, 1.0f, 1.0f, 0.008f },
+        .scroll_track = { 1.0f, 1.0f, 1.0f, 0.03f },
+        .menu_bg    = { 0.1216f, 0.1333f, 0.1373f, 1.0f },   // #1F2223 : popups = barre laterale
+        .separator  = { 0.1686f, 0.1882f, 0.1882f, 1.0f },   // #2B3030
+        .text       = { 0.8667f, 0.8706f, 0.8784f, 1.0f },   // #DDDEE0
+        .text_dim   = { 0.4196f, 0.4392f, 0.4706f, 1.0f },   // #6B7078
+        .text_faint = { 0.3529f, 0.3686f, 0.3961f, 1.0f },   // #5A5E65
+        .dir        = { 0.8667f, 0.8706f, 0.8784f, 1.0f },
+        .file       = { 0.8667f, 0.8706f, 0.8784f, 1.0f },
+    },
 };
 
 const int g_theme_count = (int)(sizeof(g_themes) / sizeof(g_themes[0]));
