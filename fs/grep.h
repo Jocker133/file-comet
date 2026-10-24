@@ -75,4 +75,11 @@ char *grep_load_text(const char *abs_path, size_t max_bytes, size_t *out_n, int 
 // Un octet nul dans le premier bloc : ce n'est pas du texte.
 int  grep_is_binary(const char *buf, size_t len);
 
+// L'apercu AFFICHE une ligne tabulations developpees (GREP_TAB_W espaces) et sans CR ; ce qu'on y
+// selectionne se copie pourtant tel que le fichier l'ecrit. Colonne d'affichage (en octets) ->
+// position dans la ligne brute `raw[0, n)`. Une colonne qui tombe dans le developpe d'une
+// tabulation va au bord le plus proche. Pur.
+#define GREP_TAB_W 4
+int  grep_display_to_raw(const char *raw, int n, int dcol);
+
 #endif // GREP_H

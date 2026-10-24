@@ -115,6 +115,19 @@ int grep_is_binary(const char *buf, size_t len) {
     return memchr(buf, 0, n) != NULL;
 }
 
+int grep_display_to_raw(const char *raw, int n, int dcol) {
+    int d = 0;
+    for (int i = 0; i < n; i++) {
+        if (d >= dcol) return i;
+        char c = raw[i];
+        if (c == '\r') continue;                       // pas affiche
+        int w = (c == '\t') ? GREP_TAB_W : 1;
+        if (d + w > dcol) return (dcol - d) * 2 < w ? i : i + 1;   // dans le developpe : bord proche
+        d += w;
+    }
+    return n;
+}
+
 // Une ligne non-ASCII (ou une aiguille non-ASCII) : on replie la ligne codepoint par codepoint
 // avec la carte de retour, on cherche l'aiguille repliee, et on ramene chaque correspondance a
 // sa plage d'octets d'origine -- c'est elle qu'on surligne et qu'on borne en mot entier.

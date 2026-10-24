@@ -134,6 +134,10 @@ int  grepop_preview_load(int i);
 int  grepop_preview_nlines(void);
 // Copie la ligne `line` (a partir de 1), tabulations converties, CR/LF retires ; rend sa longueur.
 int  grepop_preview_line(int line, char *out, int cap);
+// Le texte BRUT du fichier entre (l0, c0) et (l1, c1) -- lignes a partir de 1, colonnes
+// d'affichage de grepop_preview_line --, tabulations d'origine, fins de ligne en CRLF. A liberer
+// par free ; NULL si la plage est vide.
+char *grepop_preview_copy(int l0, int c0, int l1, int c1);
 
 // ACTIVATION (Entree, double-clic) : le popup se ferme et laisse une demande de navigation que
 // main.c consomme hors emission -- aller au dossier, selectionner le fichier, ouvrir l'apercu

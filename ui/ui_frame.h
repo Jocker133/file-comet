@@ -66,13 +66,14 @@ extern void (*ui_log)(const char *fmt, ...);
 // avant toute emission.
 void ui_frame_begin(void);
 
-// --- Champ de saisie du popup MODAL ouvert ---
-// A declarer CHAQUE frame par le popup qui en possede un. Tant qu'un modal est ouvert, la
+// --- Champs de saisie du popup MODAL ouvert ---
+// A declarer CHAQUE frame par le popup qui en possede (quatre au plus : un popup peut avoir
+// plusieurs champs, ou du texte qu'on selectionne). Tant qu'un modal est ouvert, la
 // fenetre impose la fleche a tout le reste (cf. appwin_modal_cursor) ; sans ce rectangle, le
 // champ du popup n'aurait jamais son I-beam. Il est hit-teste EN DIRECT, a la position reelle
 // du pointeur : la position de frame a une image de retard au moment ou Windows demande le
 // curseur.
 void ui_modal_field(float x, float y, float w, float h);
-int  ui_modal_field_hit(int x, int y);   // 1 = (x, y) tombe dans le champ declare cette frame
+int  ui_modal_field_hit(int x, int y);   // 1 = (x, y) tombe dans un champ declare cette frame
 
 #endif // UI_FRAME_H

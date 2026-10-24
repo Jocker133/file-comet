@@ -1126,6 +1126,22 @@ static void test_grep(void) {
     CHECK_EQ(grep_file(f, &n, h, 16, &st), GREP_SKIP_SIZE);
     DeleteFileA(f);
     CHECK_EQ(grep_file("C:\\n_existe_pas_fc\\x.txt", &n, h, 16, &st), GREP_ERR_OPEN);
+
+    // Colonne de l'apercu (tabulations developpees, CR invisible) -> position dans la ligne
+    // brute : c'est ce qui fait copier le fichier tel qu'il est ecrit.
+    {   const char *raw = "\tab\tc\r";   // affiche : "    ab    c"
+        int rn = (int)strlen(raw);
+        CHECK_EQ(grep_display_to_raw(raw, rn, 0), 0);
+        CHECK_EQ(grep_display_to_raw(raw, rn, 1), 0);    // dans la 1re tabulation, pres du debut
+        CHECK_EQ(grep_display_to_raw(raw, rn, 3), 1);    // pres de sa fin
+        CHECK_EQ(grep_display_to_raw(raw, rn, 4), 1);    // 'a'
+        CHECK_EQ(grep_display_to_raw(raw, rn, 5), 2);    // 'b'
+        CHECK_EQ(grep_display_to_raw(raw, rn, 6), 3);    // la 2e tabulation
+        CHECK_EQ(grep_display_to_raw(raw, rn, 10), 4);   // 'c'
+        CHECK_EQ(grep_display_to_raw(raw, rn, 11), 5);   // fin de ligne : avant le CR
+        CHECK_EQ(grep_display_to_raw(raw, rn, 99), rn);  // au-dela : la fin
+        CHECK_EQ(grep_display_to_raw("", 0, 3), 0);
+    }
 }
 
 static void write_small_file(const char *path, const char *text) {

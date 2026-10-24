@@ -52,22 +52,27 @@ int ui_anim(float *v, float target, float speed, float snap) {
     return 1;
 }
 
-static float s_modal_x, s_modal_y, s_modal_w, s_modal_h;
-static int   s_modal_on;
+#define UI_MODAL_FIELDS 4   // un popup peut avoir plusieurs zones de texte (phrase, masque, apercu)
+static float s_modal[UI_MODAL_FIELDS][4];
+static int   s_modal_n;
 
 void ui_frame_begin(void) {
     arena_reset(&g_frame_arena);
     arena_reset(&g_small_arena);
     g_hover_link = 0;
     g_hover_text = 0;
-    s_modal_on   = 0;
+    s_modal_n    = 0;
 }
 
 void ui_modal_field(float x, float y, float w, float h) {
-    s_modal_x = x; s_modal_y = y; s_modal_w = w; s_modal_h = h; s_modal_on = 1;
+    if (s_modal_n >= UI_MODAL_FIELDS) return;
+    s_modal[s_modal_n][0] = x; s_modal[s_modal_n][1] = y; s_modal[s_modal_n][2] = w; s_modal[s_modal_n][3] = h;
+    s_modal_n++;
 }
 
 int ui_modal_field_hit(int x, int y) {
-    return s_modal_on && (float)x >= s_modal_x && (float)x < s_modal_x + s_modal_w &&
-                         (float)y >= s_modal_y && (float)y < s_modal_y + s_modal_h;
+    for (int i = 0; i < s_modal_n; i++)
+        if ((float)x >= s_modal[i][0] && (float)x < s_modal[i][0] + s_modal[i][2] &&
+            (float)y >= s_modal[i][1] && (float)y < s_modal[i][1] + s_modal[i][3]) return 1;
+    return 0;
 }

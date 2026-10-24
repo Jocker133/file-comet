@@ -451,6 +451,32 @@ int grepop_preview_line(int line, char *out, int cap) {
     return w;
 }
 
+char *grepop_preview_copy(int l0, int c0, int l1, int c1) {
+    if (!s_pv_ok || s_pv_nlines <= 0) return NULL;
+    if (l0 < 1) { l0 = 1; c0 = 0; }
+    if (l1 > s_pv_nlines) { l1 = s_pv_nlines; c1 = 1 << 30; }
+    if (l1 < l0 || (l1 == l0 && c1 <= c0)) return NULL;
+    // Les bornes, de colonnes d'AFFICHAGE en octets du fichier (cf. grep_display_to_raw).
+    int a0 = s_pv_lines[l0 - 1], b0 = (l0 < s_pv_nlines) ? s_pv_lines[l0] - 1 : (int)s_pv_len;
+    int a1 = s_pv_lines[l1 - 1], b1 = (l1 < s_pv_nlines) ? s_pv_lines[l1] - 1 : (int)s_pv_len;
+    int from = a0 + grep_display_to_raw(s_pv_text + a0, b0 - a0, c0);
+    int to   = a1 + grep_display_to_raw(s_pv_text + a1, b1 - a1, c1);
+    if (to <= from) return NULL;
+    // Fins de ligne rendues en CRLF (ce que colle le reste de Windows), quelles qu'elles soient
+    // dans le fichier ; un CR isole avant LF ne se double pas.
+    char *out = (char *)malloc((size_t)(to - from) * 2 + 1);
+    if (!out) return NULL;
+    int w = 0;
+    for (int k = from; k < to; k++) {
+        char c = s_pv_text[k];
+        if (c == '\r') continue;
+        if (c == '\n') out[w++] = '\r';
+        out[w++] = c;
+    }
+    out[w] = 0;
+    return out;
+}
+
 // --- API --------------------------------------------------------------------------------------
 static int strs_same(char **a, int na, const char *const *b, int nb) {
     if (na != nb) return 0;
