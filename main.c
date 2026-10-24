@@ -16670,9 +16670,15 @@ int main(int argc, char **argv) {
         // Le renderer fait semblant ; rien ne sort de ce processus (cf. renderer_simulate_loss).
         if (strcmp(argv[a], "--simulate-gpu-loss") == 0) { g_sim_gpu_loss = 1; continue; }
         if (g_cli_dir[0]) continue;
-        DWORD att = GetFileAttributesA(argv[a]);
+        // "C:\" entre guillemets arrive en `C:"` : la regle des arguments Windows lit \" comme un
+        // guillemet echappe. Le guillemet final redevient donc le '\' qu'il etait.
+        char arg[1024];
+        snprintf(arg, sizeof(arg), "%s", argv[a]);
+        size_t al = strlen(arg);
+        if (al > 0 && arg[al - 1] == '"') arg[al - 1] = '\\';
+        DWORD att = GetFileAttributesA(arg);
         if (att != INVALID_FILE_ATTRIBUTES && (att & FILE_ATTRIBUTE_DIRECTORY))
-            snprintf(g_cli_dir, sizeof(g_cli_dir), "%s", argv[a]);
+            files_path_normalize(arg, g_cli_dir, (int)sizeof(g_cli_dir));
     }
     // AVANT tout le reste, et en particulier avant d'ouvrir le journal : on l'ouvre en ecriture,
     // ce qui le TRONQUE. Un processus qui ne fait que passer le relais effacerait le journal de

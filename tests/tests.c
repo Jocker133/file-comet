@@ -3932,6 +3932,24 @@ static void test_fuzzy(void) {
     CHECK(!fuzzy_score_item("", "Font", "Size", NULL, &sc, NULL, NULL));
 }
 
+static void test_path_normalize(void) {
+    static const char *c[][2] = {
+        { "C:/", "C:\\" }, { "c:/", "c:\\" }, { "C:", "C:\\" }, { "C:\\", "C:\\" },
+        { "C:/Users/x/", "C:\\Users\\x" }, { "C:\\a\\\\b\\", "C:\\a\\b" }, { "C:/a//b", "C:\\a\\b" },
+        { "//srv/share/d", "\\\\srv\\share\\d" }, { "\\\\srv\\share\\", "\\\\srv\\share" },
+        { "::ThisPC", "::ThisPC" }, { "\\\\?\\C:\\a", "\\\\?\\C:\\a" }, { "", "" },
+        { "C:\\x.zip\\in/dir", "C:\\x.zip\\in\\dir" },
+    };
+    for (int i = 0; i < (int)(sizeof(c) / sizeof(c[0])); i++) {
+        char out[256];
+        files_path_normalize(c[i][0], out, (int)sizeof(out));
+        CHECK(strcmp(out, c[i][1]) == 0);
+    }
+    char tiny[4];
+    files_path_normalize("C:/abcdef", tiny, (int)sizeof(tiny));   // tronque, termine, sans debord
+    CHECK(strlen(tiny) <= 3);
+}
+
 static void test_dircmp(void) {
     const unsigned long long T = 133400000000000000ull, S = 10000000ull;   // une date, une seconde
     // Verdict pur.
@@ -4227,6 +4245,7 @@ int main(void) {
     RUN_TEST(test_zipcopy);
     RUN_TEST(test_tarwrite);
     RUN_TEST(test_dircmp);
+    RUN_TEST(test_path_normalize);
     RUN_TEST(test_fuzzy);
     RUN_TEST(test_zip64);
     RUN_TEST(test_i18n_completeness_all);

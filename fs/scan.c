@@ -275,6 +275,10 @@ ViewState *viewstate_find(Pane *pane, const char *path) {
 // Lance un scan en arriere-plan pour le panneau `pane` (index `idx` dans g_tabs),
 // SANS toucher au focus ni au watcher. `path` ne doit pas aliaser pane->dir.
 void kick_scan(Pane *pane, int idx, const char *path) {
+    // Toute navigation passe ici : le chemin y prend sa forme canonique (cf. files_path_normalize).
+    char norm[1024];
+    files_path_normalize(path, norm, (int)sizeof(norm));
+    path = norm;
     // Ancienne adresse de COMPARAISON (un onglet enregistre quand elle vivait dans un onglet) :
     // elle n'est plus une vue ; l'onglet s'ouvre sur son dossier de gauche.
     char cmpl[1024];

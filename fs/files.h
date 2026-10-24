@@ -139,6 +139,12 @@ void files_path_join(char *out, int out_size, const char *dir, const char *name)
 
 // Remonte d'un cran dans le chemin (modifie `path` en place). S'arrete a la racine.
 void files_path_up(char *path);
+// Forme CANONIQUE d'un chemin venu de l'exterieur (ligne de commande, saisie, session) : '/'
+// -> '\', separateurs doubles fusionnes (les deux de tete d'un chemin reseau gardes), pas de
+// '\' final sauf a la racine d'un lecteur ("C:" -> "C:\"). Les vues virtuelles ("::...") et
+// les chemins deja prefixes "\\?\" passent tels quels. Indispensable : files_long_wpath
+// prefixe "\\?\", qui coupe la normalisation de Windows -- "C:/" n'y designe plus rien.
+void files_path_normalize(const char *in, char *out, int cap);
 
 // 1 si le DERNIER segment du chemin se termine par un espace ou un point -- un nom que le
 // parseur du shell ne sait pas resoudre, et donc qu'aucune operation shell ne peut atteindre.

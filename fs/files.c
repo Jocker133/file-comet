@@ -291,6 +291,26 @@ void files_path_join(char *out, int out_size, const char *dir, const char *name)
         snprintf(out, (size_t)out_size, "%s\\%s", dir, name);
 }
 
+void files_path_normalize(const char *in, char *out, int cap) {
+    if (cap <= 0) return;
+    out[0] = 0;
+    if (!in) return;
+    if ((in[0] == ':' && in[1] == ':') ||
+        (in[0] == '\\' && in[1] == '\\' && in[2] == '?' && in[3] == '\\')) {
+        snprintf(out, (size_t)cap, "%s", in);
+        return;
+    }
+    int n = 0;
+    for (const char *p = in; *p && n < cap - 1; p++) {
+        char c = (*p == '/') ? '\\' : *p;
+        if (c == '\\' && n > 0 && out[n - 1] == '\\' && n > 1) continue;   // double (sauf "\\" de tete)
+        out[n++] = c;
+    }
+    out[n] = 0;
+    if (n == 2 && out[1] == ':' && n < cap - 1) { out[n++] = '\\'; out[n] = 0; }   // "C:" -> "C:\"
+    while (n > 3 && out[n - 1] == '\\') out[--n] = 0;   // pas de '\' final (racine "C:\" gardee)
+}
+
 void files_path_up(char *path) {
     if (!path) return;   // meme raison que files_extension : strrchr(NULL) est indefini
     char *last = strrchr(path, '\\');
