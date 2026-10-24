@@ -6793,12 +6793,46 @@ static float mono_prefix_width(const char *s, int n) {
     return font_text_width_mono(&g_font, tmp);
 }
 
-// Surlignage d'une correspondance : une teinte CHAUDE, pas l'accent. L'accent dit deja "ligne
-// choisie" ; une correspondance dans la ligne choisie doit rester lisible comme telle.
-static Color grep_match_color(const Theme *th) {
-    float l = 0.2126f * th->panel.r + 0.7152f * th->panel.g + 0.0722f * th->panel.b;
-    Color c = { 0.98f, 0.76f, 0.20f, l > 0.5f ? 0.50f : 0.34f };
-    return c;
+// Le SURLIGNEUR des correspondances : fond jaune plein, texte fonce par-dessus. Le contraste d'un
+// surligneur sur du papier, le meme sur un theme clair ou sombre, et sur la ligne choisie : un
+// voile translucide tournait au brun sur les fonds sombres, et se perdait sous la selection.
+static const Color GREP_HL_BG = { 0.99f, 0.84f, 0.27f, 1.0f };
+static const Color GREP_HL_FG = { 0.11f, 0.10f, 0.07f, 1.0f };
+
+typedef struct { int lo, hi; } HlRange;
+
+// Emet s[a, b) en chasse fixe a son abscisse dans la ligne (la largeur du prefixe la donne).
+static int emit_mono_seg(const char *s, int a, int b, float x, float y, Color c,
+                         float cx, float cy, float cw, float ch) {
+    char seg[1032];
+    int n = b - a;
+    if (n <= 0) return 0;
+    if (n > (int)sizeof(seg) - 1) n = (int)sizeof(seg) - 1;
+    memcpy(seg, s + a, (size_t)n); seg[n] = 0;
+    return font_emit_text_mono(&g_frame_arena, &g_font, seg, x + mono_prefix_width(s, a), y, COL(c), cx, cy, cw, ch);
+}
+
+// Une ligne en chasse fixe dont les plages `r` (octets, croissantes, disjointes) sont surlignees :
+// le fond sur la bande [bandy, bandy + bandh), puis le texte par morceaux, fonce sur le jaune.
+static int emit_hl_mono(const char *s, float x, float y, float bandy, float bandh, Color fg,
+                        const HlRange *r, int nr, float cx, float cy, float cw, float ch) {
+    int count = 0, len = (int)strlen(s), pos = 0;
+    for (int k = 0; k <= nr; k++) {
+        int lo = k < nr ? r[k].lo : len, hi = k < nr ? r[k].hi : len;
+        if (lo < pos) lo = pos;
+        if (lo > len) lo = len;
+        if (hi > len) hi = len;
+        if (hi < lo)  hi = lo;
+        count += emit_mono_seg(s, pos, lo, x, y, fg, cx, cy, cw, ch);
+        if (hi > lo) {
+            float x0 = x + mono_prefix_width(s, lo), x1 = x + mono_prefix_width(s, hi);
+            count += push_rect(&g_frame_arena, x0 - 1.0f, bandy, x1 - x0 + 2.0f, bandh, COL(GREP_HL_BG),
+                               2.0f * g_dpi_scale, cx, cy, cw, ch);
+            count += emit_mono_seg(s, lo, hi, x, y, GREP_HL_FG, cx, cy, cw, ch);
+        }
+        pos = hi;
+    }
+    return count;
 }
 
 static const char *grepop_hist_label(void *ud, int i) {
@@ -7155,7 +7189,7 @@ static int draw_grepop(const Theme *th, int w, int h) {
             count += font_emit_text(&g_frame_arena, &g_font, msg, lx + (lw - mw) * 0.5f, listy + 18.0f * dpi,
                                     COL(th->text_faint), lx, listy, lw, listh);
     }
-    Color hlc = grep_match_color(th);
+    const Color sel_fg = { 1.0f, 1.0f, 1.0f, 1.0f };   // texte sur la barre de selection, pleine
     int first = (int)((g_grepop_scroll - lpad) / rowh); if (first < 0) first = 0;
     int nvis  = (int)(listh / rowh) + 2;
     for (int i = first; i < first + nvis && i < n; i++) {
@@ -7166,8 +7200,7 @@ static int draw_grepop(const Theme *th, int w, int h) {
                   g_mouse_y >= (int)ry && g_mouse_y < (int)(ry + rowh) &&
                   g_mouse_y >= (int)listy && g_mouse_y < (int)(listy + listh);
         int sel = (i == g_grepop_sel);
-        if (sel) { Color sc = th->accent; sc.a = 0.22f;
-                   count += push_rect(&g_frame_arena, lx, ry, lw, rowh, COL(sc), 4.0f * dpi, lx, listy, lw, listh); }
+        if (sel)   count += push_rect(&g_frame_arena, lx, ry, lw, rowh, COL(th->accent), 4.0f * dpi, lx, listy, lw, listh);
         else if (hov)
                    count += push_rect(&g_frame_arena, lx, ry, lw, rowh, COL(th->hover), 4.0f * dpi, lx, listy, lw, listh);
 
@@ -7181,11 +7214,15 @@ static int draw_grepop(const Theme *th, int w, int h) {
         float right_w = nw + lnw + 6.0f * dpi + 20.0f * dpi;
         if (right_w > lw * 0.40f) right_w = lw * 0.40f;
         float textw = lw - right_w - 8.0f * dpi;   // ce qui reste a l'extrait
-        {   float rx1 = lx + lw - 10.0f * dpi, rx0 = lx + lw - right_w;
-            count += font_emit_text(&g_frame_arena, &g_font, lnum, rx1 - lnw, ty, COL(th->text_faint), rx0, ry, rx1 - rx0, rowh);
+        {   // Le PREMIER resultat d'un fichier le nomme en clair, les suivants s'attenuent : l'oeil
+            // voit ou l'on change de fichier sans lire les noms.
+            int repeat = i > 0 && g_grepop_res.hit_file[i] == g_grepop_res.hit_file[i - 1];
+            Color ncol = sel ? sel_fg : repeat ? th->text_faint : th->text;
+            Color lcol = sel ? sel_fg : repeat ? th->text_faint : th->text_dim;
+            float rx1 = lx + lw - 10.0f * dpi, rx0 = lx + lw - right_w;
+            count += font_emit_text(&g_frame_arena, &g_font, lnum, rx1 - lnw, ty, COL(lcol), rx0, ry, rx1 - rx0, rowh);
             float nx1 = rx1 - lnw - 6.0f * dpi, nx = nx1 - nw; if (nx < rx0) nx = rx0;
-            count += font_emit_text(&g_frame_arena, &g_font, nm, nx, ty, COL(sel ? th->text : th->text_dim),
-                                    rx0, ry, nx1 - rx0, rowh);
+            count += font_emit_text(&g_frame_arena, &g_font, nm, nx, ty, COL(ncol), rx0, ry, nx1 - rx0, rowh);
         }
         // L'extrait : blancs de tete retires (la plage suit), tabulations rendues par un espace --
         // un octet pour un octet, la plage reste juste.
@@ -7221,16 +7258,12 @@ static int draw_grepop(const Theme *th, int w, int h) {
         if (start > 0) {
             const char *ell = "\xE2\x80\xA6";
             ellw = font_text_width_mono(&g_font, ell) + 2.0f * dpi;
-            count += font_emit_text_mono(&g_frame_arena, &g_font, ell, tx0, ty, COL(th->text_faint), lx, ry, textw, rowh);
+            count += font_emit_text_mono(&g_frame_arena, &g_font, ell, tx0, ty, COL(sel ? sel_fg : th->text_faint), lx, ry, textw, rowh);
         }
         const char *shown = ex + start;
-        float hx0 = tx0 + ellw + mono_prefix_width(shown, lo - start);
-        float hx1 = tx0 + ellw + mono_prefix_width(shown, hi - start);
-        if (hx1 > tx0 + textw) hx1 = tx0 + textw;
-        if (hx1 > hx0)
-            count += push_rect(&g_frame_arena, hx0, ry + 3.0f * dpi, hx1 - hx0, rowh - 6.0f * dpi, COL(hlc),
-                               2.0f * dpi, lx, ry, textw + 8.0f * dpi, rowh);
-        count += font_emit_text_mono(&g_frame_arena, &g_font, shown, tx0 + ellw, ty, COL(th->text), lx, ry, textw, rowh);
+        HlRange hr = { lo - start, hi - start };
+        count += emit_hl_mono(shown, tx0 + ellw, ty, ry + 3.0f * dpi, rowh - 6.0f * dpi, sel ? sel_fg : th->text,
+                              &hr, 1, lx, ry, textw, rowh);
 
         if (hov) g_hover_link = 1;
         if (hov && (g_click || g_dblclick)) {
@@ -7254,7 +7287,18 @@ static int draw_grepop(const Theme *th, int w, int h) {
     // --- L'apercu : le fichier ENTIER de la ligne choisie, numeros en marge, correspondances
     //     surlignees, la ligne visee sous une bande discrete. Il s'ouvre cale sur elle, puis se
     //     parcourt a la molette ; changer de ligne le recale.
-    float pvy = spy + splh, pvx = px + 1.0f, pvw = pw - 2.0f, pvh = footy - pvy;
+    // Son en-tete : le nom du fichier, puis son dossier, attenue -- ce qu'on lit dessous.
+    float pvhh = lh + 10.0f * dpi;
+    if (g_grepop_sel >= 0 && g_grepop_sel < n) {
+        const char *nm = grepop_hit_name(g_grepop_sel);
+        char rel[1024]; grepop_hit_reldir(g_grepop_sel, rel, sizeof(rel));
+        float hty = spy + splh + (pvhh - lh) * 0.5f - 2.0f * dpi, nw = font_text_width(&g_font, nm);
+        count += font_emit_text(&g_frame_arena, &g_font, nm, inx + 2.0f * dpi, hty, COL(th->text), inx, spy, inw, pvhh + splh);
+        if (rel[0])
+            count += font_emit_text(&g_frame_arena, &g_font, rel, inx + 2.0f * dpi + nw + 10.0f * dpi, hty, COL(th->text_faint),
+                                    inx, spy, inw, pvhh + splh);
+    }
+    float pvy = spy + splh + pvhh, pvx = px + 1.0f, pvw = pw - 2.0f, pvh = footy - pvy;
     g_grepop_pv_y = pvy; g_grepop_pv_h = pvh;
     count += push_rect(&g_frame_arena, pvx, pvy, pvw, pvh, COL(th->panel), 0, px, py, pw, ph);
     if (g_grepop_sel >= 0 && g_grepop_sel < n && grepop_preview_load(g_grepop_sel)) {
@@ -7286,34 +7330,32 @@ static int draw_grepop(const Theme *th, int w, int h) {
             char lbuf[1024];
             int ln = grepop_preview_line(line, lbuf, sizeof(lbuf));
             if (line == ht->line) {
-                Color mc = th->accent; mc.a = 0.13f;
+                Color mc = th->text; mc.a = 0.07f;   // neutre : le jaune et l'accent disent deja autre chose
                 count += push_rect(&g_frame_arena, pvx, y, cw, pvlh, COL(mc), 0, pvx, pvy, cw, pvh);
             }
             snprintf(numbuf, sizeof(numbuf), "%d", line);
             float nw = font_text_width(&g_font, numbuf);
             count += font_emit_text(&g_frame_arena, &g_font, numbuf, pvx + gut - nw - 10.0f * dpi, y + (pvlh - lh) * 0.5f,
                                     COL(line == ht->line ? th->text_dim : th->text_faint), pvx, pvy, pvw, pvh);
+            HlRange rr[16]; int nr = 0;
             if (ln > 0 && g_grepop_needle.len > 0) {
                 GrepStats st;
                 int kh = grep_buffer(lbuf, (size_t)ln, &g_grepop_needle, lhit, 16, &st);
                 for (int m = 0; m < kh; m++) {
                     if (lhit[m].cut_left) continue;   // fenetre decalee : la plage n'est plus celle de la ligne
-                    float x0 = tx + mono_prefix_width(lbuf, lhit[m].lo), x1 = tx + mono_prefix_width(lbuf, lhit[m].hi);
-                    if (x1 > tx + tw) x1 = tx + tw;
-                    if (x1 > x0)
-                        count += push_rect(&g_frame_arena, x0, y + 1.0f * dpi, x1 - x0, pvlh - 2.0f * dpi, COL(hlc),
-                                           2.0f * dpi, tx, pvy, tw, pvh);
+                    if (nr > 0 && lhit[m].lo < rr[nr - 1].hi) continue;
+                    rr[nr].lo = lhit[m].lo; rr[nr].hi = lhit[m].hi; nr++;
                 }
             }
-            count += font_emit_text_mono(&g_frame_arena, &g_font, lbuf, tx, y + (pvlh - lh) * 0.5f, COL(th->text),
-                                         tx, pvy, tw, pvh);
+            count += emit_hl_mono(lbuf, tx, y + (pvlh - lh) * 0.5f, y + 1.0f * dpi, pvlh - 2.0f * dpi, th->text,
+                                  rr, nr, tx, pvy, tw, pvh);
         }
     } else {
         g_grepop_pv_sel = -1;
     }
 
-    // ================= Le pied : le fichier choisi ; a droite, ce qu'on a ecarte, et le geste
-    //                   qui emporte les fichiers trouves =================
+    // ================= Le pied : ce que la passe a ecarte ; a droite, le geste qui emporte les
+    //                   fichiers trouves =================
     {   float fty = footy + (footh - lh) * 0.5f;
         float fr = px + pw - pad;
         if (n > 0) {
@@ -7331,7 +7373,7 @@ static int draw_grepop(const Theme *th, int w, int h) {
             }
             fr = bx - 14.0f * dpi;
         }
-        // Ce que la passe a ecarte : dit, pas subi. Attenue, a gauche du bouton.
+        // Ce que la passe a ecarte : dit, pas subi. Attenue, de la gauche jusqu'au bouton.
         if (status == 0 && g_grepop_query[0]) {
             char msg[256] = ""; int w0 = 0;
             if (g_grepop_res.skip_bin || g_grepop_res.skip_size) {
@@ -7344,20 +7386,9 @@ static int draw_grepop(const Theme *th, int w, int h) {
                 if (w0 < (int)sizeof(msg))
                     snprintf(msg + w0, sizeof(msg) - (size_t)w0, tr(STR_GREP_SKIPPED_INDEX), g_grepop_res.skip_index);
             }
-            if (msg[0]) {
-                float mw = font_text_width(&g_font, msg);
-                if (fr - mw > inx + 120.0f * dpi) {
-                    count += font_emit_text(&g_frame_arena, &g_font, msg, fr - mw, fty, COL(th->text_faint), px, py, pw, ph);
-                    fr -= mw + 18.0f * dpi;
-                }
-            }
-        }
-        if (g_grepop_sel >= 0 && g_grepop_sel < n) {
-            char rel[1024]; grepop_hit_reldir(g_grepop_sel, rel, sizeof(rel));
-            char path[1600];
-            snprintf(path, sizeof(path), "%s%s%s", rel, rel[0] ? "\\" : "", grepop_hit_name(g_grepop_sel));
-            count += font_emit_text(&g_frame_arena, &g_font, path, inx + 2.0f * dpi, fty, COL(th->text_dim),
-                                    inx, footy, fr - inx, footh);
+            if (msg[0])
+                count += font_emit_text(&g_frame_arena, &g_font, msg, inx + 2.0f * dpi, fty, COL(th->text_faint),
+                                        inx, footy, fr - inx, footh);
         }
     }
 
