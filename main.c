@@ -5006,9 +5006,12 @@ static double volume_total_bytes(const char *dir) {
 }
 
 // Taille / compteurs d'un dossier pas encore connus : "..." si le calcul recursif est EN ATTENTE,
-// rien du tout s'il n'aura pas lieu (reglage coupe, ou support exclu -- le reseau par defaut). Un
-// "..." permanent promettait un resultat qui ne viendrait jamais.
-static const char *dir_pending_mark(const Pane *pane) { return pane->sizes_off ? "" : "..."; }
+// "--" s'il n'aura pas lieu (reglage coupe, ou support exclu -- le reseau par defaut) : un "..."
+// permanent promettait un resultat qui ne viendrait jamais. Un clic sur le "--" des colonnes
+// Dossiers | Fichiers demande le calcul de ce dossier seul (size_demand).
+static const char *dir_pending_mark(const Pane *pane, const FileEntry *e) {
+    return (pane->sizes_off && !e->size_wanted) ? "--" : "...";
+}
 
 // "Ajuster au contenu" : largeur en PIXELS du plus large texte rendu dans la colonne `id`.
 // Borne a COLFIT_MAX_ROWS : sur un dossier de 200 000 entrees, tout mesurer figerait l'UI pour
@@ -5032,17 +5035,17 @@ static float colfit_content_w(Pane *pane, ColId id) {
             // a parts egales, donc c'est la pire des deux qui dimensionne la colonne).
             if (e->is_dir) {
                 char b2[32];
-                if (!e->size_ready)        snprintf(buf, sizeof(buf), "%s", dir_pending_mark(pane));
+                if (!e->size_ready)        snprintf(buf, sizeof(buf), "%s", dir_pending_mark(pane, e));
                 else if (e->nfolders == 0) snprintf(buf, sizeof(buf), "--");
                 else                       files_format_count(e->nfolders, buf, sizeof(buf));
-                if (!e->size_ready)      snprintf(b2, sizeof(b2), "%s", dir_pending_mark(pane));
+                if (!e->size_ready)      snprintf(b2, sizeof(b2), "%s", dir_pending_mark(pane, e));
                 else if (e->nfiles == 0) snprintf(b2, sizeof(b2), "--");
                 else                     files_format_count(e->nfiles, b2, sizeof(b2));
                 if (font_text_width(&g_menu_font, b2) > font_text_width(&g_menu_font, buf))
                     snprintf(buf, sizeof(buf), "%s", b2);
             }
         } else if (id == COL_SIZE) {
-            if (e->is_dir && !e->size_ready)    snprintf(buf, sizeof(buf), "%s", dir_pending_mark(pane));
+            if (e->is_dir && !e->size_ready)    snprintf(buf, sizeof(buf), "%s", dir_pending_mark(pane, e));
             else if (e->is_dir && e->size == 0) snprintf(buf, sizeof(buf), "--");
             else                                files_format_size(e->size, buf, sizeof(buf));
         } else if (id == COL_DATECREATED || id == COL_DATEACCESSED) {
@@ -9470,7 +9473,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 // "..." tant que le calcul recursif n'a pas rendu : une carte doit dire qu'elle
                 // ne sait pas encore, pas afficher un zero qui passerait pour une reponse. Et
                 // quand ce calcul n'aura pas lieu (dir_pending_mark), ces lignes n'ont rien a dire.
-                if (e->size_ready || !pane->sizes_off) {
+                if (e->size_ready || !pane->sizes_off || e->size_wanted) {
                     if (!e->size_ready)      snprintf(buf, sizeof(buf), "...");
                     else if (!e->nfolders)   snprintf(buf, sizeof(buf), "--");
                     else                     files_format_count(e->nfolders, buf, sizeof(buf));
@@ -9547,18 +9550,32 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     if (e->is_dir) {
                         float half = cw * 0.5f;
                         char cnt[16];
-                        if (!e->size_ready)        snprintf(cnt, sizeof(cnt), "%s", dir_pending_mark(pane));
+                        // Calcul coupe et pas encore demande : chaque moitie est un bouton qui
+                        // lance le calcul de CE dossier (main au survol, "--" en accent).
+                        int ei = (int)(e - pane->files.entries);
+                        int ask = !e->size_ready && pane->sizes_off && !e->size_wanted &&
+                                  fl == &pane->files && ei >= 0 && ei < pane->files.count;
+                        int ahov = ask && g_mouse_x >= (int)cx && g_mouse_x < (int)(cx + cw - 6) &&
+                                   g_mouse_y >= row->y && g_mouse_y < row->y + row_h && !fc_hover_blocked();
+                        int aleft = ahov && g_mouse_x < (int)(cx + half);
+                        if (ahov) {
+                            g_hover_link = 1;
+                            if (g_click) { size_demand(pane, (int)(pane - g_tabs), ei); g_click = 0; g_dirty = 1; }
+                        }
+                        if (!e->size_ready)        snprintf(cnt, sizeof(cnt), "%s", dir_pending_mark(pane, e));
                         else if (e->nfolders == 0) snprintf(cnt, sizeof(cnt), "--");
                         else                       files_format_count(e->nfolders, cnt, sizeof(cnt));
-                        font_emit_text(&g_small_arena, &g_menu_font, cnt, cx + 2, ty_s, COL(cfaint), cx, cy, half - 6, ch);
-                        if (!e->size_ready)      snprintf(cnt, sizeof(cnt), "%s", dir_pending_mark(pane));
+                        font_emit_text(&g_small_arena, &g_menu_font, cnt, cx + 2, ty_s,
+                                       COL(ahov && aleft ? th->accent : cfaint), cx, cy, half - 6, ch);
+                        if (!e->size_ready)      snprintf(cnt, sizeof(cnt), "%s", dir_pending_mark(pane, e));
                         else if (e->nfiles == 0) snprintf(cnt, sizeof(cnt), "--");
                         else                     files_format_count(e->nfiles, cnt, sizeof(cnt));
-                        font_emit_text(&g_small_arena, &g_menu_font, cnt, cx + half + 2, ty_s, COL(cfaint), cx + half, cy, half - 6, ch);
+                        font_emit_text(&g_small_arena, &g_menu_font, cnt, cx + half + 2, ty_s,
+                                       COL(ahov && !aleft ? th->accent : cfaint), cx + half, cy, half - 6, ch);
                     }
                 } else if (id == COL_SIZE) {
                     char sz[32];
-                    if (e->is_dir && !e->size_ready) snprintf(sz, sizeof(sz), "%s", dir_pending_mark(pane));
+                    if (e->is_dir && !e->size_ready) snprintf(sz, sizeof(sz), "%s", dir_pending_mark(pane, e));
                     else if (e->is_dir && e->size == 0) snprintf(sz, sizeof(sz), "--");
                     else files_format_size(e->size, sz, sizeof(sz));
                     float tw = font_text_width(&g_menu_font, sz);

@@ -347,6 +347,62 @@ static int sizes_allowed(const char *dir) {
     }
 }
 
+// Dossiers dont la taille a ete DEMANDEE d'un clic alors que le calcul est coupe : empreintes
+// de leurs chemins (sans casse). Sans elles, le prochain rafraichissement du listing (fichier
+// ajoute, retour dans le dossier) effacerait le resultat, le calcul restant coupe pour les
+// autres. Thread UI seulement. Pleine, les demandes suivantes valent pour l'affichage en cours.
+#define DEMAND_CAP 1024
+static unsigned long long g_demand[DEMAND_CAP];
+static int g_demand_n;
+static unsigned long long demand_hash(const char *p) {
+    unsigned long long h = 1469598103934665603ULL;
+    for (; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+        if (c == '/') c = '\\';
+        h = (h ^ c) * 1099511628211ULL;
+    }
+    return h ? h : 1;   // 0 = case vide
+}
+static int demand_has(unsigned long long h) {
+    for (int i = (int)(h % DEMAND_CAP), k = 0; k < DEMAND_CAP && g_demand[i]; k++, i = (i + 1) % DEMAND_CAP)
+        if (g_demand[i] == h) return 1;
+    return 0;
+}
+static void demand_add(unsigned long long h) {
+    if (demand_has(h) || g_demand_n >= DEMAND_CAP * 3 / 4) return;
+    int i = (int)(h % DEMAND_CAP);
+    while (g_demand[i]) i = (i + 1) % DEMAND_CAP;
+    g_demand[i] = h; g_demand_n++;
+}
+
+// Enfile le calcul du dossier `i` (verrou TENU par l'appelant). 0 = file pleine / plus de memoire.
+static int size_enqueue(Pane *pane, int pane_idx, int i, const char *fpath) {
+    if (g_size_pending_count >= SIZE_QUEUE_CAP) return 0;
+    SizeRequest *req = (SizeRequest *)malloc(sizeof(SizeRequest));
+    if (!req) return 0;   // plus de memoire : les tailles restantes s'afficheront "--"
+    snprintf(req->path, sizeof(req->path), "%s", fpath);
+    req->index = i;
+    req->gen   = pane->size_gen;
+    req->pane  = pane_idx;
+    g_size_pending[g_size_pending_count++] = req;
+    return 1;
+}
+
+void size_demand(Pane *pane, int pane_idx, int index) {
+    if (index < 0 || index >= pane->files.count || !pane->files.entries[index].is_dir) return;
+    char zp[1024], zi[1024];
+    if (zip_split_path(pane->dir, zp, sizeof(zp), zi, sizeof(zi))) return;   // deja connu (cf. kick)
+    char fpath[1024];
+    files_path_join(fpath, sizeof(fpath), pane->dir, pane->files.entries[index].name);
+    demand_add(demand_hash(fpath));
+    pane->files.entries[index].size_wanted = 1;
+    EnterCriticalSection(&g_size_lock);
+    size_enqueue(pane, pane_idx, index, fpath);
+    LeaveCriticalSection(&g_size_lock);
+    size_pump();
+}
+
 void kick_size_jobs(Pane *pane, int pane_idx, int force) {
     {   // Dossier VIRTUEL (dans une archive .zip) : zip_scan a DEJA rempli tailles et
         // compteurs exacts ; un job disque sur un chemin virtuel echouerait puis
@@ -359,7 +415,7 @@ void kick_size_jobs(Pane *pane, int pane_idx, int force) {
     // size_gen ci-dessus reste FAIT : desactiver le calcul doit aussi annuler les jobs deja
     // en vol, sinon leurs resultats continueraient d'arriver apres coup.
     pane->sizes_off = !sizes_allowed(pane->dir);
-    if (pane->sizes_off) return;
+    if (pane->sizes_off && !g_demand_n) return;   // coupe, et rien de demande : rien a faire
 
     EnterCriticalSection(&g_size_lock);
     // Abandonner les requetes EN ATTENTE de ce panneau (re-navigation -> obsoletes).
@@ -376,6 +432,10 @@ void kick_size_jobs(Pane *pane, int pane_idx, int force) {
         if (!pane->files.entries[i].is_dir) continue;
         char fpath[1024];
         files_path_join(fpath, sizeof(fpath), pane->dir, pane->files.entries[i].name);
+        if (pane->sizes_off) {   // coupe : seuls les dossiers demandes d'un clic (size_demand)
+            if (!demand_has(demand_hash(fpath))) continue;
+            pane->files.entries[i].size_wanted = 1;
+        }
 
         // Cache hit (et pas de recalcul force) -> on AFFICHE la valeur en cache IMMEDIATEMENT
         // (pas de "...", meme apres fermeture/reouverture grace a la persistance disque)...
@@ -392,14 +452,7 @@ void kick_size_jobs(Pane *pane, int pane_idx, int force) {
         // dossier a change (notamment pendant que l'app etait fermee), la valeur affichee
         // se corrige toute seule quand le job finit. Le calcul reste gentil (3 simultanes,
         // priorite background, NtQuery) et invisible (la valeur en cache est deja affichee).
-        if (g_size_pending_count >= SIZE_QUEUE_CAP) break;
-        SizeRequest *req = (SizeRequest *)malloc(sizeof(SizeRequest));
-        if (!req) break;   // plus de memoire : les tailles restantes s'afficheront "--"
-        snprintf(req->path, sizeof(req->path), "%s", fpath);
-        req->index = i;
-        req->gen   = pane->size_gen;
-        req->pane  = pane_idx;
-        g_size_pending[g_size_pending_count++] = req;
+        if (!size_enqueue(pane, pane_idx, i, fpath)) break;
     }
     LeaveCriticalSection(&g_size_lock);
 

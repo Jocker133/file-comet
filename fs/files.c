@@ -614,6 +614,8 @@ FileList files_scan(Arena *ea, Arena *sa, const char *dir_path) {
         e->selected   = 0;
         e->nfolders   = 0;
         e->nfiles     = 0;
+        e->size_wanted = 0;
+        e->is_missing  = 0;   // l'arena peut rendre une memoire deja servie : rien n'est a zero
         // Les 3 dates sont deja dans WIN32_FIND_DATAW : aucune I/O supplementaire.
         ULARGE_INTEGER t; t.LowPart = fd.ftLastWriteTime.dwLowDateTime;
                           t.HighPart = fd.ftLastWriteTime.dwHighDateTime;

@@ -9,6 +9,9 @@
 #include "app.h"   // Pane
 
 void kick_size_jobs(Pane *pane, int pane_idx, int force);  // lance les jobs de taille du panneau
+// Calcul coupe (reglage ou support) : calcule quand meme CE dossier, sur demande (un clic sur
+// sa case "--"). Le dossier reste demande pour la session : un rafraichissement le recalcule.
+void size_demand(Pane *pane, int pane_idx, int index);
 unsigned consume_size_results(void);                       // (thread UI) fusionne les resultats prets ; renvoie le masque des panneaux modifies
 void size_cache_save(void);                                // persiste le cache (fichier separe)
 void size_cache_load(void);                                // recharge le cache au demarrage

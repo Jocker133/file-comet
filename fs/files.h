@@ -26,6 +26,7 @@ typedef struct FileEntry {
     // Comme is_hidden/is_system, les producteurs qui ne connaissent pas ce cas le laissent a 0.
     int                is_missing;
     int                size_ready;  // 1 si `size`/compteurs connus (fichiers : toujours 1)
+    int                size_wanted; // calcul DEMANDE d'un clic alors qu'il est coupe (cf. size_demand)
     int                selected;    // 1 si l'entree est selectionnee
     unsigned           nfolders;    // dossiers (recursif) ; rempli avec la taille
     unsigned           nfiles;      // fichiers (recursif) ; rempli avec la taille
