@@ -476,10 +476,14 @@ int appwin_run(HWND hwnd) {
             // vraiment : en scan direct, toutes les VRR_PROBE_MS, on mesure l'intervalle entre
             // deux balayages ; au-dela du double de la periode de la dalle, l'ecran s'est cale
             // sur nous, et on represente la derniere image telle quelle -- une copie GPU, pas une
-            // frame -- au rythme de la dalle plafonne a 60 Hz. Le retour en composition remet
-            // tout a zero. Tant que le mode n'est PAS SU (DXGI ne repond qu'apres une
+            // frame -- a la MEME cadence que les vraies images (FRAME_MS : la dalle, ou le plafond
+            // choisi). Plafonner les repetitions plus bas (60 Hz) faisait alterner l'ecran entre
+            // cette cadence au repos et la pleine cadence au survol : sur une dalle OLED, dont la
+            // luminosite depend de la frequence, c'est un scintillement de tout l'ecran. Le cout
+            // suit la cadence (4 % d'un coeur a 60 Hz) et ne se paie que si l'effondrement est
+            // detecte. Le retour en composition remet tout a zero. Tant que le mode n'est PAS SU (DXGI ne repond qu'apres une
             // composition), on represente a faible cadence : c'est ce qui fait venir la reponse.
-            const double REPEAT_MIN_MS = 1000.0 / 60.0, PROBE_MS = 250.0, VRR_PROBE_MS = 3000.0;
+            const double PROBE_MS = 250.0, VRR_PROBE_MS = 3000.0;
             int direct = renderer_direct_scanout();
             if (direct <= 0) s_vrr = 0;
             else if (!s_vrr && now - s_vrr_probe_t >= VRR_PROBE_MS) {
@@ -493,7 +497,7 @@ int appwin_run(HWND hwnd) {
                 }
             }
             if (direct < 0 || s_vrr) {
-                double per = s_vrr ? (FRAME_MS > REPEAT_MIN_MS ? FRAME_MS : REPEAT_MIN_MS) : PROBE_MS;
+                double per = s_vrr ? FRAME_MS : PROBE_MS;
                 DWORD rep = (DWORD)per;
                 if (rep < 1) rep = 1;
                 if (rep < tmo) tmo = rep;
