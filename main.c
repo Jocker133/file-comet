@@ -12358,9 +12358,14 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         // description, comme avant.
         float laby = g_opt_dense ? (y + (rowh - lh) * 0.5f) : (y + 8.0f * dpi);
         font_emit_text(&g_small_arena, f, label, tx, laby, COL(goa(th->text, ra)), cx, cyv, cw, chv);
-        if (!g_opt_dense)
-            font_emit_text(&g_small_arena, f, tr(r->desc), tx, y + 8.0f * dpi + lh + 1.0f,
+        if (!g_opt_dense) {
+            // Description trop longue (une langue plus bavarde) : raccourcie avec "...", pas
+            // coupee net au bord de la zone des controles.
+            char dsc[400];
+            text_ellide(f, dsc, (int)sizeof(dsc), tr(r->desc), cw - 200.0f * dpi - (tx - cx));
+            font_emit_text(&g_small_arena, f, dsc, tx, y + 8.0f * dpi + lh + 1.0f,
                            COL(goa(th->text_faint, ra)), cx, cyv, cw - 200.0f * dpi, chv);
+        }
 
         // --- Controle a droite ---
         float cxr = px + pw - 16.0f * dpi - sbw;   // bord droit des controles
