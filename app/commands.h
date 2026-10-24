@@ -60,6 +60,7 @@ enum {
     CMDA_QUICKLOOK,                     // apercu QuickLook de l'element courant (app/quicklook.c)
     CMDA_SAFERENAME,                    // renommage multiple securise (app/saferename.c)
     CMDA_COMPARE,                       // retenir le dossier courant pour une comparaison (app/foldercmp.c)
+    CMDA_FOLDER_STATS,                  // calculer la taille de la selection, meme calcul coupe (size_demand)
     // Video / son de l'apercu. Sans rien a lire, la touche n'est PAS prise (cf. command_dispatch).
     CMDA_MEDIA_PLAY, CMDA_MEDIA_BACK, CMDA_MEDIA_FORWARD, CMDA_MEDIA_VOLUP, CMDA_MEDIA_VOLDOWN,
     CMDA_MEDIA_MUTE,

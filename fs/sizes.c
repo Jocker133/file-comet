@@ -41,6 +41,11 @@ static int g_size_queue_count = 0;
 static SizeRequest *g_size_pending[SIZE_QUEUE_CAP];
 static int g_size_pending_count = 0, g_size_pending_head = 0;   // file : [head, count)
 static int g_size_inflight = 0;
+// Requetes en attente OU en cours, par panneau : ce que montre la roue de l'en-tete. Ecrit sous
+// g_size_lock ; lu sans verrou par le rendu (une image de retard, sans consequence).
+static volatile int g_size_busy[MAX_TABS];
+static void busy_add(int pane, int d) { if (pane >= 0 && pane < MAX_TABS) g_size_busy[pane] += d; }
+int sizes_busy(int pane_idx) { return pane_idx >= 0 && pane_idx < MAX_TABS && g_size_busy[pane_idx] > 0; }
 static int g_size_long = 0;              // parmi les jobs en vol, ceux qui durent
 static void size_pump(void);   // interne : lance la prochaine requete en attente
 static __declspec(thread) ULONGLONG t_size_t0;
@@ -169,8 +174,10 @@ static void CALLBACK size_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK w
     }
     LeaveCriticalSection(&g_size_lock);
 
+    int rpane = req->pane;
     free(req);
     EnterCriticalSection(&g_size_lock);
+    busy_add(rpane, -1);
     g_size_inflight--;
     if (t_size_long) { g_size_long--; t_size_long = 0; }
     LeaveCriticalSection(&g_size_lock);
@@ -386,6 +393,7 @@ static int size_enqueue(Pane *pane, int pane_idx, int i, const char *fpath) {
     req->gen   = pane->size_gen;
     req->pane  = pane_idx;
     g_size_pending[g_size_pending_count++] = req;
+    busy_add(pane_idx, +1);
     return 1;
 }
 
@@ -422,7 +430,7 @@ void kick_size_jobs(Pane *pane, int pane_idx, int force) {
     // Les jobs deja EN VOL finiront mais leurs resultats seront jetes (gen perimee).
     int w = 0;
     for (int r = g_size_pending_head; r < g_size_pending_count; r++) {
-        if (g_size_pending[r]->pane == pane_idx) free(g_size_pending[r]);
+        if (g_size_pending[r]->pane == pane_idx) { busy_add(pane_idx, -1); free(g_size_pending[r]); }
         else                                     g_size_pending[w++] = g_size_pending[r];
     }
     g_size_pending_count = w;

@@ -660,6 +660,7 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTN_SCHEME]           = "Used only while the theme follows the system.",
         [STR_OPTN_INACTIVE_OPACITY] = "Visible only when the window is split into several panes.",
         [STR_OPTN_LONGPATHS]        = "Run the application as administrator to enable this setting.",
+        [STR_CMDA_FOLDER_STATS] = "Calculate Size of Selected Folders",
     },
     [LANG_FR] = {
         [STR_COL_NAME]            = "Nom",
@@ -1310,6 +1311,7 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTN_SCHEME]           = "Utilisée seulement quand le thème suit celui du système.",
         [STR_OPTN_INACTIVE_OPACITY] = "Visible seulement quand la fenêtre est partagée en plusieurs panneaux.",
         [STR_OPTN_LONGPATHS]        = "Lancez l'application en tant qu'administrateur pour activer ce réglage.",
+        [STR_CMDA_FOLDER_STATS] = "Calculer la taille des dossiers sélectionnés",
     },
     [LANG_DE] = {
         [STR_COL_NAME]              = "Name",
@@ -1959,6 +1961,7 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTN_SCHEME]           = "Nur wirksam, solange das Design dem System folgt.",
         [STR_OPTN_INACTIVE_OPACITY] = "Nur sichtbar, wenn das Fenster in mehrere Bereiche geteilt ist.",
         [STR_OPTN_LONGPATHS]        = "Starten Sie die Anwendung als Administrator, um diese Einstellung zu aktivieren.",
+        [STR_CMDA_FOLDER_STATS] = "Größe der ausgewählten Ordner berechnen",
     },
     [LANG_IT] = {
         [STR_COL_NAME]              = "Nome",
@@ -2608,6 +2611,7 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTN_SCHEME]           = "Usata solo quando il tema segue quello del sistema.",
         [STR_OPTN_INACTIVE_OPACITY] = "Visibile solo quando la finestra è divisa in più riquadri.",
         [STR_OPTN_LONGPATHS]        = "Avvia l'applicazione come amministratore per attivare questa impostazione.",
+        [STR_CMDA_FOLDER_STATS] = "Calcola la dimensione delle cartelle selezionate",
     },
     [LANG_ES] = {
         [STR_COL_NAME]              = "Nombre",
@@ -3257,6 +3261,7 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTN_SCHEME]           = "Solo se usa cuando el tema sigue al del sistema.",
         [STR_OPTN_INACTIVE_OPACITY] = "Solo visible cuando la ventana está dividida en varios paneles.",
         [STR_OPTN_LONGPATHS]        = "Ejecute la aplicación como administrador para activar este ajuste.",
+        [STR_CMDA_FOLDER_STATS] = "Calcular el tamaño de las carpetas seleccionadas",
     },
     [LANG_PT] = {
         [STR_COL_NAME]              = "Nome",
@@ -3906,6 +3911,7 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTN_SCHEME]           = "Usada apenas quando o tema segue o do sistema.",
         [STR_OPTN_INACTIVE_OPACITY] = "Visível apenas quando a janela está dividida em vários painéis.",
         [STR_OPTN_LONGPATHS]        = "Execute a aplicação como administrador para ativar esta definição.",
+        [STR_CMDA_FOLDER_STATS] = "Calcular o tamanho das pastas selecionadas",
     },
     [LANG_NL] = {
         [STR_COL_NAME]                  = "Naam",
@@ -4555,6 +4561,7 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTN_SCHEME]           = "Alleen gebruikt als het thema het systeem volgt.",
         [STR_OPTN_INACTIVE_OPACITY] = "Alleen zichtbaar als het venster in meerdere deelvensters is gesplitst.",
         [STR_OPTN_LONGPATHS]        = "Start de toepassing als administrator om deze instelling in te schakelen.",
+        [STR_CMDA_FOLDER_STATS] = "Grootte van geselecteerde mappen berekenen",
     },
     [LANG_PL] = {
         [STR_COL_NAME]                  = "Nazwa",
@@ -5204,6 +5211,7 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTN_SCHEME]           = "Używana tylko, gdy motyw podąża za systemem.",
         [STR_OPTN_INACTIVE_OPACITY] = "Widoczne tylko, gdy okno jest podzielone na kilka paneli.",
         [STR_OPTN_LONGPATHS]        = "Uruchom aplikację jako administrator, aby włączyć to ustawienie.",
+        [STR_CMDA_FOLDER_STATS] = "Oblicz rozmiar zaznaczonych folderów",
     },
     [LANG_RU] = {
         [STR_COL_NAME]                  = "Имя",
@@ -5853,6 +5861,7 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTN_SCHEME]           = "Используется, только когда тема следует системной.",
         [STR_OPTN_INACTIVE_OPACITY] = "Заметно, только когда окно разделено на несколько панелей.",
         [STR_OPTN_LONGPATHS]        = "Запустите приложение от имени администратора, чтобы включить этот параметр.",
+        [STR_CMDA_FOLDER_STATS] = "Вычислить размер выбранных папок",
     },
     [LANG_UK] = {
         [STR_COL_NAME]                  = "Ім’я",
@@ -6502,6 +6511,7 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTN_SCHEME]           = "Використовується, лише коли тема відповідає системній.",
         [STR_OPTN_INACTIVE_OPACITY] = "Помітно, лише коли вікно поділено на кілька панелей.",
         [STR_OPTN_LONGPATHS]        = "Запустіть застосунок від імені адміністратора, щоб увімкнути цей параметр.",
+        [STR_CMDA_FOLDER_STATS] = "Обчислити розмір вибраних папок",
     },
     [LANG_ZH] = {
         [STR_COL_NAME]                  = "名称",
@@ -7151,6 +7161,7 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTN_SCHEME]           = "仅在主题跟随系统时使用。",
         [STR_OPTN_INACTIVE_OPACITY] = "仅在窗口拆分为多个窗格时可见。",
         [STR_OPTN_LONGPATHS]        = "以管理员身份运行应用程序以启用此设置。",
+        [STR_CMDA_FOLDER_STATS] = "计算所选文件夹的大小",
     },
     [LANG_JA] = {
         [STR_COL_NAME]                  = "名前",
@@ -7800,6 +7811,7 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTN_SCHEME]           = "テーマがシステムに従う場合のみ使用されます。",
         [STR_OPTN_INACTIVE_OPACITY] = "ウィンドウを複数のペインに分割したときのみ表示されます。",
         [STR_OPTN_LONGPATHS]        = "この設定を有効にするには、アプリを管理者として実行してください。",
+        [STR_CMDA_FOLDER_STATS] = "選択したフォルダーのサイズを計算",
     },
     [LANG_KO] = {
         [STR_COL_NAME]                  = "이름",
@@ -8449,6 +8461,7 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTN_SCHEME]           = "테마가 시스템을 따를 때만 사용됩니다.",
         [STR_OPTN_INACTIVE_OPACITY] = "창이 여러 창으로 분할된 경우에만 보입니다.",
         [STR_OPTN_LONGPATHS]        = "이 설정을 사용하려면 앱을 관리자 권한으로 실행하세요.",
+        [STR_CMDA_FOLDER_STATS] = "선택한 폴더 크기 계산",
     },
     [LANG_TR] = {
         [STR_COL_NAME]                  = "Ad",
@@ -9098,6 +9111,7 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTN_SCHEME]           = "Yalnızca tema sistemi izlerken kullanılır.",
         [STR_OPTN_INACTIVE_OPACITY] = "Yalnızca pencere birden çok bölmeye ayrıldığında görünür.",
         [STR_OPTN_LONGPATHS]        = "Bu ayarı etkinleştirmek için uygulamayı yönetici olarak çalıştırın.",
+        [STR_CMDA_FOLDER_STATS] = "Seçili klasörlerin boyutunu hesapla",
     },
 };
 

@@ -4786,6 +4786,16 @@ void command_app_action(int what) {
             }
             break;
         case CMDA_SELECT_ALL: selection_all(P, 1); break;
+        case CMDA_FOLDER_STATS: {   // dossiers selectionnes (sinon celui du focus), meme calcul coupe
+            if (P->search_mode || pane_list(P) != &P->files) break;
+            int any = 0;
+            for (int i = 0; i < P->files.count; i++)
+                if (P->files.entries[i].selected && P->files.entries[i].is_dir) { size_demand(P, g_active, i); any = 1; }
+            if (!any && !P->disp_active && P->selected >= 0 && P->selected < pane_fcount(P))
+                size_demand(P, g_active, pane_filt(P)[P->selected]);
+            g_dirty = 1; ui_wake_in(0.0);
+            break;
+        }
         case CMDA_NEW_FOLDER:
             if (!P->search_mode && !(P->dir[0] == ':' && P->dir[1] == ':')) g_new_request = 1;
             break;
@@ -8011,6 +8021,48 @@ static int emit_branch_icon(float x, float y, float sz, Color c, float cw, float
     return n;
 }
 
+// Roue d'un titre de colonne (calcul de tailles en cours) : centre juste apres le libelle qui
+// finit en `lbl_end`, ou contre le bord droit `right` si la colonne est trop etroite -- le
+// libelle est alors coupe AVANT elle (cf. header_spinner_clip), pas recouvert.
+#define HDR_SPIN_R (5.0f * g_dpi_scale)
+static float header_spinner_x(float lbl_end, float right) {
+    float sx = lbl_end + 12.0f * g_dpi_scale, mx = right - 10.0f * g_dpi_scale - HDR_SPIN_R;   // clear du filet de colonne
+    return sx < mx ? sx : mx;
+}
+static float header_spinner_clip(float sx, float x0, float w) {   // largeur laissee au libelle
+    float lim = sx - HDR_SPIN_R - 4.0f * g_dpi_scale - x0;
+    return lim < w ? lim : w;
+}
+static int header_spinner(const Theme *th, float sx, float cx, float cy, float cw) {
+    return push_spinner(&g_frame_arena, sx, cy + ROW_H * 0.5f, HDR_SPIN_R, th->text_dim, (unsigned)GetTickCount64(),
+                        cx, cy, cw, ROW_H);
+}
+
+// Case "--" d'un dossier dont le calcul est coupe (Dossiers | Fichiers, Taille) : un BOUTON.
+// Survol : main + infobulle de la commande (Alt+R) ; clic : calcule ce dossier seul. Renvoie 1
+// si la souris est dessus (l'appelant colore le "--").
+static int dirstat_ask(Pane *pane, const FileList *fl, FileEntry *e, float x0, float x1,
+                       float ry, float rh, const char *path) {
+    int ei = (int)(e - pane->files.entries);
+    if (e->size_ready || !e->is_dir || !pane->sizes_off || e->size_wanted || fl != &pane->files ||
+        ei < 0 || ei >= pane->files.count)
+        return 0;
+    if (g_mouse_x < (int)x0 || g_mouse_x >= (int)x1 || g_mouse_y < (int)ry || g_mouse_y >= (int)(ry + rh) ||
+        fc_hover_blocked())
+        return 0;
+    g_hover_link = 1;
+    char key[1100];
+    snprintf(key, sizeof(key), "dirstat:%s", path);
+    if (tooltip_hover(key, x0, ry - 4.0f * g_dpi_scale, TT_ABOVE)) {
+        char sc[40];
+        command_shortcut_id("folder.stats", sc, (int)sizeof(sc));
+        tooltip_cmd(tr(STR_TIP_CMD), tr(STR_CMDA_FOLDER_STATS), sc, NULL);
+    }
+    // L'en-tete (et sa roue) est deja dessine pour cette image : en demander une autre tout de suite.
+    if (g_click) { size_demand(pane, (int)(pane - g_tabs), ei); g_click = 0; ui_wake_in(0.0); }
+    return 1;
+}
+
 static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
     // Champs du renommage multiple : seuls ceux dessines CETTE frame recevront un clic -- une ligne
     // sortie de la vue garderait sinon un rectangle perime, par-dessus une autre.
@@ -8953,6 +9005,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             // Libelles des colonnes de droite, PILOTES PAR LE MODELE (ordre + visibilite reels).
             // Chaque colonne dessine son libelle (via col_label), un chevron de tri si elle est la
             // colonne triable representative, et pour "Type" l'entonnoir de filtre a sa droite.
+            // Calcul de tailles en cours dans ce panneau : une roue suit "Fichiers" et "Taille".
+            int busy = sizes_busy((int)(pane - g_tabs));
+            if (busy) ui_wake_in(40.0);
             for (int j = 0; j < vncol; j++) {
                 int   id = vcol_id[j];
                 float cx = vcol_x[j] + v->vcol_dx[j], cw = vcol_w[j];   // + offset d'animation (dessin)
@@ -8969,8 +9024,11 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     float half = cw * 0.5f;
                     count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_FOLDERS), cx + tdx, hy,
                                             COL(hlbl), cx, colhead_y, half - 6, ROW_H);
+                    float fsx = header_spinner_x(cx + half + tdx + font_text_width(&g_font, tr(STR_COL_FILES)), cx + cw);
                     count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_FILES), cx + half + tdx, hy,
-                                            COL(hlbl), cx + half, colhead_y, half - 6, ROW_H);
+                                            COL(hlbl), cx + half, colhead_y,
+                                            busy ? header_spinner_clip(fsx, cx + half, half - 6) : half - 6, ROW_H);
+                    if (busy) count += header_spinner(th, fsx, cx, colhead_y, cw);   // calcul en cours
                     continue;   // ni chevron ni entonnoir sur cette colonne
                 }
                 // Dans la corbeille, la colonne de modification porte la date de SUPPRESSION :
@@ -8979,8 +9037,11 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     snprintf(lbl, sizeof(lbl), "%s", tr(STR_BIN_DELETED_ON));
                 else
                     snprintf(lbl, sizeof(lbl), "%s", col_label((ColId)id));
+                int sbusy = (id == COL_SIZE && busy);   // calcul en cours : une roue apres "Taille"
+                float ssx = sbusy ? header_spinner_x(cx + tdx + font_text_width(&g_font, lbl), cx + cw) : 0.0f;
                 count += font_emit_text(&g_frame_arena, &g_font, lbl, cx + tdx, hy,
-                                        COL(hlbl), cx, colhead_y, cw - 6, ROW_H);
+                                        COL(hlbl), cx, colhead_y, sbusy ? header_spinner_clip(ssx, cx, cw - 6) : cw - 6, ROW_H);
+                if (sbusy) count += header_spinner(th, ssx, cx, colhead_y, cw);
                 // Chevron pilote par le MODELE (comme le clic de tri, qui passe deja par
                 // col_sortcol) : une nouvelle colonne triable affiche sa fleche sans rien toucher ici.
                 {
@@ -9551,17 +9612,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                         float half = cw * 0.5f;
                         char cnt[16];
                         // Calcul coupe et pas encore demande : chaque moitie est un bouton qui
-                        // lance le calcul de CE dossier (main au survol, "--" en accent).
-                        int ei = (int)(e - pane->files.entries);
-                        int ask = !e->size_ready && pane->sizes_off && !e->size_wanted &&
-                                  fl == &pane->files && ei >= 0 && ei < pane->files.count;
-                        int ahov = ask && g_mouse_x >= (int)cx && g_mouse_x < (int)(cx + cw - 6) &&
-                                   g_mouse_y >= row->y && g_mouse_y < row->y + row_h && !fc_hover_blocked();
+                        // lance le calcul de CE dossier (cf. dirstat_ask).
+                        int ahov = dirstat_ask(pane, fl, e, cx, cx + cw - 6, (float)row->y, (float)row_h, rowpath);
                         int aleft = ahov && g_mouse_x < (int)(cx + half);
-                        if (ahov) {
-                            g_hover_link = 1;
-                            if (g_click) { size_demand(pane, (int)(pane - g_tabs), ei); g_click = 0; g_dirty = 1; }
-                        }
                         if (!e->size_ready)        snprintf(cnt, sizeof(cnt), "%s", dir_pending_mark(pane, e));
                         else if (e->nfolders == 0) snprintf(cnt, sizeof(cnt), "--");
                         else                       files_format_count(e->nfolders, cnt, sizeof(cnt));
@@ -9575,11 +9628,13 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     }
                 } else if (id == COL_SIZE) {
                     char sz[32];
+                    int shov = dirstat_ask(pane, fl, e, cx, cx + cw, (float)row->y, (float)row_h, rowpath);
                     if (e->is_dir && !e->size_ready) snprintf(sz, sizeof(sz), "%s", dir_pending_mark(pane, e));
                     else if (e->is_dir && e->size == 0) snprintf(sz, sizeof(sz), "--");
                     else files_format_size(e->size, sz, sizeof(sz));
                     float tw = font_text_width(&g_menu_font, sz);
-                    font_emit_text(&g_small_arena, &g_menu_font, sz, cx + cw - 8 - tw, ty_s, COL(cfaint), cx, cy, cw, ch);
+                    font_emit_text(&g_small_arena, &g_menu_font, sz, cx + cw - 8 - tw, ty_s,
+                                   COL(shov ? th->accent : cfaint), cx, cy, cw, ch);
                 } else if (id == COL_PATH) {
                     // Dossier PARENT de l'element, tire du chemin absolu deja calcule pour la
                     // ligne -- la meme source que tout ce qui agit sur elle, quel que soit le

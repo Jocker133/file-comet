@@ -257,6 +257,8 @@ typedef enum {
     // lignes (une dependance a un autre reglage, une limite), montrees apres un temps de survol.
     STR_OPT_RESET_TIP, STR_OPTN_SIZES_OFF, STR_OPTN_SSD, STR_OPTN_NET, STR_OPTN_SINGLECLICK_DIRS,
     STR_OPTN_SCHEME, STR_OPTN_INACTIVE_OPACITY, STR_OPTN_LONGPATHS,
+    // Calcul de taille A LA DEMANDE (Alt+R, ou clic sur un "--").
+    STR_CMDA_FOLDER_STATS,
     STR_COUNT
 } StrId;
 

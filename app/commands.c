@@ -44,6 +44,9 @@ Command g_commands[] = {
     { "edit.undo",    STR_CMDA_UNDO,     MODK_CTRL, 'Z',                 cmd_app, CMDA_UNDO },
     { "edit.redo",    STR_CMDA_REDO,     MODK_CTRL, 'Y',                 cmd_app, CMDA_REDO },
     { "view.refresh", STR_CMDA_REFRESH,  0,         VK_F5,               cmd_app, CMDA_OP_REFRESH },
+    // Taille des dossiers selectionnes, a la demande : utile quand le calcul est coupe (c'est
+    // aussi ce que lance un clic sur un "--"), et pour rafraichir une taille qui a vieilli.
+    { "folder.stats", STR_CMDA_FOLDER_STATS, MODK_ALT, 'R',              cmd_app, CMDA_FOLDER_STATS },
     // UI / popups / theme.
     { "ui.theme",     STR_CMDA_THEME,    MODK_CTRL, 'T',                 cmd_app, CMDA_THEME_NEXT },
     { "ui.options",   STR_HAM_OPTIONS,   MODK_CTRL, VK_OEM_COMMA,        cmd_app, CMDA_OPEN_OPTIONS },
