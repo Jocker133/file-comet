@@ -8,6 +8,7 @@
 #include "renderer.h"
 #include "ui.h"
 #include "widgets.h"       // widgets de dessin (toolbar_button, push_checkbox, push_spinner...)
+#include "comet_logo.h"    // le logo (icone de l'exe ET de la fenetre)
 #include "glyphs.h"        // codepoints d'icones Segoe (ICON_BACK, ICON_CHECK...)
 #include "font.h"
 #include "files.h"
@@ -10697,23 +10698,22 @@ static const char *ham_shortcut(const HamItem *it, char *buf, int cap) {
 }
 #define HAM_N ((int)(sizeof(g_hamitems) / sizeof(g_hamitems[0])))
 
-// Dessine NOTRE logo COMETE (4 disques bleus de marque en diagonale : tete brillante puis
-// trainee qui s'estompe), memes proportions que make_comet_icon, dans la cellule (x,y,sz).
-static void draw_comet_glyph(float x, float y, float sz, float alpha, Color tint,
+// Dessine NOTRE logo (dossier traverse par une comete, cf. comet_logo.h) dans la cellule
+// (x, y, sz), en formes : memes proportions que l'icone, a l'echelle d'une ligne de menu. La
+// trainee y est un trait plein plutot qu'une pointe -- a 16 px, la difference ne se voit pas.
+// Couleurs passees : au survol, le dossier passe en blanc et la comete prend la couleur de la
+// bande, comme decoupee dedans.
+static void draw_comet_glyph(float x, float y, float sz, float alpha, Color tab, Color body, Color comet,
                              float clx, float cly, float clw, float clh) {
-    const Color blue = tint;   // #1C70F2 par defaut ; blanc sur une bande accent (survol)
     float u = sz / 32.0f;
-    struct { float cx, cy, r, a; } d[4] = {
-        { 21.0f * u, 11.0f * u, 6.5f * u, 1.00f },   // tete (haut-droite)
-        { 15.0f * u, 16.0f * u, 4.8f * u, 0.55f },   // trainee -> bas-gauche
-        { 10.0f * u, 21.0f * u, 3.6f * u, 0.33f },
-        {  6.0f * u, 25.0f * u, 2.6f * u, 0.18f },
-    };
-    for (int i = 0; i < 4; i++) {
-        Color c = blue; c.a = d[i].a * alpha;
-        float r = d[i].r;
-        push_rect(&g_small_arena, x + d[i].cx - r, y + d[i].cy - r, 2.0f * r, 2.0f * r, COL(c), r, clx, cly, clw, clh);
-    }
+    tab.a *= alpha; body.a *= alpha; comet.a *= alpha;
+    push_rect(&g_small_arena, x + 0.5f * u, y + 2.0f * u, 12.5f * u, 8.7f * u, COL(tab), 3.0f * u, clx, cly, clw, clh);
+    push_rect(&g_small_arena, x + 0.5f * u, y + 5.7f * u, 31.0f * u, 5.0f * u, COL(tab), 3.0f * u, clx, cly, clw, clh);
+    push_rect(&g_small_arena, x + 0.5f * u, y + 7.6f * u, 31.0f * u, 22.4f * u, COL(body), 3.0f * u, clx, cly, clw, clh);
+    Color tail = comet; tail.a *= 0.55f;
+    push_line(&g_small_arena, x + 7.0f * u, y + 25.0f * u, x + 22.0f * u, y + 14.4f * u, 1.7f * u,
+              tail.r, tail.g, tail.b, tail.a, clx, cly, clw, clh);
+    push_rect(&g_small_arena, x + 17.9f * u, y + 10.3f * u, 8.2f * u, 8.2f * u, COL(comet), 4.1f * u, clx, cly, clw, clh);
 }
 
 // Dessine une "keycap" de raccourci, dont le bord DROIT est en `right`, centree
@@ -11271,7 +11271,9 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
             font_emit_icon_sized(&g_small_arena, f, it->icon, icx, y, isz, rowh, isz, COL(icc), px, py, pw, ph);
         else
             draw_comet_glyph(icx, icy, isz, it->enabled ? 1.0f : 0.45f,
-                             hov ? white : (Color){ 28.0f/255.0f, 112.0f/255.0f, 242.0f/255.0f, 1.0f }, px, py, pw, ph);
+                             hov ? white : (Color){ 0x5C / 255.0f, 0x9A / 255.0f, 0xF5 / 255.0f, 1.0f },
+                             hov ? white : (Color){ 0x1C / 255.0f, 0x70 / 255.0f, 0xF2 / 255.0f, 1.0f },
+                             hov ? th->accent : white, px, py, pw, ph);
 
         font_emit_text(&g_small_arena, f, tr(it->label_id), menu_label_x(px, 1),
                        y + (rowh - lh) * 0.5f, COL(tc), px, py, pw, ph);
@@ -16866,35 +16868,13 @@ static int any_pane_busy(void) {
     return 0;
 }
 
-// Genere en code l'icone "comete" de l'application (tete brillante + trainee de points
-// estompee), dans un DIB 32 bits a alpha PREMULTIPLIE, et renvoie une HICON. Pas de
-// fichier .ico externe : la marque est dessinee pixel par pixel (bleu fixe, fond
-// transparent). `sz` = cote en pixels (32 pour l'icone "grande", 16 pour la "petite").
+// L'icone de la FENETRE (barre de titre, barre des taches, Alt+Tab) : le logo de comet_logo.h,
+// le meme que celui de l'executable, dans un DIB 32 bits a alpha droit. `sz` = cote en pixels.
 static HICON make_comet_icon(int sz) {
     int W = sz, H = sz;
-    unsigned char *buf = (unsigned char *)calloc((size_t)W * H, 4);   // BGRA premult, 0 = transparent
+    unsigned char *buf = (unsigned char *)calloc((size_t)W * H, 4);   // BGRA, 0 = transparent
     if (!buf) return NULL;
-    const float R = 28.0f, G = 112.0f, B = 242.0f;   // bleu de marque #1C70F2
-    float u = (float)sz / 32.0f;                      // echelle (positions calees sur 32x32)
-    struct { float cx, cy, r, a; } dots[4] = {
-        { 21.0f * u, 11.0f * u, 6.5f * u, 1.00f },    // tete (haut-droite)
-        { 15.0f * u, 16.0f * u, 4.8f * u, 0.55f },    // trainee qui s'estompe vers le bas-gauche
-        { 10.0f * u, 21.0f * u, 3.6f * u, 0.33f },
-        {  6.0f * u, 25.0f * u, 2.6f * u, 0.18f },
-    };
-    for (int i = 0; i < 4; i++)
-        for (int y = 0; y < H; y++)
-            for (int x = 0; x < W; x++) {
-                float dx = x + 0.5f - dots[i].cx, dy = y + 0.5f - dots[i].cy;
-                float cov = dots[i].r - sqrtf(dx * dx + dy * dy);   // >0 a l'interieur
-                if (cov <= 0.0f) continue;
-                float a = (cov < 1.0f ? cov : 1.0f) * dots[i].a;    // bord adouci (1px)
-                unsigned char *p = buf + ((size_t)y * W + x) * 4;
-                p[0] = (unsigned char)(B * a + p[0] * (1.0f - a));  // composition "over" premultipliee
-                p[1] = (unsigned char)(G * a + p[1] * (1.0f - a));
-                p[2] = (unsigned char)(R * a + p[2] * (1.0f - a));
-                p[3] = (unsigned char)(a * 255.0f + p[3] * (1.0f - a));
-            }
+    comet_logo_raster(buf, sz);
 
     BITMAPV5HEADER bi; memset(&bi, 0, sizeof(bi));
     bi.bV5Size = sizeof(bi);
@@ -17300,7 +17280,7 @@ int main(int argc, char **argv) {
     BOOT_STEP("  .glisser-deposer OLE");
 
     // Icone "comete" de la fenetre (barre de titre + barre des taches), generee en code.
-    { HICON ib = make_comet_icon(32), is = make_comet_icon(16);
+    { HICON ib = make_comet_icon(GetSystemMetrics(SM_CXICON)), is = make_comet_icon(GetSystemMetrics(SM_CXSMICON));
       if (ib) SendMessageA(hwnd, WM_SETICON, ICON_BIG,   (LPARAM)ib);
       if (is) SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)is); }
     BOOT_STEP("  .icone");
