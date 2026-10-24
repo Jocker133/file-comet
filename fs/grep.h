@@ -43,6 +43,7 @@ typedef struct GrepHit {
     int  line;                 // numero de ligne, a partir de 1
     int  lo, hi;               // plage d'OCTETS de la correspondance dans `text`
     int  cut_left, cut_right;  // l'extrait est une fenetre : rogne a gauche / a droite
+    int  base;                 // octet de la ligne ou commence `text` (base + lo = place dans la ligne)
     char text[GREP_EXCERPT];   // la ligne (sans CR/LF), ou une fenetre centree sur le match
 } GrepHit;
 

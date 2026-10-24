@@ -65,6 +65,7 @@ static void make_excerpt(const char *line, size_t ln, long lo, long hi, int widt
     size_t room = (size_t)cap - 1;
     size_t start = 0, end = ln;
     h->cut_left = h->cut_right = 0;
+    h->base = 0;
     if (ln > room) {
         long s0 = lo - (long)(room / 3);
         if (s0 < 0) s0 = 0;
@@ -77,6 +78,7 @@ static void make_excerpt(const char *line, size_t ln, long lo, long hi, int widt
         h->cut_right = end < ln;
     }
     size_t n = end - start;
+    h->base = (int)start;
     memcpy(h->text, line + start, n);
     h->text[n] = 0;
     h->lo = (int)(lo - (long)start);

@@ -26,6 +26,7 @@ int g_fps_screen = 60;
 static AppWin s_app;
 static int    s_mouse_tracking = 0;   // TrackMouseEvent arme (WM_MOUSELEAVE le consomme)
 static int    s_down_double    = 0;   // le WM_LBUTTONDOWN courant complete un double-clic
+static int    s_down_count     = 1;   // son rang dans une rafale d'appuis (1, 2, 3 = triple-clic...)
 
 // Echelle FORCEE pour les essais : variable d'environnement UI_SCALE (ex. 1.5). L'interface se
 // dessine a cette echelle quel que soit l'ecran -- c'est ce qui permet de verifier un rendu a
@@ -116,6 +117,15 @@ static LRESULT CALLBACK appwin_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 s_last_t = now;
             }
             s_last_x = g_mouse_x; s_last_y = g_mouse_y;
+            // La RAFALE, elle, ne repart pas a la paire : chaque appui assez proche du precedent
+            // (meme delai, meme tolerance) la prolonge -- c'est le triple-clic d'un editeur.
+            {   static DWORD s_run_t = 0; static int s_run_x = 0, s_run_y = 0;
+                int close_by = s_run_t && (now - s_run_t) <= GetDoubleClickTime() &&
+                           g_mouse_x - s_run_x >= -cx && g_mouse_x - s_run_x <= cx &&
+                           g_mouse_y - s_run_y >= -cy && g_mouse_y - s_run_y <= cy;
+                s_down_count = close_by ? s_down_count + 1 : 1;
+                s_run_t = now; s_run_x = g_mouse_x; s_run_y = g_mouse_y;
+            }
             break;
         }
 
@@ -218,6 +228,7 @@ static LRESULT CALLBACK appwin_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 }
 
 int appwin_down_is_double(void) { return s_down_double; }
+int appwin_down_count(void)     { return s_down_count; }
 
 int appwin_hover_cursor(void) {
     if (g_hover_text) { SetCursor(LoadCursor(NULL, IDC_IBEAM)); return 1; }

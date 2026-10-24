@@ -330,6 +330,29 @@ static Color ctl_mix(Color a, Color b, float t) {
 // Survol, appui, pouce : meme lissage que le reste du kit (la moitie du chemin en ~18 ms).
 #define CTL_SPEED  38.0f
 
+// Le POUCE d'un interrupteur, de diametre `d`, centre en (kx, ky). Allume : clair, coche de la
+// teinte du pouce eteint ; eteint : l'inverse, avec une croix.
+static int switch_knob(Arena *a, float kx, float ky, float d, int on, Color knob_on, Color knob_off,
+                       float opacity, float clx, float cly, float clw, float clh) {
+    Color kc = on ? knob_on : knob_off, ic = on ? knob_off : knob_on;
+    int n = push_rect(a, kx - d * 0.5f, ky - d * 0.5f, d, d, kc.r, kc.g, kc.b, opacity, d * 0.5f, clx, cly, clw, clh);
+    float u = d / UI_SWITCH_KNOB;   // les pictos suivent la taille du pouce
+    // Epaisseurs passees a push_line : son antialiasing s'ajoute AU-DELA de la demi-epaisseur
+    // (un pixel de plus a l'oeil), d'ou 0,25 pour un trait vu a ~1,25 px et 0,5 pour ~1,5 px.
+    if (on) {
+        n += push_line(a, kx - 3.5f * u, ky - 0.3f * u, kx - 1.3f * u, ky + 1.9f * u, 0.5f * u,
+                       ic.r, ic.g, ic.b, opacity, clx, cly, clw, clh);
+        n += push_line(a, kx - 1.3f * u, ky + 1.9f * u, kx + 3.4f * u, ky - 2.6f * u, 0.5f * u,
+                       ic.r, ic.g, ic.b, opacity, clx, cly, clw, clh);
+    } else {
+        n += push_line(a, kx - 2.5f * u, ky - 2.5f * u, kx + 2.5f * u, ky + 2.5f * u, 0.25f * u,
+                       ic.r, ic.g, ic.b, opacity, clx, cly, clw, clh);
+        n += push_line(a, kx - 2.5f * u, ky + 2.5f * u, kx + 2.5f * u, ky - 2.5f * u, 0.25f * u,
+                       ic.r, ic.g, ic.b, opacity, clx, cly, clw, clh);
+    }
+    return n;
+}
+
 void toggle_switch(Arena *a, const Theme *th, float x, float y, int on, int hot, float *t, float *grow,
                    Color bg, float opacity, float clx, float cly, float clw, float clh, int *cnt) {
     float s = g_dpi_scale, k = on ? 1.0f : 0.0f, gk = hot ? 1.0f : 0.0f;
@@ -355,26 +378,17 @@ void toggle_switch(Arena *a, const Theme *th, float x, float y, int on, int hot,
         n += push_rect(a, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, fl.r, fl.g, fl.b, opacity, r - 1.0f,
                        clx, cly, clw, clh);
     }
-    // Pouce : centre dans l'arrondi du bout, de 16 a 18 px sous la souris. Allume : clair, coche
-    // de la teinte du pouce eteint ; eteint : l'inverse, avec une croix.
+    // Pouce : centre dans l'arrondi du bout, de 16 a 18 px sous la souris.
     float d = (UI_SWITCH_KNOB + (UI_SWITCH_KNOB_HOT - UI_SWITCH_KNOB) * gk) * s;
-    float kx = x + r + (w - h) * k, ky = y + r;
-    Color kc = on ? knob_on : knob_off, ic = on ? knob_off : knob_on;
-    n += push_rect(a, kx - d * 0.5f, ky - d * 0.5f, d, d, kc.r, kc.g, kc.b, opacity, d * 0.5f, clx, cly, clw, clh);
-    float u = d / (UI_SWITCH_KNOB * s) * s;   // les pictos suivent la taille du pouce
-    // Epaisseurs passees a push_line : son antialiasing s'ajoute AU-DELA de la demi-epaisseur
-    // (un pixel de plus a l'oeil), d'ou 0,25 pour un trait vu a ~1,25 px et 0,5 pour ~1,5 px.
-    if (on) {
-        n += push_line(a, kx - 3.5f * u, ky - 0.3f * u, kx - 1.3f * u, ky + 1.9f * u, 0.5f * u,
-                       ic.r, ic.g, ic.b, opacity, clx, cly, clw, clh);
-        n += push_line(a, kx - 1.3f * u, ky + 1.9f * u, kx + 3.4f * u, ky - 2.6f * u, 0.5f * u,
-                       ic.r, ic.g, ic.b, opacity, clx, cly, clw, clh);
-    } else {
-        n += push_line(a, kx - 2.5f * u, ky - 2.5f * u, kx + 2.5f * u, ky + 2.5f * u, 0.25f * u,
-                       ic.r, ic.g, ic.b, opacity, clx, cly, clw, clh);
-        n += push_line(a, kx - 2.5f * u, ky + 2.5f * u, kx + 2.5f * u, ky - 2.5f * u, 0.25f * u,
-                       ic.r, ic.g, ic.b, opacity, clx, cly, clw, clh);
-    }
+    n += switch_knob(a, x + r + (w - h) * k, y + r, d, on, knob_on, knob_off, opacity, clx, cly, clw, clh);
+    if (cnt) *cnt += n;
+}
+
+void switch_box(Arena *a, const Theme *th, float x, float y, float sz, int on, int hot,
+                Color bg, float opacity, float clx, float cly, float clw, float clh, int *cnt) {
+    Color knob_on = th->text, knob_off = ctl_mix(bg, th->text, 0.43f);
+    float d = hot ? sz * (UI_SWITCH_KNOB_HOT / UI_SWITCH_KNOB) : sz;   // grossit comme sur la piste
+    int n = switch_knob(a, x + sz * 0.5f, y + sz * 0.5f, d, on, knob_on, knob_off, opacity, clx, cly, clw, clh);
     if (cnt) *cnt += n;
 }
 

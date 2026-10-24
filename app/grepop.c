@@ -16,12 +16,19 @@ char      g_grepop_query[GREP_NEEDLE] = "";
 char      g_grepop_mask[128] = "";
 EditField g_grepop_ef, g_grepop_mask_ef;
 int       g_grepop_focus = 0;
+int       g_grepop_pf_open = 0;
+char      g_grepop_pf_q[GREP_NEEDLE] = "";
+EditField g_grepop_pf_ef;
 
+// L'apercu (focus 2) n'a pas de champ : la frappe y repart dans la phrase (cf. main.c).
 EditField *grepop_focus_ef(void) {
-    return g_grepop_focus == 1 ? &g_grepop_mask_ef : &g_grepop_ef;
+    if (g_grepop_focus == 1) return &g_grepop_mask_ef;
+    if (g_grepop_focus == 3) return &g_grepop_pf_ef;
+    return &g_grepop_ef;
 }
 char *grepop_focus_buf(int *cap) {
-    if (g_grepop_focus == 1) { *cap = (int)sizeof(g_grepop_mask);    return g_grepop_mask; }
+    if (g_grepop_focus == 1) { *cap = (int)sizeof(g_grepop_mask); return g_grepop_mask; }
+    if (g_grepop_focus == 3) { *cap = (int)sizeof(g_grepop_pf_q); return g_grepop_pf_q; }
     *cap = (int)sizeof(g_grepop_query); return g_grepop_query;
 }
 
@@ -398,10 +405,13 @@ static size_t s_pv_len;
 static int   *s_pv_lines, s_pv_nlines;
 static int    s_pv_ok;
 
+static int s_pv_gen = 0;   // cf. grepop_preview_gen
+
 static void preview_drop(void) {
     free(s_pv_text); s_pv_text = NULL; s_pv_len = 0;
     free(s_pv_lines); s_pv_lines = NULL; s_pv_nlines = 0;
     s_pv_path[0] = 0; s_pv_ok = 0;
+    s_pv_gen++;
 }
 
 int grepop_preview_load(int i) {
@@ -430,10 +440,33 @@ int grepop_preview_load(int i) {
     }
     s_pv_nlines = n;
     s_pv_ok = 1;
+    s_pv_gen++;
     return 1;
 }
 
 int grepop_preview_nlines(void) { return s_pv_ok ? s_pv_nlines : 0; }
+int grepop_preview_gen(void)    { return s_pv_gen; }
+
+int grepop_preview_find(const GrepNeedle *q, GrepPvMatch *out, int cap) {
+    int total = 0, nl = grepop_preview_nlines();
+    if (!q || q->len <= 0) return 0;
+    for (int line = 1; line <= nl; line++) {
+        char buf[1024];
+        GrepHit h[32];
+        GrepStats st;
+        int ln = grepop_preview_line(line, buf, sizeof(buf));
+        if (ln <= 0) continue;
+        int k = grep_buffer(buf, (size_t)ln, q, h, 32, &st), last = 0;
+        for (int m = 0; m < k; m++) {
+            int lo = h[m].base + h[m].lo, hi = h[m].base + h[m].hi;
+            if (lo < last || hi <= lo) continue;   // une occurrence ne chevauche pas la precedente
+            last = hi;
+            if (total < cap) { out[total].line = line; out[total].c0 = lo; out[total].c1 = hi; }
+            total++;
+        }
+    }
+    return total;
+}
 
 int grepop_preview_line(int line, char *out, int cap) {
     out[0] = 0;
@@ -518,6 +551,7 @@ void grepop_close(void) {
     if (!g_grepop_open) return;
     g_grepop_open = 0;
     g_grepop_hist_open = 0;
+    g_grepop_pf_open = 0;
     grepop_hist_push(g_grepop_query);
     settings_mark_dirty();   // phrase, masque, options : on les retrouve au prochain lancement
     // Les resultats et leur ensemble RESTENT (cf. grepop.h). Ce qui tournait encore s'arrete :

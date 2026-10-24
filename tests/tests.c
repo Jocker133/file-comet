@@ -1142,6 +1142,21 @@ static void test_grep(void) {
         CHECK_EQ(grep_display_to_raw(raw, rn, 99), rn);  // au-dela : la fin
         CHECK_EQ(grep_display_to_raw("", 0, 3), 0);
     }
+
+    // Ligne plus longue que l'extrait : la fenetre est rognee, mais base + lo retrouve la
+    // correspondance dans la LIGNE (la recherche dans l'apercu en depend).
+    {   static char glong[700];
+        memset(glong, 'x', 600); memcpy(glong + 500, "Cible", 5); glong[600] = 0;
+        GrepOpts o2; memset(&o2, 0, sizeof(o2));
+        GrepNeedle n2; grep_prepare(&n2, "cible", &o2);
+        CHECK_EQ(grep_buffer(glong, 600, &n2, h, 16, &st), 1);
+        CHECK(h[0].cut_left);
+        CHECK_EQ(h[0].base + h[0].lo, 500);
+        CHECK_EQ(h[0].base + h[0].hi, 505);
+        CHECK_EQ(grep_buffer("ab cible", 8, &n2, h, 16, &st), 1);
+        CHECK_EQ(h[0].base, 0);
+        CHECK_EQ(h[0].lo, 3);
+    }
 }
 
 static void write_small_file(const char *path, const char *text) {

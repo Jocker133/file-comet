@@ -62,6 +62,9 @@ int  appwin_run(HWND hwnd);
 // Pendant WM_LBUTTONDOWN : cet appui complete-t-il un double-clic (meme delai et meme
 // tolerance de position que le systeme) ? Un 3e appui repart a zero.
 int  appwin_down_is_double(void);
+// Pendant WM_LBUTTONDOWN : le rang de cet appui dans sa rafale (1 = isole, 2 = double, 3 =
+// triple...). Contrairement a la paire ci-dessus, la rafale ne repart pas a zero au 3e appui.
+int  appwin_down_count(void);
 
 // WM_SETCURSOR, zone cliente. Curseur voulu par les widgets (I-beam sur un champ, main sur un
 // lien) : 1 s'il a ete pose, 0 = aucun avis.

@@ -152,6 +152,11 @@ int push_checkbox(Font *f, float x, float y, float sz, int checked, const Theme 
 // ne s'anime pas a sa premiere apparition. NULL : pas d'animation.
 void toggle_switch(Arena *a, const Theme *th, float x, float y, int on, int hot, float *t, float *grow,
                    Color bg, float opacity, float clx, float cly, float clw, float clh, int *cnt);
+// Sa CASE : le pouce seul, sans la piste, de diametre `sz` (coche allume, croix eteint) -- une
+// case a cocher de la meme famille, pour les listes de choix. `hot` : la ligne est survolee (le
+// pouce grossit).
+void switch_box(Arena *a, const Theme *th, float x, float y, float sz, int on, int hot,
+                Color bg, float opacity, float clx, float cly, float clw, float clh, int *cnt);
 
 // --- PAS-A-PAS ---
 // Un bloc cerne [ - | valeur | + ] de hauteur UI_H_STEPPER pose en (x, y) sur le fond `bg`,

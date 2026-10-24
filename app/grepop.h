@@ -26,7 +26,7 @@ extern int       g_grepop_open;
 extern char      g_grepop_query[GREP_NEEDLE];
 extern char      g_grepop_mask[128];
 extern EditField g_grepop_ef, g_grepop_mask_ef;
-extern int       g_grepop_focus;       // 0 = la phrase, 1 = le masque
+extern int       g_grepop_focus;       // 0 = la phrase, 1 = le masque, 2 = l'apercu, 3 = sa recherche
 
 // --- EXCLUSIONS : ce que la portee laisse de cote. ---
 // Deux familles : des DOSSIERS jamais ouverts (un depot git range des milliers d'objets, un
@@ -138,6 +138,18 @@ int  grepop_preview_line(int line, char *out, int cap);
 // d'affichage de grepop_preview_line --, tabulations d'origine, fins de ligne en CRLF. A liberer
 // par free ; NULL si la plage est vide.
 char *grepop_preview_copy(int l0, int c0, int l1, int c1);
+// Change a chaque fichier charge (ou lache) par l'apercu : ce qui depend de son texte se refait.
+int  grepop_preview_gen(void);
+
+// RECHERCHE DANS L'APERCU (Ctrl+F) : une barre posee sur le texte, son champ (focus 3), et les
+// occurrences, en lignes a partir de 1 et colonnes d'AFFICHAGE -- celles de la selection.
+extern int       g_grepop_pf_open;
+extern char      g_grepop_pf_q[GREP_NEEDLE];
+extern EditField g_grepop_pf_ef;
+typedef struct { int line, c0, c1; } GrepPvMatch;
+// Les occurrences de `q` dans l'apercu, dans l'ordre du texte : au plus `cap` ecrites, le
+// nombre total rendu.
+int  grepop_preview_find(const GrepNeedle *q, GrepPvMatch *out, int cap);
 
 // ACTIVATION (Entree, double-clic) : le popup se ferme et laisse une demande de navigation que
 // main.c consomme hors emission -- aller au dossier, selectionner le fichier, ouvrir l'apercu
