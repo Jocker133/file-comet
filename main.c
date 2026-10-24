@@ -11984,13 +11984,50 @@ static int opt_toggle_state(int id) {
     return 0;
 }
 
+// Reglages a CHOIX FIXE (trois valeurs nommees) : la variable, le libelle de chaque valeur,
+// l'affectation. La pilule montre la valeur courante, le clic ouvre la liste des choix, et
+// Gauche/Droite les font defiler. L'ordre des libelles est celui des valeurs.
+static int *opt_enum_var(int id) {
+    switch (id) {
+        case OPT_STARTUP:          return &g_startup;
+        case OPT_CHARKEY:          return &g_charkey;
+        case OPT_NEWTAB:           return &g_newtab_show;
+        case OPT_INSPECTOR_LAYOUT: return &g_inspector_layout;
+    }
+    return NULL;
+}
+#define OPT_ENUM_N 3
+static const char *opt_enum_label(int id, int v) {
+    static const StrId startup[OPT_ENUM_N] = { STR_OPTV_LAST_SESSION, STR_OPTV_HOME, STR_OPTV_THISPC };
+    static const StrId charkey[OPT_ENUM_N] = { STR_OPTV_FILTER, STR_OPTV_TYPEAHEAD, STR_OPTV_HOTKEY };
+    static const StrId newtab[OPT_ENUM_N]  = { STR_OPTV_CURRENT, STR_OPTV_HOME, STR_OPTV_THISPC };
+    static const StrId insp[OPT_ENUM_N]    = { STR_OPTV_AUTO, STR_OPTV_RIGHT, STR_OPTV_BOTTOM };
+    if (v < 0 || v >= OPT_ENUM_N) v = 0;
+    switch (id) {
+        case OPT_STARTUP:          return tr(startup[v]);
+        case OPT_CHARKEY:          return tr(charkey[v]);
+        case OPT_NEWTAB:           return tr(newtab[v]);
+        case OPT_INSPECTOR_LAYOUT: return tr(insp[v]);
+    }
+    return "";
+}
+static void opt_enum_set(int id, int v) {
+    int *p = opt_enum_var(id);
+    if (!p || v < 0 || v >= OPT_ENUM_N || *p == v) return;
+    *p = v;
+    if (id == OPT_CHARKEY) g_ta_buf[0] = 0;                       // changer de mode annule une frappe en cours
+    if (id == OPT_INSPECTOR_LAYOUT) inspector_set_layout(v);
+    settings_mark_dirty();
+    g_dirty = 1;
+}
+
 // Ce reglage a-t-il une LISTE deroulante ? Les autres pilules cyclent au clic. Ce predicat
 // et le rendu du dropdown doivent lister EXACTEMENT les memes ids : ouvrir un dropdown que
 // personne ne dessine fige le popup (plus aucune ligne survolable, et rien a cliquer pour en
 // sortir puisque c'est le bloc de rendu qui referme).
 static int opt_has_dropdown(int id) {
     return id == OPT_THEME || id == OPT_LANG || id == OPT_FONT ||
-           id == OPT_SCHEME_LIGHT || id == OPT_SCHEME_DARK;
+           id == OPT_SCHEME_LIGHT || id == OPT_SCHEME_DARK || opt_enum_var(id) != NULL;
 }
 
 // Valeur AFFICHEE d'un pas-a-pas, par id (lignes branchees seulement). Chaque reglage a son
@@ -12012,38 +12049,15 @@ static void opt_stepper_value(int id, char *out, int cap) {
 
 // Valeur AFFICHEE d'une pilule, par id (lignes branchees seulement).
 static const char *opt_pill_value(int id, const Theme *th) {
+    if (opt_enum_var(id)) return opt_enum_label(id, *opt_enum_var(id));
     switch (id) {
         case OPT_THEME: return th->name;
         case OPT_LANG:  return i18n_lang_name(i18n_get_lang());
         case OPT_FONT:  return g_font_name[0] ? g_font_name : "Segoe UI";
-        case OPT_STARTUP: {
-            int fr = (i18n_get_lang() == LANG_FR);
-            return (g_startup == STARTUP_HOME)   ? (fr ? "Dossier personnel" : "Home")
-                 : (g_startup == STARTUP_THISPC) ? (fr ? "Ce PC"             : "This PC")
-                                                 : (fr ? "Dernière session"  : "Last Session");
-        }
-        case OPT_CHARKEY: {
-            int fr = (i18n_get_lang() == LANG_FR);
-            return (g_charkey == CHARKEY_TYPEAHEAD) ? (fr ? "Sélectionner l'élément" : "Jump To Match")
-                 : (g_charkey == CHARKEY_HOTKEY)    ? (fr ? "Déclencher un raccourci" : "Run Shortcut")
-                                                    : (fr ? "Taper dans le filtre"   : "Send To Filter");
-        }
         case OPT_SCHEME_LIGHT:
             return g_themes[(g_scheme_light >= 0 && g_scheme_light < g_theme_count) ? g_scheme_light : 0].name;
         case OPT_SCHEME_DARK:
             return g_themes[(g_scheme_dark >= 0 && g_scheme_dark < g_theme_count) ? g_scheme_dark : 0].name;
-        case OPT_NEWTAB: {
-            int fr = (i18n_get_lang() == LANG_FR);
-            return (g_newtab_show == 1) ? (fr ? "Dossier personnel" : "Home")
-                 : (g_newtab_show == 2) ? (fr ? "Ce PC"             : "This PC")
-                                        : (fr ? "Dossier courant"   : "Current");
-        }
-        case OPT_INSPECTOR_LAYOUT: {
-            int fr = (i18n_get_lang() == LANG_FR);
-            return (g_inspector_layout == 1) ? (fr ? "À droite" : "Right")
-                 : (g_inspector_layout == 2) ? (fr ? "En bas"   : "Bottom")
-                                             : (fr ? "Auto"     : "Auto");
-        }
     }
     return "";
 }
@@ -12149,14 +12163,8 @@ static void opt_activate_id(int id, int dir) {
         case OPT_HOVER_SELECT:     g_hover_select      = !g_hover_select;      settings_mark_dirty(); break;
         case OPT_BREADCRUMBS:      g_breadcrumbs       = !g_breadcrumbs;       settings_mark_dirty(); break;
         case OPT_COMPACT_PATHS:    g_compact_paths = !g_compact_paths;  settings_mark_dirty(); break;
-        case OPT_STARTUP:          // derniere session -> dossier personnel -> Ce PC (cycle)
-            g_startup = (g_startup + (dir >= 0 ? 1 : 2)) % 3;
-            settings_mark_dirty();
-            break;
-        case OPT_CHARKEY:          // filtre -> selection par frappe -> raccourci (cycle)
-            g_charkey = (g_charkey + (dir >= 0 ? 1 : 2)) % 3;
-            g_ta_buf[0] = 0;       // changer de mode annule une frappe en cours
-            settings_mark_dirty();
+        case OPT_STARTUP: case OPT_CHARKEY: case OPT_NEWTAB: case OPT_INSPECTOR_LAYOUT:   // choix fixes (cycle)
+            opt_enum_set(id, (*opt_enum_var(id) + (dir >= 0 ? 1 : OPT_ENUM_N - 1)) % OPT_ENUM_N);
             break;
         case OPT_SYSSCHEME:        // activer -> aligner tout de suite sur le mode courant
             g_sys_scheme = !g_sys_scheme;
@@ -12173,10 +12181,6 @@ static void opt_activate_id(int id, int dir) {
             apply_system_scheme();
             settings_mark_dirty();
             break;
-        case OPT_NEWTAB:           // dossier courant -> personnel -> Ce PC (cycle)
-            g_newtab_show = (g_newtab_show + (dir >= 0 ? 1 : 2)) % 3;
-            settings_mark_dirty();
-            break;
         // Tailles de dossiers : activer relance les calculs sur les panneaux ouverts (sinon il
         // faudrait naviguer ailleurs et revenir pour voir les tailles apparaitre).
         case OPT_CALC_SIZES: case OPT_CALC_SSD: case OPT_CALC_HDD: case OPT_CALC_NET: {
@@ -12189,11 +12193,6 @@ static void opt_activate_id(int id, int dir) {
             settings_mark_dirty();
             break;
         }
-        case OPT_INSPECTOR_LAYOUT:     // auto -> a droite -> en bas (cycle)
-            g_inspector_layout = (g_inspector_layout + (dir >= 0 ? 1 : 2)) % 3;
-            inspector_set_layout(g_inspector_layout);
-            settings_mark_dirty();
-            break;
         case OPT_INACTIVE_OPACITY: {   // opacite du contenu des panneaux non focalises
             int no = g_inactive_opacity + (dir >= 0 ? 5 : -5);
             if (no < 20)  no = 20;     // en dessous, un panneau inactif devient illisible
@@ -12215,10 +12214,13 @@ static void opt_activate(int row, int dir) {
     opt_activate_id(g_optrows[row].id, dir);
 }
 
-// Libelle de la valeur i de la liste deroulante. `ud` : la source (0 langues, 1 themes, 2 polices).
+// Libelle de la valeur i de la liste deroulante. `ud` : la source (0 langues, 1 themes,
+// 2 polices, 3 choix fixes du reglage `id`).
+typedef struct { int src, id; } OptDropSrc;
 static const char *opt_drop_label(void *ud, int i) {
-    int src = *(const int *)ud;
-    return src == 1 ? g_themes[i].name : src == 2 ? g_opt_fonts[i] : i18n_lang_label((Lang)i);
+    const OptDropSrc *ds = (const OptDropSrc *)ud;
+    return ds->src == 1 ? g_themes[i].name : ds->src == 2 ? g_opt_fonts[i]
+         : ds->src == 3 ? opt_enum_label(ds->id, i) : i18n_lang_label((Lang)i);
 }
 
 // Hauteur de la carte des Options quand le filtre change le nombre de lignes : elle GLISSE vers
@@ -12552,7 +12554,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
                        COL(goa(th->text_faint, ao)), px, py, pw, ph);
     }
 
-    // DROPDOWN (theme / langue) : carte ancree sous la pilule, par-dessus le popup. La valeur
+    // DROPDOWN (theme, langue, police, choix fixes) : carte ancree sous la pilule, par-dessus le popup. La valeur
     // COURANTE est en bande accent ; clic = choisir ; clic ailleurs = fermer le dropdown.
     // `g_opt_drop` est une LIGNE (il sert a ancrer la carte sous la pilule) ; la semantique,
     // elle, passe par l'id -- reordonner l'affichage n'ouvre donc pas le mauvais dropdown.
@@ -12564,11 +12566,13 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     if (drop_fonts && g_opt_fonts_n < 0)      // enumere a la PREMIERE ouverture seulement
         g_opt_fonts_n = font_list_families(g_opt_fonts, OPT_FONTS_MAX);
     if (drop_id >= 0 && opt_has_dropdown(drop_id)) {
-        int nit = drop_themes ? g_theme_count : drop_fonts ? g_opt_fonts_n : (int)LANG_COUNT;
-        int src = drop_themes ? 1 : drop_fonts ? 2 : 0;
+        int *ev = opt_enum_var(drop_id);
+        int nit = drop_themes ? g_theme_count : drop_fonts ? g_opt_fonts_n : ev ? OPT_ENUM_N : (int)LANG_COUNT;
+        OptDropSrc ds = { drop_themes ? 1 : drop_fonts ? 2 : ev ? 3 : 0, drop_id };
         int cur = (drop_id == OPT_THEME)        ? g_theme_idx
                 : (drop_id == OPT_SCHEME_LIGHT) ? g_scheme_light
                 : (drop_id == OPT_SCHEME_DARK)  ? g_scheme_dark
+                : ev                            ? *ev
                                                 : (int)i18n_get_lang();
         if (drop_fonts) {   // index de la famille courante dans la liste (-1 si absente)
             cur = -1;
@@ -12576,11 +12580,12 @@ static void draw_options_popup(const Theme *th, int w, int h) {
                 if (_stricmp(g_opt_fonts[it2], g_font_name) == 0) { cur = it2; break; }
         }
         int picked = droplist(&g_small_arena, f, th, &g_opt_dl, g_opt_dropx, g_opt_dropy, g_opt_dropw,
-                              g_opt_droph, nit, opt_drop_label, &src, cur, ao, (float)w, (float)h, NULL);
+                              g_opt_droph, nit, opt_drop_label, &ds, cur, ao, (float)w, (float)h, NULL);
         if (picked >= 0) {
             if      (drop_id == OPT_THEME)        { g_theme_idx   = picked; settings_mark_dirty(); }
             else if (drop_id == OPT_SCHEME_LIGHT) { g_scheme_light = picked; apply_system_scheme(); settings_mark_dirty(); }
             else if (drop_id == OPT_SCHEME_DARK)  { g_scheme_dark  = picked; apply_system_scheme(); settings_mark_dirty(); }
+            else if (ev) opt_enum_set(drop_id, picked);
             else if (drop_fonts) {
                 snprintf(g_font_name, sizeof(g_font_name), "%s", g_opt_fonts[picked]);
                 g_font_rebuild_pending = 1;   // rebuild DIFFERE : les shapes referencent l'atlas
