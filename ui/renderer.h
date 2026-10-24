@@ -20,11 +20,15 @@ typedef struct Shape {
     float radius_tl, radius_tr, radius_br, radius_bl;
     float clip_x, clip_y, clip_w, clip_h; // rect de decoupe : pixels hors zone = jetes
     float tex_u0, tex_v0, tex_u1, tex_v1; // coords dans l'atlas (texte ou icone)
-    // 0 = rect plein ; 1 = glyphe (atlas R8, teinte par la couleur) ; 2 = icone (atlas RGBA) ;
+    // 0 = rect plein ; 1 = glyphe (atlas de la police, .a = couverture, teinte par la couleur) ;
+    // 2 = icone (atlas RGBA) ;
     // 3 = ombre portee (halo SDF, flou dans tex_u0) ; 4 = image de PREVIEW (texture t2, pleine) ;
     // 5 = damier de transparence (procedural ; taille de case dans tex_u0, 2 nuances de la couleur) ;
     // 6 = SEGMENT antialise : P0 dans (radius_tl,radius_tr), P1 dans (radius_br,radius_bl) en px
-    //     ecran ; demi-epaisseur dans tex_u0 (== tex_u1 -> constante sous interpolation) ; x/y/w/h = bbox.
+    //     ecran ; demi-epaisseur dans tex_u0 (== tex_u1 -> constante sous interpolation) ; x/y/w/h = bbox ;
+    // 7 = contour de rect arrondi ; 8 = miniature (atlas t3) ;
+    // 9 = glyphe COULEUR (emoji) : couleurs prises dans l'atlas de la police (premultipliees,
+    //     sRGB), l'alpha de la shape ne module que la transparence.
     float use_texture;
 } Shape;
 
@@ -90,8 +94,10 @@ void renderer_destroy(void);
 
 // --- Textures (handles opaques ; 0 = invalide) ---
 
-enum { RTEX_R8 = 0,        // monochrome 8 bits (atlas de glyphes ; .r = couverture)
-       RTEX_BGRA_MIPS = 1  // BGRA 8 bits + mipmaps (atlas d'icones)
+enum { RTEX_R8 = 0,        // monochrome 8 bits (.r)
+       RTEX_BGRA_MIPS = 1, // BGRA 8 bits sRGB + mipmaps (atlas d'icones, images)
+       RTEX_BGRA = 2       // BGRA 8 bits LINEAIRE, sans mips (atlas de glyphes : couverture
+                           // dans .a, couleurs d'emoji premultipliees dans .rgb)
 };
 
 // Cree une texture w x h du format donne (contenu initial : zero).
@@ -107,7 +113,7 @@ void renderer_texture_destroy(unsigned int tex);
 
 // --- Dessin ---
 
-// Texture de l'atlas de glyphes (monochrome) pour les Shapes use_texture=1.
+// Texture de l'atlas de glyphes pour les Shapes use_texture=1 et 9.
 void renderer_set_atlas(unsigned int atlas_tex);
 
 // Texture de l'atlas d'icones (RGBA) pour les Shapes use_texture=2.

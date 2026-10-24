@@ -14,7 +14,7 @@
 
 // Rasterisation : DirectWrite dessine chaque glyphe dans un HBITMAP GDI
 // (via IDWriteBitmapRenderTarget), on lit les niveaux de gris, on les empaquete dans
-// l'atlas R8 du GPU. DirectWrite apporte un meilleur hinting + un anti-aliasing gamma-
+// l'atlas BGRA du GPU (couverture dans les 4 canaux ; couleurs pour les emoji). DirectWrite apporte un meilleur hinting + un anti-aliasing gamma-
 // correct (parametre par IDWriteRenderingParams) -> texte plus net/leger que GDI brut.
 // Ce fichier est compile en C++ (dwrite.h n'a pas d'en-tete C propre) ; il expose une
 // API C via les declarations extern "C" de font.h.
@@ -37,7 +37,8 @@
 #define DW_ENHANCED_CONTRAST 0.0f
 #define DW_CLEARTYPE_LEVEL   0.0f
 
-static unsigned char g_tight[RT_W * RT_H];   // couverture R8 d'un glyphe (a uploader)
+static unsigned char g_tight[RT_W * RT_H * 4];   // pixels BGRA d'un glyphe (a uploader)
+static float         g_acc[RT_W * RT_H * 4];     // composition des calques d'un emoji (RGBA premultiplie)
 
 // Liste les familles installees (cf. font.h). Fabrique DirectWrite CREEE ET DETRUITE ici :
 // la fonction ne depend d'aucune police deja construite, et peut donc etre appelee avant
@@ -245,12 +246,12 @@ void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
     }
     for (int i = 0; i < 0x10000; i++) f->mono_lookup[i] = -1;
 
-    // Atlas GPU (texture R8 remplie a la demande par glTexSubImage2D). Taille selon la
-    // police : a fort DPI les glyphes sont plus gros, on double l'atlas pour garder la
-    // meme capacite en nombre de glyphes (4 Mo en R8 2048x2048, negligeable).
+    // Atlas GPU (texture BGRA remplie a la demande). Quatre canaux et non un : les emoji y
+    // rangent leurs couleurs. Taille selon la police : a fort DPI les glyphes sont plus gros, on
+    // double l'atlas pour garder la meme capacite (16 Mo en 2048x2048, 4 Mo en 1024x1024).
     f->atlas_w = (pixel_height > 20) ? 2048 : 1024;
     f->atlas_h = f->atlas_w;
-    f->atlas_tex = renderer_texture_create(f->atlas_w, f->atlas_h, RTEX_R8);
+    f->atlas_tex = renderer_texture_create(f->atlas_w, f->atlas_h, RTEX_BGRA);
 }
 
 // VIDE l'atlas : oublie tous les glyphes (texte + icones) et repart d'un packing vierge.
@@ -268,7 +269,7 @@ static void font_atlas_flush(Font *f) {
     // Efface la texture : sans ca, les restes des anciens glyphes deborderaient dans les
     // marges d'echantillonnage bilineaire des nouveaux (franges). Evenement rare -> le
     // cout (alloc + upload plein atlas) est sans importance.
-    unsigned char *zero = (unsigned char *)calloc((size_t)f->atlas_w * f->atlas_h, 1);
+    unsigned char *zero = (unsigned char *)calloc((size_t)f->atlas_w * f->atlas_h, 4);
     if (zero) {
         renderer_texture_update(f->atlas_tex, 0, 0, f->atlas_w, f->atlas_h, zero);
         free(zero);
@@ -328,6 +329,76 @@ static int astral_slot(Font *f, unsigned int cp, int *found) {
     return -1;
 }
 
+// Glyphe COULEUR (emoji) : une police couleur decrit un emoji comme une PILE DE CALQUES, chacun
+// un glyphe ordinaire avec sa couleur (table COLR). Chaque calque est rasterise comme un glyphe
+// gris, puis compose par-dessus les precedents dans g_acc. Renvoie 1 et la boite de l'ensemble
+// si le glyphe a des calques, 0 sinon (police sans couleur, ou glyphe en noir et blanc).
+static int raster_color(Font *f, IDWriteFontFace *face, UINT16 gi, float baseX, float baseY, RECT *out) {
+    IDWriteFontFace2 *ff2 = NULL;
+    if (FAILED(face->QueryInterface(__uuidof(IDWriteFontFace2), (void **)&ff2)) || !ff2) return 0;
+    BOOL is_color = ff2->IsColorFont();
+    ff2->Release();
+    if (!is_color) return 0;
+    IDWriteFactory2 *fac2 = NULL;
+    if (FAILED(((IDWriteFactory *)f->dw_factory)->QueryInterface(__uuidof(IDWriteFactory2), (void **)&fac2)) || !fac2)
+        return 0;
+    DWRITE_GLYPH_RUN run = {0};
+    run.fontFace = face; run.fontEmSize = f->em_size; run.glyphCount = 1; run.glyphIndices = &gi;
+    IDWriteColorGlyphRunEnumerator *en = NULL;
+    HRESULT hr = fac2->TranslateColorGlyphRun(baseX, baseY, &run, NULL, (DWRITE_MEASURING_MODE)f->measuring,
+                                              NULL, 0, &en);
+    fac2->Release();
+    if (FAILED(hr) || !en) return 0;   // DWRITE_E_NOCOLOR : ce glyphe n'a pas de calques
+
+    IDWriteBitmapRenderTarget *rt     = (IDWriteBitmapRenderTarget *)f->dw_rt;
+    IDWriteRenderingParams    *params = (IDWriteRenderingParams *)f->dw_params;
+    HDC dc = rt->GetMemoryDC();
+    DIBSECTION ds;
+    HBITMAP hbm = (HBITMAP)GetCurrentObject(dc, OBJ_BITMAP);
+    if (GetObject(hbm, sizeof(ds), &ds) != sizeof(ds) || !ds.dsBm.bmBits) { en->Release(); return 0; }
+    const unsigned char *bits = (const unsigned char *)ds.dsBm.bmBits;
+    int pitch = ds.dsBm.bmWidthBytes;
+
+    memset(g_acc, 0, sizeof(g_acc));
+    RECT u = { RT_W, RT_H, 0, 0 };
+    BOOL more = FALSE;
+    while (SUCCEEDED(en->MoveNext(&more)) && more) {
+        const DWRITE_COLOR_GLYPH_RUN *cr = NULL;
+        if (FAILED(en->GetCurrentRun(&cr)) || !cr) break;
+        PatBlt(dc, 0, 0, RT_W, RT_H, BLACKNESS);
+        RECT bb = { 0, 0, 0, 0 };
+        rt->DrawGlyphRun(cr->baselineOriginX, cr->baselineOriginY, (DWRITE_MEASURING_MODE)f->measuring,
+                         &cr->glyphRun, params, RGB(255, 255, 255), &bb);
+        GdiFlush();
+        if (bb.left < 0) bb.left = 0;
+        if (bb.top < 0) bb.top = 0;
+        if (bb.right > RT_W) bb.right = RT_W;
+        if (bb.bottom > RT_H) bb.bottom = RT_H;
+        if (bb.right <= bb.left || bb.bottom <= bb.top) continue;
+        // 0xFFFF = "couleur du texte" : rare dans un emoji, et inconnue ici (le glyphe sert a
+        // toutes les couleurs) -> un gris clair, lisible sur les deux themes.
+        float r = 0.8f, g = 0.8f, b = 0.8f, a = 1.0f;
+        if (cr->paletteIndex != 0xFFFF) { r = cr->runColor.r; g = cr->runColor.g; b = cr->runColor.b; a = cr->runColor.a; }
+        for (int y = bb.top; y < bb.bottom; y++) {
+            const unsigned char *row = bits + (size_t)y * pitch;
+            for (int x = bb.left; x < bb.right; x++) {
+                float c = (float)row[x * 4] * (1.0f / 255.0f) * a;   // canal bleu = couverture
+                if (c <= 0.0f) continue;
+                float *p = &g_acc[((size_t)y * RT_W + x) * 4], k = 1.0f - c;
+                p[0] = r * c + p[0] * k; p[1] = g * c + p[1] * k; p[2] = b * c + p[2] * k; p[3] = c + p[3] * k;
+            }
+        }
+        if (bb.left < u.left) u.left = bb.left;
+        if (bb.top < u.top) u.top = bb.top;
+        if (bb.right > u.right) u.right = bb.right;
+        if (bb.bottom > u.bottom) u.bottom = bb.bottom;
+    }
+    en->Release();
+    if (u.right <= u.left || u.bottom <= u.top) return 0;
+    *out = u;
+    return 1;
+}
+
 // `face_v` : la face a rasteriser (texte, ou EMOJI en repli). Les metriques de ligne
 // (ascent) restent celles de la police de texte : les emoji s'alignent sur la meme baseline.
 static void raster_glyph_index(Font *f, void *face_v, UINT16 gi, Glyph *g) {
@@ -335,52 +406,64 @@ static void raster_glyph_index(Font *f, void *face_v, UINT16 gi, Glyph *g) {
     IDWriteBitmapRenderTarget *rt     = (IDWriteBitmapRenderTarget *)f->dw_rt;
     IDWriteRenderingParams    *params = (IDWriteRenderingParams *)f->dw_params;
 
-    // Rasterisation dans le render target : fond noir, glyphe blanc -> la couverture
-    // anti-aliasing se lit directement comme la valeur du pixel (0..255).
-    HDC dc = rt->GetMemoryDC();
-    PatBlt(dc, 0, 0, RT_W, RT_H, BLACKNESS);
-
     float baseX = (float)GLYPH_MARGIN;
     float baseY = f->ascent + (float)GLYPH_MARGIN;   // baseline = marge + ascent
-    DWRITE_GLYPH_RUN run = {0};
-    run.fontFace     = face;
-    run.fontEmSize   = f->em_size;
-    run.glyphCount   = 1;
-    run.glyphIndices = &gi;
     RECT bb = {0, 0, 0, 0};
-    rt->DrawGlyphRun(baseX, baseY, (DWRITE_MEASURING_MODE)f->measuring,
-                     &run, params, RGB(255, 255, 255), &bb);
-    GdiFlush();   // s'assurer que le rendu GDI est ecrit dans le DIB avant de lire
+    int color = raster_color(f, face, gi, baseX, baseY, &bb);
+    HDC dc = rt->GetMemoryDC();
+    if (!color) {
+        // Rasterisation dans le render target : fond noir, glyphe blanc -> la couverture
+        // anti-aliasing se lit directement comme la valeur du pixel (0..255).
+        PatBlt(dc, 0, 0, RT_W, RT_H, BLACKNESS);
+        DWRITE_GLYPH_RUN run = {0};
+        run.fontFace     = face;
+        run.fontEmSize   = f->em_size;
+        run.glyphCount   = 1;
+        run.glyphIndices = &gi;
+        rt->DrawGlyphRun(baseX, baseY, (DWRITE_MEASURING_MODE)f->measuring,
+                         &run, params, RGB(255, 255, 255), &bb);
+        GdiFlush();   // s'assurer que le rendu GDI est ecrit dans le DIB avant de lire
+    }
 
     int bw = bb.right - bb.left, bh = bb.bottom - bb.top;
     if (bw > 0 && bh > 0 && bw <= RT_W && bh <= RT_H) {
-        // Acces direct aux octets du DIB section (pas de copie GetDIBits). Le render
-        // target de DirectWrite stocke en TOP-DOWN : la ligne logique Y (= bb.top+yy,
-        // espace de blackBoxRect) est a l'offset physique Y*pitch, SANS flip. (Le
-        // biHeight rapporte par GetObject est positif mais les bits sont bien top-down.)
-        HBITMAP hbm = (HBITMAP)GetCurrentObject(dc, OBJ_BITMAP);
-        DIBSECTION ds;
-        if (GetObject(hbm, sizeof(ds), &ds) == sizeof(ds) && ds.dsBm.bmBits) {
+        if (color) {
+            // Calques composes (premultiplies, sRGB) -> BGRA 8 bits.
+            for (int yy = 0; yy < bh; yy++)
+                for (int xx = 0; xx < bw; xx++) {
+                    const float *p = &g_acc[((size_t)(bb.top + yy) * RT_W + bb.left + xx) * 4];
+                    unsigned char *o = &g_tight[(yy * bw + xx) * 4];
+                    o[0] = (unsigned char)(p[2] * 255.0f + 0.5f); o[1] = (unsigned char)(p[1] * 255.0f + 0.5f);
+                    o[2] = (unsigned char)(p[0] * 255.0f + 0.5f); o[3] = (unsigned char)(p[3] * 255.0f + 0.5f);
+                }
+        } else {
+            // Acces direct aux octets du DIB section (pas de copie GetDIBits). Le render
+            // target de DirectWrite stocke en TOP-DOWN : la ligne logique Y (= bb.top+yy,
+            // espace de blackBoxRect) est a l'offset physique Y*pitch, SANS flip. (Le
+            // biHeight rapporte par GetObject est positif mais les bits sont bien top-down.)
+            HBITMAP hbm = (HBITMAP)GetCurrentObject(dc, OBJ_BITMAP);
+            DIBSECTION ds;
+            if (GetObject(hbm, sizeof(ds), &ds) != sizeof(ds) || !ds.dsBm.bmBits) return;
             const unsigned char *bits = (const unsigned char *)ds.dsBm.bmBits;
             int pitch = ds.dsBm.bmWidthBytes;
-
             for (int yy = 0; yy < bh; yy++) {
                 const unsigned char *row = bits + (size_t)(bb.top + yy) * pitch;
                 for (int xx = 0; xx < bw; xx++)
-                    g_tight[yy * bw + xx] = row[(bb.left + xx) * 4];   // canal bleu = couverture
+                    memset(&g_tight[(yy * bw + xx) * 4], row[(bb.left + xx) * 4], 4);   // canal bleu = couverture
             }
+        }
 
-            int px, py;
-            if (atlas_pack(f, bw, bh, &px, &py)) {   // plein -> flush + retry geres dedans
-                renderer_texture_update(f->atlas_tex, px, py, bw, bh, g_tight);
-                g->u0 = (float)px / f->atlas_w;        g->v0 = (float)py / f->atlas_h;
-                g->u1 = (float)(px + bw) / f->atlas_w; g->v1 = (float)(py + bh) / f->atlas_h;
-                g->w  = (float)bw; g->h = (float)bh;
-                // Position relative au curseur : le glyphe a ete dessine a (baseX, baseY) =
-                // (MARGIN, ascent+MARGIN). La ligne demarre a y = baseY - ascent = MARGIN.
-                g->offset_x = (float)(bb.left - GLYPH_MARGIN);
-                g->offset_y = (float)(bb.top  - GLYPH_MARGIN);
-            }
+        int px, py;
+        if (atlas_pack(f, bw, bh, &px, &py)) {   // plein -> flush + retry geres dedans
+            renderer_texture_update(f->atlas_tex, px, py, bw, bh, g_tight);
+            g->u0 = (float)px / f->atlas_w;        g->v0 = (float)py / f->atlas_h;
+            g->u1 = (float)(px + bw) / f->atlas_w; g->v1 = (float)(py + bh) / f->atlas_h;
+            g->w  = (float)bw; g->h = (float)bh;
+            // Position relative au curseur : le glyphe a ete dessine a (baseX, baseY) =
+            // (MARGIN, ascent+MARGIN). La ligne demarre a y = baseY - ascent = MARGIN.
+            g->offset_x = (float)(bb.left - GLYPH_MARGIN);
+            g->offset_y = (float)(bb.top  - GLYPH_MARGIN);
+            g->color    = color;
         }
     }
 }
@@ -541,7 +624,7 @@ static Glyph *icon_glyph(Font *f, unsigned int cp) {
                     for (int yy = 0; yy < bh; yy++) {
                         const unsigned char *row = bits + (size_t)(bb.top + yy) * pitch;
                         for (int xx = 0; xx < bw; xx++)
-                            g_tight[yy * bw + xx] = row[(bb.left + xx) * 4];
+                            memset(&g_tight[(yy * bw + xx) * 4], row[(bb.left + xx) * 4], 4);
                     }
                     int px, py;
                     if (atlas_pack(f, bw, bh, &px, &py)) {   // plein -> flush + retry geres dedans
@@ -596,7 +679,7 @@ int font_emit_icon(Arena *arena, Font *f, unsigned int cp,
     s->radius_tl = s->radius_tr = s->radius_br = s->radius_bl = 0.0f;
     s->clip_x = clip_x; s->clip_y = clip_y; s->clip_w = clip_w; s->clip_h = clip_h;
     s->tex_u0 = gl->u0; s->tex_v0 = gl->v0; s->tex_u1 = gl->u1; s->tex_v1 = gl->v1;
-    s->use_texture = 1.0f;   // glyphe monochrome R8 -> teinte par la couleur
+    s->use_texture = 1.0f;   // glyphe monochrome (couverture) -> teinte par la couleur
     if (!shape_clip_clamp(s)) { arena_pop_to(arena, save); return 0; }
     return 1;
 }
@@ -1020,7 +1103,7 @@ static int font_emit_text_shaped(Arena *arena, Font *f, const char *str,
         s->radius_tl = s->radius_tr = s->radius_br = s->radius_bl = 0.0f;
         s->clip_x = clip_x; s->clip_y = clip_y; s->clip_w = clip_w; s->clip_h = clip_h;
         s->tex_u0 = gl->u0; s->tex_v0 = gl->v0; s->tex_u1 = gl->u1; s->tex_v1 = gl->v1;
-        s->use_texture = 1.0f;
+        s->use_texture = gl->color ? 9.0f : 1.0f;
         if (shape_clip_clamp(s)) count++;
         else arena_pop_to(arena, save);
     }
@@ -1059,7 +1142,7 @@ int font_emit_text(Arena *arena, Font *f, const char *str,
             s->clip_x = clip_x; s->clip_y = clip_y; s->clip_w = clip_w; s->clip_h = clip_h;
             s->tex_u0 = gl->u0; s->tex_v0 = gl->v0;
             s->tex_u1 = gl->u1; s->tex_v1 = gl->v1;
-            s->use_texture = 1.0f;
+            s->use_texture = gl->color ? 9.0f : 1.0f;   // emoji : ses couleurs, pas celle du texte
             if (shape_clip_clamp(s)) count++;          // glyphe (partiellement) visible
             else arena_pop_to(arena, save);            // hors clip -> shape retiree
         }
@@ -1091,7 +1174,7 @@ int font_emit_text_mono(Arena *arena, Font *f, const char *str,
             s->clip_x = clip_x; s->clip_y = clip_y; s->clip_w = clip_w; s->clip_h = clip_h;
             s->tex_u0 = gl->u0; s->tex_v0 = gl->v0;
             s->tex_u1 = gl->u1; s->tex_v1 = gl->v1;
-            s->use_texture = 1.0f;
+            s->use_texture = gl->color ? 9.0f : 1.0f;   // emoji : ses couleurs, pas celle du texte
             if (shape_clip_clamp(s)) count++;
             else arena_pop_to(arena, save);
         }

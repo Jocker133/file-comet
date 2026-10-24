@@ -129,6 +129,12 @@ static const char *HLSL_SRC =
 "    if (i.pixel.x < i.clip.x || i.pixel.x > i.clip.x + i.clip.z ||\n"
 "        i.pixel.y < i.clip.y || i.pixel.y > i.clip.y + i.clip.w)\n"
 "        discard;\n"
+"    if (i.use_tex > 8.5) {\n"   // glyphe COULEUR (emoji) : couleurs premultipliees, sRGB, dans l'atlas
+"        float4 t = u_atlas.Sample(samp0, i.uv);\n"
+"        float a = i.color.a * t.a;\n"
+"        if (a <= 0.0) discard;\n"
+"        return float4(to_lin(t.rgb / max(t.a, 1e-4)), a);\n"
+"    }\n"
 "    if (i.use_tex > 7.5) {\n"   // MINIATURE (vue grille) : atlas dedie t3, alpha de la shape module
 "        float4 t = u_thumbs.Sample(samp0, i.uv);\n"
 "        float a = i.color.a * t.a;\n"
@@ -188,7 +194,7 @@ static const char *HLSL_SRC =
 "    }\n"
 "    float alpha;\n"
 "    if (i.use_tex > 0.5) {\n"
-"        alpha = i.color.a * u_atlas.Sample(samp0, i.uv).r;\n"   // couverture du glyphe
+"        alpha = i.color.a * u_atlas.Sample(samp0, i.uv).a;\n"   // couverture du glyphe
 "    } else {\n"
 "        float d = sd_round_box(i.local, i.halfsize, i.radius);\n"
 "        alpha = i.color.a * (1.0 - smoothstep(0.0, 1.0, d));\n"
@@ -753,8 +759,8 @@ unsigned int renderer_texture_create(int w, int h, int format) {
     td.ArraySize = 1;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
-    if (format == RTEX_R8) {
-        td.Format    = DXGI_FORMAT_R8_UNORM;
+    if (format == RTEX_R8 || format == RTEX_BGRA) {
+        td.Format    = format == RTEX_R8 ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM;
         td.MipLevels = 1;
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
     } else {

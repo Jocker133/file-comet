@@ -16,6 +16,7 @@ typedef struct Glyph {
     float w, h;               // taille du bitmap du glyphe, en pixels
     float offset_x, offset_y; // decalage depuis le curseur (haut-gauche du glyphe)
     float advance;            // de combien avancer le curseur apres ce glyphe
+    int   color;              // 1 = glyphe COULEUR (emoji) : couleurs dans l'atlas, pas de teinte
 } Glyph;
 
 #define FONT_MAX_GLYPHS 4096

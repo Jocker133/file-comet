@@ -180,6 +180,13 @@ static void renderer_init_pipeline(void) {
         "    if (v_pixel.x < v_clip.x || v_pixel.x > v_clip.x + v_clip.z ||\n"
         "        v_pixel.y < v_clip.y || v_pixel.y > v_clip.y + v_clip.w)\n"
         "        discard;\n"
+        "    if (v_use_tex > 8.5) {\n"   // glyphe COULEUR (emoji) : couleurs premultipliees dans l'atlas
+        "        vec4 t = texture(u_atlas, v_uv);\n"
+        "        float a = v_color.a * t.a;\n"
+        "        if (a <= 0.0) discard;\n"
+        "        frag_color = vec4(t.rgb / max(t.a, 1e-4), a);\n"
+        "        return;\n"
+        "    }\n"
         "    if (v_use_tex > 7.5) {\n"   // MINIATURE (vue grille) : atlas dedie, l'alpha de la shape module
         "        vec4 t = texture(u_thumbs, v_uv);\n"
         "        float a = v_color.a * t.a;\n"
@@ -242,7 +249,7 @@ static void renderer_init_pipeline(void) {
         "    }\n"
         "    float alpha;\n"
         "    if (v_use_tex > 0.5) {\n"
-        "        alpha = v_color.a * texture(u_atlas, v_uv).r;\n"   // couverture du glyphe
+        "        alpha = v_color.a * texture(u_atlas, v_uv).a;\n"   // couverture du glyphe
         "    } else {\n"
         "        float d = sd_round_box(v_local, v_halfsize, v_radius);\n"
         "        alpha = v_color.a * (1.0 - smoothstep(0.0, 1.0, d));\n"
@@ -384,6 +391,9 @@ unsigned int renderer_texture_create(int w, int h, int format) {
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     if (format == RTEX_R8) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, w, h, 0, GL_RED, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    } else if (format == RTEX_BGRA) {   // atlas de glyphes : lineaire, sans mips
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     } else {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
