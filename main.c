@@ -16676,7 +16676,14 @@ int main(int argc, char **argv) {
         snprintf(arg, sizeof(arg), "%s", argv[a]);
         size_t al = strlen(arg);
         if (al > 0 && arg[al - 1] == '"') arg[al - 1] = '\\';
-        DWORD att = GetFileAttributesA(arg);
+        // Un chemin RESEAU (partage, ou lettre montee dessus) ne se verifie pas ici : sur un
+        // partage eteint, GetFileAttributes attend le delai reseau -- mesure : 30 s -- AVANT que
+        // la fenetre existe, ou avant de confier le dossier a la fenetre deja ouverte. On le
+        // prend tel quel ; s'il ne repond pas, l'onglet le dira (son listage part en fond).
+        // GetDriveType ne touche pas le reseau : il lit la table locale des lettres.
+        char root[4] = { arg[0], ':', '\\', 0 };
+        int remote = path_on_share(arg) || (arg[0] && arg[1] == ':' && GetDriveTypeA(root) == DRIVE_REMOTE);
+        DWORD att = remote ? FILE_ATTRIBUTE_DIRECTORY : GetFileAttributesA(arg);
         if (att != INVALID_FILE_ATTRIBUTES && (att & FILE_ATTRIBUTE_DIRECTORY))
             files_path_normalize(arg, g_cli_dir, (int)sizeof(g_cli_dir));
     }
