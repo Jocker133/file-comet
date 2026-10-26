@@ -1435,7 +1435,7 @@ static float g_content_right = 0; // x du bord DROIT des panneaux : au-dela comm
 // repliee : son contenu se decouvre en interrogeant les serveurs, ce qui peut prendre du
 // temps ou ne jamais repondre. Le faire au demarrage, sans que personne l'ait demande, c'est
 // payer une attente pour une section qu'on ne regarde pas forcement.
-#define SB_SECT_NETWORK 1              // index d'en-tete de la section Reseau
+#define SB_SECT_NETWORK PLACES_SECT_NETWORK   // la section Reseau (identifiant, pas position)
 static int   g_sb_collapsed[8] = { 0, 1 };
 static int   g_thispc_collapsed = 0;   // "Ce PC" replie dans la sidebar -> masque les lecteurs
 char  g_sb_sel_path[1024] = ""; // entree de sidebar SELECTIONNEE (bleu) ; "" = aucune (l'emplacement courant reste grise)
@@ -8266,6 +8266,65 @@ static int tm_cell(const Theme *th, Pane *pane, int di, float rx, float ry, floa
     return count;
 }
 
+// =============================== § Etat cloud (badges) ========================================
+// Dans un dossier SYNCHRONISE (OneDrive, Dropbox...), chaque element porte sur le coin de son
+// icone l'etat de son contenu : nuage bleu = en ligne seulement, coche verte cerclee = sur cet
+// appareil, disque vert plein = toujours conserve. Hors d'un tel dossier : rien -- les memes
+// attributs n'y veulent rien dire. Ni en recherche, ni dans une archive : ces listes ne
+// viennent pas d'un parcours du disque et n'ont pas l'etat.
+
+// Ce dossier est-il dans un dossier synchronise ? Memorise pour le dernier dossier demande :
+// on le demande pour chaque ligne, et la reponse ne change qu'avec le dossier.
+static int cloud_dir_on(const char *dir) {
+    static char last[1024] = "\x01";
+    static int  res = 0;
+    if (strcmp(dir, last) != 0) {
+        snprintf(last, sizeof(last), "%s", dir);
+        char zp[1024], zi[1024];
+        res = places_cloud_root(dir) >= 0 && !zip_split_path(dir, zp, sizeof(zp), zi, sizeof(zi));
+    }
+    return res;
+}
+
+// La coche du badge, en deux traits : a 10 px, le glyphe de police n'etait plus qu'une ombre.
+static int cloud_check(float mx, float my, float bs, Color c, float cx, float cy, float cw, float ch) {
+    float u = bs / 14.0f, t = 0.6f * u;
+    int n = push_line(&g_frame_arena, mx - 3.4f * u, my + 0.2f * u, mx - 1.0f * u, my + 2.6f * u, t, COL(c), cx, cy, cw, ch);
+    n    += push_line(&g_frame_arena, mx - 1.0f * u, my + 2.6f * u, mx + 3.6f * u, my - 2.4f * u, t, COL(c), cx, cy, cw, ch);
+    return n;
+}
+
+static int emit_cloud_badge(const Theme *th, unsigned char cloud, float ix, float iy, float isz,
+                            float cx, float cy, float cw, float ch) {
+    float dpi = g_dpi_scale, bs = isz * 0.6f;
+    if (bs < 10.0f * dpi) bs = 10.0f * dpi;
+    if (bs > 20.0f * dpi) bs = 20.0f * dpi;
+    float bx = (float)(int)(ix + isz - bs * 0.75f), by = (float)(int)(iy + isz - bs * 0.75f);
+    const Color green = { 0.13f, 0.60f, 0.30f, 1.0f }, blue = { 0.16f, 0.52f, 0.92f, 1.0f };
+    const Color white = { 1.0f, 1.0f, 1.0f, 1.0f };
+    int n = 0;
+    // Un liseré de la couleur du panneau detache le badge de l'icone qu'il chevauche.
+    n += push_rect(&g_frame_arena, bx - 1.0f, by - 1.0f, bs + 2.0f, bs + 2.0f, COL(th->panel), (bs + 2.0f) * 0.5f, cx, cy, cw, ch);
+    if (cloud & CLOUD_ONLINE) {
+        // Disque bleu, petit nuage blanc en formes : le glyphe, a cette taille, se reduisait a un
+        // arc a peine visible. Deux bosses sur une base arrondie.
+        float mx = bx + bs * 0.5f, my = bs * 0.5f + by, u = bs / 14.0f;
+        n += push_rect(&g_frame_arena, bx, by, bs, bs, COL(blue), bs * 0.5f, cx, cy, cw, ch);
+        n += push_rect(&g_frame_arena, mx - 4.2f * u, my - 0.2f * u, 8.4f * u, 2.8f * u, COL(white), 1.4f * u, cx, cy, cw, ch);
+        n += push_rect(&g_frame_arena, mx - 1.6f * u, my - 3.2f * u, 4.6f * u, 4.6f * u, COL(white), 2.3f * u, cx, cy, cw, ch);
+        n += push_rect(&g_frame_arena, mx - 3.8f * u, my - 1.6f * u, 3.2f * u, 3.2f * u, COL(white), 1.6f * u, cx, cy, cw, ch);
+    } else if (cloud & CLOUD_PINNED) {
+        n += push_rect(&g_frame_arena, bx, by, bs, bs, COL(green), bs * 0.5f, cx, cy, cw, ch);
+        n += cloud_check(bx + bs * 0.5f, by + bs * 0.5f, bs, white, cx, cy, cw, ch);
+    } else {
+        float t = (bs >= 14.0f * dpi) ? 1.5f * dpi : 1.0f * dpi;
+        n += push_rect(&g_frame_arena, bx, by, bs, bs, COL(green), bs * 0.5f, cx, cy, cw, ch);
+        n += push_rect(&g_frame_arena, bx + t, by + t, bs - 2.0f * t, bs - 2.0f * t, COL(white), bs * 0.5f - t, cx, cy, cw, ch);
+        n += cloud_check(bx + bs * 0.5f, by + bs * 0.5f, bs, green, cx, cy, cw, ch);
+    }
+    return n;
+}
+
 // =============================== § Vue en cascade (colonnes successives) ====================
 // Le dossier courant est la colonne qui a le clavier. A sa gauche, ses parents, chacun montrant
 // en surbrillance le dossier par lequel on est passe ; a sa droite, le contenu du dossier
@@ -8440,6 +8499,7 @@ static int emit_miller(const Theme *th, Pane *pane, const PaneView *v, int w, in
 
         int first = (int)(*sp / row_h);
         if (first < 0) first = 0;
+        int col_cloud = cloud_dir_on(cdir);
         for (int k = first; k < n; k++) {
             float y = ry0 + (float)k * row_h - *sp;
             if (y >= Y + H) break;
@@ -8463,6 +8523,7 @@ static int emit_miller(const Theme *th, Pane *pane, const PaneView *v, int w, in
             icons_get_file(rp, e->name, e->is_dir, 0, &u0, &v0, &u1, &v1);
             float ix = (float)(int)(bx + 6.0f * dpi + 0.5f), iy = (float)(int)(y + (row_h - isz) * 0.5f + 0.5f);
             count += push_icon(&g_frame_arena, ix, iy, isz, u0, v0, u1, v1, clx, ry0, clw, rh);
+            if (col_cloud) count += emit_cloud_badge(th, e->cloud, ix, iy, isz, clx, ry0, clw, rh);
             int opens = mc_opens(e);
             float tx = ix + isz + 8.0f * dpi, tmax = bx + bw - tx - (opens ? 20.0f : 6.0f) * dpi;
             char dnb[512], nm[512];
@@ -9764,6 +9825,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 float ix  = (float)(int)(cx + 8.0f + 0.5f);
                 float iy  = (float)(int)(cyc + (chh - isz) * 0.5f + 0.5f);
                 count += push_icon(&g_frame_arena, ix, iy, isz, u0, v0, u1, v1, clx, cly, clw, clh);
+                if (!pane->search_mode && cloud_dir_on(pane->dir))
+                    count += emit_cloud_badge(th, e->cloud, ix, iy, isz, clx, cly, clw, clh);
                 float tx = ix + isz + 8.0f, maxw = (cx + cw - 12.0f) - tx;
                 { char dnb1[512];
                   name_ellide(disp, sizeof(disp), display_name(e, dnb1, (int)sizeof(dnb1)), maxw); }
@@ -9785,6 +9848,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     float ix = cx + (cw - gicon) * 0.5f;
                     count += push_icon(&g_frame_arena, ix, iy, gicon, u0, v0, u1, v1, clx, cly, clw, clh);
                 }
+                if (!pane->search_mode && cloud_dir_on(pane->dir))
+                    count += emit_cloud_badge(th, e->cloud, cx + (cw - gicon) * 0.5f, iy, gicon, clx, cly, clw, clh);
                 // Le nom sur deux lignes, centrees : coupe de preference a une espace, un tiret
                 // ou un souligne (utf8_wrap2), la 2e raccourcie si elle deborde encore.
                 char dnb2[512], l1[512];
@@ -10321,6 +10386,19 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                                 : (float)(int)(row->y + (row_h - isz) * 0.5f + 0.5f);
                 count += push_icon(&g_frame_arena, ix, iy, isz, u0, v0, u1, v1,
                                    x_name, cy, x_nameend - x_name - 6, ch);
+                // L'etat cloud : le dossier de la ligne (en arbre, une branche depliee peut sortir
+                // du dossier synchronise -- ou y entrer).
+                if (!pane->search_mode) {
+                    const char *rdir = pane->dir;
+                    char rbuf[1024];
+                    if (pane->disp_active && r_path) {
+                        snprintf(rbuf, sizeof(rbuf), "%s", r_path);
+                        char *bs2 = strrchr(rbuf, '\\');
+                        if (bs2) { *bs2 = 0; rdir = rbuf; }
+                    }
+                    if (cloud_dir_on(rdir))
+                        count += emit_cloud_badge(th, e->cloud, ix, iy, isz, x_name, cy, x_nameend - x_name - 6, ch);
+                }
             }
         }
 
@@ -15151,7 +15229,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         for (int i = 0; i < np; i++) {
             const Place *e = &pl[i];
             if (e->is_header) {
-                hdr_idx++;
+                hdr_idx = e->section;   // l'identifiant de la section : son pli lui reste attache
                 sy += 8.0f;
                 float hrh = g_font.line_height + 4.0f;     // hauteur de la ligne d'en-tete
                 int collapsed = (hdr_idx < 8) ? g_sb_collapsed[hdr_idx] : 0;
@@ -15167,7 +15245,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 }
                 Color hcol = hhov ? white_t : th->text_faint;   // blanc au survol (fond bleu fort)
                 // Icone du menu a GAUCHE (dossier pour "Acces rapide"), puis label decale.
-                count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_SB_QUICKACCESS,
+                count += font_emit_icon_sized(&g_frame_arena, &g_font,
+                            e->section == PLACES_SECT_CLOUD ? ICON_CLOUD : ICON_SB_QUICKACCESS,
                             sx + 6, sy, ic, hrh, ic, COL(hcol), scx, scy, scw, sch);
                 { char hlb[256];
                   font_emit_text(&g_small_arena, &g_menu_font,

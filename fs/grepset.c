@@ -126,6 +126,9 @@ static void walk_dir(Walk *w, Local *lc, const char *dir) {
             }
             continue;
         }
+        // Un fichier EN LIGNE SEULEMENT (cloud) : le lire le telechargerait, et une recherche
+        // dans un dossier synchronise rapatrierait tout le compte. Il n'entre pas dans l'ensemble.
+        if (fd.dwFileAttributes & (0x00400000u | 0x00001000u)) continue;   // RECALL_ON_DATA_ACCESS, OFFLINE
         // Un type de fichier qu'aucune recherche de texte ne lit (images, archives...) n'entre
         // pas dans l'ensemble : il n'occupe ni memoire ni passe.
         if (w->skip_files && w->skip_files[0] && grepset_mask_match(name, w->skip_files)) continue;

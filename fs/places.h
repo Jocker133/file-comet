@@ -10,6 +10,7 @@ typedef struct Place {
     char  label[80];
     char  path[1024];     // chemin UTF-8 ("" si is_header)
     int   is_header;      // 1 = titre de section (non cliquable)
+    int   section;        // si is_header : PLACES_SECT_* (stable, quel que soit l'ordre a l'ecran)
     int   is_drive;       // 1 = lecteur (barre de remplissage ; affiche dans la vue "Ce PC")
     int   is_thispc;      // 1 = item "Ce PC" (folder-like, navigue vers la vue virtuelle)
     int   is_remote;      // 1 = lecteur RESEAU (une lettre montee sur un partage distant)
@@ -24,6 +25,11 @@ typedef struct Place {
     unsigned long long free_bytes, total_bytes;  // espace libre / total (si is_drive)
     float u0, v0, u1, v1; // UV de l'icone (si !is_header)
 } Place;
+
+// Identite des sections (en-tetes) de la barre laterale. Leur ORDRE a l'ecran peut changer
+// (le Cloud n'apparait que s'il y a des dossiers synchronises) : ce qui se memorise par section
+// -- replie ou non -- se range par cet identifiant, jamais par la position.
+enum { PLACES_SECT_PLACES = 0, PLACES_SECT_NETWORK = 1, PLACES_SECT_CLOUD = 2 };
 
 // Construit la liste. A appeler APRES icons_init (les icones vont dans l'atlas).
 void places_init(void);
@@ -54,6 +60,11 @@ int places_drive_unc(const char *root, char *out, int cap);
 // qu'attendent les API reseau) et *share = "partage" (pointeur DANS `unc`, pas une copie).
 // 1 si la chaine a bien cette forme, 0 sinon (server vide, *share = ""). Logique pure.
 int places_unc_split(const char *unc, char *server, int server_cap, const char **share);
+
+// DOSSIERS SYNCHRONISES (OneDrive, Dropbox... : ceux que Windows connait comme racines de
+// synchronisation, plus le dossier OneDrive de l'utilisateur). Index de la racine qui contient
+// `path` (elle-meme comprise), -1 si aucune. Lu dans le cache : pas d'I/O.
+int places_cloud_root(const char *path);
 
 // Chemin UTF-8 du dossier Telechargements ("" si indisponible). Pour le tri par defaut.
 const char *places_downloads(void);

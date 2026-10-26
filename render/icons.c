@@ -917,15 +917,31 @@ static void ico_drain(void) {
     }
 }
 
+// Fichiers EN LIGNE SEULEMENT (cloud) deja rencontres. Lire l'icone embarquee d'un exe ouvre le
+// fichier, et ouvrir un fichier dont le contenu est ailleurs le TELECHARGE : pour eux, l'icone du
+// type. Retenus ici pour ne pas reposer la question au disque a chaque image (anneau : un
+// fichier oublie coute un appel de plus, rien d'autre).
+static unsigned long long s_online[256];
+static int s_online_n;
+static int online_known(unsigned long long h) {
+    for (int i = 0; i < 256 && i < s_online_n; i++) if (s_online[i] == h) return 1;
+    return 0;
+}
+
 void icons_get_file(const char *path, const char *name, int is_dir, int want_big,
                     float *u0, float *v0, float *u1, float *v1) {
     // exe/lnk/ico... : icone EMBARQUEE -> on interroge le VRAI chemin, cache par fichier.
     if (!is_dir && path && path[0] && is_perfile_ext(name)) {
         unsigned long long hsh = hash_path(path);
         FileIcon *fi = ficache_find(hsh);
-        if (!fi && ficache_room()) {
+        if (!fi && !online_known(hsh) && ficache_room()) {
             wchar_t w[1024];
-            if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) > 0) {
+            int   conv = MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) > 0;
+            DWORD fa   = conv ? GetFileAttributesW(w) : INVALID_FILE_ATTRIBUTES;
+            if (fa != INVALID_FILE_ATTRIBUTES && (fa & (0x00400000u | 0x00001000u))) {   // RECALL_ON_DATA_ACCESS, OFFLINE
+                s_online[s_online_n % 256] = hsh;
+                s_online_n++;
+            } else if (conv) {
                 // .lnk : FLECHE de raccourci en superposition (sinon un raccourci vers un
                 // dossier a EXACTEMENT l'icone d'un dossier).
                 const char *idot = strrchr(name, '.');

@@ -30,7 +30,16 @@ typedef struct FileEntry {
     int                selected;    // 1 si l'entree est selectionnee
     unsigned           nfolders;    // dossiers (recursif) ; rempli avec la taille
     unsigned           nfiles;      // fichiers (recursif) ; rempli avec la taille
+    // Etat CLOUD (fichiers "a la demande" : OneDrive, Dropbox...), releve des attributs pendant le
+    // parcours, sans I/O de plus. CLOUD_* ; 0 = rien de particulier (ou producteur qui l'ignore).
+    unsigned char      cloud;
 } FileEntry;
+
+#define CLOUD_ONLINE 1   // en ligne seulement : le contenu n'est pas sur ce disque (le lire le telecharge)
+#define CLOUD_PINNED 2   // "toujours conserver sur cet appareil"
+
+// Etat cloud d'apres les attributs Windows d'un element (dwFileAttributes). Pur.
+unsigned char files_cloud_bits(unsigned long attrs);
 
 // Pourquoi un scan n'a rien rendu. Une liste vide ne dit RIEN par elle-meme : dossier
 // reellement vide, dossier supprime, lecture refusee et support absent produisent tous les

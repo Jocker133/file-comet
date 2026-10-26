@@ -129,12 +129,17 @@ static ThRes *th_extract_one(const ThReq *rq) {
             IShellItemImageFactory *fac = NULL;
             if (SUCCEEDED(IShellItem_QueryInterface(si, &s_IID_IShellItemImageFactory, (void **)&fac)) && fac) {
                 SIZE sz = { TH_CELL, TH_CELL };
+                // Fichier EN LIGNE SEULEMENT (cloud) : lire son contenu le telecharge. On ne prend
+                // que ce que le cache de vignettes de Windows a deja -- sinon, l'icone du type.
+                DWORD fa = GetFileAttributesW(w);
+                SIIGBF extra = (fa != INVALID_FILE_ATTRIBUTES && (fa & (0x00400000u | 0x00001000u)))
+                             ? SIIGBF_INCACHEONLY : 0;
                 // THUMBNAILONLY : une vignette du CONTENU, sinon echec (on garde l'icone).
                 // BIGGERSIZEOK : le cache peut rendre plus grand, on reduira nous-memes. Le
                 // shell sert alors une taille STANDARD de son cache plutot que d'en fabriquer
                 // une sur mesure a nos dimensions.
                 if (FAILED(IShellItemImageFactory_GetImage(fac, sz,
-                               SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK, &hbm)))
+                               SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK | extra, &hbm)))
                     hbm = NULL;
                 IShellItemImageFactory_Release(fac);
             }

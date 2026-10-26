@@ -390,6 +390,15 @@ static void set_entry(FileEntry *e, const char *name, int is_dir) {
     e->name = name;   // name est un pointeur (les litteraux des tests persistent)
 }
 
+static void test_files_cloud_bits(void) {
+    CHECK_EQ(files_cloud_bits(0x00000020u), 0);                          // ARCHIVE seul : rien
+    CHECK_EQ(files_cloud_bits(0x00400000u), CLOUD_ONLINE);               // RECALL_ON_DATA_ACCESS
+    CHECK_EQ(files_cloud_bits(0x00040010u), CLOUD_ONLINE);               // dossier RECALL_ON_OPEN
+    CHECK_EQ(files_cloud_bits(0x00001000u), CLOUD_ONLINE);               // OFFLINE (ancien)
+    CHECK_EQ(files_cloud_bits(0x00080020u), CLOUD_PINNED);               // toujours conserve
+    CHECK_EQ(files_cloud_bits(0x00100000u), 0);                          // UNPINNED seul : encore la
+}
+
 static void test_files_path_chain(void) {
     char ch[8][1024];
     CHECK_EQ(files_path_chain("C:\\Projets\\app", ch, 8), 3);
@@ -4324,6 +4333,7 @@ int main(void) {
     RUN_TEST(test_ui_clip_intersect);
 
     RUN_TEST(test_format_size);
+    RUN_TEST(test_files_cloud_bits);
     RUN_TEST(test_files_path_chain);
     RUN_TEST(test_files_sort_by_name);
     RUN_TEST(test_files_sort_natural);

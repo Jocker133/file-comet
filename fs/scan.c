@@ -157,6 +157,7 @@ static FileList col_scan(Arena *ea, Arena *sa, char **items, int n) {
             e->is_dir     = (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
             e->is_hidden  = (fa.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) ? 1 : (nm[0] == '.' ? 1 : 0);
             e->is_system  = (fa.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM) ? 1 : 0;
+            e->cloud      = files_cloud_bits(fa.dwFileAttributes);
             ULARGE_INTEGER sz; sz.LowPart = fa.nFileSizeLow; sz.HighPart = fa.nFileSizeHigh;
             e->size       = e->is_dir ? 0 : (unsigned long long)sz.QuadPart;
             e->size_ready = e->is_dir ? 0 : 1;

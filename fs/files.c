@@ -430,6 +430,16 @@ static HANDLE files_open_dir(const char *dir_path, WIN32_FIND_DATAW *fd) {
                             FIND_FIRST_EX_LARGE_FETCH);   // gros paquets
 }
 
+unsigned char files_cloud_bits(unsigned long a) {
+    // Un fichier dont le contenu est ailleurs porte RECALL_ON_DATA_ACCESS (le lire le rapatrie),
+    // ou l'ancien OFFLINE ; un DOSSIER dont le contenu n'a pas encore ete rapatrie porte
+    // RECALL_ON_OPEN. PINNED = l'utilisateur a demande de toujours le garder sur l'appareil.
+    unsigned char c = 0;
+    if (a & (0x00400000u | 0x00040000u | 0x00001000u)) c |= CLOUD_ONLINE;   // RECALL_ON_DATA_ACCESS, RECALL_ON_OPEN, OFFLINE
+    if (a & 0x00080000u) c |= CLOUD_PINNED;                                  // PINNED
+    return c;
+}
+
 static int files_is_dotdot(const wchar_t *n) {
     return n[0] == L'.' && (n[1] == 0 || (n[1] == L'.' && n[2] == 0));
 }
@@ -663,6 +673,7 @@ FileList files_scan(Arena *ea, Arena *sa, const char *dir_path) {
         // mais releve de la meme intention : on le traite comme cache.
         e->is_hidden = (fd.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) ? 1 : (nm[0] == '.' ? 1 : 0);
         e->is_system = (fd.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM) ? 1 : 0;
+        e->cloud     = files_cloud_bits(fd.dwFileAttributes);
         ULARGE_INTEGER sz; sz.LowPart = fd.nFileSizeLow; sz.HighPart = fd.nFileSizeHigh;
         e->size       = e->is_dir ? 0 : (unsigned long long)sz.QuadPart;
         e->size_ready = e->is_dir ? 0 : 1;   // taille de dossier calculee plus tard

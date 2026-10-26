@@ -16,6 +16,8 @@ static double g_pl_icon_ms, g_pl_free_ms, g_pl_free_remote_ms;
 #include <windows.h>
 #include <shlobj.h>     // SHGetKnownFolderPath, FOLDERID_*
 #include <winnetwk.h>   // WNetGetConnectionW (lettre montee -> racine UNC)
+#include <shlwapi.h>    // SHLoadIndirectString (nom affiche d'un fournisseur cloud)
+#include <sddl.h>       // ConvertSidToStringSidW (racines de synchronisation de CET utilisateur)
 #include <string.h>
 #include <stdio.h>
 
@@ -23,6 +25,8 @@ static double g_pl_icon_ms, g_pl_free_ms, g_pl_free_remote_ms;
 #pragma comment(lib, "ole32.lib")    // CoTaskMemFree
 #pragma comment(lib, "uuid.lib")     // GUID FOLDERID_*
 #pragma comment(lib, "mpr.lib")      // WNetGetConnectionW
+#pragma comment(lib, "shlwapi.lib")  // SHLoadIndirectString
+#pragma comment(lib, "advapi32.lib") // registre, SID
 
 #define MAX_PLACES 160   // dossiers connus + lecteurs + section reseau (jusqu'a 64 partages)
 static Place g_places[MAX_PLACES];
@@ -122,12 +126,106 @@ static struct { char label[80]; char path[1024]; } g_net[PLACES_NET_MAX];
 static int   g_net_n;
 static int   g_base_count;   // taille de la liste SANS la section reseau
 
-static void add_header(const char *label) {
+static void add_header(const char *label, int section) {
     if (g_count >= MAX_PLACES) return;
     Place *p = &g_places[g_count++];
     memset(p, 0, sizeof(*p));
     snprintf(p->label, sizeof(p->label), "%s", label);
     p->is_header = 1;
+    p->section   = section;
+}
+
+// --- Dossiers synchronises -------------------------------------------------------------------
+// Windows tient le registre des racines de synchronisation (API Cloud Files : OneDrive, Dropbox,
+// et les autres fournisseurs "a la demande") sous SyncRootManager : une cle par racine, son nom
+// affiche, et sous UserSyncRoots le chemin, par SID d'utilisateur. Lu une fois au demarrage.
+#define CLOUD_MAX 16
+static struct { char label[80]; char path[1024]; } g_cloud[CLOUD_MAX];
+static int g_cloud_n;
+
+static int cloud_has(const char *path) {
+    for (int i = 0; i < g_cloud_n; i++) if (_stricmp(g_cloud[i].path, path) == 0) return 1;
+    return 0;
+}
+
+static void cloud_add(const char *label, const char *path) {
+    if (g_cloud_n >= CLOUD_MAX || !path[0] || cloud_has(path)) return;
+    DWORD att = GetFileAttributesA(path);   // local : aucune attente reseau
+    if (att == INVALID_FILE_ATTRIBUTES || !(att & FILE_ATTRIBUTE_DIRECTORY)) return;
+    snprintf(g_cloud[g_cloud_n].label, sizeof(g_cloud[0].label), "%s", label);
+    snprintf(g_cloud[g_cloud_n].path,  sizeof(g_cloud[0].path),  "%s", path);
+    g_cloud_n++;
+}
+
+static void cloud_load(void) {
+    g_cloud_n = 0;
+    wchar_t sid[256] = L"";
+    {   HANDLE tok;
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) {
+            DWORD64 buf[64]; DWORD n = 0;   // aligne pour TOKEN_USER
+            wchar_t *s = NULL;
+            if (GetTokenInformation(tok, TokenUser, buf, sizeof(buf), &n) &&
+                ConvertSidToStringSidW(((TOKEN_USER *)(void *)buf)->User.Sid, &s)) {
+                wcsncpy_s(sid, 256, s, _TRUNCATE);
+                LocalFree(s);
+            }
+            CloseHandle(tok);
+        }
+    }
+    HKEY root;
+    if (sid[0] && RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                                L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SyncRootManager",
+                                0, KEY_READ, &root) == ERROR_SUCCESS) {
+        for (DWORD i = 0; ; i++) {
+            wchar_t name[256]; DWORD nl = 256;
+            if (RegEnumKeyExW(root, i, name, &nl, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+            HKEY k;
+            if (RegOpenKeyExW(root, name, 0, KEY_READ, &k) != ERROR_SUCCESS) continue;
+            wchar_t wpath[1024]; DWORD pb = sizeof(wpath);
+            HKEY ur;
+            int ok = 0;
+            if (RegOpenKeyExW(k, L"UserSyncRoots", 0, KEY_READ, &ur) == ERROR_SUCCESS) {
+                ok = RegQueryValueExW(ur, sid, NULL, NULL, (LPBYTE)wpath, &pb) == ERROR_SUCCESS;
+                RegCloseKey(ur);
+            }
+            if (ok) {
+                wpath[1023] = 0;
+                // Nom affiche : chaine directe ("Dropbox") ou ressource ("@...dll,-123").
+                wchar_t wdn[256] = L"", wres[256] = L""; DWORD db = sizeof(wdn);
+                if (RegQueryValueExW(k, L"DisplayNameResource", NULL, NULL, (LPBYTE)wdn, &db) == ERROR_SUCCESS) {
+                    wdn[255] = 0;
+                    if (wdn[0] == L'@' && SHLoadIndirectString(wdn, wres, 256, NULL) == S_OK) wcsncpy_s(wdn, 256, wres, _TRUNCATE);
+                }
+                char path[1024], label[80];
+                WideCharToMultiByte(CP_UTF8, 0, wpath, -1, path, sizeof(path), NULL, NULL);
+                if (!wdn[0] || !WideCharToMultiByte(CP_UTF8, 0, wdn, -1, label, sizeof(label), NULL, NULL)) {
+                    const char *b = strrchr(path, '\\');   // a defaut : le nom du dossier
+                    snprintf(label, sizeof(label), "%s", b ? b + 1 : path);
+                }
+                cloud_add(label, path);
+            }
+            RegCloseKey(k);
+        }
+        RegCloseKey(root);
+    }
+    // Le dossier OneDrive de l'utilisateur, meme quand la synchronisation est arretee : c'est
+    // la qu'il range ses fichiers, et l'Explorateur le montre aussi.
+    static const char *envs[] = { "OneDriveCommercial", "OneDriveConsumer", "OneDrive" };
+    for (int i = 0; i < 3; i++) {
+        char p[1024];
+        DWORD n = GetEnvironmentVariableA(envs[i], p, sizeof(p));
+        if (n == 0 || n >= sizeof(p)) continue;
+        const char *b = strrchr(p, '\\');
+        cloud_add(b ? b + 1 : p, p);
+    }
+}
+
+int places_cloud_root(const char *path) {
+    for (int i = 0; i < g_cloud_n; i++) {
+        size_t n = strlen(g_cloud[i].path);
+        if (_strnicmp(path, g_cloud[i].path, n) == 0 && (path[n] == 0 || path[n] == '\\')) return i;
+    }
+    return -1;
 }
 
 // want_icon = 0 : AUCUNE interrogation du shell pour l icone.
@@ -182,7 +280,7 @@ static int known_folder(const KNOWNFOLDERID *id, char *out, int cap) {
 // Section "Reseau" en queue de liste : emplacements SAISIS, puis partages DECOUVERTS, puis la
 // ligne d'ajout.
 static void append_network(void) {
-    add_header(tr(STR_SIDEBAR_NETWORK));
+    add_header(tr(STR_SIDEBAR_NETWORK), PLACES_SECT_NETWORK);
     // Les emplacements SAISIS passent devant : ce sont ceux que l'utilisateur a choisis.
     for (int i = 0; i < g_nl_n; i++) {
         Place *p = add_entry_ex(g_nl[i].label, g_nl[i].path, 0);
@@ -285,7 +383,7 @@ void places_init(void) {
 
     // En-tete "Emplacements" : ne couvre QUE les dossiers utilisateur ci-dessous (Ce PC est
     // au-dessus, hors de sa portee). Facon section "Places".
-    add_header(tr(STR_SIDEBAR_PLACES));
+    add_header(tr(STR_SIDEBAR_PLACES), PLACES_SECT_PLACES);
 
     // Dossiers utilisateur, puis Corbeille et Favoris -- comme une section "Places" classique.
     if (known_folder(&FOLDERID_Profile,   buf, sizeof(buf))) add_entry(tr(STR_FOLDER_HOME), buf);
@@ -305,6 +403,14 @@ void places_init(void) {
         if (p) icons_get_bin(&p->u0, &p->v0, &p->u1, &p->v1);
     }
     if (known_folder(&FOLDERID_Favorites, buf, sizeof(buf))) add_entry(tr(STR_FOLDER_FAVORITES), buf);
+
+    // Section CLOUD : les dossiers synchronises, s'il y en a. Avant le reseau, qui doit rester
+    // en queue (places_network_set ne rebatit que la fin de la liste).
+    cloud_load();
+    if (g_cloud_n > 0) {
+        add_header(tr(STR_SIDEBAR_CLOUD), PLACES_SECT_CLOUD);
+        for (int i = 0; i < g_cloud_n; i++) add_entry(g_cloud[i].label, g_cloud[i].path);
+    }
 
     // Fin de la partie FIXE : on retient sa taille pour pouvoir remplacer la section reseau
     // seule, puis on remet celle-ci (elle survit donc a un changement de langue).

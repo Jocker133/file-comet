@@ -13,6 +13,7 @@
 #define ICON_FILTER   0xE71C   // entonnoir (filtre par type)
 #define ICON_ADD      0xE710   // "+" (nouvel onglet)
 #define ICON_CHECK    0xE73E   // coche
+#define ICON_CLOUD    0xE753   // nuage (dossiers synchronises, fichiers en ligne seulement)
 #define ICON_CANCEL   0xE711   // croix (tout decocher)
 #define ICON_CLOSE    0xE8BB   // fermer
 // --- Barre du bas (compteurs + ordre dossiers/fichiers + taille d'affichage) ---
