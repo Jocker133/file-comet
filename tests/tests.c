@@ -390,6 +390,25 @@ static void set_entry(FileEntry *e, const char *name, int is_dir) {
     e->name = name;   // name est un pointeur (les litteraux des tests persistent)
 }
 
+static void test_files_path_chain(void) {
+    char ch[8][1024];
+    CHECK_EQ(files_path_chain("C:\\Projets\\app", ch, 8), 3);
+    CHECK_STR(ch[0], "C:\\");
+    CHECK_STR(ch[1], "C:\\Projets");
+    CHECK_STR(ch[2], "C:\\Projets\\app");
+    CHECK_EQ(files_path_chain("C:\\", ch, 8), 1);           // la racine seule
+    CHECK_STR(ch[0], "C:\\");
+    CHECK_EQ(files_path_chain("d:\\x\\", ch, 8), 2);       // "\" final ignore
+    CHECK_STR(ch[1], "d:\\x");
+    CHECK_EQ(files_path_chain("\\\\srv\\share\\docs", ch, 8), 2);   // reseau : la racine est le partage
+    CHECK_STR(ch[0], "\\\\srv\\share");
+    CHECK_STR(ch[1], "\\\\srv\\share\\docs");
+    CHECK_EQ(files_path_chain("C:\\a\\b\\c\\d", ch, 2), 2);    // trop profond : les derniers
+    CHECK_STR(ch[0], "C:\\a\\b\\c");
+    CHECK_STR(ch[1], "C:\\a\\b\\c\\d");
+    CHECK_EQ(files_path_chain("Ce PC", ch, 8), 0);            // ni lecteur ni reseau
+}
+
 static void test_files_sort_by_name(void) {
     Arena a = arena_create(1 << 16);
     FileList list;
@@ -4305,6 +4324,7 @@ int main(void) {
     RUN_TEST(test_ui_clip_intersect);
 
     RUN_TEST(test_format_size);
+    RUN_TEST(test_files_path_chain);
     RUN_TEST(test_files_sort_by_name);
     RUN_TEST(test_files_sort_natural);
     RUN_TEST(test_files_sort_by_size);

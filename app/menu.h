@@ -27,7 +27,7 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
        ACT_LANG_BASE = 100,     // selecteur de langue : action = ACT_LANG_BASE + index langue
        // Menu du FOND (structure) : items RADIO traites dans menu_activate (menu.c),
        // pas dans menu_action -- ils touchent l'etat de vue du panneau et GARDENT le menu ouvert.
-       ACT_VIEW_BASE  = 200,    // + 0..5 : Details, Liste, Colonnes, Icones M, L, XL
+       ACT_VIEW_BASE  = 200,    // + 0..5 : Details, Liste, Colonnes, Icones M, L, XL ; + 6 : Cascade
        ACT_SORT_BASE  = 210,    // + SortCol (SORT_NAME/TYPE/DATE/SIZE)
        ACT_GROUP_NONE = 230, ACT_GROUP_DATE, ACT_GROUP_TYPE, ACT_GROUP_SIZE,
        ACT_NEWFROM_BASE = 300,  // + index du modele "Nouveau" (Document texte, Word, ZIP...)

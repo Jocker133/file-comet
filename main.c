@@ -418,6 +418,24 @@ static int       g_hsort_pane   = -1;
 static int       g_colbar_n = 0;
 static float     g_colbar_x[COLBAR_MAX], g_colbar_y0[COLBAR_MAX], g_colbar_y1[COLBAR_MAX];
 static int       g_colresize_on   = 0;             // glissement en cours
+// Vue en CASCADE (cf. emit_miller) : largeur commune des colonnes (px a 100 %, persistee), et
+// glisser de la bordure d'une colonne -- declares ici, la souris et le clavier en ont besoin.
+int              g_miller_col_w   = 220;
+static int       g_mc_drag        = 0;
+static int       g_mc_drag_x0     = 0, g_mc_drag_w0 = 0;
+// Ce qui s'ouvre en colonne : un dossier, ou une archive (on la parcourt comme un dossier).
+static int mc_opens(const FileEntry *e) { return e->is_dir || zip_is_archive_name(e->name); }
+// "C:\a\b" -> "b" ; une racine ("C:\") reste entiere.
+static int miller_supported(const Pane *p) {
+    if (p->search_mode || strcmp(p->dir, BIN_PATH) == 0) return 0;
+    static char one[1][1024];
+    return files_path_chain(p->dir, one, 1) > 0;
+}
+
+static const char *mc_base(const char *p) {
+    const char *b = strrchr(p, '\\');
+    return (b && b[1]) ? b + 1 : p;
+}
 static int       g_colresize_pane = -1;
 static unsigned char g_colresize_side[COL_COUNT];  // par ColId : 1 = colonne du groupe DROIT (fixe)
 static float     g_colresize_frac0[COL_COUNT];     // fractions au moment du press (par ColId)
@@ -1867,7 +1885,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // seulement dans WM_SETCURSOR : la souris est CAPTUREE pendant le drag, et Windows
             // n'envoie PAS WM_SETCURSOR a une fenetre qui tient la capture.
             if (g_hdrag_on) SetCursor(LoadCursor(NULL, IDC_SIZEALL));
-            if (g_colresize_on) SetCursor(LoadCursor(NULL, IDC_SIZEWE));   // idem (capture tenue)
+            if (g_colresize_on || g_mc_drag) SetCursor(LoadCursor(NULL, IDC_SIZEWE));   // idem (capture tenue)
             // Balayage de selection : si le bouton n'est plus tenu (capture perdue, relachement
             // avale par une autre fenetre), le geste s'arrete ici -- sans ce filet il
             // continuerait a peindre au simple survol.
@@ -1967,6 +1985,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 float z = span > 0.0f ? (g_vslider_y1 - (float)g_mouse_y) / span : 0.0f;
                 if (z < 0.0f) z = 0.0f; if (z > 1.0f) z = 1.0f;
                 P->view_zoom = (int)(z * 100.0f + 0.5f);
+                P->miller = 0;   // choisir une taille, c'est quitter la cascade
                 g_dirty = 1;
                 if (g_ready) render_frame(hwnd);
                 return 0;
@@ -2163,6 +2182,20 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             Pane *sp = pane_at(g_mouse_x, g_mouse_y);            // le panneau sous la souris
             float wdelta = (float)delta * (g_reverse_scroll ? -1.0f : 1.0f);
+            // Cascade : chaque colonne defile pour elle-meme ; la courante, c'est scroll_y. La
+            // colonne visee se lit a la position que porte le message (ecran), pas a la derniere
+            // position vue.
+            POINT mwp = { (short)LOWORD(lparam), (short)HIWORD(lparam) };
+            ScreenToClient(hwnd, &mwp);
+            if (sp->mc_on && sp->mc_cw > 0.0f && mwp.y >= (int)sp->mc_y0 && mwp.y < (int)sp->mc_y1) {
+                int ci = (int)floorf(((float)mwp.x - sp->mc_x0) / sp->mc_cw);
+                if (ci >= 0 && ci < sp->mc_ncols && ci < 32 && ci != sp->mc_active) {
+                    sp->mc_scroll[ci] -= wdelta / 120.0f * 60.0f;   // borne au dessin
+                    g_dirty = 1;
+                    if (g_ready) render_frame(hwnd);
+                    return 0;
+                }
+            }
             sp->scroll_y -= wdelta / 120.0f * 60.0f;              // 60 px par cran
             g_dirty = 1;
             if (g_ready) render_frame(hwnd);
@@ -2544,6 +2577,13 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
+            if (g_mc_drag) {   // fin du glisser d'une bordure de la cascade
+                g_mc_drag = 0;
+                ReleaseCapture();
+                settings_mark_dirty();
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             if (g_colresize_on) {   // fin du redimensionnement de colonne
                 g_colresize_on = 0;
                 ReleaseCapture();
@@ -2779,6 +2819,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             g_hdrag_armed  = 0;      // titre de colonne arme
             g_hdrag_on     = 0;      // titre de colonne en glissement
             g_colresize_on = 0;      // redimensionnement de colonne
+            g_mc_drag = 0;           // bordure de la cascade
             g_filter_ef.drag  = 0;      // selection dans le champ de filtre
             g_bcpop_ef.drag   = 0;      // champ du dropdown du fil d'Ariane
             scroll_release();           // barres de defilement (popups comme panneaux)
@@ -2804,7 +2845,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 // Barre de separation d'en-tete (survol ou glissement) : <->, comme un bord de
                 // fenetre. Hit-test EN DIRECT sur le registre de zones (un flag pose au rendu
                 // serait en retard d'une frame : WM_SETCURSOR precede le WM_MOUSEMOVE qui re-rend).
-                if (g_colresize_on) { SetCursor(LoadCursor(NULL, IDC_SIZEWE)); return TRUE; }
+                if (g_colresize_on || g_mc_drag) { SetCursor(LoadCursor(NULL, IDC_SIZEWE)); return TRUE; }
                 if (g_sbdrag)       { SetCursor(LoadCursor(NULL, IDC_SIZEWE)); return TRUE; }
                 if (inspector_pan_at((int)pt.x, (int)pt.y)) { SetCursor(LoadCursor(NULL, IDC_SIZEALL)); return TRUE; }
 
@@ -3682,6 +3723,32 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 }
             }
 
+            // CASCADE : Droite entre dans le dossier choisi (son premier element choisi a son tour),
+            // Gauche remonte d'une colonne en choisissant le dossier qu'on quitte.
+            if (P->mc_on && (wparam == VK_LEFT || wparam == VK_RIGHT) && !ctrl && !kalt) {
+                static char mch[32][1024];
+                int mn = files_path_chain(P->dir, mch, 31);
+                if (wparam == VK_LEFT && mn >= 2) {
+                    snprintf(g_locnav_dir,  sizeof(g_locnav_dir),  "%s", mch[mn - 2]);
+                    snprintf(g_locnav_name, sizeof(g_locnav_name), "%s", mc_base(P->dir));
+                } else if (wparam == VK_RIGHT && P->selected >= 0 && P->selected < n) {
+                    const FileEntry *me = &pane_list(P)->entries[pane_filt(P)[P->selected]];
+                    if (mc_opens(me)) {
+                        char mp[1024];
+                        files_path_join(mp, sizeof(mp), P->dir, me->name);
+                        TreeDir *mt = miller_dir(P, mp);   // deja liste : c'etait la colonne de droite
+                        if (mt && mt->count > 0) {
+                            snprintf(g_locnav_dir,  sizeof(g_locnav_dir),  "%s", mp);
+                            snprintf(g_locnav_name, sizeof(g_locnav_name), "%s", mt->files.entries[mt->sorted[0]].name);
+                        } else {
+                            snprintf(g_nav_path, sizeof(g_nav_path), "%s", mp);
+                        }
+                    }
+                }
+                g_dirty = 1;
+                return 0;
+            }
+
             int sel = P->selected;
             int moved = 1;
             int gstep = (g_grid_cols > 0) ? g_grid_cols : 1;   // grille : haut/bas = +/- une rangee
@@ -4179,6 +4246,7 @@ static void fv_from_pane(const Pane *p, FolderView *v) {
     v->view_zoom  = p->view_zoom;
     v->group_date = p->group_date;
     v->treemap    = p->treemap;
+    v->miller     = p->miller;
 }
 
 static void fv_to_pane(Pane *p, const FolderView *v) {
@@ -4189,13 +4257,14 @@ static void fv_to_pane(Pane *p, const FolderView *v) {
     p->view_zoom  = v->view_zoom;
     p->group_date = v->group_date;
     p->treemap    = v->treemap;
+    p->miller     = v->miller;
 }
 
 static int fv_same(const FolderView *a, const FolderView *b) {
     return a->sort_col == b->sort_col && a->sort_desc == b->sort_desc &&
            a->dir_order == b->dir_order && a->view_mode == b->view_mode &&
            a->view_zoom == b->view_zoom && a->group_date == b->group_date &&
-           a->treemap == b->treemap;
+           a->treemap == b->treemap && a->miller == b->miller;
 }
 
 // Un dossier verrouille garde ce qu'on lui fait. Plutot que de brancher chaque endroit qui
@@ -4669,7 +4738,9 @@ static int viewpop_nearest(int zoom) {
 #define VIEWPOP_TRACK (250.0f * g_dpi_scale)   // hauteur de la piste du slider (0% en bas .. 100% en haut)
 #define VIEWPOP_PAD   (18.0f * g_dpi_scale)    // marge haut/bas (les boutons aux extremes doivent tenir)
 #define VIEWPOP_BTNH  (20.0f * g_dpi_scale)    // hauteur (fine) d'un bouton
-static float viewpop_total_h(void) { return VIEWPOP_TRACK + 2.0f * VIEWPOP_PAD; }
+// Sous le curseur, une ligne a part pour la CASCADE : ce n'est pas un cran de taille.
+#define VIEWPOP_EXTRA (VIEWPOP_BTNH + 14.0f * g_dpi_scale)
+static float viewpop_total_h(void) { return VIEWPOP_TRACK + 2.0f * VIEWPOP_PAD + VIEWPOP_EXTRA; }
 static int   g_viewpop_show = 0;                              // visible cette frame ?
 static float g_viewpop_rx, g_viewpop_ry, g_viewpop_rw, g_viewpop_rh;
 static float g_viewbtn_x, g_viewbtn_y, g_viewbtn_w, g_viewbtn_h;   // rect du bouton "taille d'affichage"
@@ -5120,6 +5191,7 @@ struct PaneView {
     float  content_h;     // hauteur du contenu (vues qui bornent elles-memes leur defilement)
     int    is_thispc;     // 1 = vue virtuelle "Ce PC" (liste des lecteurs)
     int    is_treemap;    // 1 = vue TREEMAP des tailles (mosaique proportionnelle)
+    int    is_miller;     // 1 = vue en CASCADE (colonnes successives, cf. emit_miller)
     int    anim_P;        // anim depliage : index disp du dossier anime (-1 si aucun) ; lignes di>anim_P sont EN MOUVEMENT
 };
 
@@ -5251,6 +5323,8 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     v->is_thispc = 0;        // IMPORTANT : la PaneView vient de l'arene de frame (non remise a zero) ;
                              // sans ca, la valeur 1 d'une frame "Ce PC" persisterait apres navigation.
     v->is_treemap = 0;       // idem (vue treemap)
+    v->is_miller  = 0;       // idem (vue en cascade)
+    pane->mc_on   = 0;       // remis a 1 par la cascade si elle se dessine
     v->anim_P = -1;          // idem (anim de depliage ; -1 = aucune)
     v->hdrag_j = -1;         // idem (drag de titre de colonne ; les retours anticipes ne le posent pas)
 
@@ -5540,6 +5614,44 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
             v->content_h = tp_content;
         }
         if (active) { g_page_rows = 0; g_grid_cols = 0; }
+        return;
+    }
+
+    // ===== VUE EN CASCADE : barre d'outils conservee, la liste devient des colonnes =====
+    // La geometrie ici ; le dessin et les clics dans emit_miller (comme le treemap). La colonne
+    // courante defile avec scroll_y, que les fleches, Page et l'auto-revelation font suivre.
+    if (pane->miller && miller_supported(pane)) {
+        float list_y = content->y + 44.0f * g_dpi_scale;
+        float bottom_reserve = ((content->y + content->h) >= (float)h - 11.0f) ? PANE_FOOTER : PAD;
+        float list_h = (content->y + content->h - bottom_reserve) - list_y;
+        if (list_h < 0.0f) list_h = 0.0f;
+        float mrow_h = ROW_H, rows_h = list_h - mrow_h;
+        if (rows_h < 0.0f) rows_h = 0.0f;
+        int gn = pane_fcount(pane);
+        if (active) { g_grid_cols = 0; g_page_rows = (int)(rows_h / mrow_h); if (g_page_rows < 1) g_page_rows = 1; }
+        if (active && g_scroll_to_sel && pane->selected >= 0) {
+            pane->scroll_y = ui_scroll_to_reveal(pane->scroll_y, rows_h, mrow_h, pane->selected);
+            g_scroll_to_sel = 0;
+        }
+        pane->scroll_y = ui_clamp_scroll(pane->scroll_y, (float)gn * mrow_h, rows_h);
+        pane->vis_first = (int)(pane->scroll_y / mrow_h); pane->vis_n = (int)(rows_h / mrow_h) + 2;
+        dnd_reg_view(pane, list_x, list_y, inner_w, list_h);
+        {   // Les dossiers des AUTRES colonnes : listes ici (le dessin ne touche pas au disque), et
+            // le cache ne garde que ceux qu'on montre -- les parents, et le dossier choisi.
+            static char mch[33][1024];
+            int mn = files_path_chain(pane->dir, mch, 31), nk = mn > 0 ? mn - 1 : 0;
+            if (pane->selected >= 0 && pane->selected < gn) {
+                const FileEntry *mf = &pane_list(pane)->entries[pane_filt(pane)[pane->selected]];
+                if (mc_opens(mf)) { files_path_join(mch[nk], 1024, pane->dir, mf->name); nk++; }
+            }
+            miller_keep(pane, mch, nk);
+            for (int i = 0; i < nk; i++) miller_dir(pane, mch[i]);
+        }
+        v->content = content; v->header = header;
+        v->list_x = list_x; v->inner_w = inner_w; v->row_w = inner_w; v->row_h = mrow_h;
+        v->is_miller = 1; v->is_grid = 0; v->active = active; v->rows = NULL; v->vis = 0;
+        v->has_bar = 0; v->list_y = list_y; v->list_h = list_h;
+        pane->mc_on = 1;
         return;
     }
 
@@ -8154,6 +8266,254 @@ static int tm_cell(const Theme *th, Pane *pane, int di, float rx, float ry, floa
     return count;
 }
 
+// =============================== § Vue en cascade (colonnes successives) ====================
+// Le dossier courant est la colonne qui a le clavier. A sa gauche, ses parents, chacun montrant
+// en surbrillance le dossier par lequel on est passe ; a sa droite, le contenu du dossier
+// choisi -- ou l'apercu du fichier choisi. Choisir dans une autre colonne y deplace la colonne
+// courante. La colonne courante EST la liste du panneau : selection, copier, supprimer,
+// renommer, glisser marchent sans rien refaire. Les autres viennent du cache miller_dir.
+
+static unsigned mc_key_of(const char *s) {   // FNV-1a, insensible a la casse (chemins Windows)
+    unsigned hsh = 2166136261u;
+    for (; *s; s++) { unsigned char c = (unsigned char)*s; if (c >= 'A' && c <= 'Z') c += 32; hsh ^= c; hsh *= 16777619u; }
+    return hsh;
+}
+
+// La colonne d'APERCU : la miniature (ou la grande icone), le nom sur deux lignes, puis le type,
+// la taille et la date. Double-clic = ouvrir, comme sur la ligne.
+static int miller_preview(const Theme *th, const FileEntry *e, const char *path,
+                          float cx, float cw, float Y, float H, float clx, float clw) {
+    int count = 0;
+    float dpi = g_dpi_scale, bs = cw - 48.0f * dpi;
+    if (bs > 128.0f * dpi) bs = 128.0f * dpi;
+    if (bs < 32.0f * dpi)  bs = 32.0f * dpi;
+    float bx = cx + (cw - bs) * 0.5f, by = Y + 28.0f * dpi;
+    float tu0, tv0, tu1, tv1; int thw, thh;
+    if (g_thumbs_on && thumbs_get(path, e->mtime, &tu0, &tv0, &tu1, &tv1, &thw, &thh)) {
+        float sc = bs / (float)(thw > thh ? thw : thh), dw = (float)thw * sc, dh = (float)thh * sc;
+        count += push_thumb(&g_frame_arena, bx + (bs - dw) * 0.5f, by + (bs - dh) * 0.5f, dw, dh,
+                            tu0, tv0, tu1, tv1, clx, Y, clw, H);
+    } else {
+        float u0, v0, u1, v1;
+        icons_get_file(path, e->name, e->is_dir, 1, &u0, &v0, &u1, &v1);
+        count += push_icon(&g_frame_arena, bx, by, bs, u0, v0, u1, v1, clx, Y, clw, H);
+    }
+    float ty = by + bs + 14.0f * dpi, maxw = cw - 24.0f * dpi, lh = g_font.line_height;
+    char dnb[512], l1[512], l2[256];
+    const char *full = display_name(e, dnb, (int)sizeof(dnb));
+    int nx = 0, cut = utf8_wrap2(full, maxw, grid_name_measure, NULL, &nx);
+    if (cut > (int)sizeof(l1) - 1) cut = (int)sizeof(l1) - 1;
+    memcpy(l1, full, (size_t)cut); l1[cut] = 0;
+    float tw = font_text_width(&g_font, l1);
+    count += font_emit_text(&g_frame_arena, &g_font, l1, cx + (cw - tw) * 0.5f, ty, COL(th->text), clx, Y, clw, H);
+    if (full[nx]) {
+        ty += lh;
+        name_ellide(l2, sizeof(l2), full + nx, maxw);
+        tw = font_text_width(&g_font, l2);
+        count += font_emit_text(&g_frame_arena, &g_font, l2, cx + (cw - tw) * 0.5f, ty, COL(th->text), clx, Y, clw, H);
+    }
+    char info[3][128];
+    files_type_label(e, info[0], sizeof(info[0]));
+    files_format_size(e->size, info[1], sizeof(info[1]));
+    files_format_time(e->mtime, info[2], sizeof(info[2]));
+    ty += lh + 10.0f * dpi;
+    for (int k = 0; k < 3; k++) {
+        char cl[128];
+        text_ellide(&g_menu_font, cl, sizeof(cl), info[k], maxw);
+        tw = font_text_width(&g_menu_font, cl);
+        count += font_emit_text(&g_frame_arena, &g_menu_font, cl, cx + (cw - tw) * 0.5f, ty, COL(th->text_dim), clx, Y, clw, H);
+        ty += g_menu_font.line_height + 4.0f * dpi;
+    }
+    return count;
+}
+
+static int emit_miller(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
+    int   count = 0;
+    float dpi = g_dpi_scale, row_h = v->row_h;
+    float X = v->list_x, Y = v->list_y, W = v->inner_w, H = v->list_h;
+    if (W < 16.0f || H < 2.0f * row_h) return 0;
+
+    // Largeur des colonnes en cours de glisser (une seule largeur pour toutes).
+    if (g_mc_drag) {
+        if (g_lbtn_held) {
+            int nw = g_mc_drag_w0 + (int)((float)(g_mouse_x - g_mc_drag_x0) / dpi);
+            if (nw < 120) nw = 120;
+            if (nw > 600) nw = 600;
+            if (nw != g_miller_col_w) { g_miller_col_w = nw; g_dirty = 1; }
+        }
+    }
+
+    static char chain[32][1024];
+    int nch = files_path_chain(pane->dir, chain, 31);
+    if (nch <= 0) return 0;
+    int act = nch - 1;
+    FileList *afl = pane_list(pane);
+    int *aflt = pane_filt(pane), an = pane_fcount(pane);
+    // L'element choisi (le focus) ouvre la colonne de droite : son contenu, ou son apercu.
+    const FileEntry *fe = (pane->selected >= 0 && pane->selected < an) ? &afl->entries[aflt[pane->selected]] : NULL;
+    char nextp[1024] = "";
+    if (fe) files_path_join(nextp, sizeof(nextp), pane->dir, fe->name);
+    int ncols = nch + (fe ? 1 : 0);
+    // (Les dossiers des autres colonnes ont ete listes par pane_build : ici, le cache seulement.)
+
+    // Les colonnes de droite restent toujours visibles : celles de gauche sortent du cadre.
+    float cw = (float)g_miller_col_w * dpi, total = cw * (float)ncols;
+    float x0 = X - (total > W ? total - W : 0.0f);
+    pane->mc_x0 = x0; pane->mc_cw = cw; pane->mc_ncols = ncols; pane->mc_active = act;
+    pane->mc_y0 = Y; pane->mc_y1 = Y + H;
+    float ry0 = Y + row_h, rh = H - row_h, lh = g_menu_font.line_height;
+
+    int hov_any = !fc_hover_blocked() && g_mouse_x >= (int)X && g_mouse_x < (int)(X + W) &&
+                  g_mouse_y >= (int)Y && g_mouse_y < (int)(Y + H);
+    float sel_lum = 0.299f * th->text.r + 0.587f * th->text.g + 0.114f * th->text.b;
+    Color sel_t = sel_lum >= 0.5f ? th->text : (Color){ 1.0f, 1.0f, 1.0f, 1.0f };
+    Color pathc = theme_hover_fill(th);
+    int consumed = 0;
+
+    for (int c = 0; c < ncols; c++) {
+        float cx = x0 + (float)c * cw;
+        if (cx + cw <= X || cx >= X + W) continue;
+        float clx = cx > X ? cx : X, clr = (cx + cw < X + W) ? cx + cw : X + W, clw = clr - clx;
+        int is_act = (c == act);
+
+        // Bordure droite : un filet, et une poignee (largeur commune).
+        float bxr = cx + cw - 1.0f;
+        count += push_rect(&g_frame_arena, bxr, Y, 1.0f, H, COL(th->separator), 0, X, Y, W, H);
+        if (g_colbar_n < COLBAR_MAX && bxr <= X + W) {
+            g_colbar_x[g_colbar_n] = bxr; g_colbar_y0[g_colbar_n] = Y; g_colbar_y1[g_colbar_n] = Y + H; g_colbar_n++;
+        }
+        if (hov_any && !consumed && g_click && fabsf((float)g_mouse_x - bxr) <= 4.0f) {
+            g_mc_drag = 1; g_mc_drag_x0 = g_mouse_x; g_mc_drag_w0 = g_miller_col_w;
+            g_click = 0; g_dblclick = 0; consumed = 1;
+            SetCapture(g_hwnd);
+        }
+
+        // Ce que montre la colonne.
+        const char *cdir, *hl = NULL;
+        FileList *fl = NULL; int *idx = NULL, n = 0;
+        if (c < act) {
+            cdir = chain[c]; hl = mc_base(chain[c + 1]);
+            TreeDir *t = miller_dir(pane, cdir);
+            if (t) { fl = &t->files; idx = t->sorted; n = t->count; }
+        } else if (is_act) {
+            cdir = pane->dir; fl = afl; idx = aflt; n = an;
+        } else if (fe && mc_opens(fe)) {
+            cdir = nextp;
+            TreeDir *t = miller_dir(pane, cdir);
+            if (t) { fl = &t->files; idx = t->sorted; n = t->count; }
+        } else {   // un fichier : son apercu
+            count += miller_preview(th, fe, nextp, cx, cw, Y, H, clx, clw);
+            if (hov_any && !consumed && g_dblclick && g_mouse_x >= (int)cx && g_mouse_x < (int)(cx + cw)) {
+                g_nav_into = aflt[pane->selected]; g_dblclick = 0; g_click = 0; consumed = 1;
+            }
+            continue;
+        }
+
+        // En-tete : le nom du dossier.
+        {
+            char hd[256];
+            text_ellide(&g_menu_font, hd, sizeof(hd), mc_base(cdir), cw - 20.0f * dpi);
+            count += font_emit_text(&g_frame_arena, &g_menu_font, hd, cx + 10.0f * dpi, Y + (row_h - lh) * 0.5f,
+                                    COL(is_act ? th->text : th->text_dim), clx, Y, clw, row_h);
+            count += push_rect(&g_frame_arena, cx, Y + row_h - 1.0f, cw - 1.0f, 1.0f, COL(th->separator), 0, clx, Y, clw, H);
+        }
+
+        // Defilement : la colonne courante, c'est celui du panneau ; une autre a le sien, remis a
+        // zero quand elle change de dossier -- et cale alors sur l'element du chemin.
+        float *sp;
+        if (is_act) {
+            sp = &pane->scroll_y;
+        } else {
+            int ci = c < 32 ? c : 31;
+            unsigned key = mc_key_of(cdir);
+            if (pane->mc_key[ci] != key) {
+                pane->mc_key[ci] = key; pane->mc_scroll[ci] = 0.0f;
+                for (int k = 0; hl && k < n; k++)
+                    if (_stricmp(fl->entries[idx[k]].name, hl) == 0) {
+                        pane->mc_scroll[ci] = (float)k * row_h - (rh - row_h) * 0.5f;
+                        break;
+                    }
+            }
+            sp = &pane->mc_scroll[ci];
+            *sp = ui_clamp_scroll(*sp, (float)n * row_h, rh);
+        }
+
+        int first = (int)(*sp / row_h);
+        if (first < 0) first = 0;
+        for (int k = first; k < n; k++) {
+            float y = ry0 + (float)k * row_h - *sp;
+            if (y >= Y + H) break;
+            FileEntry *e = &fl->entries[idx[k]];
+            int rhov = hov_any && g_mouse_x >= (int)cx && g_mouse_x < (int)(bxr - 4.0f) &&
+                       g_mouse_y >= (int)y && g_mouse_y < (int)(y + row_h) && g_mouse_y >= (int)ry0;
+            int is_path = hl && _stricmp(e->name, hl) == 0;
+            int is_sel  = is_act && e->selected;
+            float bx = cx + 4.0f * dpi, bw = cw - 9.0f * dpi;
+            if (is_sel) {
+                Color ac = th->accent; ac.a = 1.0f;
+                count += push_rect(&g_frame_arena, bx, y, bw, row_h - 1.0f, COL(ac), 6.0f * dpi, clx, ry0, clw, rh);
+            } else if (is_path) {
+                count += push_rect(&g_frame_arena, bx, y, bw, row_h - 1.0f, COL(pathc), 6.0f * dpi, clx, ry0, clw, rh);
+            } else if (rhov) {
+                count += push_rect(&g_frame_arena, bx, y, bw, row_h - 1.0f, COL(th->hover), 6.0f * dpi, clx, ry0, clw, rh);
+            }
+            char rp[1024];
+            files_path_join(rp, sizeof(rp), cdir, e->name);
+            float u0, v0, u1, v1, isz = (float)icons_size();
+            icons_get_file(rp, e->name, e->is_dir, 0, &u0, &v0, &u1, &v1);
+            float ix = (float)(int)(bx + 6.0f * dpi + 0.5f), iy = (float)(int)(y + (row_h - isz) * 0.5f + 0.5f);
+            count += push_icon(&g_frame_arena, ix, iy, isz, u0, v0, u1, v1, clx, ry0, clw, rh);
+            int opens = mc_opens(e);
+            float tx = ix + isz + 8.0f * dpi, tmax = bx + bw - tx - (opens ? 20.0f : 6.0f) * dpi;
+            char dnb[512], nm[512];
+            text_ellide(&g_menu_font, nm, sizeof(nm), display_name(e, dnb, (int)sizeof(dnb)), tmax);
+            Color tc = is_sel ? sel_t : (e->is_dir ? th->dir : th->file);
+            count += font_emit_text(&g_frame_arena, &g_menu_font, nm, tx, y + (row_h - lh) * 0.5f, COL(tc), clx, ry0, clw, rh);
+            if (opens) {
+                count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_CHEVRON_RIGHT, bx + bw - 18.0f * dpi, y,
+                                              14.0f * dpi, row_h, 8.0f * dpi, COL(is_sel ? sel_t : th->text_faint),
+                                              clx, ry0, clw, rh);
+                dnd_reg_rect(bx, y, bw, row_h, 0, rp);   // un dossier (ou une archive) recoit ce qu'on y depose
+            }
+            if (!rhov || consumed || !(g_click || g_dblclick || g_rclick || g_rpress || g_mclick)) continue;
+            consumed = 1;
+            if (is_act) {
+                int ei = idx[k];
+                if (g_click)  { apply_selection(pane, k, g_click_ctrl, g_click_shift);
+                                g_fdrag_arm = 1; g_fdrag_x0 = g_mouse_x; g_fdrag_y0 = g_mouse_y; }
+                if (g_rpress) { if (!e->selected) apply_selection(pane, k, 0, 0);
+                                g_rdrag_arm = 1; g_rdrag_x0 = g_mouse_x; g_rdrag_y0 = g_mouse_y; }
+                if (g_dblclick) g_nav_into = ei;   // dossier : y entrer ; fichier : l'ouvrir
+                if (g_mclick) mclick_open_bg(pane, rp, e->is_dir);
+                if (g_rclick) { if (!e->selected) apply_selection(pane, k, 0, 0);
+                                g_menu_tree = 0; snprintf(g_menu_path, sizeof(g_menu_path), "%s", rp);
+                                menu_open_for_item(ei, w, h); }
+            } else if (g_click || g_dblclick) {
+                // Ailleurs : la colonne courante vient la, l'element choisi. Double-clic sur un
+                // dossier : on y entre directement.
+                if (g_dblclick && opens) snprintf(g_nav_path, sizeof(g_nav_path), "%s", rp);
+                else { snprintf(g_locnav_dir,  sizeof(g_locnav_dir),  "%s", cdir);
+                       snprintf(g_locnav_name, sizeof(g_locnav_name), "%s", e->name); }
+            }
+            g_click = 0; g_dblclick = 0; g_rclick = 0; g_rpress = 0; g_mclick = 0;
+            g_dirty = 1;
+        }
+        if (n == 0 && !(is_act && pane->scanning)) {
+            const char *em = tr(STR_EMPTY_DIR);
+            float ew = font_text_width(&g_menu_font, em);
+            count += font_emit_text(&g_frame_arena, &g_menu_font, em, cx + (cw - ew) * 0.5f, ry0 + 16.0f * dpi,
+                                    COL(th->text_faint), clx, ry0, clw, rh);
+        }
+        // Le vide de la colonne courante : deselectionner, ou le menu du dossier.
+        if (is_act && hov_any && !consumed && g_mouse_x >= (int)cx && g_mouse_x < (int)(cx + cw) &&
+            g_mouse_y >= (int)ry0) {
+            if (g_click && !g_click_ctrl && !g_click_shift) { selection_clear(pane); g_click = 0; consumed = 1; g_dirty = 1; }
+            if (g_rclick) { menu_open_for_bg(w, h); g_rclick = 0; consumed = 1; }
+        }
+    }
+    return count;
+}
+
 static int emit_treemap(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
     int count = 0;
     int n = pane_fcount(pane);
@@ -9205,6 +9565,12 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         } else if (g_filter_ef.drag && fediting) {   // glissement en cours (bouton maintenu)
             ef_drag_to(&g_filter_ef, &g_menu_font, pane->filter_input, g_mouse_x - ftx);
         }
+    }
+
+    // ===== VUE EN CASCADE : colonnes successives a la place de la liste =====
+    if (v->is_miller) {
+        count += emit_miller(th, pane, v, w, h);
+        return count;
     }
 
     // ===== VUE TREEMAP : mosaique des tailles a la place de la liste =====
@@ -11956,7 +12322,8 @@ enum {
     CA_INSPECTOR, CA_UNDO, CA_REDO, CA_SPLITV, CA_SPLITH, CA_CLOSEPANEL, CA_SAVELAYOUT, CA_NEWTAB, CA_CLOSETAB,
     CA_BACK, CA_FORWARD, CA_UP, CA_GOTO, CA_THEME, CA_COPYTEXT, CA_TIMELINE, CA_TREEMAP,
     CA_COPYOTHER, CA_MOVEOTHER, CA_QUICKLOOK, CA_SAFERENAME, CA_COMPARE,
-    CA_MEDIA_PLAY, CA_MEDIA_BACK, CA_MEDIA_FORWARD, CA_MEDIA_VOLUP, CA_MEDIA_VOLDOWN, CA_MEDIA_MUTE
+    CA_MEDIA_PLAY, CA_MEDIA_BACK, CA_MEDIA_FORWARD, CA_MEDIA_VOLUP, CA_MEDIA_VOLDOWN, CA_MEDIA_MUTE,
+    CA_VIEW_MILLER
 };
 
 // Action de palette -> ID STABLE de commande remappable (cle de g_commands). NULL = non
@@ -11969,6 +12336,7 @@ static const char *cmd_bind_id(int action) {
         case CA_VIEW_COL:  return "view.columns";
         case CA_VIEW_LIST: return "view.list";
         case CA_VIEW_DET:  return "view.details";
+        case CA_VIEW_MILLER: return "view.cascade";
         case CA_TREE:      return "tree.toggle";
         case CA_COPY:      return "file.copy";
         case CA_CUT:       return "file.cut";
@@ -12027,6 +12395,7 @@ static const CmdEntry g_cmdlist[] = {
     { CC_VIEW, STR_VIEW_COLUMNS, STR_CMDD_VIEW_COL, "Ctrl+Maj+3", CA_VIEW_COL },
     { CC_VIEW, STR_VIEW_LIST, STR_CMDD_VIEW_LIST, "Ctrl+Maj+2", CA_VIEW_LIST },
     { CC_VIEW, STR_VIEW_DETAILS, STR_CMDD_VIEW_DET, "Ctrl+Maj+1", CA_VIEW_DET },
+    { CC_VIEW, STR_VIEW_MILLER, STR_CMDD_VIEW_MILLER, "Ctrl+Maj+7", CA_VIEW_MILLER },
     { CC_VIEW, STR_TREE_TOGGLE, STR_CMDD_TREE, "Ctrl+Espace", CA_TREE },
     { CC_VIEW, STR_TL_GROUPDATE, STR_CMDD_TIMELINE, "", CA_TIMELINE },
     { CC_VIEW, STR_TREEMAP, STR_CMDD_TREEMAP, "", CA_TREEMAP },
@@ -12073,12 +12442,13 @@ static const char *cmd_desc(const CmdEntry *e) { return tr(e->desc); }
 // (flags differes consommes apres le build). Renvoie 1 (le popup se ferme apres une commande).
 static int cmd_run(int action, HWND hwnd) {
     switch (action) {
-        case CA_VIEW_XL:  P->view_zoom = 100; break;
-        case CA_VIEW_L:   P->view_zoom = 65;  break;
-        case CA_VIEW_M:   P->view_zoom = 30;  break;
-        case CA_VIEW_COL: P->view_zoom = 20;  break;
-        case CA_VIEW_LIST:P->view_zoom = 10;  break;
-        case CA_VIEW_DET: P->view_zoom = 0;   break;
+        case CA_VIEW_XL:  P->view_zoom = 100; P->miller = 0; break;
+        case CA_VIEW_L:   P->view_zoom = 65;  P->miller = 0; break;
+        case CA_VIEW_M:   P->view_zoom = 30;  P->miller = 0; break;
+        case CA_VIEW_COL: P->view_zoom = 20;  P->miller = 0; break;
+        case CA_VIEW_LIST:P->view_zoom = 10;  P->miller = 0; break;
+        case CA_VIEW_DET: P->view_zoom = 0;   P->miller = 0; break;
+        case CA_VIEW_MILLER: P->miller = !P->miller; break;
         case CA_TREE:
             if (P->disp_active && P->selected >= 0 && P->selected < P->disp_count) {
                 DispRow *dr = &P->disp[P->selected];
@@ -15122,7 +15492,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         if (sfold == nfold) snprintf(nfs, sizeof(nfs), "%d", nfold); else snprintf(nfs, sizeof(nfs), "%d/%d", sfold, nfold);
         if (sfil  == nfil)  snprintf(nls, sizeof(nls), "%d", nfil);  else snprintf(nls, sizeof(nls), "%d/%d", sfil, nfil);
         int vnr = viewpop_nearest(P->view_zoom);                     // mode actif = % le plus proche
-        const char *vlbl = tr(VIEWPOP_STR[vnr]);
+        const char *vlbl = tr(P->miller ? STR_VIEW_MILLER : VIEWPOP_STR[vnr]);
         char zs[8]; snprintf(zs, sizeof(zs), "%d%%", P->view_zoom);   // pilote par le slider du popup
 
         const float ICN = 16.0f * sk, GN = 4.0f * sk, GG = 22.0f * sk;        // icones plus espacees (moins ecrase)
@@ -15266,7 +15636,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             if (vhov)
                 count += push_rect(&g_frame_arena, g_viewbtn_x, cby + 4 * sk, g_viewbtn_w, CLH - 8 * sk,
                                    COL(th->hover), 6 * sk, 0, 0, (float)w, (float)h);
-            count += font_emit_icon_sized(&g_frame_arena, &g_font, VIEWPOP_ICON[vnr],
+            count += font_emit_icon_sized(&g_frame_arena, &g_font, P->miller ? ICON_VIEWCOL : VIEWPOP_ICON[vnr],
                                           cx, cby, ICN, CLH, 16.0f * sk,
                                           COL(vhov ? th->text : th->text_dim), 0, cby, (float)w, CLH);
             count += font_emit_text(&g_frame_arena, &g_font, vlbl, cx + ICN + GN, sty,
@@ -15667,7 +16037,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
         // Axe du slider (a droite) : t0 = haut (100%), t1 = bas (0%).
         float sx = px + pw - 20.0f;
-        float t0 = py + VIEWPOP_PAD, t1 = py + ph - VIEWPOP_PAD;
+        float t0 = py + VIEWPOP_PAD, t1 = py + ph - VIEWPOP_PAD - VIEWPOP_EXTRA;
         g_vslider_y0 = t0; g_vslider_y1 = t1;
         int nearest = viewpop_nearest(P->view_zoom);    // bouton "actif" = % le plus proche du zoom
 
@@ -15676,7 +16046,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         for (int r = 0; r < 6; r++) {
             float cy = t1 - (float)VIEWPOP_PCT[r] / 100.0f * (t1 - t0);   // hauteur = son %
             float ry = cy - VIEWPOP_BTNH * 0.5f;
-            int is_sel = (r == nearest);
+            int is_sel = (r == nearest) && !P->miller;
             int rhov = g_mouse_x >= rowx && g_mouse_x < rowx + roww &&
                        g_mouse_y >= ry && g_mouse_y < ry + VIEWPOP_BTNH;
             // (pas de curseur "main" sur les boutons : on garde la fleche normale)
@@ -15697,6 +16067,26 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             count += font_emit_text(&g_frame_arena, &g_font, tr(VIEWPOP_STR[r]), lx, lty, COL(th->text), px, py, pw, ph);
         }
 
+        // --- CASCADE : une ligne a part, sous le curseur (ce n'est pas une taille) ---
+        {
+            float ry = py + ph - VIEWPOP_EXTRA + 4.0f * g_dpi_scale;
+            float mrw = (px + pw - 6.0f) - rowx;
+            count += push_rect(&g_frame_arena, rowx, ry - 6.0f * g_dpi_scale, mrw, 1.0f, COL(th->separator), 0, px, py, pw, ph);
+            int mhov = g_mouse_x >= rowx && g_mouse_x < rowx + mrw && g_mouse_y >= ry && g_mouse_y < ry + VIEWPOP_BTNH;
+            if (P->miller) {
+                count += push_rect(&g_frame_arena, rowx, ry, mrw, VIEWPOP_BTNH, COL(hovedge), 6, 0, 0, (float)w, (float)h);
+                count += push_rect(&g_frame_arena, rowx + 1.0f, ry + 1.0f, mrw - 2.0f, VIEWPOP_BTNH - 2.0f, COL(hovfill), 5, 0, 0, (float)w, (float)h);
+            } else if (mhov) {
+                count += push_rect(&g_frame_arena, rowx, ry, mrw, VIEWPOP_BTNH, COL(th->hover), 6, 0, 0, (float)w, (float)h);
+            }
+            if (mhov && (g_click || g_dblclick)) { P->miller = !P->miller; g_click = 0; g_dblclick = 0; g_dirty = 1; }
+            float icx = rowx + 6.0f;
+            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_VIEWCOL, icx, ry, 20.0f, VIEWPOP_BTNH, 16.0f,
+                                          COL(th->text_dim), px, py, pw, ph);
+            count += font_emit_text(&g_frame_arena, &g_font, tr(STR_VIEW_MILLER), icx + 28.0f,
+                                    ry + (VIEWPOP_BTNH - g_font.line_height) * 0.5f, COL(th->text), px, py, pw, ph);
+        }
+
         // --- Slider : piste EPAISSE + jauge bleue sous le rond + GROS rond glissant ---
         {
             float tw = 8.0f;
@@ -15710,6 +16100,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 float z = (t1 - (float)g_mouse_y) / (t1 - t0);
                 if (z < 0.0f) z = 0.0f; if (z > 1.0f) z = 1.0f;
                 P->view_zoom = (int)(z * 100.0f + 0.5f);
+                P->miller = 0;
             }
             float z = (float)P->view_zoom / 100.0f;
             float ky = t1 - z * (t1 - t0), kr = 12.0f;
@@ -16353,6 +16744,12 @@ static void watcher_drain(void) {
         static char gone[WATCH_MAX][1024];
         int ng = watcher_take_gone(gone, WATCH_MAX);
         for (int c = 0; c < ng; c++) {
+            // Un dossier DANS une archive n'existe pas sur le disque : le veilleur le croit
+            // supprime des qu'on y entre. L'archive, elle, est bien la -- rien n'a disparu, et
+            // re-scanner l'onglet effacerait sa selection.
+            {   char zp[1024], zi[1024];
+                if (zip_split_path(gone[c], zp, sizeof(zp), zi, sizeof(zi))) continue;
+            }
             LOG("watcher: \"%s\" a disparu", gone[c]);
             nameindex_notify_dir(gone[c]);
             for (int i = 0; i < MAX_TABS; i++) {

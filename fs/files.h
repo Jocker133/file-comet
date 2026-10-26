@@ -137,6 +137,12 @@ void files_format_time(unsigned long long filetime, char *out, int out_size);
 // Concatene un chemin et un nom (gere le backslash). `out` != `dir`.
 void files_path_join(char *out, int out_size, const char *dir, const char *name);
 
+// Les dossiers successifs de `dir`, de sa racine a lui-meme : "C:\a\b" -> "C:\", "C:\a",
+// "C:\a\b" ; "\\srv\share\x" -> "\\srv\share", "\\srv\share\x". Au plus `max`
+// chemins ecrits : s'il y en a davantage, ce sont les PLUS PROFONDS qui restent. Renvoie le
+// nombre ecrit (0 si `dir` n'est ni un chemin de lecteur ni un chemin reseau).
+int files_path_chain(const char *dir, char (*out)[1024], int max);
+
 // Remonte d'un cran dans le chemin (modifie `path` en place). S'arrete a la racine.
 void files_path_up(char *path);
 // Collation des NOMS, partout ou l'on trie par nom (comparaison directe ET cles LCMAP_SORTKEY :

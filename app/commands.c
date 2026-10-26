@@ -12,6 +12,7 @@
 
 static void cmd_set_view_zoom(int pct);   // defini plus bas (a besoin de P / view_zoom)
 static void cmd_tree_toggle(int unused);  // plie/deplie le dossier focus (mode arbre Details)
+static void cmd_toggle_miller(int unused);   // vue en cascade : entre / sort
 static void cmd_app(int what) { command_app_action(what); }   // relais vers main.c (etats internes)
 
 // Table des commandes. ORDRE = celui des lignes du popup "taille d'affichage" (XL..Details),
@@ -25,6 +26,8 @@ Command g_commands[] = {
     { "view.details", STR_VIEW_DETAILS, MODK_CTRL | MODK_SHIFT, '1', cmd_set_view_zoom, 0   },
     // Arbre : plier/deplier le dossier focus EN PLACE (le double-clic, lui, ENTRE dans le dossier).
     { "tree.toggle",  STR_TREE_TOGGLE,  MODK_CTRL, VK_SPACE, cmd_tree_toggle, 0 },
+    // Cascade : HORS des six premieres lignes (celles-la sont les crans du popup d'affichage).
+    { "view.cascade", STR_VIEW_MILLER,  MODK_CTRL | MODK_SHIFT, '7', cmd_toggle_miller, 0 },
     // Operations fichiers (migrees des `if` en dur de WM_KEYDOWN -> desormais remappables).
     { "file.copy",    STR_MENU_COPY,     MODK_CTRL, 'C',                 cmd_app, CMDA_OP_COPY },
     { "file.cut",     STR_MENU_CUT,      MODK_CTRL, 'X',                 cmd_app, CMDA_OP_CUT },
@@ -217,7 +220,8 @@ void command_shortcut_id(const char *id, char *out, int cap) {
     }
 }
 
-static void cmd_set_view_zoom(int pct) { P->view_zoom = pct; }   // bascule de mode = changer le zoom
+static void cmd_set_view_zoom(int pct) { P->view_zoom = pct; P->miller = 0; }   // un mode de zoom quitte la cascade
+static void cmd_toggle_miller(int unused) { (void)unused; P->miller = !P->miller; }
 
 // Commande "tree.toggle" : plie/deplie le dossier actuellement focus (mode arbre Details).
 // Pose juste la demande differee (consommee apres le build, comme un clic sur le chevron).

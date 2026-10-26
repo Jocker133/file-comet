@@ -24,6 +24,7 @@ typedef struct FolderView {
     int  view_zoom;
     int  group_date;   // chronologie
     int  treemap;
+    int  miller;       // vue en cascade
 } FolderView;
 
 extern FolderView g_fv[FOLDERVIEW_MAX];

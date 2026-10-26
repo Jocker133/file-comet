@@ -149,6 +149,7 @@ void tab_free(int idx) {
     // Invalide tout worker de recherche en cours pour ce panneau (il jettera ses lots).
     InterlockedExchange(&g_search_cur_gen[idx], (LONG)(g_tabs[idx].search_gen + 1));
     tree_free_all(&g_tabs[idx]);
+    miller_free_all(&g_tabs[idx]);
     prunegate_free(&g_tabs[idx].prune_gate);
     if (g_tabs[idx].disp_arena.base)     arena_destroy(&g_tabs[idx].disp_arena);
     arena_destroy(&g_tabs[idx].data_arena);

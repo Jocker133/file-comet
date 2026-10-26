@@ -640,6 +640,12 @@ int menu_activate(int it, int w) {
     if (mi->action >= ACT_VIEW_BASE && mi->action < ACT_VIEW_BASE + 6) {
         static const int zoom[6] = { 0, 10, 20, 30, 65, 100 };   // memes paliers que cmd_run (main.c)
         P->view_zoom = zoom[mi->action - ACT_VIEW_BASE];
+        P->miller = 0;
+        menu_bg_sync_radios(); menu_reflatten(); g_dirty = 1;
+        return 0;
+    }
+    if (mi->action == ACT_VIEW_BASE + 6) {   // Cascade
+        P->miller = 1;
         menu_bg_sync_radios(); menu_reflatten(); g_dirty = 1;
         return 0;
     }
@@ -664,7 +670,7 @@ int menu_activate(int it, int w) {
 // de touches en sortent traduits ("Strg + Entf" et non "Ctrl + Suppr").
 // Tampons statiques : MNode et MenuItem ne gardent qu'un pointeur, la chaine doit leur survivre.
 static char sc_cut[64], sc_copy[64], sc_paste[64], sc_ren[64], sc_del[64], sc_delperm[64], sc_saferen[64];
-static char sc_props[64], sc_refresh[64], sc_paste_bg[64], sc_newdir[64], sc_view[6][64];
+static char sc_props[64], sc_refresh[64], sc_paste_bg[64], sc_newdir[64], sc_view[7][64];
 static void menu_fill_shortcuts(void) {
     command_shortcut_id("file.cut",    sc_cut,      sizeof(sc_cut));
     command_shortcut_id("file.copy",   sc_copy,     sizeof(sc_copy));
@@ -679,10 +685,10 @@ static void menu_fill_shortcuts(void) {
     // "Proprietes" n'est pas dans la table des commandes (c'est un verbe du shell) : on formate
     // sa combinaison directement, pour que ses noms de touches soient traduits comme les autres.
     command_combo(MODK_ALT, VK_RETURN, sc_props, sizeof(sc_props));
-    // Meme ordre que le sous-menu : Details, Liste, Colonnes, Moyennes, Grandes, Tres grandes.
-    static const char *vid[6] = { "view.details", "view.list", "view.columns",
-                                  "view.medium", "view.large", "view.xlarge" };
-    for (int i = 0; i < 6; i++) command_shortcut_id(vid[i], sc_view[i], sizeof(sc_view[0]));
+    // Meme ordre que le sous-menu : Details, Liste, Colonnes, Moyennes, Grandes, Tres grandes, Cascade.
+    static const char *vid[7] = { "view.details", "view.list", "view.columns",
+                                  "view.medium", "view.large", "view.xlarge", "view.cascade" };
+    for (int i = 0; i < 7; i++) command_shortcut_id(vid[i], sc_view[i], sizeof(sc_view[0]));
 }
 
 // --- Verbes du shell du menu d'ELEMENT : construits en FOND, pour TOUTE la selection ----------
@@ -1118,8 +1124,8 @@ static void menu_bg_sync_radios(void) {
         if (!root->is_submenu) continue;
         for (int i = 0; i < root->nkids; i++) {
             MNode *n = root->kids[i];
-            if (n->action >= ACT_VIEW_BASE && n->action < ACT_VIEW_BASE + 6)
-                n->radio = (n->action - ACT_VIEW_BASE == vmode) ? 2 : 1;
+            if (n->action >= ACT_VIEW_BASE && n->action < ACT_VIEW_BASE + 7)
+                n->radio = (P->miller ? n->action == ACT_VIEW_BASE + 6 : n->action - ACT_VIEW_BASE == vmode) ? 2 : 1;
             else if (n->action >= ACT_SORT_BASE && n->action < ACT_SORT_BASE + 8) {
                 int sc = n->action - ACT_SORT_BASE;
                 n->radio = ((int)P->sort_col == sc) ? (P->sort_desc ? 4 : 3) : 1;
@@ -1152,6 +1158,7 @@ void menu_open_for_bg(int w, int h) {
         mchild_add(sub, tr(STR_VIEW_M),       ACT_VIEW_BASE + 3, ICON_VIEWPHOTO, sc_view[3]);
         mchild_add(sub, tr(STR_VIEW_L),       ACT_VIEW_BASE + 4, ICON_VIEWPHOTO, sc_view[4]);
         mchild_add(sub, tr(STR_VIEW_XL),      ACT_VIEW_BASE + 5, ICON_VIEWPHOTO, sc_view[5]);
+        mchild_add(sub, tr(STR_VIEW_MILLER),  ACT_VIEW_BASE + 6, ICON_VIEWCOL, sc_view[6]);
         sub = mroot_sub(tr(STR_MENU_SORTBY));                    // Trier par : radio + direction
         mchild_add(sub, tr(STR_COL_NAME),     ACT_SORT_BASE + SORT_NAME, 0, NULL);
         mchild_add(sub, tr(STR_COL_TYPE),     ACT_SORT_BASE + SORT_TYPE, 0, NULL);

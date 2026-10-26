@@ -360,6 +360,8 @@ void settings_load(void) {
         g_alt_rows         = json_get_int(g_sroot, "alt_rows", 0);
         g_hover_underline  = json_get_int(g_sroot, "hover_underline", 0);
         g_overscroll       = json_get_int(g_sroot, "overscroll", 0);
+        g_miller_col_w     = json_get_int(g_sroot, "miller_col_w", 220);
+        if (g_miller_col_w < 120 || g_miller_col_w > 600) g_miller_col_w = 220;
         g_dblclick_parent  = json_get_int(g_sroot, "dblclick_parent", 0);
         g_video_autoplay   = json_get_int(g_sroot, "video_autoplay", 0);
         g_video_muted      = json_get_int(g_sroot, "video_muted", 0);
@@ -515,6 +517,7 @@ void settings_load(void) {
             v.view_zoom  = json_get_int(e, "view_zoom",  0);
             v.group_date = json_get_int(e, "group_date", 0);
             v.treemap    = json_get_int(e, "treemap",    0);
+            v.miller     = json_get_int(e, "miller",     0);
             // Les reglages d'avant la portee valent "ce dossier seul" : c'est ce qu'ils
             // faisaient, et le defaut ne doit pas les etendre a une descendance a leur insu.
             v.scope      = json_get_int(e, "scope",      FV_SCOPE_FOLDER);
@@ -534,6 +537,7 @@ void settings_load(void) {
                 g_fv_default.view_zoom  = json_get_int(dv, "view_zoom",  0);
                 g_fv_default.group_date = json_get_int(dv, "group_date", 0);
                 g_fv_default.treemap    = json_get_int(dv, "treemap",    0);
+                g_fv_default.miller     = json_get_int(dv, "miller",     0);
                 g_fv_default_on = 1;
             }
         }
@@ -692,6 +696,7 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "alt_rows", g_alt_rows);
     json_w_kv_int(&w, "hover_underline", g_hover_underline);
     json_w_kv_int(&w, "overscroll", g_overscroll);
+    json_w_kv_int(&w, "miller_col_w", g_miller_col_w);
     json_w_kv_int(&w, "dblclick_parent", g_dblclick_parent);
     json_w_kv_int(&w, "video_autoplay", g_video_autoplay);
     json_w_kv_int(&w, "video_muted", g_video_muted);
@@ -759,6 +764,7 @@ void settings_save(HWND hwnd) {
         json_w_kv_int(&w, "view_zoom",  g_fv[i].view_zoom);
         json_w_kv_int(&w, "group_date", g_fv[i].group_date);
         json_w_kv_int(&w, "treemap",    g_fv[i].treemap);
+        json_w_kv_int(&w, "miller",     g_fv[i].miller);
         json_w_kv_int(&w, "scope",      g_fv[i].scope);
         json_w_obj_end(&w);
     }
@@ -776,6 +782,7 @@ void settings_save(HWND hwnd) {
         json_w_kv_int(&w, "view_zoom",  g_fv_default.view_zoom);
         json_w_kv_int(&w, "group_date", g_fv_default.group_date);
         json_w_kv_int(&w, "treemap",    g_fv_default.treemap);
+        json_w_kv_int(&w, "miller",     g_fv_default.miller);
         json_w_obj_end(&w);
     }
 

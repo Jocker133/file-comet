@@ -61,6 +61,36 @@ static const char *typename_lookup(const char *key, const wchar_t *fake, DWORD a
     static char tmp[80]; snprintf(tmp, sizeof(tmp), "%s", nm); return tmp;   // cache plein
 }
 
+int files_path_chain(const char *dir, char (*out)[1024], int max) {
+    char d[1024];
+    snprintf(d, sizeof(d), "%s", dir);
+    int len = (int)strlen(d);
+    int root_end;   // fin de la racine dans d (exclue)
+    if (len >= 2 && d[1] == ':' && ((d[0] >= 'A' && d[0] <= 'Z') || (d[0] >= 'a' && d[0] <= 'z'))) {
+        root_end = 2;
+    } else if (len > 2 && d[0] == '\\' && d[1] == '\\') {   // \\serveur\partage
+        int k = 2, seps = 0;
+        while (k < len && seps < 2) { if (d[k] == '\\') seps++; if (seps < 2) k++; }
+        root_end = k;
+        if (root_end <= 2 || seps < 1) return 0;
+    } else {
+        return 0;
+    }
+    while (len > root_end && d[len - 1] == '\\') d[--len] = 0;   // pas de "\" final
+    // Les bornes : la racine, puis chaque "\" qui suit, puis la fin.
+    int ends[256], n = 0;
+    ends[n++] = root_end;
+    for (int k = root_end + 1; k < len && n < 255; k++) if (d[k] == '\\') ends[n++] = k;
+    if (len > root_end) ends[n++] = len;
+    int first = n > max ? n - max : 0, w = 0;
+    for (int i = first; i < n; i++, w++) {
+        int e = ends[i];
+        if (i == 0 && d[1] == ':') snprintf(out[w], 1024, "%c:\\", d[0]);   // "C:" -> "C:\"
+        else                       snprintf(out[w], 1024, "%.*s", e, d);
+    }
+    return w;
+}
+
 void files_type_label(const FileEntry *e, char *out, int out_size) {
     const char *label;
     if (e->is_dir) {

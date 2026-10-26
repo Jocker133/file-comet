@@ -140,6 +140,19 @@ typedef struct Pane {
     unsigned grp_type_collapsed[16];
     int      grp_type_ncollapsed;
     int      treemap;             // 1 = vue TREEMAP des tailles (remplace la liste)
+    // CASCADE (colonnes successives) : le dossier courant est la colonne qui a le clavier ; a sa
+    // gauche ses parents, a sa droite le contenu de l'element choisi (cf. emit_miller).
+    int      miller;              // 1 = vue en cascade demandee pour ce panneau
+    int      mc_on;               // 1 = dessinee a la derniere image (dossier compatible)
+    TreeDir *miller_head;         // dossiers des autres colonnes, listes a la demande (cache)
+    // Geometrie de la derniere image, pour la molette : abscisse de la 1re colonne, largeur,
+    // nombre de colonnes et rang de la colonne courante.
+    float    mc_x0, mc_cw, mc_y0, mc_y1;
+    int      mc_ncols, mc_active;
+    // Defilement des colonnes AUTRES que la courante (elle, c'est scroll_y), indexe par rang ;
+    // mc_key retient le dossier a qui il appartient (un autre dossier repart en haut).
+    float    mc_scroll[32];
+    unsigned mc_key[32];
     int      scan_gen;            // generation de scan (superseding)
     int      scanning;            // un scan est-il en cours ?
     int      sizes_off;           // tailles de dossiers NON calculees ici (reglage, ou support
@@ -264,6 +277,7 @@ extern int       g_reverse_scroll;      // sens de la molette inverse
 extern int       g_alt_rows;            // fond alterne une ligne sur deux
 extern int       g_hover_underline;     // souligne le nom de la ligne survolee
 extern int       g_overscroll;          // defilement au-dela du dernier element
+extern int       g_miller_col_w;        // largeur d'une colonne de la cascade (px a 100 %)
 extern int       g_dblclick_parent;     // double-clic dans le vide = remonter au parent
 extern int       g_video_autoplay;      // apercu : une video demarre des sa selection
 extern int       g_video_muted;         // apercu : son des videos coupe (memorise)

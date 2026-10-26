@@ -11,6 +11,7 @@
 #include "tfpop.h"   // entry_attr_hidden, type_is_hidden
 #include "arena.h"
 #include "i18n.h"     // libelles des sections de la chronologie (tr)
+#include "zipfmt.h"   // une archive se parcourt comme un dossier (cascade)
 
 // =============================== § Tree view ==================================
 // ============================ Vue arborescente (tree view) ============================
@@ -27,6 +28,49 @@ static void tree_dir_free(TreeDir *t) {
     if (t->str_arena.base) arena_destroy(&t->str_arena);
     free(t);
 }
+
+TreeDir *miller_dir(Pane *p, const char *path) {
+    for (TreeDir *t = p->miller_head; t; t = t->next)
+        if (_stricmp(t->path, path) == 0) return t;
+    TreeDir *t = (TreeDir *)calloc(1, sizeof(TreeDir));
+    if (!t) return NULL;
+    snprintf(t->path, sizeof(t->path), "%s", path);
+    t->arena     = arena_create(256 * 1024 * 1024);
+    t->str_arena = arena_create(256 * 1024 * 1024);
+    // Une archive (ou un dossier DANS une archive) se liste comme un dossier : meme chemin que
+    // le listage du panneau (scan.c).
+    char zp[1024], zin[1024];
+    if (zip_split_path(path, zp, sizeof(zp), zin, sizeof(zin)))
+        t->files = zip_scan(&t->arena, &t->str_arena, zp, zin);
+    else
+        t->files = files_scan(&t->arena, &t->str_arena, path);
+    t->sorted = arena_push_array(&t->arena, int, t->files.count > 0 ? t->files.count : 1);
+    int n = 0;
+    for (int i = 0; i < t->files.count; i++)
+        if (!entry_attr_hidden(p, &t->files.entries[i])) t->sorted[n++] = i;
+    files_set_dir_order(p->dir_order);
+    files_sort_indices(&t->files, t->sorted, n, p->sort_col, p->sort_desc);
+    t->count = n;
+    t->next = p->miller_head;
+    p->miller_head = t;
+    return t;
+}
+
+void miller_keep(Pane *p, char (*keep)[1024], int nkeep) {
+    TreeDir **pp = &p->miller_head;
+    while (*pp) {
+        TreeDir *t = *pp;
+        int kept = 0;
+        for (int i = 0; i < nkeep && !kept; i++) kept = _stricmp(t->path, keep[i]) == 0;
+        if (kept) { pp = &t->next; continue; }
+        *pp = t->next;
+        if (t->arena.base)     arena_destroy(&t->arena);
+        if (t->str_arena.base) arena_destroy(&t->str_arena);
+        free(t);
+    }
+}
+
+void miller_free_all(Pane *p) { miller_keep(p, NULL, 0); }
 
 void tree_free_all(Pane *p) {
     TreeDir *t = p->tree_head;

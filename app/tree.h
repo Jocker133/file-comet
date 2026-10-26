@@ -43,4 +43,12 @@ void group_header_toggle(Pane *p, int id);
 // CHEMIN et retrouve a la reconstruction, et les sections repliees de l'ancien mode oubliees.
 void group_set_mode(Pane *p, int mode);
 
+// CASCADE : le contenu d'un dossier AUTRE que le courant (une colonne voisine), liste a la
+// premiere demande puis garde -- sans les elements caches, trie comme le panneau. NULL si le
+// dossier ne se liste pas. `sorted[0..count)` = les entrees a montrer, dans l'ordre.
+TreeDir *miller_dir(Pane *p, const char *path);
+// Oublie les dossiers de la cascade qui ne sont pas dans `keep` (ceux qu'on ne montre plus).
+void miller_keep(Pane *p, char (*keep)[1024], int nkeep);
+void miller_free_all(Pane *p);
+
 #endif // TREE_H
