@@ -233,6 +233,13 @@ static int       g_insp_txt_drag = 0;    // selection de texte dans l'inspector 
 // g_nc_hover memorise le bouton survole (via WM_NCMOUSEMOVE) pour le fond de survol.
 #define WINBTN_W (46.0f * g_dpi_scale)        // largeur d'une cellule de bouton (metrique Win11)
 #define WINBTN_CLUSTER (4.0f * WINBTN_W)      // largeur des 4 boutons (selecteur-onglet + reduire + agrandir + fermer)
+// Le bouton d'HISTORIQUE se pose juste a gauche des boutons fenetre (cf. son bloc). La barre
+// d'onglets qui touche le coin haut-droit doit lui laisser sa place aussi : en ne retirant que
+// les boutons fenetre, le "+" et la croix de panneau passaient dessous des que la barre etait
+// etroite ("+" sur l'horloge).
+#define HISTBTN_W      (34.0f * g_dpi_scale)
+#define HISTBTN_GAP    (6.0f * g_dpi_scale)
+#define TOPRIGHT_RESERVE (WINBTN_CLUSTER + HISTBTN_W + HISTBTN_GAP)
 
 // Boutons SIDEBAR dans la bande titre, a gauche : hamburger (options, a
 // gauche) + bascule d'affichage de la sidebar (juste a gauche du 1er onglet).
@@ -2465,12 +2472,16 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     float px = strip->x + lr + strip->ntabs * strip->tabw + 4.0f * g_dpi_scale;
                     {   // meme clamp que le rendu : le "+" ne passe jamais sous les boutons fenetre
                         float wbr = (strip->y < LEAF_TAB_H + 4.0f && strip->x + strip->w >= (float)g_surf_w - 2.0f)
-                                    ? WINBTN_CLUSTER : 0.0f;
+                                    ? TOPRIGHT_RESERVE : 0.0f;
                         float pxmax = strip->x + strip->w - wbr - 24.0f * g_dpi_scale;
                         if (px > pxmax) px = pxmax;
                     }
                     int on_plus   = (g_mouse_x >= px && g_mouse_x < px + 22.0f * g_dpi_scale);
-                    int on_pclose = (g_root->kind == NODE_SPLIT) && (g_mouse_x >= strip->x + strip->w - 20.0f * g_dpi_scale);
+                    float qr = (strip->y < LEAF_TAB_H + 4.0f && strip->x + strip->w >= (float)g_surf_w - 2.0f)
+                               ? TOPRIGHT_RESERVE : 0.0f;   // la croix de panneau, la ou le rendu la pose
+                    int on_pclose = (g_root->kind == NODE_SPLIT) &&
+                                    g_mouse_x >= strip->x + strip->w - qr - 20.0f * g_dpi_scale &&
+                                    g_mouse_x <  strip->x + strip->w - qr;
                     // Reserve a droite pour les boutons fenetre (cette barre touche le bord droit).
                     int on_winbtn = (g_mouse_y < (int)LEAF_TAB_H) &&
                                     (g_mouse_x >= (int)((float)g_surf_w - WINBTN_CLUSTER));
@@ -10293,7 +10304,7 @@ static void layout_node(UiContext *ui, const Theme *th, PaneNode *n,
         // touche le coin haut-droit, et le decalage gauche (2 boutons sidebar / ecart d'onglet)
         // pour la barre haut-gauche. Sans ca, avec beaucoup d'onglets, le "+" finissait SOUS
         // le chevron du header, inutilisable.
-        if (y < LEAF_TAB_H + 4.0f && (x + w) >= (float)wnd_w - 2.0f) reserved += WINBTN_CLUSTER;
+        if (y < LEAF_TAB_H + 4.0f && (x + w) >= (float)wnd_w - 2.0f) reserved += TOPRIGHT_RESERVE;
         if (y < LEAF_TAB_H + 2.0f && x <= g_content_left + 2.0f)
             reserved += fmaxf(TABS_LGAP, SB_BTNZONE - x);
         float avail    = w - reserved; if (avail < 1.0f) avail = 1.0f;
@@ -10335,7 +10346,7 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
     float sx = n->x, sy = n->y, sw = n->w, tw = n->tabw;
     // Cette barre touche-t-elle le coin haut-droit (sous les boutons fenetre) ? Si oui, on
     // reserve leur largeur a droite : la croix de panneau / le "+" ne passent pas dessous.
-    float winbtn_reserve = (sy < LEAF_TAB_H + 4.0f && (sx + sw) >= (float)w - 2.0f) ? WINBTN_CLUSTER : 0.0f;
+    float winbtn_reserve = (sy < LEAF_TAB_H + 4.0f && (sx + sw) >= (float)w - 2.0f) ? TOPRIGHT_RESERVE : 0.0f;
     // Decalage des onglets vers la DROITE pour laisser la place aux 2 boutons (hamburger/bascule)
     // a gauche. Suit la largeur ANIMEE : 1er onglet = max(sx, SB_BTNZONE) -> glisse avec la sidebar
     // puis se cale a SB_BTNZONE. (Meme formule que le hit-test.)
@@ -15004,8 +15015,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // Il est pose ICI plutot que dans la barre du fil d'Ariane parce que le journal est unique :
     // dans la barre d'un panneau, il apparaitrait en double des qu'on ouvre un second panneau.
     {
-        float bw = 34.0f * g_dpi_scale, bh = 26.0f * g_dpi_scale;
-        float bx2 = (float)w - WINBTN_CLUSTER - bw - 6.0f * g_dpi_scale;
+        float bw = HISTBTN_W, bh = 26.0f * g_dpi_scale;
+        float bx2 = (float)w - WINBTN_CLUSTER - bw - HISTBTN_GAP;
         float by2 = (LEAF_TAB_H - bh) * 0.5f;
         int has = undo_history_count() > 0;
         int bhov = g_mouse_x >= (int)bx2 && g_mouse_x < (int)(bx2 + bw) &&
