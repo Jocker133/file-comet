@@ -29,7 +29,7 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
        // pas dans menu_action -- ils touchent l'etat de vue du panneau et GARDENT le menu ouvert.
        ACT_VIEW_BASE  = 200,    // + 0..5 : Details, Liste, Colonnes, Icones M, L, XL
        ACT_SORT_BASE  = 210,    // + SortCol (SORT_NAME/TYPE/DATE/SIZE)
-       ACT_GROUP_NONE = 230, ACT_GROUP_DATE,
+       ACT_GROUP_NONE = 230, ACT_GROUP_DATE, ACT_GROUP_TYPE, ACT_GROUP_SIZE,
        ACT_NEWFROM_BASE = 300,  // + index du modele "Nouveau" (Document texte, Word, ZIP...)
        // Popup d'options du CHEMIN (bouton "..." a droite du fil d'Ariane). Les deux dernieres
        // entrees sont des BASCULES d'affichage : traitees dans menu_activate (elles gardent le

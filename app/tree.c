@@ -407,3 +407,171 @@ void timeline_flatten(Pane *p) {
     p->disp_count  = idx;
     p->disp_active = 1;
 }
+
+// =========================== § Regroupement par type ou par taille ===========================
+// Meme forme que la chronologie : des en-tetes repliables, puis les elements de chaque section.
+// Mais l'ordre DANS une section reste celui du tri courant -- seule la date imposait le sien.
+// Les sections se suivent dans un ordre fixe : les dossiers d'abord, puis les types par ordre
+// alphabetique, ou les tailles de la plus petite a la plus grande.
+
+static unsigned grp_hash(const char *s) {   // FNV-1a : l'empreinte d'un libelle de type
+    unsigned h = 2166136261u;
+    for (; *s; s++) { h ^= (unsigned char)*s; h *= 16777619u; }
+    return h;
+}
+
+static int grp_type_is_collapsed(const Pane *p, unsigned h) {
+    for (int i = 0; i < p->grp_type_ncollapsed; i++) if (p->grp_type_collapsed[i] == h) return 1;
+    return 0;
+}
+
+void group_header_toggle(Pane *p, int id) {
+    if (p->group_date != GROUP_TYPE) {
+        if (id >= 0 && id < 32) p->tl_collapsed ^= (1u << id);
+        return;
+    }
+    unsigned h = (unsigned)id;
+    for (int i = 0; i < p->grp_type_ncollapsed; i++)
+        if (p->grp_type_collapsed[i] == h) {   // replie : on le deplie
+            p->grp_type_collapsed[i] = p->grp_type_collapsed[--p->grp_type_ncollapsed];
+            return;
+        }
+    if (p->grp_type_ncollapsed < (int)(sizeof(p->grp_type_collapsed) / sizeof(p->grp_type_collapsed[0])))
+        p->grp_type_collapsed[p->grp_type_ncollapsed++] = h;
+}
+
+// Tranche de taille d'un fichier : 1 vide, 2 < 16 Ko, 3 < 1 Mo, 4 < 128 Mo, 5 < 1 Go, 6 < 4 Go,
+// 7 au-dela ; 0 = les dossiers, a part (leur taille n'est pas toujours calculee).
+static const unsigned long long GRP_SIZE_EDGE[] = {
+    0ULL, 0ULL, 16ULL << 10, 1ULL << 20, 128ULL << 20, 1ULL << 30, 4ULL << 30 };
+static int grp_size_bucket(const FileEntry *e) {
+    if (e->is_dir)    return 0;
+    if (e->size == 0) return 1;
+    for (int b = 2; b <= 6; b++) if (e->size < GRP_SIZE_EDGE[b]) return b;
+    return 7;
+}
+
+// Une taille de borne, sans decimale inutile : "16 kB", "1 MB".
+static void grp_size_text(unsigned long long v, char *out, int cap) {
+    files_format_size(v, out, cap);
+    char *dot = strstr(out, ".0 ");
+    if (dot) memmove(dot, dot + 2, strlen(dot + 2) + 1);
+}
+
+static void grp_size_label(int b, const FileEntry *any_dir, char *out, int cap) {
+    char lo[32], hi[32];
+    if (b == 0) { files_type_label(any_dir, out, cap); return; }
+    if (b == 1) { grp_size_text(0, out, cap); return; }
+    if (b == 2) { grp_size_text(GRP_SIZE_EDGE[2], hi, sizeof(hi)); snprintf(out, (size_t)cap, "< %s", hi); return; }
+    if (b == 7) { grp_size_text(GRP_SIZE_EDGE[6], lo, sizeof(lo)); snprintf(out, (size_t)cap, "\xe2\x89\xa5 %s", lo); return; }
+    grp_size_text(GRP_SIZE_EDGE[b - 1], lo, sizeof(lo));
+    grp_size_text(GRP_SIZE_EDGE[b], hi, sizeof(hi));
+    snprintf(out, (size_t)cap, "%s \xe2\x80\x93 %s", lo, hi);
+}
+
+typedef struct { int ei, pos, key; const char *label; } GrpItem;   // key = taille ; label = type
+static int grp_cmp_size(const void *a, const void *b) {
+    const GrpItem *x = (const GrpItem *)a, *y = (const GrpItem *)b;
+    if (x->key != y->key) return x->key < y->key ? -1 : 1;
+    return x->pos - y->pos;   // stable : le tri courant tient dans la section
+}
+static int grp_cmp_type(const void *a, const void *b) {
+    const GrpItem *x = (const GrpItem *)a, *y = (const GrpItem *)b;
+    if (x->key != y->key) return x->key - y->key;   // 0 = dossiers d'abord
+    int c = _stricmp(x->label, y->label);
+    return c ? c : x->pos - y->pos;
+}
+
+void group_set_mode(Pane *p, int mode) {
+    if (mode == p->group_date) return;
+    if (p->disp_active && p->selected >= 0 && p->selected < p->disp_count &&
+        !p->disp[p->selected].is_header && p->disp[p->selected].path)
+        snprintf(p->focus_after, sizeof(p->focus_after), "%s", p->disp[p->selected].path);
+    p->tl_collapsed = 0;
+    p->grp_type_ncollapsed = 0;
+    p->group_date = mode;
+}
+
+static void group_flatten_sections(Pane *p);
+
+void group_flatten(Pane *p) {
+    if (p->group_date == GROUP_DATE) timeline_flatten(p);
+    else                             group_flatten_sections(p);
+    // Focus demande par chemin (cf. group_set_mode) : les lignes viennent d'etre numerotees.
+    if (p->focus_after[0]) {
+        for (int i = 0; i < p->disp_count; i++) {
+            if (p->disp[i].is_header || !p->disp[i].path) continue;
+            if (_stricmp(p->disp[i].path, p->focus_after) == 0) { p->selected = i; p->anchor = i; break; }
+        }
+        p->focus_after[0] = 0;
+    }
+}
+
+static void group_flatten_sections(Pane *p) {
+    if (!p->disp_arena.base) p->disp_arena = arena_create(64 * 1024 * 1024);
+    arena_reset(&p->disp_arena);
+
+    int n = p->filtered_count, by_type = p->group_date == GROUP_TYPE;
+    GrpItem *it = arena_push_array(&p->disp_arena, GrpItem, n > 0 ? n : 1);
+    const FileEntry *any_dir = NULL;
+    for (int i = 0; i < n; i++) {
+        const FileEntry *e = &p->files.entries[p->filtered[i]];
+        it[i].ei = p->filtered[i]; it[i].pos = i; it[i].label = NULL;
+        if (e->is_dir && !any_dir) any_dir = e;
+        if (by_type) {
+            char lb[128];
+            files_type_label(e, lb, sizeof(lb));
+            int len = (int)strlen(lb) + 1;
+            char *copy = arena_push_array(&p->disp_arena, char, len);
+            memcpy(copy, lb, (size_t)len);
+            it[i].label = copy;
+            it[i].key = e->is_dir ? 0 : 1;
+        } else {
+            it[i].key = grp_size_bucket(e);
+        }
+    }
+    qsort(it, (size_t)n, sizeof(GrpItem), by_type ? grp_cmp_type : grp_cmp_size);
+
+    // Au pire une section par element : en-tetes + elements.
+    p->disp = arena_push_array(&p->disp_arena, DispRow, 2 * n > 0 ? 2 * n : 1);
+    int idx = 0;
+    for (int i = 0; i < n; ) {
+        int j = i + 1;   // la section : [i, j)
+        while (j < n && (by_type ? (it[j].key == it[i].key && _stricmp(it[j].label, it[i].label) == 0)
+                                 : it[j].key == it[i].key)) j++;
+        char lbl[160], base[128];
+        int id, collapsed;
+        if (by_type) {
+            snprintf(base, sizeof(base), "%s", it[i].label);
+            unsigned h = grp_hash(it[i].label);
+            id = (int)h;
+            collapsed = grp_type_is_collapsed(p, h);
+        } else {
+            grp_size_label(it[i].key, any_dir, base, sizeof(base));
+            id = it[i].key;
+            collapsed = (int)((p->tl_collapsed >> id) & 1u);
+        }
+        snprintf(lbl, sizeof(lbl), "%s (%d)", base, j - i);
+        int len = (int)strlen(lbl) + 1;
+        char *copy = arena_push_array(&p->disp_arena, char, len);
+        memcpy(copy, lbl, (size_t)len);
+        DispRow *hr = &p->disp[idx++];
+        hr->e = NULL; hr->is_dir = 0; hr->is_header = 1; hr->dim = 0;
+        hr->depth = id; hr->expanded = !collapsed; hr->path = copy;
+        if (!collapsed)
+            for (int k = i; k < j; k++) {
+                FileEntry *e = &p->files.entries[it[k].ei];
+                DispRow *r = &p->disp[idx++];
+                r->e = e; r->depth = 0; r->is_dir = e->is_dir; r->expanded = 0; r->is_header = 0; r->dim = 0;
+                char tmp[1024];
+                files_path_join(tmp, sizeof(tmp), entry_base(&p->files, it[k].ei, p->dir), e->name);
+                int pl = (int)strlen(tmp) + 1;
+                char *path = arena_push_array(&p->disp_arena, char, pl);
+                memcpy(path, tmp, (size_t)pl);
+                r->path = path;
+            }
+        i = j;
+    }
+    p->disp_count  = idx;
+    p->disp_active = 1;
+}

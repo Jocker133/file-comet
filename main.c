@@ -331,6 +331,16 @@ static char      g_tabbg_dir[1024] = "";
 // Le nombre marque NOS messages : WM_COPYDATA est ouvert a tout le monde, et une donnee venue
 // d'ailleurs ne doit pas etre prise pour un chemin.
 #define FC_COPY_MAGIC 0xFC01DE12u
+// Le meme rattachement, avec ses options : un FcOpenMsg (dossier, element a selectionner, mode).
+// Un AUTRE code, pour qu'une instance plus ancienne, qui ne le connait pas, refuse le message au
+// lieu de le prendre pour un chemin : le nouveau processus ouvre alors sa propre fenetre.
+#define FC_COPY_MAGIC2 0xFC01DE13u
+enum { FC_OPEN_AUTO = 0,     // comme le reglage le dit (onglet, ou fenetre a soi)
+       FC_OPEN_NEW_TAB,      // --new-tab : un onglet, meme si le reglage est coupe
+       FC_OPEN_SAME_TAB };   // --same-tab : l'onglet courant change de dossier
+typedef struct { int mode; char dir[1024]; char sel[520]; } FcOpenMsg;
+static char      g_extopen_sel[520] = "";   // element a selectionner a l'arrivee ("" = aucun)
+static int       g_extopen_mode = FC_OPEN_AUTO;
 static char      g_extopen_dir[1024] = "";
 static int       g_tabactivate   = -1;   // activer cet onglet (index pool) dans sa feuille
 
@@ -1518,6 +1528,7 @@ char g_rename_pending_dir[1024] = "";
 int  g_path_req = 0;
 char g_path_req_dir[1024] = "";
 static char g_cli_dir[1024] = "";
+static char g_cli_sel[520] = "";   // un FICHIER passe en argument : son dossier s'ouvre, lui selectionne
 static float g_path_anchor_x = 0, g_path_anchor_y = 0;   // ou ancrer l'editeur de chemin// ...mais SEULEMENT dans ce dossier (sinon mauvais dossier)
 
 // --- Creation d'entree (0 = aucune, 1 = dossier, 2 = fichier) ---
@@ -2660,12 +2671,24 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         // l'ouverture est differee hors emission comme toute mutation d'onglets.
         case WM_COPYDATA: {
             COPYDATASTRUCT *cd = (COPYDATASTRUCT *)lparam;
+            // Avec options : un mode DEMANDE (--new-tab, --same-tab) l'emporte sur le reglage --
+            // c'est une demande explicite ; sans mode, le reglage decide comme avant.
+            if (cd && cd->dwData == FC_COPY_MAGIC2 && cd->lpData && cd->cbData == sizeof(FcOpenMsg)) {
+                const FcOpenMsg *m = (const FcOpenMsg *)cd->lpData;
+                if (m->mode == FC_OPEN_AUTO && !g_attach_existing) return 0;
+                snprintf(g_extopen_dir, sizeof(g_extopen_dir), "%.*s", (int)sizeof(m->dir) - 1, m->dir);
+                snprintf(g_extopen_sel, sizeof(g_extopen_sel), "%.*s", (int)sizeof(m->sel) - 1, m->sel);
+                g_extopen_mode = m->mode;
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 1;
+            }
             if (!cd || cd->dwData != FC_COPY_MAGIC || !cd->lpData || cd->cbData == 0) return 0;
             if (!g_attach_existing) return 0;
             int n = (int)cd->cbData;
             if (n > (int)sizeof(g_extopen_dir)) n = (int)sizeof(g_extopen_dir);
             memcpy(g_extopen_dir, cd->lpData, (size_t)n);
             g_extopen_dir[n - 1] = 0;
+            g_extopen_sel[0] = 0; g_extopen_mode = FC_OPEN_AUTO;
             g_dirty = 1; if (g_ready) render_frame(hwnd);
             return 1;
         }
@@ -5034,6 +5057,15 @@ static float view_row_h(int zoom) {
 static float grid_icon_sz(int zoom) { return (20.0f + (float)zoom * 1.65f) * g_dpi_scale; }
 
 // (name_ellide -> ui/widgets.c)
+
+// Largeur des `n` premiers octets de `s` dans la police de la grille (cf. utf8_wrap2).
+static float grid_name_measure(void *ud, const char *s, int n) {
+    (void)ud;
+    char tmp[520];
+    if (n > (int)sizeof(tmp) - 1) n = (int)sizeof(tmp) - 1;
+    memcpy(tmp, s, (size_t)n); tmp[n] = 0;
+    return font_text_width(&g_font, tmp);
+}
 #define PAD       (8.0f * g_dpi_scale)   // marge interieure du panneau de contenu
 #define PANE_FOOTER (40.0f * g_dpi_scale) // hauteur reservee en bas du panneau du fond (cluster compteurs/affichage)
 #define LIST_BOTTOM_PAD (60.0f * g_dpi_scale)   // zone morte en bas (clic-droit dans le vide, liste pleine)
@@ -5533,7 +5565,9 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         } else {
             cell_style = 0;
             gicon  = grid_icon_sz(pane->view_zoom);
-            cell_h = 12.0f + gicon + 6.0f + g_font.line_height + 10.0f;
+            // Le nom a DEUX lignes : coupe sur une seule, un nom long ne laissait voir que son
+            // debut, et des fichiers voisins aux debuts identiques devenaient indiscernables.
+            cell_h = 12.0f + gicon + 6.0f + 2.0f * g_font.line_height + 10.0f;
             float min_cw = gicon + 28.0f; if (min_cw < 96.0f) min_cw = 96.0f;
             cols = (int)(inner_w / min_cw); if (cols < 1) cols = 1;
             cell_w = inner_w / (float)cols;
@@ -5929,7 +5963,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     // Mode Details (table) : hors recherche, l'affichage passe par la liste aplatie (disp) --
     // arbre (dossiers deplies en place) OU chronologie (sections par date), au choix.
     if (!pane->search_mode) {
-        if (pane->group_date) timeline_flatten(pane);
+        if (pane->group_date) group_flatten(pane);
         else                  tree_flatten(pane);
     }
 
@@ -6064,8 +6098,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         if (pane->disp_active && pane->disp[di].is_header) {
             int hh = mouse_in_list && g_mouse_y >= ry && g_mouse_y < ry + row_h;
             if (hh && (g_click || g_dblclick)) {
-                int b = pane->disp[di].depth;
-                if (b >= 0 && b < 32) pane->tl_collapsed ^= (1u << b);
+                group_header_toggle(pane, pane->disp[di].depth);
                 click_on_row = 1;
                 g_click = 0; g_dblclick = 0;
             }
@@ -9375,13 +9408,24 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     float ix = cx + (cw - gicon) * 0.5f;
                     count += push_icon(&g_frame_arena, ix, iy, gicon, u0, v0, u1, v1, clx, cly, clw, clh);
                 }
-                { char dnb2[512];
-                  name_ellide(disp, sizeof(disp), display_name(e, dnb2, (int)sizeof(dnb2)), cw - 12.0f); }
-                float nw = font_text_width(&g_font, disp);
-                float ny = iy + gicon + 6.0f;
-                count += font_emit_text(&g_frame_arena, &g_font, disp, cx + (cw - nw) * 0.5f, ny,
-                                        COL(is_sel ? white : glcol ? labelcolor_to_color(glcol) : th->text),
-                                        clx, cly, clw, clh);
+                // Le nom sur deux lignes, centrees : coupe de preference a une espace, un tiret
+                // ou un souligne (utf8_wrap2), la 2e raccourcie si elle deborde encore.
+                char dnb2[512], l1[512];
+                const char *full = display_name(e, dnb2, (int)sizeof(dnb2));
+                float maxw = cw - 12.0f, ny = iy + gicon + 6.0f;
+                int nx2 = 0, cut = utf8_wrap2(full, maxw, grid_name_measure, NULL, &nx2);
+                if (cut > (int)sizeof(l1) - 1) cut = (int)sizeof(l1) - 1;
+                memcpy(l1, full, (size_t)cut); l1[cut] = 0;
+                Color nc = is_sel ? white : glcol ? labelcolor_to_color(glcol) : th->text;
+                float nw = font_text_width(&g_font, l1);
+                count += font_emit_text(&g_frame_arena, &g_font, l1, cx + (cw - nw) * 0.5f, ny,
+                                        COL(nc), clx, cly, clw, clh);
+                if (full[nx2]) {
+                    name_ellide(disp, sizeof(disp), full + nx2, maxw);
+                    nw = font_text_width(&g_font, disp);
+                    count += font_emit_text(&g_frame_arena, &g_font, disp, cx + (cw - nw) * 0.5f,
+                                            ny + g_font.line_height, COL(nc), clx, cly, clw, clh);
+                }
             }
         }
     } else {
@@ -12042,7 +12086,7 @@ static int cmd_run(int action, HWND hwnd) {
         case CA_PASTE:   g_op_request = ACT_PASTE;  break;
         case CA_DELETE:  g_op_request = ACT_DELETE; break;
         case CA_REFRESH: g_op_request = ACT_REFRESH;break;
-        case CA_TIMELINE: P->group_date = !P->group_date; break;
+        case CA_TIMELINE: group_set_mode(P, P->group_date ? GROUP_NONE : GROUP_DATE); break;
         case CA_TREEMAP:  P->treemap    = !P->treemap;    break;
         case CA_COPYOTHER: command_app_action(CMDA_COPY_OTHER); break;
         case CA_MOVEOTHER: command_app_action(CMDA_MOVE_OTHER); break;
@@ -16576,12 +16620,26 @@ static void render_frame(HWND hwnd) {
     // VOIR ce dossier depuis une autre application, une reponse invisible ne repondrait pas.
     if (g_extopen_dir[0]) {
         PaneNode *l = g_focus_leaf;
-        if (l && l->kind == NODE_LEAF && l->ntabs < MAX_TABS) {
+        if (g_extopen_mode == FC_OPEN_SAME_TAB) {
+            // L'onglet courant y va, comme une navigation : meme chemin que "Ouvrir l'emplacement".
+            if (g_extopen_sel[0]) {
+                snprintf(g_locnav_dir,  sizeof(g_locnav_dir),  "%s", g_extopen_dir);
+                snprintf(g_locnav_name, sizeof(g_locnav_name), "%s", g_extopen_sel);
+            } else {
+                snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_extopen_dir);
+            }
+        } else if (l && l->kind == NODE_LEAF && l->ntabs < MAX_TABS) {
             int nt = tab_alloc(g_extopen_dir);
-            if (nt >= 0) { l->tabs[l->ntabs++] = nt; l->active = l->ntabs - 1; focus_leaf_set(l); }
+            if (nt >= 0) {
+                l->tabs[l->ntabs++] = nt; l->active = l->ntabs - 1; focus_leaf_set(l);
+                if (g_extopen_sel[0]) {   // pose APRES tab_alloc : son scan remet select_after a zero
+                    snprintf(g_tabs[nt].select_after,     sizeof(g_tabs[nt].select_after),     "%s", g_extopen_sel);
+                    snprintf(g_tabs[nt].select_after_dir, sizeof(g_tabs[nt].select_after_dir), "%s", g_tabs[nt].dir);
+                }
+            }
         }
-        LOG("rattachement : \"%s\" ouvert dans un onglet", g_extopen_dir);
-        g_extopen_dir[0] = 0;
+        LOG("rattachement : \"%s\" (mode %d, selection \"%s\")", g_extopen_dir, g_extopen_mode, g_extopen_sel);
+        g_extopen_dir[0] = 0; g_extopen_sel[0] = 0; g_extopen_mode = FC_OPEN_AUTO;
         if (IsIconic(g_hwnd)) ShowWindow(g_hwnd, SW_RESTORE);
         SetForegroundWindow(g_hwnd);
         g_dirty = 1;
@@ -16921,8 +16979,9 @@ static BOOL CALLBACK fc_find_window_cb(HWND h, LPARAM lp) {
     return TRUE;
 }
 
-// 1 si le chemin a ete pris en charge ailleurs (il n'y a alors plus rien a faire ici).
-static int fc_handoff(const char *dir) {
+// 1 si le chemin a ete pris en charge ailleurs (il n'y a alors plus rien a faire ici). `sel` :
+// l'element a selectionner dans `dir` ("" = aucun) ; `mode` : FC_OPEN_*.
+static int fc_handoff(const char *dir, const char *sel, int mode) {
     HWND target = NULL;
     // EnumWindows rend les fenetres dans l'ordre de PROFONDEUR : la premiere des notres est
     // celle du dessus, donc la derniere utilisee. C'est la plus proche de "celle que
@@ -16936,10 +16995,15 @@ static int fc_handoff(const char *dir) {
     GetWindowThreadProcessId(target, &pid);
     if (pid) AllowSetForegroundWindow(pid);
 
+    static FcOpenMsg m;
+    memset(&m, 0, sizeof(m));
+    m.mode = mode;
+    snprintf(m.dir, sizeof(m.dir), "%s", dir);
+    snprintf(m.sel, sizeof(m.sel), "%s", sel ? sel : "");
     COPYDATASTRUCT cd;
-    cd.dwData = FC_COPY_MAGIC;
-    cd.cbData = (DWORD)strlen(dir) + 1;
-    cd.lpData = (void *)dir;
+    cd.dwData = FC_COPY_MAGIC2;
+    cd.cbData = (DWORD)sizeof(m);
+    cd.lpData = &m;
     DWORD_PTR res = 0;
     // Delai borne : une instance figee ne doit pas nous figer a notre tour. L'appel echoue
     // aussi quand l'elevation differe -- UIPI bloque le message entre niveaux d'integrite.
@@ -17155,9 +17219,16 @@ int main(int argc, char **argv) {
     // fenetre" (popup du chemin) fait viser le bon dossier a la seconde instance. Sans lui,
     // elle rouvrirait la session enregistree. On ne fait que le MEMORISER ici : il est
     // applique apres settings_load, sinon la restauration de disposition l'ecraserait.
-    int want_new_window = 0, crash_test = 0;
+    //   FileComet.exe [--new-window | --new-tab | --same-tab] [dossier | fichier]
+    //   --new-window : une fenetre a soi, meme si une instance tourne
+    //   --new-tab    : un onglet de l'instance qui tourne, meme si le reglage est coupe
+    //   --same-tab   : l'onglet courant de l'instance qui tourne change de dossier
+    //   un FICHIER   : son dossier s'ouvre, le fichier selectionne (comme "afficher dans le dossier")
+    int want_new_window = 0, crash_test = 0, open_mode = FC_OPEN_AUTO;
     for (int a = 1; a < argc; a++) {
         if (!argv[a] || !argv[a][0]) continue;
+        if (strcmp(argv[a], "--new-tab") == 0)  { open_mode = FC_OPEN_NEW_TAB;  continue; }
+        if (strcmp(argv[a], "--same-tab") == 0) { open_mode = FC_OPEN_SAME_TAB; continue; }
         // "--new-window" : demander une fenetre est une action EXPLICITE. C'est le renversement
         // que le rattachement opere -- avant, on en obtenait une sans l'avoir demandee.
         if (strcmp(argv[a], "--new-window") == 0) { want_new_window = 1; continue; }
@@ -17184,14 +17255,24 @@ int main(int argc, char **argv) {
         char root[4] = { arg[0], ':', '\\', 0 };
         int remote = path_on_share(arg) || (arg[0] && arg[1] == ':' && GetDriveTypeA(root) == DRIVE_REMOTE);
         DWORD att = remote ? FILE_ATTRIBUTE_DIRECTORY : GetFileAttributesA(arg);
-        if (att != INVALID_FILE_ATTRIBUTES && (att & FILE_ATTRIBUTE_DIRECTORY))
+        if (att != INVALID_FILE_ATTRIBUTES && (att & FILE_ATTRIBUTE_DIRECTORY)) {
             files_path_normalize(arg, g_cli_dir, (int)sizeof(g_cli_dir));
+        } else if (att != INVALID_FILE_ATTRIBUTES) {   // un fichier : son dossier, lui selectionne
+            char full[1024];
+            files_path_normalize(arg, full, (int)sizeof(full));
+            char *bs = strrchr(full, '\\');
+            if (bs && bs[1]) {
+                snprintf(g_cli_sel, sizeof(g_cli_sel), "%s", bs + 1);
+                if (bs > full && bs[-1] == ':') bs[1] = 0; else *bs = 0;   // "C:\x" -> "C:\"
+                snprintf(g_cli_dir, sizeof(g_cli_dir), "%s", full);
+            }
+        }
     }
     // AVANT tout le reste, et en particulier avant d'ouvrir le journal : on l'ouvre en ecriture,
     // ce qui le TRONQUE. Un processus qui ne fait que passer le relais effacerait le journal de
     // celui qui travaille. Avant, aussi, parce qu'un demarrage entame pour rien se voit --
     // notre boot fait ~270 ms, de quoi faire clignoter la barre des taches.
-    if (g_cli_dir[0] && !want_new_window && fc_handoff(g_cli_dir)) return 0;
+    if (g_cli_dir[0] && !want_new_window && fc_handoff(g_cli_dir, g_cli_sel, open_mode)) return 0;
     // Le pilote graphique met ~130 ms a se charger, et d3dcompiler ~24. Mesure : 60 % du
     // demarrage, pour un travail qui n'a besoin ni de la fenetre ni de rien d'autre ici. On le
     // lance MAINTENANT, en fond ; tout ce que le thread principal fait ensuite -- fenetre, OLE,
@@ -17381,7 +17462,10 @@ int main(int argc, char **argv) {
     apply_system_scheme();   // suivi actif : le mode systeme prime sur le theme charge
     // Dossier passe en ligne de commande : il prime sur la disposition restauree (l'utilisateur
     // a demande CE dossier). Navigation differee : consommee des la 1re frame.
-    if (g_cli_dir[0]) snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_cli_dir);
+    if (g_cli_dir[0] && g_cli_sel[0]) {   // un fichier : son dossier, puis lui selectionne
+        snprintf(g_locnav_dir,  sizeof(g_locnav_dir),  "%s", g_cli_dir);
+        snprintf(g_locnav_name, sizeof(g_locnav_name), "%s", g_cli_sel);
+    } else if (g_cli_dir[0]) snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_cli_dir);
     size_cache_load();   // recharge les tailles de dossiers persistees -> affichage instantane
     BOOT_STEP("cache des tailles");
 

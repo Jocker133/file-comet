@@ -1546,6 +1546,37 @@ static void test_fileops_pathlist(void) {
     CHECK_EQ(fileops_make_pathlist(paths, 2, buf, 5), 0);
 }
 
+// Largeur fictive : un caractere = 1 (les tests ne chargent pas de police).
+static float wrap_measure_chars(void *ud, const char *s, int n) {
+    (void)ud;
+    int k = 0;
+    for (int i = 0; i < n; i = utf8_next(s, i)) k++;
+    return (float)k;
+}
+
+static void test_utf8_wrap2(void) {
+    int nx = -1;
+    // Tout tient : une seule ligne.
+    CHECK_EQ(utf8_wrap2("court", 10.0f, wrap_measure_chars, NULL, &nx), 5);
+    CHECK_EQ(nx, 5);
+    // Sur l'espace, qui disparait : "rapport annuel" -> "rapport" / "annuel".
+    CHECK_EQ(utf8_wrap2("rapport annuel", 10.0f, wrap_measure_chars, NULL, &nx), 7);
+    CHECK_EQ(nx, 8);
+    // Apres un souligne ou un tiret.
+    CHECK_EQ(utf8_wrap2("photo_vacances_2024", 12.0f, wrap_measure_chars, NULL, &nx), 6);
+    CHECK_EQ(nx, 6);
+    CHECK_EQ(utf8_wrap2("notes-reunion", 8.0f, wrap_measure_chars, NULL, &nx), 6);
+    // Pas de coupure propre : au dernier caractere qui tient.
+    CHECK_EQ(utf8_wrap2("abcdefghijkl", 5.0f, wrap_measure_chars, NULL, &nx), 5);
+    CHECK_EQ(nx, 5);
+    // Coupure trop tot (1re ligne d'un seul caractere sur 9) : au caractere plutot.
+    CHECK_EQ(utf8_wrap2("a bcdefghijkl", 9.0f, wrap_measure_chars, NULL, &nx), 9);
+    // UTF-8 : jamais au milieu d'un caractere ("é" = 2 octets).
+    CHECK_EQ(utf8_wrap2("\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9", 2.0f, wrap_measure_chars, NULL, &nx), 4);
+    // Rien ne tient : au moins un caractere par ligne.
+    CHECK_EQ(utf8_wrap2("xyz", 0.5f, wrap_measure_chars, NULL, &nx), 1);
+}
+
 static void test_utf8_edit(void) {
     char buf[32];
 
@@ -4314,6 +4345,7 @@ int main(void) {
     RUN_TEST(test_smatch);
 
     RUN_TEST(test_utf8_decode);
+    RUN_TEST(test_utf8_wrap2);
     RUN_TEST(test_utf8_edit);
 
     RUN_TEST(test_fileops_pathlist);

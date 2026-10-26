@@ -22,13 +22,16 @@ typedef struct SearchShared SearchShared;   // defini dans search.c (utilise via
 
 // Ligne d'AFFICHAGE aplatie (tree view, mode Details) : pointe une FileEntry vivante
 // (du dossier racine ou d'un dossier deplie en cache). `depth` = niveau d'indentation.
+// Regroupement de la liste en sections (Pane.group_date).
+enum { GROUP_NONE = 0, GROUP_DATE = 1, GROUP_TYPE = 2, GROUP_SIZE = 3 };
+
 typedef struct DispRow {
     FileEntry  *e;
     int         depth;
     int         is_dir;
     int         expanded;
-    int         is_header;   // 1 = EN-TETE de section (chronologie) : e==NULL, path=libelle,
-                             //     depth=id de bucket (pliage via Pane.tl_collapsed)
+    int         is_header;   // 1 = EN-TETE de section (regroupement) : e==NULL, path=libelle,
+                             //     depth=id de section (pliage : cf. group_header_toggle)
     int         dim;         // 1 = ANCETRE d'une correspondance, pas une correspondance lui-meme :
                              //     affiche en attenue (contexte), mais reste cliquable
     const char *path;
@@ -125,13 +128,17 @@ typedef struct Pane {
     int      dir_order;           // 0=dossiers d'abord, 1=en dernier, 2=melanges
     int      view_mode;           // taille d'affichage de la liste (0 = Details)
     int      view_zoom;           // zoom des elements 0..100
-    int      group_date;          // 1 = CHRONOLOGIE : liste groupee par date (mode Details)
+    int      group_date;          // REGROUPEMENT de la liste (mode Details) : GROUP_* -- 1 = la
+                                  // chronologie, valeur historique gardee (reglages enregistres)
     // Vue du panneau AVANT d'entrer dans Telechargements (qui impose tri + regroupement par
     // date) : reprise en le quittant, pour que ce defaut reste propre a ce seul dossier.
     int      dl_saved;            // 1 = les trois champs suivants attendent d'etre repris
     int      dl_sort_col, dl_sort_desc, dl_group_date;
     unsigned long long nav_t0;    // GetTickCount64 au depart d'une navigation (chronometre)
-    unsigned tl_collapsed;        // sections repliees de la chronologie (bitmask par bucket)
+    unsigned tl_collapsed;        // sections repliees, par date ou par taille (bitmask par id)
+    // Sections par TYPE repliees : leur nombre n'est pas borne, on retient l'empreinte du libelle.
+    unsigned grp_type_collapsed[16];
+    int      grp_type_ncollapsed;
     int      treemap;             // 1 = vue TREEMAP des tailles (remplace la liste)
     int      scan_gen;            // generation de scan (superseding)
     int      scanning;            // un scan est-il en cours ?

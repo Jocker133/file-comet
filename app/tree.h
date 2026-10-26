@@ -34,5 +34,13 @@ void tree_count_matches(Pane *p, int *nfold, int *nfil, int *sfold, int *sfil); 
 // Chronologie : (re)construit p->disp par SECTIONS de date de modification (en-tetes
 // repliables). Meme contrat que tree_flatten ; appele quand pane->group_date est actif.
 void timeline_flatten(Pane *p);
+// Regroupement : (re)construit p->disp par sections selon p->group_date (date, type, taille).
+// Meme contrat que tree_flatten ; la date passe par timeline_flatten.
+void group_flatten(Pane *p);
+// Clic sur un en-tete de section : plie ou deplie sa section (`id` = DispRow.depth de l'en-tete).
+void group_header_toggle(Pane *p, int id);
+// Change de regroupement (GROUP_*). Les lignes changent de place : le focus est retenu par son
+// CHEMIN et retrouve a la reconstruction, et les sections repliees de l'ancien mode oubliees.
+void group_set_mode(Pane *p, int mode);
 
 #endif // TREE_H

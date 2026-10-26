@@ -36,6 +36,15 @@ void utf8_delete_at(char *buf, int pos);
 // caractere, ce qui est le cas pour un curseur/une ancre).
 void utf8_delete_range(char *buf, int lo, int hi);
 
+// Coupe `s` en DEUX lignes de largeur `maxw` au plus (la largeur d'un morceau [0, n) est donnee
+// par `measure`). Renvoie la fin de la 1re ligne (octets) et ecrit dans *next le debut de la 2e
+// (apres l'espace de coupure, s'il y en a une). Tout tient : renvoie strlen(s), *next aussi.
+// On coupe de preference APRES un tiret ou un souligne, ou SUR une espace ; a defaut -- ou si la
+// 1re ligne y deviendrait trop courte -- au dernier caractere qui tient. La 2e ligne n'est pas
+// bornee : a l'appelant de la raccourcir.
+int utf8_wrap2(const char *s, float maxw, float (*measure)(void *ud, const char *s, int n), void *ud,
+               int *next);
+
 #ifdef __cplusplus
 }   // extern "C"
 #endif

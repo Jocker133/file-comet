@@ -38,6 +38,7 @@ int  g_shellnew_n = 0;
 #include "icons.h"
 #include "places.h"
 #include "binview.h"     // BIN_PATH : la corbeille a son propre menu
+#include "tree.h"        // group_set_mode : "Regrouper par"
 
 // =============================== § Menu : rendu ===============================
 static float panel_height(const MenuItem *items, int count) {
@@ -647,8 +648,8 @@ int menu_activate(int it, int w) {
         menu_bg_sync_radios(); menu_reflatten(); g_dirty = 1;
         return 0;
     }
-    if (mi->action == ACT_GROUP_NONE || mi->action == ACT_GROUP_DATE) {
-        P->group_date = (mi->action == ACT_GROUP_DATE);
+    if (mi->action >= ACT_GROUP_NONE && mi->action <= ACT_GROUP_SIZE) {
+        group_set_mode(P, mi->action - ACT_GROUP_NONE);   // meme ordre que GROUP_*
         menu_bg_sync_radios(); menu_reflatten(); g_dirty = 1;
         return 0;
     }
@@ -1123,8 +1124,8 @@ static void menu_bg_sync_radios(void) {
                 int sc = n->action - ACT_SORT_BASE;
                 n->radio = ((int)P->sort_col == sc) ? (P->sort_desc ? 4 : 3) : 1;
             }
-            else if (n->action == ACT_GROUP_NONE) n->radio = P->group_date ? 1 : 2;
-            else if (n->action == ACT_GROUP_DATE) n->radio = P->group_date ? 2 : 1;
+            else if (n->action >= ACT_GROUP_NONE && n->action <= ACT_GROUP_SIZE)
+                n->radio = (P->group_date == n->action - ACT_GROUP_NONE) ? 2 : 1;
         }
     }
 }
@@ -1159,6 +1160,8 @@ void menu_open_for_bg(int w, int h) {
         sub = mroot_sub(tr(STR_MENU_GROUPBY));                   // Regrouper par : Aucun / date
         mchild_add(sub, tr(STR_MENU_NONE),    ACT_GROUP_NONE, 0, NULL);
         mchild_add(sub, tr(STR_COL_MODIFIED), ACT_GROUP_DATE, 0, NULL);
+        mchild_add(sub, tr(STR_COL_TYPE),     ACT_GROUP_TYPE, 0, NULL);
+        mchild_add(sub, tr(STR_COL_SIZE),     ACT_GROUP_SIZE, 0, NULL);
         menu_add_compare(P->dir, 0);   // ce dossier contre un autre
         last = mroot_add(tr(STR_CMDA_REFRESH), ACT_REFRESH, 0, sc_refresh); last->sep_after = 1;
         menu_bg_sync_radios();

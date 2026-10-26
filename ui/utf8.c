@@ -88,6 +88,33 @@ void utf8_delete_at(char *buf, int pos) {
     memmove(buf + pos, buf + next, (size_t)(len - next) + 1);
 }
 
+int utf8_wrap2(const char *s, float maxw, float (*measure)(void *ud, const char *s, int n), void *ud,
+               int *next) {
+    int len = (int)strlen(s);
+    *next = len;
+    if (len == 0 || measure(ud, s, len) <= maxw) return len;
+    int fit = 0;   // le plus long debut qui tient (au moins un caractere)
+    for (int p = utf8_next(s, 0); p <= len; p = utf8_next(s, p)) {
+        if (measure(ud, s, p) > maxw) break;
+        fit = p;
+        if (p == len) break;
+    }
+    if (fit == 0) fit = utf8_next(s, 0);
+    // Une coupure "propre" dans le dernier tiers au moins de ce qui tient : plus tot, la 1re
+    // ligne serait trop courte et la 2e trop longue -- autant couper au caractere.
+    for (int p = fit; p > 0 && p * 3 >= fit; p = utf8_prev(s, p)) {
+        if (p < len && s[p] == ' ') {   // sur l'espace : elle disparait
+            int q = p;
+            while (q < len && s[q] == ' ') q++;
+            *next = q;
+            return p;
+        }
+        if (s[p - 1] == '-' || s[p - 1] == '_') { *next = p; return p; }   // apres le signe
+    }
+    *next = fit;
+    return fit;
+}
+
 void utf8_delete_range(char *buf, int lo, int hi) {
     if (lo < 0) lo = 0;
     int len = (int)strlen(buf);
