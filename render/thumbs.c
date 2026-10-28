@@ -21,11 +21,27 @@ static const GUID s_IID_IShellItem =
 static const GUID s_IID_IShellItemImageFactory =
     { 0xbcc18b79, 0xba16, 0x442f, { 0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b } };
 
-#define TH_ATLAS 2048
-#define TH_CELL  192
-#define TH_COLS  (TH_ATLAS / TH_CELL)     // 10
-#define TH_SLOTS (TH_COLS * TH_COLS)      // 100 cellules visibles simultanement
+// DEUX TAILLES D'ATLAS. Les cellules de 192 px suffisent tant qu'aucune grille n'affiche une
+// vignette plus grande ; au-dela (tres grandes icones, ecran a 150 %...), la vignette etiree
+// devenait floue. L'atlas est alors RECREE a cellules de 384 px -- moins nombreuses, mais il y a
+// aussi moins de cellules a l'ecran a cette taille. La memoire graphique ne grossit que si l'on
+// s'en sert vraiment ; la bascule a lieu en debut de frame (thumbs_pump), jamais pendant
+// l'emission, et les vignettes reviennent du cache du shell.
+#define TH_CELL_S   192
+#define TH_ATLAS_S  2048                  // 10 x 10 = 100 cellules
+#define TH_CELL_L   384
+#define TH_ATLAS_L  3072                  //  8 x  8 =  64 cellules
+#define TH_SLOTS_MAX 100
+// Hysteresis : on grandit des que le besoin depasse la petite cellule, on ne revient qu'en dessous
+// des trois quarts -- sinon le curseur de taille, promene autour du seuil, reconstruirait en boucle.
+#define TH_SHRINK_BELOW (TH_CELL_S * 3 / 4)
 #define TH_MAX   512                      // entrees d'etat (les negatifs n'ont pas de cellule)
+
+static int g_cell  = TH_CELL_S;           // taille courante d'une cellule
+static int g_atlas = TH_ATLAS_S;          // cote de la texture
+static int g_cols  = TH_ATLAS_S / TH_CELL_S;
+static int g_slots = (TH_ATLAS_S / TH_CELL_S) * (TH_ATLAS_S / TH_CELL_S);
+static int g_need_acc = 0;                // plus grande vignette demandee pendant la frame (px)
 
 typedef struct {
     unsigned long long key;       // hash du chemin (FNV, casse ignoree)
@@ -38,17 +54,18 @@ typedef struct {
 } ThumbEntry;
 
 static ThumbEntry   g_te[TH_MAX];
-static short        g_slot_owner[TH_SLOTS];   // cellule -> index d'entree (-1 = libre)
+static short        g_slot_owner[TH_SLOTS_MAX];   // cellule -> index d'entree (-1 = libre)
 static unsigned     g_frame = 0;              // horloge LRU (avance a chaque pump)
 static unsigned int g_tex   = 0;
 
 // --- Requetes (UI -> worker) : ring ; resultats (worker -> UI) : pile chainee ---
-typedef struct { char path[1024]; unsigned long long key; } ThReq;
+typedef struct { char path[1024]; unsigned long long key; int cell; } ThReq;   // cell : taille voulue
 static ThReq g_req[TH_MAX];
 static unsigned g_req_head = 0, g_req_tail = 0;    // indices croissants (modulo TH_MAX)
 
 typedef struct ThRes {
     unsigned long long key;
+    int cell;                    // taille de cellule pour laquelle elle a ete faite
     int w, h;                    // dimensions de px ; sans objet si px == NULL
     unsigned char *px;           // BGRA serre (w*h*4), malloc ; NULL = pas de miniature
     struct ThRes *next;
@@ -128,7 +145,7 @@ static ThRes *th_extract_one(const ThReq *rq) {
         if (SUCCEEDED(SHCreateItemFromParsingName(w, NULL, &s_IID_IShellItem, (void **)&si)) && si) {
             IShellItemImageFactory *fac = NULL;
             if (SUCCEEDED(IShellItem_QueryInterface(si, &s_IID_IShellItemImageFactory, (void **)&fac)) && fac) {
-                SIZE sz = { TH_CELL, TH_CELL };
+                SIZE sz = { rq->cell, rq->cell };
                 // Fichier EN LIGNE SEULEMENT (cloud) : lire son contenu le telecharge. On ne prend
                 // que ce que le cache de vignettes de Windows a deja -- sinon, l'icone du type.
                 DWORD fa = GetFileAttributesW(w);
@@ -150,6 +167,8 @@ static ThRes *th_extract_one(const ThReq *rq) {
     ThRes *r = (ThRes *)calloc(1, sizeof(ThRes));
     if (!r) { if (hbm) DeleteObject(hbm); return NULL; }
     r->key = rq->key;
+    r->cell = rq->cell;
+    const int cell = rq->cell;
 
     if (hbm) {
         BITMAP bm;
@@ -170,11 +189,11 @@ static ThRes *th_extract_one(const ThReq *rq) {
                     for (int i = 0; i < sw * sh && !has_a; i++) if (src[i * 4 + 3]) has_a = 1;
                     if (!has_a) for (int i = 0; i < sw * sh; i++) src[i * 4 + 3] = 255;
 
-                    if (sw <= TH_CELL && sh <= TH_CELL) {
+                    if (sw <= cell && sh <= cell) {
                         r->px = src; r->w = sw; r->h = sh;
                     } else {   // plus grand que la cellule : reduction, aspect garde
-                        int dw = (sw >= sh) ? TH_CELL : (int)((long long)sw * TH_CELL / sh);
-                        int dh = (sh >= sw) ? TH_CELL : (int)((long long)sh * TH_CELL / sw);
+                        int dw = (sw >= sh) ? cell : (int)((long long)sw * cell / sh);
+                        int dh = (sh >= sw) ? cell : (int)((long long)sh * cell / sw);
                         if (dw < 1) dw = 1;
                         if (dh < 1) dh = 1;
                         unsigned char *dst = (unsigned char *)malloc((size_t)dw * dh * 4);
@@ -301,6 +320,7 @@ static DWORD WINAPI th_worker(LPVOID arg) {
             r = (ThRes *)calloc(1, sizeof(ThRes));
             if (!r) continue;
             r->key = rq.key;
+            r->cell = rq.cell;
         }
 
         AcquireSRWLockExclusive(&g_lock);
@@ -312,7 +332,7 @@ static DWORD WINAPI th_worker(LPVOID arg) {
 
 // Libere la cellule d'atlas d'une entree (si elle en a une) et la remet a l'etat libre.
 static void th_entry_free(int ei) {
-    if (g_te[ei].slot >= 0 && g_te[ei].slot < TH_SLOTS && g_slot_owner[g_te[ei].slot] == ei)
+    if (g_te[ei].slot >= 0 && g_te[ei].slot < g_slots && g_slot_owner[g_te[ei].slot] == ei)
         g_slot_owner[g_te[ei].slot] = -1;
     memset(&g_te[ei], 0, sizeof(g_te[ei]));
     g_te[ei].slot = -1;
@@ -321,10 +341,10 @@ static void th_entry_free(int ei) {
 // Attribue une cellule d'atlas a l'entree `ei` : libre d'abord, sinon eviction LRU parmi
 // les cellules non utilisees CETTE frame. -1 si tout l'atlas est visible a l'ecran.
 static int th_slot_alloc(int ei) {
-    for (int s = 0; s < TH_SLOTS; s++)
+    for (int s = 0; s < g_slots; s++)
         if (g_slot_owner[s] < 0) { g_slot_owner[s] = (short)ei; return s; }
     int best = -1; unsigned best_use = 0xFFFFFFFFu;
-    for (int s = 0; s < TH_SLOTS; s++) {
+    for (int s = 0; s < g_slots; s++) {
         int owner = g_slot_owner[s];
         if (owner < 0) continue;
         if (g_te[owner].last_use == g_frame) continue;   // visible cette frame : intouchable
@@ -339,9 +359,9 @@ static int th_slot_alloc(int ei) {
 void thumbs_start(void *hwnd, unsigned int msg) {
     g_notify_hwnd = (HWND)hwnd;
     g_notify_msg  = msg;
-    for (int s = 0; s < TH_SLOTS; s++) g_slot_owner[s] = -1;
+    for (int s = 0; s < TH_SLOTS_MAX; s++) g_slot_owner[s] = -1;
     for (int i = 0; i < TH_MAX; i++) g_te[i].slot = -1;
-    g_tex = renderer_texture_create(TH_ATLAS, TH_ATLAS, RTEX_BGRA_MIPS);
+    g_tex = renderer_texture_create(g_atlas, g_atlas, RTEX_BGRA_MIPS);
     HANDLE t = CreateThread(NULL, 0, th_worker, NULL, 0, NULL);
     if (t) CloseHandle(t);
     // Pas de fil : pas de miniatures (les icones restent). Sans cela, chaque demande restait
@@ -351,8 +371,44 @@ void thumbs_start(void *hwnd, unsigned int msg) {
 
 unsigned int thumbs_atlas_tex(void) { return g_tex; }
 
+void thumbs_need(float px) {
+    int p = (int)(px + 0.5f);
+    if (p > g_need_acc) g_need_acc = p;
+}
+
+// Recree l'atlas a la taille de cellule `cell`. Toutes les vignettes sont oubliees : elles
+// reviennent du cache du shell a la frame suivante. Les resultats encore en vol, faits pour
+// l'ancienne taille, seront jetes a l'arrivee (cf. thumbs_pump).
+static void th_rebuild(int cell) {
+    unsigned int old = g_tex;
+    for (int i = 0; i < TH_MAX; i++) { memset(&g_te[i], 0, sizeof(g_te[i])); g_te[i].slot = -1; }
+    for (int s = 0; s < TH_SLOTS_MAX; s++) g_slot_owner[s] = -1;
+    g_cell  = cell;
+    g_atlas = (cell == TH_CELL_L) ? TH_ATLAS_L : TH_ATLAS_S;
+    g_cols  = g_atlas / g_cell;
+    g_slots = g_cols * g_cols;
+    g_tex = renderer_texture_create(g_atlas, g_atlas, RTEX_BGRA_MIPS);
+    if (!g_tex && cell != TH_CELL_S) {   // pas de place pour la grande : on garde la petite
+        g_cell = TH_CELL_S; g_atlas = TH_ATLAS_S; g_cols = g_atlas / g_cell; g_slots = g_cols * g_cols;
+        g_tex = renderer_texture_create(g_atlas, g_atlas, RTEX_BGRA_MIPS);
+    }
+    renderer_set_thumbs(g_tex);
+    if (old) renderer_texture_destroy(old);
+    LOG("thumbs: atlas %d px, cellules de %d px", g_atlas, g_cell);
+}
+
 void thumbs_pump(void) {
     g_frame++;
+    // Taille des cellules d'apres les grilles de la frame precedente. Aucune grille (vue
+    // Details, Cascade...) : on ne change rien, pour ne pas tout re-extraire a chaque aller-retour.
+    {
+        int need = g_need_acc;
+        g_need_acc = 0;
+        if (g_tex && g_notify_hwnd) {
+            if (need > TH_CELL_S && g_cell != TH_CELL_L)                    th_rebuild(TH_CELL_L);
+            else if (need > 0 && need < TH_SHRINK_BELOW && g_cell != TH_CELL_S) th_rebuild(TH_CELL_S);
+        }
+    }
     ThRes *lst;
     AcquireSRWLockExclusive(&g_lock);
     lst = g_res; g_res = NULL;
@@ -362,13 +418,15 @@ void thumbs_pump(void) {
     while (lst) {
         ThRes *r = lst; lst = r->next;
         ThumbEntry *e = NULL;
-        for (int i = 0; i < TH_MAX; i++)
-            if (g_te[i].state == 1 && g_te[i].key == r->key) { e = &g_te[i]; break; }
+        // Faite pour l'ANCIENNE taille d'atlas : la demande refaite depuis apportera la bonne.
+        if (r->cell == g_cell)
+            for (int i = 0; i < TH_MAX; i++)
+                if (g_te[i].state == 1 && g_te[i].key == r->key) { e = &g_te[i]; break; }
         if (e) {
             if (r->px && g_tex) {
                 int slot = th_slot_alloc((int)(e - g_te));
                 if (slot >= 0) {
-                    int cx = (slot % TH_COLS) * TH_CELL, cy = (slot / TH_COLS) * TH_CELL;
+                    int cx = (slot % g_cols) * g_cell, cy = (slot / g_cols) * g_cell;
                     renderer_texture_update(g_tex, cx, cy, r->w, r->h, r->px);
                     e->slot = (short)slot;
                     e->w = (short)r->w; e->h = (short)r->h;
@@ -402,12 +460,12 @@ int thumbs_get(const char *path, unsigned long long mtime,
     if (e && e->mtime == mtime) {
         if (e->state == 2) {
             e->last_use = g_frame;
-            float px0 = (float)((e->slot % TH_COLS) * TH_CELL);
-            float py0 = (float)((e->slot / TH_COLS) * TH_CELL);
-            *u0 = px0 / (float)TH_ATLAS;
-            *v0 = py0 / (float)TH_ATLAS;
-            *u1 = (px0 + (float)e->w) / (float)TH_ATLAS;
-            *v1 = (py0 + (float)e->h) / (float)TH_ATLAS;
+            float px0 = (float)((e->slot % g_cols) * g_cell);
+            float py0 = (float)((e->slot / g_cols) * g_cell);
+            *u0 = px0 / (float)g_atlas;
+            *v0 = py0 / (float)g_atlas;
+            *u1 = (px0 + (float)e->w) / (float)g_atlas;
+            *v1 = (py0 + (float)e->h) / (float)g_atlas;
             *w = e->w; *h = e->h;
             return 1;
         }
@@ -442,6 +500,7 @@ int thumbs_get(const char *path, unsigned long long mtime,
         ThReq *q = &g_req[g_req_tail % TH_MAX];
         snprintf(q->path, sizeof(q->path), "%s", path);
         q->key = key;
+        q->cell = g_cell;
         g_req_tail++;
         WakeConditionVariable(&g_cv);
     } else {
@@ -472,8 +531,8 @@ void thumbs_invalidate_dir(const char *dir) {
 
 void thumbs_reset_gpu(void) {
     for (int i = 0; i < TH_MAX; i++) { memset(&g_te[i], 0, sizeof(g_te[i])); g_te[i].slot = -1; }
-    for (int s = 0; s < TH_SLOTS; s++) g_slot_owner[s] = -1;
-    g_tex = renderer_texture_create(TH_ATLAS, TH_ATLAS, RTEX_BGRA_MIPS);
+    for (int s = 0; s < TH_SLOTS_MAX; s++) g_slot_owner[s] = -1;
+    g_tex = renderer_texture_create(g_atlas, g_atlas, RTEX_BGRA_MIPS);
     // Les resultats du worker encore en vol referencent des entrees remises a zero : le
     // pump ne leur trouvera pas de demandeur (state != 1) et les jettera proprement.
 }

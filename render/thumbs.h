@@ -37,7 +37,12 @@ void thumbs_invalidate_dir(const char *dir);
 // dans un dossier de photos.
 void thumbs_invalidate_file(const char *path);
 
-// Texture GPU de l'atlas (a fournir au renderer via renderer_set_thumbs).
+// Taille (px physiques) d'une vignette que la grille s'apprete a afficher. Appelee pendant la
+// construction de la frame ; le pump suivant en tire la taille des cellules de l'atlas.
+void thumbs_need(float px);
+
+// Texture GPU de l'atlas (a fournir au renderer via renderer_set_thumbs). Elle CHANGE quand
+// l'atlas est recree a une autre taille de cellule : le module la repasse lui-meme au renderer.
 unsigned int thumbs_atlas_tex(void);
 
 // Device GPU perdu : recree l'atlas et oublie tout (les vignettes se re-extraient).

@@ -5153,9 +5153,16 @@ static float view_row_h(int zoom) {
 }
 // Seuil de bascule en mode GRILLE (zoom >= 25 % -> Icones moyennes/grandes/tres grandes).
 #define VIEW_GRID_MIN 25
-// Taille d'icone en mode grille : ~61 px a 25 %, ~70 px (Moyennes),
-// ~127 px (Grandes), ~185 px (Tres grandes, 100 %). Reste net : cellules d'atlas de 192 px.
-static float grid_icon_sz(int zoom) { return (20.0f + (float)zoom * 1.65f) * g_dpi_scale; }
+// Taille d'icone en mode grille : ~61 px a 25 %, ~70 px (Moyennes), ~127 px (Grandes, 65 %),
+// puis plus vite jusqu'a 256 px (Tres grandes, 100 %) -- la taille de l'Explorateur, la ou l'on
+// s'arretait a 185. Au-dela de 192 px physiques, l'atlas des miniatures passe a des cellules de
+// 384 px (cf. thumbs_need) : les vignettes restent nettes, ecran a 150 % compris.
+static float grid_icon_sz(int zoom) {
+    float z = (float)zoom;
+    float px = (z <= 65.0f) ? 20.0f + z * 1.65f
+                            : 127.25f + (z - 65.0f) * ((256.0f - 127.25f) / 35.0f);
+    return px * g_dpi_scale;
+}
 
 // (name_ellide -> ui/widgets.c)
 
@@ -5707,6 +5714,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         } else {
             cell_style = 0;
             gicon  = grid_icon_sz(pane->view_zoom);
+            if (g_thumbs_on) thumbs_need(gicon);   // l'atlas suit la plus grande vignette affichee
             // Le nom a DEUX lignes : coupe sur une seule, un nom long ne laissait voir que son
             // debut, et des fichiers voisins aux debuts identiques devenaient indiscernables.
             cell_h = 12.0f + gicon + 6.0f + 2.0f * g_font.line_height + 10.0f;
@@ -8270,6 +8278,7 @@ static int miller_preview(const Theme *th, const FileEntry *e, const char *path,
     if (bs < 32.0f * dpi)  bs = 32.0f * dpi;
     float bx = cx + (cw - bs) * 0.5f, by = Y + 28.0f * dpi;
     float tu0, tv0, tu1, tv1; int thw, thh;
+    if (g_thumbs_on) thumbs_need(bs);
     if (g_thumbs_on && thumbs_get(path, e->mtime, &tu0, &tv0, &tu1, &tv1, &thw, &thh)) {
         float sc = bs / (float)(thw > thh ? thw : thh), dw = (float)thw * sc, dh = (float)thh * sc;
         count += push_thumb(&g_frame_arena, bx + (bs - dw) * 0.5f, by + (bs - dh) * 0.5f, dw, dh,
