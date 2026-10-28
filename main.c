@@ -316,6 +316,9 @@ enum { CHARKEY_FILTER = 0,     // ouvre le champ de filtre et y tape (defaut)
 int          g_charkey         = CHARKEY_FILTER;
 int          g_startup         = STARTUP_LAST_SESSION;   // que charger au demarrage
 int          g_compact_paths   = 0;       // tronquer les segments longs du fil d'Ariane
+// L'arbre de la barre laterale deplie-t-il le chemin du dossier courant ? Non par defaut, comme
+// l'Explorateur : l'arbre ne s'ouvre qu'a la main, et marque le dossier courant s'il y est visible.
+int          g_sb_follow       = 0;
 // Famille de police de l'interface. Vide = defaut. Une famille introuvable n'est PAS un
 // probleme : font_init retombe sur la 1re famille du systeme.
 char         g_font_name[FONT_FAMILY_MAX] = "Segoe UI";
@@ -714,14 +717,10 @@ static int mouse_over_grepop(void) {
            (float)g_mouse_y >= g_grepop_y && (float)g_mouse_y < g_grepop_y + g_grepop_h;
 }
 
-// --- COLLECTIONS : le bouton et son panneau -------------------------------------------------
-// Le panneau est la seule surface ou l'on cree, nomme, ouvre et supprime une collection. Ses
-// LIGNES SONT HAUTES, plus qu'un menu ordinaire : ce sont des destinations, pas des commandes,
-// et elles serviront de cibles a un depot -- la precision de visee chute des qu'un bouton de
-// souris est maintenu, et une ligne large est ce qui repare ca sans reglage.
-static int   g_colpanel_open = 0;
-static float g_colpanel_x, g_colpanel_y, g_colpanel_w, g_colpanel_h;
-static float g_colbtn_x0 = 0.0f, g_colbtn_x1 = 0.0f, g_colbtn_y0 = 0.0f, g_colbtn_y1 = 0.0f;
+// --- COLLECTIONS : leur section dans la barre laterale ---------------------------------------
+// Ce sont des DESTINATIONS, comme les marque-pages : elles vivent dans la barre laterale, sous eux
+// (les deux sections que l'utilisateur remplit lui-meme). Les lignes sont des cibles de depot.
+static int g_cols_collapsed = 0;   // section "Collections" repliee
 
 // Nommage SUR PLACE. Creer une collection puis aller la nommer ailleurs serait deux gestes pour
 // une seule intention -- et un panneau modal par-dessus le panneau qu'on vient d'ouvrir.
@@ -735,42 +734,34 @@ static int  g_col_create_req = 0;
 static int  g_col_delete_req = -1;      // numero a supprimer
 static int  g_col_nav_req    = -1;      // numero a ouvrir
 static int  g_col_back_req   = 0;       // sortir de la collection ouverte (= precedent)
-// GLISSER-DEPOSER. La colonne s'ouvre quand un glissement ENTRE sur le bouton, et se referme
-// quand il s'en eloigne -- mais seulement si c'est lui qui l'a ouverte : une colonne ouverte au
-// clic n'a pas a disparaitre parce qu'un fichier est passe devant.
-static int    g_colpanel_by_drag = 0;
 // Marque BREVE sur la ligne qui vient de recevoir un depot : elle confirme un fait accompli, la
-// ou une progression avant le depot aurait annonce une attente. La colonne reste ouverte le
-// temps de la marque, puis se referme d'elle-meme.
+// ou une progression avant le depot aurait annonce une attente.
 static int    g_col_flash_id = -1;
 static double g_col_flash_t0 = 0.0;     // instant absolu : double (jamais float, cf. convention)
 #define COL_FLASH_MS 700.0
 
-// GEOMETRIE de la colonne, en UN endroit : le dessin et la resolution de cible de depot doivent
-// voir exactement les memes rectangles, sinon la ligne surlignee et la ligne qui recoit ne
-// seraient pas toujours la meme. Tout derive du bouton (largeur, hauteur de ligne).
-static void colpanel_geom(float *rowh, float *gap, float *pitch) {
-    float lh = g_font.line_height, dpi = g_dpi_scale;
-    float rh = g_colbtn_y1 - g_colbtn_y0;
-    if (rh < lh + 8.0f * dpi) rh = lh + 8.0f * dpi;
-    float gp = 8.0f * dpi;
-    if (rowh)  *rowh  = rh;
-    if (gap)   *gap   = gp;
-    if (pitch) *pitch = rh + gp;
-}
-// Place la colonne sous le bouton courant (g_colbtn_*). Appele par le dessin a chaque image, et
-// par l'ouverture au glissement pour que la premiere resolution de cible voie deja la bonne place.
-static void colpanel_place(void) {
-    float gap; colpanel_geom(NULL, &gap, NULL);
-    g_colpanel_w = g_colbtn_x1 - g_colbtn_x0;
-    if (g_colpanel_w < 80.0f * g_dpi_scale) g_colpanel_w = 80.0f * g_dpi_scale;
-    g_colpanel_x = g_colbtn_x1 - g_colpanel_w; if (g_colpanel_x < 6.0f) g_colpanel_x = 6.0f;
-    g_colpanel_y = g_colbtn_y1 + gap;
+// Menu du CLIC DROIT sur une collection de la barre : ouvrir, renommer, supprimer.
+static int   g_colrm_open = 0, g_colrm_id = -1;
+static float g_colrm_x, g_colrm_y, g_colrm_rx, g_colrm_ry, g_colrm_rw, g_colrm_rh;
+static int mouse_over_colrm(void) {
+    return g_colrm_open && g_mouse_x >= g_colrm_rx && g_mouse_x < g_colrm_rx + g_colrm_rw &&
+           g_mouse_y >= g_colrm_ry && g_mouse_y < g_colrm_ry + g_colrm_rh;
 }
 
-static int mouse_over_colpanel(void) {
-    return g_colpanel_open && g_mouse_x >= g_colpanel_x && g_mouse_x < g_colpanel_x + g_colpanel_w &&
-           g_mouse_y >= g_colpanel_y && g_mouse_y < g_colpanel_y + g_colpanel_h;
+// Nommage sur place d'une collection (creee a l'instant, ou renommee) : le nom actuel, selectionne.
+static void colname_begin(int id) {
+    g_colname_id = id;
+    g_cols_collapsed = 0;   // la ligne a nommer doit etre a l'ecran
+    snprintf(g_colname_buf, sizeof(g_colname_buf), "%s", col_name(id));
+    ef_select_all(&g_colname_ef, g_colname_buf);
+    g_dirty = 1;
+}
+// Valide le nom tape. Vide : la collection garde le sien plutot que de devenir anonyme.
+static void colname_commit(void) {
+    if (g_colname_id < 0) return;
+    if (g_colname_buf[0]) { col_set_name(g_colname_id, g_colname_buf); settings_mark_dirty(); }
+    g_colname_id = -1;
+    g_dirty = 1;
 }
 
 static int   g_lockpop_open = 0;
@@ -1117,6 +1108,15 @@ static int   cmd_run(int action, HWND hwnd);   // execute une action de la palet
 // clic AVANT le chrome qui sinon le vole). y0/y1 = bande ; densite a gauche, fermer (X) a droite.
 static float g_cmd_btn_y0, g_cmd_btn_y1, g_cmd_densex0, g_cmd_densex1, g_cmd_closex0, g_cmd_closex1;
 static float g_cmd_rx, g_cmd_ry, g_cmd_rw, g_cmd_rh;
+// Categorie SOURIS de la palette. g_mpick >= 0 : on CHOISIT la commande du geste g_mousebinds[g_mpick]
+// -- la palette se reutilise comme liste, un clic attribue au lieu d'executer. g_mcap : la ligne
+// "Ajouter une combinaison..." attend un geste (bouton lateral ou molette inclinee).
+enum { CMDROW_NONE = -1000, CMDROW_ADD = -1001, CMDROW_NIL = -100000 };   // lignes speciales (CmdRow.cmd)
+static int   g_mpick = -1, g_mpick_new = 0, g_mcap = 0;
+static int   g_cmd_sel_code   = CMDROW_NIL;   // ligne focalisee (CmdRow.cmd), posee par draw
+static int   g_cmd_focus_code = CMDROW_NIL;   // ligne a focaliser au prochain dessin
+static void  cmd_row_activate(int code, HWND hwnd);
+static int   mouse_gesture(int gesture, int mods, HWND hwnd);
 static int   g_frame_count = 0;
 // g_mouse_x/y, arenes g_frame_arena/g_small_arena, polices g_font/g_menu_font, g_click/
 // g_dblclick/g_rclick et leurs modificateurs, g_overlay_start : etat de frame du kit
@@ -1461,7 +1461,7 @@ int   g_menu_rename_idx = -1;
 #define ICON_SB_QUICKACCESS 0xE8B7  // dossier : en-tete "Acces rapide" dans la sidebar
 #define ICON_STORAGE       0xEDA2   // disque dur : en-tete "Stockage" du popup Go To
 #define ICON_CLOCK         0xE81C   // horloge/historique : en-tete "Recents" du popup Go To
-#define ICON_COLLECTION    0xE8F1   // bibliotheque : le bouton des collections
+#define ICON_COLLECTION    0xE8F1   // bibliotheque : les collections
 
 // =============================== § Marque-pages ===============================
 // Modele de donnees + helpers : DEPLACES dans bookmarks.c / bookmarks.h (inclus en tete).
@@ -2366,12 +2366,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
-            // Panneau des collections : meme partage que celui d'historique -- dedans les lignes
-            // traitent.
-            if (g_colpanel_open && mouse_over_colpanel()) { g_click = 1; }
             // Menus d'onglet, d'en-tete de colonne, du drag droit, et popup Options : dedans ->
             // g_click (les items traitent).
             if ((g_tabmenu_open && mouse_over_tabmenu()) || (g_colpop_open && mouse_over_colmenu()) ||
+                (g_colrm_open && mouse_over_colrm()) ||
                 (g_rdrop_pending && mouse_over_rdmenu()) || (g_opt_open && fc_over_opt())) {
                 g_click = 1;
                 g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
@@ -2413,9 +2411,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             // Clic DANS un autre popup (menu contextuel, menu d'application, cadenas, filtre par
             // type, dialogue) : il est a lui, le chrome ne doit pas le prendre au passage.
-            // (Historique et collections laissent leur clic suivre son cours, comme avant.)
-            if (pop == POPUP_INSIDE && !(g_histpop_open && mouse_over_histpop()) &&
-                !(g_colpanel_open && mouse_over_colpanel())) {
+            // (L'historique laisse son clic suivre son cours, comme avant.)
+            if (pop == POPUP_INSIDE && !(g_histpop_open && mouse_over_histpop())) {
                 g_click = 1; g_dblclick = is_dbl;
                 g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
                 g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
@@ -2790,12 +2787,36 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (g_ready) render_frame(hwnd);
             return 0;
 
-        case WM_XBUTTONDOWN:   // boutons lateraux de la souris : 4 = precedent, 5 = suivant
-            if      (HIWORD(wparam) == XBUTTON1) g_nav_back    = 1;
-            else if (HIWORD(wparam) == XBUTTON2) g_nav_forward = 1;
+        case WM_XBUTTONDOWN: {   // boutons lateraux : la commande attribuee (palette > Souris)
+            int mods = ((GET_KEYSTATE_WPARAM(wparam) & MK_CONTROL) ? MODK_CTRL : 0) |
+                       ((GET_KEYSTATE_WPARAM(wparam) & MK_SHIFT)   ? MODK_SHIFT : 0) |
+                       ((GetKeyState(VK_MENU) & 0x8000) ? MODK_ALT : 0);
+            mouse_gesture(HIWORD(wparam) == XBUTTON1 ? MG_X1 : MG_X2, mods, hwnd);
             g_dirty = 1;
             if (g_ready) render_frame(hwnd);
             return TRUE;   // convention WM_XBUTTONDOWN : TRUE = traite
+        }
+        case WM_MOUSEHWHEEL: {   // molette inclinee : geste attribuable, comme les boutons lateraux
+            // Tant que la molette reste inclinee, le pilote envoie une RAFALE de crans : on cumule
+            // jusqu'a un cran plein, puis on ignore la suite tant qu'elle continue sans pause --
+            // une inclinaison = une commande, pas une par cran.
+            static int s_acc = 0, s_done = 0;
+            static ULONGLONG s_last = 0;
+            ULONGLONG now = GetTickCount64();
+            if (now - s_last > 300) { s_acc = 0; s_done = 0; }
+            s_last = now;
+            s_acc += GET_WHEEL_DELTA_WPARAM(wparam);
+            if (!s_done && (s_acc >= WHEEL_DELTA || s_acc <= -WHEEL_DELTA)) {
+                s_done = 1;
+                int mods = ((GET_KEYSTATE_WPARAM(wparam) & MK_CONTROL) ? MODK_CTRL : 0) |
+                           ((GET_KEYSTATE_WPARAM(wparam) & MK_SHIFT)   ? MODK_SHIFT : 0) |
+                           ((GetKeyState(VK_MENU) & 0x8000) ? MODK_ALT : 0);
+                mouse_gesture(s_acc > 0 ? MG_TILT_R : MG_TILT_L, mods, hwnd);   // > 0 = vers la droite
+                g_dirty = 1;
+                if (g_ready) render_frame(hwnd);
+            }
+            return 0;
+        }
 
         // La capture souris nous a ete RETIREE (et pas par notre ReleaseCapture) : un drag
         // a ete interrompu par l'exterieur -- prompt UAC, Alt+Tab, Ctrl+Alt+Suppr, une fenetre
@@ -3215,31 +3236,25 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
-            // Panneau des collections. Un nommage en cours prend la frappe -- il faut pouvoir
+            // Nommage d'une collection (barre laterale) : il prend la frappe -- il faut pouvoir
             // taper "Vacances" sans qu'une lettre parte declencher une commande.
-            if (g_colpanel_open) {
+            if (g_colname_id >= 0) {
                 int cctrl  = (GetKeyState(VK_CONTROL) & 0x8000) ? 1 : 0;
                 int cshift = (GetKeyState(VK_SHIFT)   & 0x8000) ? 1 : 0;
-                if (g_colname_id >= 0) {
-                    switch (wparam) {
-                        case VK_RETURN:
-                            col_set_name(g_colname_id, g_colname_buf);
-                            g_colname_id = -1; settings_mark_dirty();
-                            break;
-                        // Echap garde le nom par defaut au lieu de defaire la creation : la
-                        // collection existe deja, et on vient peut-etre d'y deposer un element.
-                        case VK_ESCAPE:   g_colname_id = -1; break;
-                        case VK_LEFT:     ef_left (&g_colname_ef, g_colname_buf, cctrl, cshift); break;
-                        case VK_RIGHT:    ef_right(&g_colname_ef, g_colname_buf, cctrl, cshift); break;
-                        case VK_HOME:     ef_home (&g_colname_ef, cshift); break;
-                        case VK_END:      ef_end  (&g_colname_ef, g_colname_buf, cshift); break;
-                        case VK_BACK:     ef_backspace(&g_colname_ef, g_colname_buf); break;
-                        case VK_DELETE:   ef_delete   (&g_colname_ef, g_colname_buf); break;
-                        case 'A': if (cctrl) ef_select_all(&g_colname_ef, g_colname_buf); break;
-                        default: break;
-                    }
-                } else if (wparam == VK_ESCAPE) {
-                    g_colpanel_open = 0;
+                switch (wparam) {
+                    case VK_RETURN:   colname_commit(); break;
+                    // Echap garde le nom d'avant : une collection neuve garde son nom par defaut
+                    // (elle existe deja, on vient peut-etre d'y deposer un element), une collection
+                    // renommee garde le sien.
+                    case VK_ESCAPE:   g_colname_id = -1; break;
+                    case VK_LEFT:     ef_left (&g_colname_ef, g_colname_buf, cctrl, cshift); break;
+                    case VK_RIGHT:    ef_right(&g_colname_ef, g_colname_buf, cctrl, cshift); break;
+                    case VK_HOME:     ef_home (&g_colname_ef, cshift); break;
+                    case VK_END:      ef_end  (&g_colname_ef, g_colname_buf, cshift); break;
+                    case VK_BACK:     ef_backspace(&g_colname_ef, g_colname_buf); break;
+                    case VK_DELETE:   ef_delete   (&g_colname_ef, g_colname_buf); break;
+                    case 'A': if (cctrl) ef_select_all(&g_colname_ef, g_colname_buf); break;
+                    default: break;
                 }
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
@@ -3436,14 +3451,18 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // arrive via WM_CHAR. (Entree = ouvrir le sous-menu -> a cabler.)
             if (g_cmd_open && !selfkey) {
                 switch (wparam) {
-                    case VK_ESCAPE: g_cmd_open = 0; break;
+                    case VK_ESCAPE:   // attente d'un geste, puis choix de commande, puis la palette
+                        if (g_mcap)            g_mcap = 0;
+                        else if (g_mpick >= 0) cmd_row_activate(CMDROW_NIL, hwnd);
+                        else                   g_cmd_open = 0;
+                        break;
                     case VK_UP:     if (g_cmd_sel > 0) g_cmd_sel--; break;
                     case VK_DOWN:   if (g_cmd_sel < g_cmd_count - 1) g_cmd_sel++; break;
                     case VK_LEFT:   if (g_cmd_sel_cat >= 0 && g_cmd_sel_cat < 16) g_cmd_expanded[g_cmd_sel_cat] = 0; break;  // replier l'en-tete focalise
                     case VK_RIGHT:  if (g_cmd_sel_cat >= 0 && g_cmd_sel_cat < 16) g_cmd_expanded[g_cmd_sel_cat] = 1; break;  // deplier
                     case VK_RETURN:
                         if (g_cmd_sel_cat >= 0 && g_cmd_sel_cat < 16) g_cmd_expanded[g_cmd_sel_cat] = !g_cmd_expanded[g_cmd_sel_cat];  // en-tete : plier/deplier
-                        else if (g_cmd_sel_action >= 0) { cmd_run(g_cmd_sel_action, hwnd); g_cmd_open = 0; }                          // commande : executer + fermer
+                        else if (g_cmd_sel_code != CMDROW_NIL) cmd_row_activate(g_cmd_sel_code, hwnd);                           // commande : executer (ou attribuer)
                         break;
                     default: break;
                 }
@@ -3894,7 +3913,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
             // Nommage d'une collection : la frappe va dans le champ, jamais derriere. Les touches
             // de service (Entree, Echap, fleches) ont ete traitees en WM_KEYDOWN.
-            if (g_colpanel_open && g_colname_id >= 0) {
+            if (g_colname_id >= 0) {
                 if (c == '\b') ef_backspace(&g_colname_ef, g_colname_buf);
                 else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF))
                     ef_insert_cp(&g_colname_ef, g_colname_buf, (int)sizeof(g_colname_buf), c);
@@ -6748,136 +6767,39 @@ static void lockpop_choose(int row) {
 //   - l'action destructive DERRIERE ce depliage, jamais a nu au bord d'une liste qu'on parcourt.
 // Le depliage sert les deux derniers d'un seul mecanisme : le detail et les actions arrivent
 // ensemble, et il faut un geste de plus pour atteindre "Annuler".
-// La liste des collections : une COLONNE DE RECTANGLES SEPARES, pas une carte continue. Chacun
-// est une destination a part entiere, et bientot une cible de depot -- des blocs distincts se
-// visent mieux qu'une liste dense, et se lisent comme des endroits plutot que comme un menu.
-//
-// L'espace entre eux est PUREMENT VISUEL : la colonne est entierement partagee entre ses lignes,
-// sans interstice mort. Sinon on relacherait un fichier "entre deux" et il ne partirait nulle
-// part -- ou pire, on aurait a choisir la ligne la plus proche, ce qui est exactement la facon
-// dont un depot finit ou l'on ne voulait pas.
-static int draw_colpanel(const Theme *th, int w, int h) {
-    if (!g_colpanel_open) return 0;
-    int   count = 0;
-    float dpi = g_dpi_scale, lh = g_font.line_height;
-    // Geometrie PARTAGEE avec la resolution de cible de depot (colpanel_geom / colpanel_place) :
-    // tout derive du bouton, et il n'y a qu'un endroit ou c'est calcule.
-    float rowh, gap, pitch;
-    colpanel_geom(&rowh, &gap, &pitch);
-    (void)dpi; (void)lh;
-    int   n = col_count();
-    int   rows = n + 1;                 // les collections, puis le "+"
-    colpanel_place();
-    if (g_colpanel_w > (float)w - 24.0f) g_colpanel_w = (float)w - 24.0f;
-    g_colpanel_h = (float)rows * pitch - gap;
-
-    // Marque de depot en cours : redessin continu le temps qu'elle s'efface, puis la colonne
-    // ouverte par le glissement se referme d'elle-meme.
-    double flash_el = (g_col_flash_id >= 0) ? (now_ms() - g_col_flash_t0) : 1e9;
-    if (g_col_flash_id >= 0) {
-        if (flash_el >= COL_FLASH_MS) {
-            g_col_flash_id = -1;
-            if (g_colpanel_by_drag) { g_colpanel_open = 0; g_colpanel_by_drag = 0; return 0; }
-        } else g_dirty = 1;
-    }
-
-    float px = g_colpanel_x, py = g_colpanel_y, pw = g_colpanel_w;
-    const float RAD = 8.0f * dpi;
-    // A PLAT : un contour net et le fond de l'app derriere, ni ombre ni fond propre. Ce sont des
-    // cases posees sur la vue, pas des cartes qui flottent au-dessus -- la meme grammaire que le
-    // bouton qui les deroule.
-    Color brd = th->text;   // contour franc : blanc sur sombre, sombre sur clair
-
-    // Quelle ligne est visee : la colonne est decoupee au PAS, moities de gouttiere comprises.
-    int hot = -1;
-    if (g_mouse_x >= (int)px && g_mouse_x < (int)(px + pw) &&
-        (float)g_mouse_y >= py && (float)g_mouse_y < py + g_colpanel_h + gap) {
-        int k = (int)(((float)g_mouse_y - py) / pitch);
-        if (k >= 0 && k < rows) hot = k;
-    }
-
-    int cur = col_path_id(P->dir);   // la collection ouverte, s'il y en a une
-    for (int i = 0; i < rows; i++) {
-        int   last = (i == n);       // la ligne "+"
-        int   id   = last ? -1 : col_id_at(i);
-        float ry   = py + (float)i * pitch;
-        int   hov  = (hot == i);
-
-        // La collection OUVERTE porte le fond d'une ligne SURVOLEE -- le meme "ici" que partout
-        // ailleurs dans la liste, et un fond sur lequel le texte normal reste lisible. Pas de
-        // couleur a elle : le rouge disait "erreur" partout ailleurs, et un nom teinte d'accent
-        // sur ce fond etait illisible.
-        int mark = (!last && id == cur);
-        // Fond = celui de la liste qu'ils recouvrent (sans lui, les lignes transparaitraient),
-        // puis le meme anneau d'un pixel que le bouton, cale sur la grille.
-        Color fill = (hov || mark) ? theme_hover_fill(th) : th->panel;
-        count += push_rect(&g_frame_arena, px, ry, pw, rowh, COL(fill), RAD, 0, 0, (float)w, (float)h);
-        if (!last && id == g_col_flash_id) {
-            Color fc = th->accent; fc.a = 0.55f * (float)(1.0 - flash_el / COL_FLASH_MS);
-            count += push_rect(&g_frame_arena, px, ry, pw, rowh, COL(fc), RAD, 0, 0, (float)w, (float)h);
-        }
-        {
-            float rx = (float)(int)px + 0.5f, ry2 = (float)(int)ry + 0.5f;
-            float rw2 = (float)(int)pw - 1.0f, rh2 = (float)(int)rowh - 1.0f;
-            count += push_ring4(&g_frame_arena, rx, ry2, rw2, rh2,
-                                brd.r, brd.g, brd.b, brd.a, RAD, RAD, RAD, RAD, 1.0f,
-                                0, 0, (float)w, (float)h);
-        }
-
-        float pad = UI_PAD_CARD * dpi;
-        float tx  = px + pad, ty = ry + (rowh - lh) * 0.5f;
-
-        if (last) {
-            // La ligne "+". Elle est ce qui fait que la fonctionnalite marche le PREMIER jour :
-            // sans elle, la colonne s'ouvrirait vide et il faudrait aller creer une collection
-            // ailleurs avant de pouvoir y ranger quoi que ce soit.
-            // Le SIGNE SEUL, centre. "Nouvelle collection" ecrit a cote n'ajoutait rien qu'un
-            // "+" au bas d'une liste ne dise deja.
-            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_ADD, px, ry, pw, rowh,
-                                          14.0f * dpi, COL(hov ? th->accent : th->text_dim),
-                                          px, ry, pw, rowh);
-            if (hov) g_hover_link = 1;
-            if (hov && g_click) { g_click = 0; g_dirty = 1; g_col_create_req = 1; return count; }
-            continue;
-        }
-
-        // Corbeille a droite, au survol seulement : une rangee d'icones de suppression en
-        // permanence transforme une liste de destinations en champ de mines.
-        float dw = 22.0f * dpi, dx = px + pw - pad - dw + 4.0f * dpi;
-        int dhov = hov && g_mouse_x >= (int)dx && g_mouse_x < (int)(dx + dw);
-        if (hov)
-            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_TRASH, dx, ry, dw, rowh,
-                                          13.0f * dpi, COL(dhov ? th->accent : th->text_faint),
-                                          px, ry, pw, rowh);
-        float name_w = (dx - 6.0f * dpi) - tx;
-
-        if (g_colname_id == id) {
-            // Nommage sur place : le champ occupe la ligne, rien d'autre ne s'y passe.
-            field_frame(&g_frame_arena, th, tx - 4.0f * dpi, ry + 4.0f * dpi, name_w + 8.0f * dpi,
-                        rowh - 8.0f * dpi, 1, 1.0f, px, ry, pw, rowh, &count);
-            field_text(&g_frame_arena, &g_font, th, &g_colname_ef, g_colname_buf, NULL, tx, ty, name_w, lh,
-                       FIELD_FOCUS, 1.0f, px, ry, pw, rowh, &count);
-            continue;
-        }
-
-        count += font_emit_text(&g_frame_arena, &g_font, col_name(id), tx, ty,
-                                COL(th->text), px, ry, name_w, rowh);
-        if (!hov) {   // le compte cede la place a la corbeille plutot que de se chevaucher
-            char cnt[16];
-            snprintf(cnt, sizeof(cnt), "%d", col_item_count(id));
-            float cw = font_text_width(&g_font, cnt);
-            count += font_emit_text(&g_frame_arena, &g_font, cnt, px + pw - pad - cw, ty,
-                                    COL(th->text_faint), px, ry, pw, rowh);
-        }
-        if (hov) g_hover_link = 1;
+// Menu du clic droit sur une collection de la barre laterale. Les actions passent par les
+// demandes differees (ouvrir, supprimer) ou le nommage sur place (renommer).
+static void draw_colrm(const Theme *th, int w, int h) {
+    if (!g_colrm_open) return;
+    if (col_index(g_colrm_id) < 0) { g_colrm_open = 0; return; }
+    StrId items[] = { STR_MENU_OPEN, STR_MENU_RENAME, STR_MENU_DELETE };
+    int nit = (int)(sizeof(items) / sizeof(items[0]));
+    Font *f = &g_menu_font;
+    float dpi = g_dpi_scale, lh = f->line_height;
+    float irh = UI_H_MENU_ROW * dpi, padv = UI_PAD_MENU_V * dpi;
+    float pw2 = 0.0f;
+    for (int i = 0; i < nit; i++) { float tw2 = font_text_width(f, tr(items[i])); if (tw2 > pw2) pw2 = tw2; }
+    pw2 += 36.0f * dpi;
+    float ph2 = (float)nit * irh + 2.0f * padv;
+    float px2 = g_colrm_x, py2 = g_colrm_y;
+    popup_place(&px2, &py2, pw2, ph2, (float)w, (float)h, -1.0f);
+    g_colrm_rx = px2; g_colrm_ry = py2; g_colrm_rw = pw2; g_colrm_rh = ph2;
+    push_card(&g_small_arena, th, &CARD_POPUP, px2, py2, pw2, ph2, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);
+    float iy = py2 + padv;
+    for (int i = 0; i < nit; i++) {
+        int hov = menu_row_hover(px2, pw2, iy, irh);
+        Color tc = menu_row(&g_small_arena, th, px2, pw2, iy, irh, hov ? MENU_LIT : 0, 1.0f,
+                            px2, py2, pw2, ph2, NULL);
+        font_emit_text(&g_small_arena, f, tr(items[i]), menu_label_x(px2, 0), iy + (irh - lh) * 0.5f,
+                       COL(tc), px2, py2, pw2, ph2);
         if (hov && g_click) {
-            g_click = 0; g_dirty = 1;
-            if (dhov) g_col_delete_req = id;
-            else      { g_col_nav_req = id; g_colpanel_open = 0; }
-            return count;
+            if (i == 0)      g_col_nav_req = g_colrm_id;
+            else if (i == 1) colname_begin(g_colrm_id);
+            else             g_col_delete_req = g_colrm_id;
+            g_colrm_open = 0; g_click = 0; g_dirty = 1;
         }
+        iy += irh;
     }
-    return count;
 }
 
 // --- RECHERCHE DANS LE CONTENU : le popup (modele dans app/grepop.c) ---------------------------
@@ -9107,22 +9029,11 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // Champ de recherche DIMENSIONNE COMME UNE ZONE DE SAISIE, pas comme un bouton. Il etait
         // cale sur la hauteur du fil d'Ariane, donc aussi plat que lui : on ne voyait pas qu'on
         // pouvait y ecrire. Plus large et plus haut, il se lit comme ce qu'il est.
-        float fb_w = header->w * 0.34f;
+        float fb_w = header->w * 0.42f;
         if (fb_w > 320.0f * g_dpi_scale) fb_w = 320.0f * g_dpi_scale;
         if (fb_w < 110.0f * g_dpi_scale) fb_w = 110.0f * g_dpi_scale;
         float fb_h = field_h + 6.0f * g_dpi_scale;
-        // Le bouton des COLLECTIONS occupe le bout de la barre ; le champ de filtre se decale
-        // d'autant. Il vit ici plutot que dans la barre de titre parce qu'on y depose des
-        // elements : il doit etre pres de la liste d'ou on les prend, pas a l'autre bout de la
-        // fenetre. La contrepartie assumee est qu'il se repete quand on ouvre un second panneau --
-        // ce qui n'est pas absurde, chaque panneau ayant sa propre selection a ranger.
-        // Le bouton a la MEME LARGEUR que les blocs de collections qu'il deroule -- et c'est lui
-        // qui la fixe : le panneau la reprend telle quelle (cf. draw_colpanel), de sorte que les
-        // deux ne peuvent pas diverger. Borne a une part de la barre pour qu'un panneau etroit
-        // laisse toujours de quoi ecrire dans le filtre.
-        float cb_w = 150.0f * g_dpi_scale;
-        if (cb_w > header->w * 0.32f) cb_w = header->w * 0.32f;
-        float fb_x = header->x + header->w - fb_w - 3.0f * ds - cb_w - 4.0f * ds;
+        float fb_x = header->x + header->w - fb_w - 3.0f * ds;
         float fb_y = tb_y + (tb_h - fb_h) * 0.5f;
         // Les boutons s'arretent AVANT le champ : dans un panneau etroit (grande echelle, ecran
         // scinde), ceux qui tomberaient dessous ne sont ni dessines ni cliquables -- un clic dans
@@ -9466,78 +9377,6 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 g_path_anchor_y = tb_y + tb_h + 4.0f * ds;    // ouvert par un clic dans la barre
                 menu_open_for_path(pane, dots_x, tb_y + tb_h + 4.0f * ds, w, h);
                 g_click = 0;
-            }
-        }
-
-        // --- Bouton des COLLECTIONS, tout au bout de la barre. -------------------------------
-        {
-            float cb_x = header->x + header->w - cb_w - 3.0f * ds;
-            // Un peu moins haut que le champ de filtre, et descendu d'autant : cale sur le champ,
-            // le bouton montait jusque sous les boutons de fenetre du coin, qu'il touchait.
-            float cb_y = fb_y + 3.0f * g_dpi_scale, cb_h = fb_h - 4.0f * g_dpi_scale;
-            int chov2 = g_mouse_x >= (int)cb_x && g_mouse_x < (int)(cb_x + cb_w) &&
-                        g_mouse_y >= (int)cb_y && g_mouse_y < (int)(cb_y + cb_h);
-            int here2 = col_path_id(pane->dir) >= 0;   // ce panneau montre une collection
-            // MEME APPARENCE que les blocs qu'il deroule : contour, fond, meme arrondi. Le bouton
-            // est la tete de la colonne, pas un outil d'une autre famille -- et son libelle est
-            // ECRIT, parce qu'une icone de collection ne se devine pas.
-            {
-                const float CBRAD = 8.0f * g_dpi_scale;
-                // AUCUN fond propre : ce qu'il y a derriere reste visible, quel que soit le theme --
-                // c'est la seule facon d'avoir "le meme fond que l'app" sans deviner lequel. Le
-                // survol seul pose un voile.
-                // Clip = le bouton lui-meme, PAS la barre : le champ de filtre est volontairement
-                // plus haut que la barre, et le bouton, cale sur lui, en deborde en haut et en bas.
-                // Rogne a la barre, le cadre perdait ses deux bords horizontaux -- il ne restait que
-                // les arcs et les montants, des crochets.
-                float kx = cb_x - 1.0f, ky = cb_y - 1.0f, kw = cb_w + 2.0f, kh = cb_h + 2.0f;
-                if (chov2)
-                    count += push_rect(&g_frame_arena, cb_x, cb_y, cb_w, cb_h, COL(theme_hover_fill(th)),
-                                       CBRAD, kx, ky, kw, kh);
-                // Contour = ANNEAU d'un pixel cale sur la grille (+0,5 : la ligne mediane tombe au
-                // milieu d'un pixel, meme geometrie que la case a cocher). Un trait de 1 px pose
-                // sur une coordonnee fractionnaire se dilue sur les bords droits et ne survit
-                // qu'aux angles -- on ne voyait plus que des crochets.
-                {
-                    float rx = (float)(int)cb_x + 0.5f, ry2 = (float)(int)cb_y + 0.5f;
-                    float rw2 = (float)(int)cb_w - 1.0f, rh2 = (float)(int)cb_h - 1.0f;
-                    // Pendant un GLISSEMENT le cadre passe a l'accent, plus epais : c'est le
-                    // moment ou le bouton devient pertinent, et le seul ou il a le droit
-                    // d'attirer l'oeil. Le reste du temps il se tait.
-                    Color rc = g_dnd_active ? th->accent : th->text;
-                    count += push_ring4(&g_frame_arena, rx, ry2, rw2, rh2,
-                                        rc.r, rc.g, rc.b, rc.a,
-                                        CBRAD, CBRAD, CBRAD, CBRAD, g_dnd_active ? 2.0f : 1.0f,
-                                        kx, ky, kw, kh);
-                }
-                // Cible de depot : y ENTRER ouvre la colonne (cf. dnd_resolve_target). Un lacher
-                // sur le bouton lui-meme ne fait rien -- les destinations sont les lignes.
-                dnd_reg_rect(cb_x, cb_y, cb_w, cb_h, 5, "::colbtn");
-                const char *clbl = tr(STR_COL_TITLE);
-                float cblw = font_text_width(&g_font, clbl);
-                // Libelle TOUJOURS en texte normal, meme quand ce panneau montre une collection :
-                // il vivrait sinon en accent sur un fond deja teinte d'accent, et se lirait mal
-                // pour ne rien apprendre -- la pastille du fil d'Ariane le dit deja.
-                (void)here2;
-                Color cic = th->text;
-                count += font_emit_text(&g_frame_arena, &g_font, clbl,
-                                        cb_x + (cb_w - cblw) * 0.5f,
-                                        cb_y + (cb_h - g_font.line_height) * 0.5f,
-                                        COL(cic), kx, ky, kw, kh);
-            }
-            // L'ancre du panneau est le bouton du panneau ACTIF, posee a chaque image : la liste
-            // se deroule ainsi sous le bon bouton quand deux panneaux sont ouverts, et elle a une
-            // ancre valable meme quand c'est le menu contextuel qui l'ouvre, sans clic dessus.
-            if (active) {
-                g_colbtn_x0 = cb_x; g_colbtn_x1 = cb_x + cb_w;
-                g_colbtn_y0 = cb_y; g_colbtn_y1 = cb_y + cb_h;
-            }
-            if (chov2) g_hover_link = 1;
-            if (chov2 && g_click) {
-                g_colbtn_x0 = cb_x; g_colbtn_x1 = cb_x + cb_w;
-                g_colbtn_y0 = cb_y; g_colbtn_y1 = cb_y + cb_h;
-                g_colpanel_open = 1; g_colname_id = -1;
-                g_click = 0; g_dirty = 1;
             }
         }
 
@@ -12385,12 +12224,13 @@ static const CmdCat g_cmdcats[] = {
     { STR_CMD_RENAME,    0xE8AC },  // renommer (provisoire)
     { STR_CMD_TEXT,      0xE7C3 },  // texte (provisoire)
     { STR_CMD_SCROLL,    0xE70D },  // defilement (provisoire)
+    { STR_CMD_MOUSE,     0xE962 },  // souris
 };
 #define CMDCAT_N ((int)(sizeof(g_cmdcats) / sizeof(g_cmdcats[0])))
 
 // Index des categories (= ordre de g_cmdcats).
 enum { CC_QUICK = 0, CC_FOLDER, CC_VIEW, CC_SORT, CC_INSPECTOR, CC_PANELS, CC_TABS, CC_GOTO,
-       CC_MISC, CC_OPTIONS, CC_RENAME, CC_TEXT, CC_SCROLL };
+       CC_MISC, CC_OPTIONS, CC_RENAME, CC_TEXT, CC_SCROLL, CC_MOUSE };
 
 // Actions de la palette.
 enum {
@@ -12595,9 +12435,109 @@ static int cmd_run(int action, HWND hwnd) {
     return 1;
 }
 
+// Id STABLE de n'importe quelle action de la palette (cle des gestes de souris dans le JSON) :
+// celui de la commande remappable quand il existe, sinon un nom propre a la palette.
+static const char *cmd_stable_id(int action) {
+    const char *id = cmd_bind_id(action);
+    if (id) return id;
+    switch (action) {
+        case CA_SIDEBAR:    return "ui.sidebar";
+        case CA_SORT_NAME:  return "sort.name";
+        case CA_SORT_TYPE:  return "sort.type";
+        case CA_SORT_DATE:  return "sort.date";
+        case CA_SORT_SIZE:  return "sort.size";
+        case CA_SORT_REV:   return "sort.reverse";
+        case CA_DIRORDER:   return "sort.dirorder";
+        case CA_BOOKMARK:   return "nav.bookmark";
+        case CA_INSPECTOR:  return "ui.inspector";
+        case CA_UNDO:       return "edit.undo";
+        case CA_REDO:       return "edit.redo";
+        case CA_CLOSEPANEL: return "panel.close";
+        case CA_SAVELAYOUT: return "panel.savelayout";
+        case CA_NEWTAB:     return "tab.new";
+        case CA_CLOSETAB:   return "tab.close";
+        case CA_TIMELINE:   return "view.timeline";
+        case CA_TREEMAP:    return "view.treemap";
+        case CA_COPYTEXT:   return "text.copy";
+        case CA_COMPARE:    return "folder.compare";
+        default:            return NULL;
+    }
+}
+static int cmd_entry_of_id(const char *id) {   // index dans g_cmdlist, -1 si inconnu
+    if (!id || !id[0]) return -1;
+    for (int i = 0; i < CMDLIST_N; i++) {
+        const char *s = cmd_stable_id(g_cmdlist[i].action);
+        if (s && strcmp(s, id) == 0) return i;
+    }
+    return -1;
+}
+
+// Choisir la commande du geste k : la palette devient la liste des commandes, focalisee sur
+// celle qui est attribuee aujourd'hui (sa categorie depliee).
+static void mpick_begin(int k, int is_new) {
+    if (k < 0 || k >= g_mousebind_n) return;
+    g_mpick = k; g_mpick_new = is_new; g_mcap = 0;
+    g_cmd_query[0] = 0; g_cmd_caret = 0;
+    int e = cmd_entry_of_id(g_mousebinds[k].cmd);
+    if (e >= 0) g_cmd_expanded[g_cmdlist[e].cat] = 1;
+    g_cmd_focus_code = e >= 0 ? e : CMDROW_NONE;
+}
+// Fin du choix (attribue ou abandonne) : retour sur la ligne du geste, categorie Souris.
+static void mpick_end(void) {
+    int k = g_mpick;
+    // Combinaison tout juste ajoutee puis abandonnee sans commande : elle n'a rien a faire la.
+    if (g_mpick_new && k >= MG_COUNT && k < g_mousebind_n && !g_mousebinds[k].cmd[0]) { mousebind_remove(k); k = -1; }
+    g_mpick = -1; g_mpick_new = 0;
+    g_cmd_query[0] = 0; g_cmd_caret = 0;
+    g_cmd_expanded[CC_MOUSE] = 1;
+    g_cmd_focus_code = k >= 0 ? -1 - k : CMDROW_ADD;
+}
+static void mpick_assign(const char *id) {
+    if (g_mpick < 0 || g_mpick >= g_mousebind_n || !id) return;
+    snprintf(g_mousebinds[g_mpick].cmd, sizeof(g_mousebinds[g_mpick].cmd), "%s", id);
+    settings_mark_dirty();
+    mpick_end();
+}
+
+// Entree ou clic sur une ligne de la palette. Pendant un choix de geste, une commande est
+// ATTRIBUEE au lieu d'etre executee ; CMDROW_NIL = abandonner ce choix.
+static void cmd_row_activate(int code, HWND hwnd) {
+    if (code == CMDROW_NIL)       { if (g_mpick >= 0) mpick_end(); }
+    else if (code == CMDROW_ADD)  g_mcap = !g_mcap;   // re-clic = ne plus attendre
+    else if (code == CMDROW_NONE) mpick_assign("");
+    else if (code < 0 && code >= -MOUSEBIND_MAX) mpick_begin(-1 - code, 0);
+    else if (code >= 0 && code < CMDLIST_N) {
+        if (g_mpick >= 0) mpick_assign(cmd_stable_id(g_cmdlist[code].action));
+        else { cmd_run(g_cmdlist[code].action, hwnd); g_cmd_open = 0; }
+    }
+    g_dirty = 1;
+}
+
+// Geste de souris : la commande attribuee dans la palette. Si la ligne "Ajouter une
+// combinaison..." attend, le geste EST la reponse : il devient une ligne dont on choisit la commande.
+static int mouse_gesture(int gesture, int mods, HWND hwnd) {
+    if (g_cmd_open && g_mcap) {
+        g_mcap = 0;
+        int had = mousebind_find(gesture, mods) >= 0;
+        int k = mousebind_add(gesture, mods);
+        if (k >= 0) mpick_begin(k, !had);
+        g_dirty = 1;
+        return 1;
+    }
+    int k = mousebind_find(gesture, mods);
+    int e = k >= 0 ? cmd_entry_of_id(g_mousebinds[k].cmd) : -1;
+    if (e < 0) return 0;
+    cmd_run(g_cmdlist[e].action, hwnd);
+    return 1;
+}
+
 // Dessine la palette de commandes (categories) + traite la souris. Clavier dans window_proc.
 static int draw_cmd_popup(const Theme *th, int w, int h) {
-    if (!g_cmd_open) return 0;
+    if (!g_cmd_open) {   // fermee (Echap, X, clic dehors...) : choix et attente de geste abandonnes
+        if (g_mpick >= 0) mpick_end();
+        g_mcap = 0; g_cmd_focus_code = CMDROW_NIL;
+        return 0;
+    }
     int   cnt = 0;
     float dpi = g_dpi_scale, lh = g_menu_font.line_height;
     float pad = UI_PAD_CARD * dpi;
@@ -12613,17 +12553,29 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     // ACCORDEON : pour chaque categorie, un en-tete pliable ; si depliee, ses commandes (2 lignes).
     // Filtre actif -> liste PLATE des commandes correspondantes (sans en-tetes).
     struct CmdRow { int is_header; int cat; int cmd; };   // cmd = index dans g_cmdlist (si !is_header)
-    struct CmdRow rows_[CMDCAT_N + CMDLIST_N];
+    // cmd < 0 : lignes de la categorie Souris (-1 - i = geste i, CMDROW_ADD) et CMDROW_NONE.
+    struct CmdRow rows_[CMDCAT_N + CMDLIST_N + MOUSEBIND_MAX + 2];
     int n = 0;
-    int filtering = g_cmd_query[0] != 0;
+    int filtering = g_cmd_query[0] != 0, picking = g_mpick >= 0;
+    if (picking) rows_[n++] = (struct CmdRow){ 0, -1, CMDROW_NONE };   // en tete : retirer la commande
     if (filtering) {
         for (int i = 0; i < CMDLIST_N; i++)
             if (goto_ci_contains(tr(g_cmdlist[i].label_id), g_cmd_query) || goto_ci_contains(cmd_desc(&g_cmdlist[i]), g_cmd_query))
                 rows_[n++] = (struct CmdRow){ 0, g_cmdlist[i].cat, i };
+        for (int i = 0; !picking && i < g_mousebind_n; i++) {
+            char gl[64];
+            mousebind_label(g_mousebinds[i].gesture, g_mousebinds[i].mods, gl, sizeof(gl));
+            if (goto_ci_contains(gl, g_cmd_query)) rows_[n++] = (struct CmdRow){ 0, CC_MOUSE, -1 - i };
+        }
     } else {
         for (int c = 0; c < CMDCAT_N; c++) {
+            if (c == CC_MOUSE && picking) continue;   // on choisit une commande, pas un geste
             rows_[n++] = (struct CmdRow){ 1, c, -1 };
-            if (g_cmd_expanded[c])
+            if (!g_cmd_expanded[c]) continue;
+            if (c == CC_MOUSE) {
+                for (int i = 0; i < g_mousebind_n; i++) rows_[n++] = (struct CmdRow){ 0, c, -1 - i };
+                rows_[n++] = (struct CmdRow){ 0, c, CMDROW_ADD };
+            } else
                 for (int i = 0; i < CMDLIST_N; i++) if (g_cmdlist[i].cat == c) rows_[n++] = (struct CmdRow){ 0, c, i };
         }
     }
@@ -12631,7 +12583,12 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     if (g_cmd_sel >= n) g_cmd_sel = n > 0 ? n - 1 : 0;
     if (g_cmd_sel < 0) g_cmd_sel = 0;
     if (g_cmd_fresh) { g_cmd_fresh = 0; g_cmd_sel = 0; }
-    g_cmd_sel_cat = -1; g_cmd_sel_action = -1;
+    if (g_cmd_focus_code != CMDROW_NIL) {
+        for (int k = 0; k < n; k++)
+            if (!rows_[k].is_header && rows_[k].cmd == g_cmd_focus_code) { g_cmd_sel = k; break; }
+        g_cmd_focus_code = CMDROW_NIL;
+    }
+    g_cmd_sel_cat = -1; g_cmd_sel_action = -1; g_cmd_sel_code = CMDROW_NIL;
     float totalH = 0.0f; for (int k = 0; k < n; k++) totalH += rows_[k].is_header ? hh : chh;
 
     // Hauteur cible = contenu exact, animee (comme Go To).
@@ -12674,8 +12631,16 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     ui_modal_field(sx, sy, fldw, searchh);      // -> I-beam au survol
     cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, ICON_M_SEARCH, sx + 4.0f * dpi, sy, 24.0f * dpi, searchh, 15.0f * dpi, COL(goa(th->text_dim, ao)), sx, sy, fldw, searchh);
     float tx = sx + 32.0f * dpi;
+    char pickph[192];
+    const char *prompt = tr(STR_CMD_PROMPT);
+    if (picking) {   // le champ dit POUR QUEL geste on choisit
+        char gl[64];
+        mousebind_label(g_mousebinds[g_mpick].gesture, g_mousebinds[g_mpick].mods, gl, sizeof(gl));
+        snprintf(pickph, sizeof(pickph), tr(STR_MOUSE_PICK), gl);
+        prompt = pickph;
+    }
     field_text(&g_small_arena, &g_menu_font, th, palette_field(&g_cmd_fld, g_cmd_query), g_cmd_query,
-               tr(STR_CMD_PROMPT), tx, sy, sx + fldw - tx, searchh, FIELD_FOCUS, ao, sx, sy, fldw, searchh, &cnt);
+               prompt, tx, sy, sx + fldw - tx, searchh, FIELD_FOCUS, ao, sx, sy, fldw, searchh, &cnt);
     { Color sl = th->text_faint; sl.a = 0.25f;
       cnt += push_rect(&g_small_arena, sx, sy + searchh, sw, 1.0f, COL(goa(sl, ao)), 0, px, py, pw, ph); }
 
@@ -12699,6 +12664,10 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     for (int k = 0; k < n; k++) {
         struct CmdRow *r = &rows_[k];
         float rh = r->is_header ? hh : chh;
+        // Decoupe au rect de la LISTE : une ligne a moitie defilee ne deborde ni sur le champ
+        // de recherche ni sur le pied.
+        float cly = y > listy ? y : listy;
+        float clh = (y + rh < listy + listh ? y + rh : listy + listh) - cly;
         if (y + rh > listy && y < listy + listh) {
             int hov = !scroll_is_dragging(&g_cmd_sv) &&
                       g_mouse_x >= (int)bx0 && g_mouse_x < (int)(bx0 + bw0) &&
@@ -12706,10 +12675,15 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
             // Survol et focus clavier sont DISTINCTS : le focus (fleches) est la
             // bande accent pleine ; le survol est le voile clair des lignes de fichiers.
             int focused = (k == g_cmd_sel);
-            if (focused) { if (r->is_header) g_cmd_sel_cat = r->cat; else g_cmd_sel_action = g_cmdlist[r->cmd].action; }
+            if (focused) {
+                if (r->is_header) g_cmd_sel_cat = r->cat;
+                else { g_cmd_sel_code = r->cmd; if (r->cmd >= 0) g_cmd_sel_action = g_cmdlist[r->cmd].action; }
+            }
             float kcx0 = 0, kcx1 = 0, kcy0 = 0, kcy1 = 0;   // rect de la keycap (clic = rebind)
             float xbx0 = 0, xbx1 = 0, xby0 = 0, xby1 = 0;   // croix d'ANNULATION (capture en cours)
             float rvx0 = 0, rvx1 = 0, rvy0 = 0, rvy1 = 0;   // bouton RETABLIR (binding modifie)
+            float mix0 = 0, mix1 = 0, miy0 = 0, miy1 = 0;   // geste : RETABLIR (1) ou RETIRER (2)
+            int   mic = 0;
             int   kc_bind = -1;                              // commande remappable de la ligne
 
             if (r->is_header) {
@@ -12727,9 +12701,75 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
                 }
                 Color hc = focused ? goa((Color){ 1, 1, 1, 1 }, ao) : goa(th->text_dim, ao);
                 float chx = px + 12.0f * dpi;
-                cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, exp ? ICON_CHEVRON_DOWN : ICON_CHEVRON_RIGHT, chx, y, 14.0f * dpi, rh, 11.0f * dpi, COL(hc), px, y, pw, rh);
-                cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, g_cmdcats[r->cat].icon, chx + 18.0f * dpi, y, ic, rh, ic, COL(hc), px, y, pw, rh);
-                cnt += font_emit_text(&g_small_arena, &g_menu_font, tr(g_cmdcats[r->cat].label_id), chx + 18.0f * dpi + ic + 6.0f * dpi, y + (rh - lh) * 0.5f, COL(hc), px, y, pw, rh);
+                cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, exp ? ICON_CHEVRON_DOWN : ICON_CHEVRON_RIGHT, chx, y, 14.0f * dpi, rh, 11.0f * dpi, COL(hc), px, cly, pw, clh);
+                cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, g_cmdcats[r->cat].icon, chx + 18.0f * dpi, y, ic, rh, ic, COL(hc), px, cly, pw, clh);
+                cnt += font_emit_text(&g_small_arena, &g_menu_font, tr(g_cmdcats[r->cat].label_id), chx + 18.0f * dpi + ic + 6.0f * dpi, y + (rh - lh) * 0.5f, COL(hc), px, cly, pw, clh);
+            } else if (r->cmd < 0) {
+                // Lignes de la categorie Souris : un geste (titre) et sa commande (pilule a droite),
+                // "Ajouter une combinaison..." ; pendant un choix, "Aucune commande".
+                int bk = (r->cmd >= -MOUSEBIND_MAX) ? -1 - r->cmd : -1;
+                if (bk >= g_mousebind_n) bk = -1;   // ligne retiree a l'instant (clic plus haut)
+                if (focused) cnt += push_rect(&g_small_arena, bx0, y + 1.0f, bw0, rh - 2.0f, COL(goa(th->accent, ao)), brnd, sx, listy, sw, listh);
+                else if (hov) {
+                    Color he = th->accent; he.a = 1.0f;
+                    cnt += push_rect(&g_small_arena, bx0, y + 1.0f, bw0, rh - 2.0f, COL(goa(he, ao)), brnd, sx, listy, sw, listh);
+                    cnt += push_rect(&g_small_arena, bx0 + 1.0f, y + 2.0f, bw0 - 2.0f, rh - 4.0f, COL(goa(theme_hover_fill(th), ao)), brnd - 1.0f, sx, listy, sw, listh);
+                }
+                char title[96], pill[96];
+                const char *desc = "";
+                int capture = 0;
+                title[0] = 0; pill[0] = 0;
+                if (bk >= 0) {
+                    const MouseBind *mb = &g_mousebinds[bk];
+                    mousebind_label(mb->gesture, mb->mods, title, sizeof(title));
+                    int ce = cmd_entry_of_id(mb->cmd);
+                    if (ce >= 0) { snprintf(pill, sizeof(pill), "%s", tr(g_cmdlist[ce].label_id)); desc = cmd_desc(&g_cmdlist[ce]); }
+                    else snprintf(pill, sizeof(pill), "%s", mb->cmd[0] ? mb->cmd : tr(STR_MOUSE_NONE));
+                } else if (r->cmd == CMDROW_ADD) {
+                    snprintf(title, sizeof(title), "%s", tr(STR_MOUSE_ADD));
+                    capture = g_mcap;
+                    desc = tr(capture ? STR_MOUSE_PRESS : STR_MOUSE_ADD_DESC);
+                    if (capture) snprintf(pill, sizeof(pill), "\xE2\x80\xA6");
+                } else snprintf(title, sizeof(title), "%s", tr(STR_MOUSE_NONE));
+                Color tt = goa(focused ? (Color){ 1, 1, 1, 1 } : th->text, ao);
+                Color dd = goa(focused ? (Color){ 1, 1, 1, 0.80f } : th->text_faint, ao);
+                float ix = px + 30.0f * dpi;
+                if (g_cmd_dense || !desc[0]) {   // sans description (aucune commande) : titre centre
+                    cnt += font_emit_text(&g_small_arena, &g_menu_font, (g_cmd_dense && capture) ? desc : title, ix, y + (rh - lh) * 0.5f, COL(tt), px, cly, pw, clh);
+                } else {
+                    cnt += font_emit_text(&g_small_arena, &g_menu_font, title, ix, y + 6.0f * dpi, COL(tt), px, cly, pw, clh);
+                    cnt += font_emit_text(&g_small_arena, &g_menu_font, desc, ix, y + 6.0f * dpi + lh + 1.0f * dpi, COL(dd), px, cly, pw, clh);
+                }
+                if (pill[0]) {   // meme pilule que la keycap d'un raccourci ; accent pendant l'attente
+                    float kw = font_text_width(&g_menu_font, pill) + 12.0f * dpi, kh = lh + 4.0f * dpi;
+                    float kx = bx0 + bw0 - kw - 12.0f * dpi, ky = y + (rh - kh) * 0.5f;
+                    Color kb, kf, kt;
+                    if (capture) { kb = goa(th->accent, ao); kf = kb; kt = goa((Color){ 1, 1, 1, 1 }, ao); }
+                    else {
+                        kb = focused ? goa((Color){ 1, 1, 1, 0.85f }, ao) : (Color){ th->text_faint.r, th->text_faint.g, th->text_faint.b, 0.55f * ao };
+                        kf = focused ? goa(th->accent, ao) : goa(th->panel, ao);
+                        kt = focused ? goa((Color){ 1, 1, 1, 1 }, ao) : goa(th->text_dim, ao);
+                    }
+                    cnt += push_rect(&g_small_arena, kx, ky, kw, kh, COL(kb), 4.0f, px, cly, pw, clh);
+                    cnt += push_rect(&g_small_arena, kx + 1.0f, ky + 1.0f, kw - 2.0f, kh - 2.0f, COL(kf), 3.0f, px, cly, pw, clh);
+                    cnt += font_emit_text(&g_small_arena, &g_menu_font, pill, kx + 6.0f * dpi, y + (rh - lh) * 0.5f, COL(kt), px, cly, pw, clh);
+                    // Geste nu detourne de sa commande d'usine : RETABLIR. Combinaison ajoutee : RETIRER.
+                    if (bk >= 0 && bk < MG_COUNT && strcmp(g_mousebinds[bk].cmd, mousebind_default(bk)) != 0) mic = 1;
+                    else if (bk >= MG_COUNT) mic = 2;
+                    if (mic) {
+                        float rs = 16.0f * dpi, rx2 = kx - rs - 8.0f * dpi, ry2 = y + (rh - rs) * 0.5f;
+                        mix0 = rx2; mix1 = rx2 + rs; miy0 = ry2; miy1 = ry2 + rs;
+                        int rhov2 = g_mouse_x >= (int)rx2 && g_mouse_x < (int)(rx2 + rs) &&
+                                    g_mouse_y >= (int)ry2 && g_mouse_y < (int)(ry2 + rs);
+                        Color rc2 = rhov2 ? (focused ? (Color){ 1, 1, 1, 1 } : th->text)
+                                          : (focused ? (Color){ 1, 1, 1, 0.75f } : th->text_dim);
+                        if (mic == 1)
+                            cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, 0xE7A7 /* Undo */,
+                                        rx2, ry2, rs, rs, 13.0f * dpi, COL(goa(rc2, ao)), px, cly, pw, clh);
+                        else
+                            cnt += draw_cross_icon(&g_small_arena, rx2 + rs * 0.5f, ry2 + rs * 0.5f, goa(rc2, ao), px, cly, pw, clh);
+                    }
+                }
             } else {
                 const CmdEntry *e = &g_cmdlist[r->cmd];
                 // Raccourci AFFICHE : celui, VIVANT, de g_commands pour les actions remappables
@@ -12755,10 +12795,10 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
                 Color dd = goa(focused ? (Color){ 1, 1, 1, 0.80f } : th->text_faint, ao);
                 float ix = px + 30.0f * dpi;
                 if (g_cmd_dense) {
-                    cnt += font_emit_text(&g_small_arena, &g_menu_font, tr(e->label_id), ix, y + (rh - lh) * 0.5f, COL(tt), px, y, pw, rh);
+                    cnt += font_emit_text(&g_small_arena, &g_menu_font, tr(e->label_id), ix, y + (rh - lh) * 0.5f, COL(tt), px, cly, pw, clh);
                 } else {
-                    cnt += font_emit_text(&g_small_arena, &g_menu_font, tr(e->label_id), ix, y + 6.0f * dpi, COL(tt), px, y, pw, rh);
-                    cnt += font_emit_text(&g_small_arena, &g_menu_font, cmd_desc(e), ix, y + 6.0f * dpi + lh + 1.0f * dpi, COL(dd), px, y, pw, rh);
+                    cnt += font_emit_text(&g_small_arena, &g_menu_font, tr(e->label_id), ix, y + 6.0f * dpi, COL(tt), px, cly, pw, clh);
+                    cnt += font_emit_text(&g_small_arena, &g_menu_font, cmd_desc(e), ix, y + 6.0f * dpi + lh + 1.0f * dpi, COL(dd), px, cly, pw, clh);
                 }
                 // Keycap du raccourci (a droite). Etats : CAPTURE (pilule accent "Appuyez
                 // sur une touche" + croix rouge d'annulation), CONFLIT (pilule ROUGE +
@@ -12779,16 +12819,16 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
                         kf = focused ? goa(th->accent, ao) : goa(th->panel, ao);   // focus : interieur = l'accent de la bande
                         kt = focused ? goa((Color){ 1, 1, 1, 1 }, ao) : goa(th->text_dim, ao);
                     }
-                    cnt += push_rect(&g_small_arena, kx, ky, kw, kh, COL(kb), 4.0f, px, y, pw, rh);
-                    cnt += push_rect(&g_small_arena, kx + 1.0f, ky + 1.0f, kw - 2.0f, kh - 2.0f, COL(kf), 3.0f, px, y, pw, rh);
-                    cnt += font_emit_text(&g_small_arena, &g_menu_font, sc, kx + 6.0f * dpi, y + (rh - lh) * 0.5f, COL(kt), px, y, pw, rh);
+                    cnt += push_rect(&g_small_arena, kx, ky, kw, kh, COL(kb), 4.0f, px, cly, pw, clh);
+                    cnt += push_rect(&g_small_arena, kx + 1.0f, ky + 1.0f, kw - 2.0f, kh - 2.0f, COL(kf), 3.0f, px, cly, pw, clh);
+                    cnt += font_emit_text(&g_small_arena, &g_menu_font, sc, kx + 6.0f * dpi, y + (rh - lh) * 0.5f, COL(kt), px, cly, pw, clh);
                     if (capturing) {   // croix rouge : ANNULER la capture (binding inchange)
                         float xs = 18.0f * dpi;
                         float xb = kcx1 + 4.0f * dpi, xy2 = y + (rh - xs) * 0.5f;
                         xbx0 = xb; xbx1 = xb + xs; xby0 = xy2; xby1 = xy2 + xs;
-                        cnt += push_rect(&g_small_arena, xb, xy2, xs, xs, COL(goa(red, ao)), 4.0f, px, y, pw, rh);
+                        cnt += push_rect(&g_small_arena, xb, xy2, xs, xs, COL(goa(red, ao)), 4.0f, px, cly, pw, clh);
                         draw_cross_icon(&g_small_arena, xb + xs * 0.5f, xy2 + xs * 0.5f,
-                                        goa((Color){ 1, 1, 1, 1 }, ao), px, y, pw, rh);
+                                        goa((Color){ 1, 1, 1, 1 }, ao), px, cly, pw, clh);
                     }
                     if (bind_i >= 0 && !capturing) {   // binding MODIFIE : bouton "retablir le defaut"
                         int dm, dv;
@@ -12802,7 +12842,7 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
                             Color rc2 = rhov2 ? (focused ? (Color){ 1, 1, 1, 1 } : th->text)
                                               : (focused ? (Color){ 1, 1, 1, 0.75f } : th->text_dim);
                             cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, 0xE7A7 /* Undo */,
-                                        rx2, ry2, rs, rs, 13.0f * dpi, COL(goa(rc2, ao)), px, y, pw, rh);
+                                        rx2, ry2, rs, rs, 13.0f * dpi, COL(goa(rc2, ao)), px, cly, pw, clh);
                         }
                     }
                     if (conflict && g_mouse_x >= (int)kcx0 && g_mouse_x < (int)kcx1 &&
@@ -12823,6 +12863,15 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
             }
             if (hov && g_click) {
                 if (r->is_header) { g_cmd_expanded[r->cat] = !g_cmd_expanded[r->cat]; g_dirty = 1; }
+                else if (r->cmd < 0 && mic && g_mouse_x >= (int)mix0 && g_mouse_x < (int)mix1 &&
+                         g_mouse_y >= (int)miy0 && g_mouse_y < (int)miy1) {
+                    int bk = -1 - r->cmd;
+                    if (mic == 1) snprintf(g_mousebinds[bk].cmd, sizeof(g_mousebinds[bk].cmd), "%s", mousebind_default(bk));
+                    else          mousebind_remove(bk);
+                    settings_mark_dirty();
+                    g_dirty = 1;
+                }
+                else if (r->cmd < 0 || g_mpick >= 0) cmd_row_activate(r->cmd, g_hwnd);   // choix : attribuer
                 else if (kc_bind >= 0 && g_rebind_cmd == kc_bind && xbx1 > xbx0 &&
                          g_mouse_x >= (int)xbx0 && g_mouse_x < (int)xbx1 &&
                          g_mouse_y >= (int)xby0 && g_mouse_y < (int)xby1) {
@@ -12845,7 +12894,7 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
                     g_rebind_cmd = (g_rebind_cmd == kc_bind) ? -1 : kc_bind;   // re-clic = annuler
                     g_dirty = 1;
                 }
-                else              { cmd_run(g_cmdlist[r->cmd].action, g_hwnd); g_cmd_open = 0; g_dirty = 1; }
+                else              cmd_row_activate(r->cmd, g_hwnd);
             }
         }
         y += rh;
@@ -12903,7 +12952,7 @@ enum {
     OPT_CALC_SSD, OPT_CALC_HDD, OPT_CALC_NET, OPT_TOOLTIPS, OPT_CHECKBOXES, OPT_SINGLECLICK,
     OPT_SINGLECLICK_DIRS, OPT_HOVER_SELECT, OPT_HOVER_UNDERLINE, OPT_DBLCLICK_PARENT,
     OPT_OVERSCROLL, OPT_REVERSE_SCROLL, OPT_CHARKEY, OPT_INSPECTOR_LAYOUT, OPT_STARTUP,
-    OPT_NEWTAB, OPT_VIDEO_AUTOPLAY, OPT_GIT_STATUS, OPT_CLEARTYPE, OPT_GREP_MAXSIZE
+    OPT_NEWTAB, OPT_VIDEO_AUTOPLAY, OPT_GIT_STATUS, OPT_CLEARTYPE, OPT_GREP_MAXSIZE, OPT_SBT_FOLLOW
 };
 
 typedef struct {
@@ -12963,6 +13012,7 @@ static const OptRow g_optrows[] = {
 
     // --- Récents ---
     { OPT_SORT_RECENTS, STR_OPTL_SORT_RECENTS, STR_OPTD_SORT_RECENTS, STR_OPTK_SORT_RECENTS, 0, 0, 0, 0, 0 },
+    { OPT_SBT_FOLLOW, STR_OPTL_SBT_FOLLOW, STR_OPTD_SBT_FOLLOW, STR_OPTK_SBT_FOLLOW, 0, 1, 0, 0, 0 },
 
     // --- Taille des dossiers ---
     { OPT_CALC_SIZES, STR_OPTL_CALC_SIZES, STR_OPTD_CALC_SIZES, STR_OPTK_CALC_SIZES, 0, 1, 0, 1, 0 },
@@ -13046,6 +13096,7 @@ static int opt_toggle_state(int id) {
         case OPT_BREADCRUMBS:      return g_breadcrumbs;
         case OPT_SYSSCHEME:        return g_sys_scheme;
         case OPT_COMPACT_PATHS:    return g_compact_paths;
+        case OPT_SBT_FOLLOW:       return g_sb_follow;
         case OPT_CLEARTYPE:        return g_cleartype;
     }
     return 0;
@@ -13240,6 +13291,7 @@ static void opt_activate_id(int id, int dir) {
         case OPT_HOVER_SELECT:     g_hover_select      = !g_hover_select;      settings_mark_dirty(); break;
         case OPT_BREADCRUMBS:      g_breadcrumbs       = !g_breadcrumbs;       settings_mark_dirty(); break;
         case OPT_COMPACT_PATHS:    g_compact_paths = !g_compact_paths;  settings_mark_dirty(); break;
+        case OPT_SBT_FOLLOW:       g_sb_follow = !g_sb_follow;          settings_mark_dirty(); break;
         case OPT_STARTUP: case OPT_CHARKEY: case OPT_NEWTAB: case OPT_INSPECTOR_LAYOUT:   // choix fixes (cycle)
             opt_enum_set(id, (*opt_enum_var(id) + (dir >= 0 ? 1 : OPT_ENUM_N - 1)) % OPT_ENUM_N);
             break;
@@ -14272,34 +14324,6 @@ static float g_dnd_rx, g_dnd_ry, g_dnd_rw, g_dnd_rh;   // rect du panneau cible 
 
 int dnd_resolve_target(int cx, int cy, char *out, int cap) {
     float fx = (float)cx, fy = (float)cy;
-    // 0) La COLONNE DES COLLECTIONS, si elle est ouverte. Elle flotte au-dessus de la liste, donc
-    //    ses lignes gagnent sur les cibles qu'elle recouvre. La colonne est decoupee au PAS,
-    //    demi-gouttieres comprises : il n'y a aucun interstice ou un lacher ne partirait nulle
-    //    part -- ou pire, partirait vers "la ligne la plus proche".
-    if (g_colpanel_open) {
-        float rowh, gap, pitch; colpanel_geom(&rowh, &gap, &pitch);
-        int   rows = col_count() + 1;
-        float px = g_colpanel_x, py = g_colpanel_y, pw = g_colpanel_w;
-        float top = py - gap * 0.5f, bot = py + (float)rows * pitch - gap * 0.5f;
-        if (fx >= px && fx < px + pw && fy >= top && fy < bot) {
-            int k = (int)((fy - top) / pitch);
-            if (k < 0) k = 0; if (k > rows - 1) k = rows - 1;
-            if (k == rows - 1) snprintf(out, (size_t)cap, "%s", "::col:new");
-            else               col_path_for(col_id_at(k), out, cap);
-            g_dnd_rx = px; g_dnd_ry = py + (float)k * pitch; g_dnd_rw = pw; g_dnd_rh = rowh;
-            g_dnd_kind = 5;
-            return 1;
-        }
-        // Ouverte PAR le glissement et le curseur s'en eloigne d'une hauteur de ligne : elle se
-        // referme. La marge est en hauteur de ligne, pas en pixels : elle suit le DPI et la
-        // police au lieu de se deregler au premier changement d'echelle.
-        if (g_colpanel_by_drag) {
-            float zx0 = (px < g_colbtn_x0 ? px : g_colbtn_x0) - rowh;
-            float zx1 = (px + pw > g_colbtn_x1 ? px + pw : g_colbtn_x1) + rowh;
-            float zy0 = g_colbtn_y0 - rowh, zy1 = bot + rowh;
-            if (fx < zx0 || fx >= zx1 || fy < zy0 || fy >= zy1) { g_colpanel_open = 0; g_colpanel_by_drag = 0; }
-        }
-    }
     // 1) Cibles FINES enregistrees par la derniere frame (lignes de dossiers, sidebar,
     //    onglets, segments du fil d'Ariane) : prioritaires sur le panneau entier.
     for (int i = 0; i < g_dnd_rects_n; i++) {
@@ -14308,15 +14332,6 @@ int dnd_resolve_target(int cx, int cy, char *out, int cap) {
         snprintf(out, (size_t)cap, "%s", r->path);
         g_dnd_rx = r->x; g_dnd_ry = r->y; g_dnd_rw = r->w; g_dnd_rh = r->h;
         g_dnd_kind = r->kind;
-        // Le BOUTON des collections : y entrer ouvre la colonne, D'UN COUP et a sa taille
-        // finale. Rien n'anime ni ne bouge sous le curseur pendant un glissement : le rate
-        // classique est de relacher pendant que la cible finit d'apparaitre.
-        if (strcmp(r->path, "::colbtn") == 0) {
-            g_colbtn_x0 = r->x; g_colbtn_x1 = r->x + r->w;
-            g_colbtn_y0 = r->y; g_colbtn_y1 = r->y + r->h;
-            if (!g_colpanel_open) { g_colpanel_open = 1; g_colpanel_by_drag = 1; g_colname_id = -1; }
-            colpanel_place();
-        }
         return 1;
     }
     // 2) Repli : le dossier du panneau sous la souris.
@@ -14428,11 +14443,6 @@ void dnd_drag_end(int dropped) {
     }
     g_drag_springs = 0; g_drag_leafnav = NULL; g_drag_home[0] = 0;
     g_spring_cand[0] = 0; g_spring_frac = 0.0f;
-    // La colonne ouverte par ce glissement se referme avec lui -- sauf si un depot vient d'y
-    // laisser sa marque (elle se refermera apres) ou d'y ouvrir un nommage.
-    if (g_colpanel_by_drag && g_col_flash_id < 0 && g_colname_id < 0) {
-        g_colpanel_open = 0; g_colpanel_by_drag = 0;
-    }
 }
 
 // Depot sur une collection (hook appele par dragdrop.c, thread UI, hors emission).
@@ -14443,12 +14453,8 @@ void dnd_drop_collection(const char *dest, const char *const *paths, int n) {
     for (int i = 0; i < n; i++) if (paths[i] && paths[i][0]) col_add(id, paths[i]);
     settings_mark_dirty();
     if (fresh) {
-        // Creee par le depot : le nom s'ouvre en edition, valeur par defaut selectionnee. La
-        // colonne cesse d'appartenir au glissement, sinon sa fin la refermerait sous le champ.
-        g_colpanel_open = 1; g_colpanel_by_drag = 0;
-        g_colname_id = id;
-        snprintf(g_colname_buf, sizeof(g_colname_buf), "%s", col_name(id));
-        ef_select_all(&g_colname_ef, g_colname_buf);
+        // Creee par le depot : le nom s'ouvre en edition, valeur par defaut selectionnee.
+        colname_begin(id);
     } else {
         g_col_flash_id = id; g_col_flash_t0 = now_ms();
     }
@@ -14563,6 +14569,148 @@ static TfHdr tfpop_hdr(float px, float py, float pw) {
     return g;
 }
 
+// L'AUTRE panneau : le dernier autre focalise, sinon le premier venu. NULL s'il n'y en a qu'un.
+static PaneNode *other_leaf(void) {
+    if (g_prev_leaf && g_prev_leaf->used && g_prev_leaf->kind == NODE_LEAF &&
+        g_prev_leaf != g_focus_leaf && g_prev_leaf->ntabs > 0) return g_prev_leaf;
+    for (int i = 0; i < MAX_NODES; i++)
+        if (g_nodes[i].used && g_nodes[i].kind == NODE_LEAF && &g_nodes[i] != g_focus_leaf &&
+            g_nodes[i].ntabs > 0) return &g_nodes[i];
+    return NULL;
+}
+
+// --- Arbre de la barre laterale : les dossiers sous les lecteurs (etat et listes : app/tree.c) ---
+static char g_sb_other_path[1024];   // Ctrl+clic : a ouvrir dans l'AUTRE panneau (differe, cf. render_frame)
+static int  g_sbt_reveal;            // on vient d'arriver dans un dossier : amener sa ligne a l'ecran
+static ULONGLONG g_sb_nav_quiet;     // navigation lancee D'UN CLIC dans la barre : elle ne defile pas
+#define SBT_CHEV_GAP (5.0f * g_dpi_scale)   // ecart chevron | icone
+
+// Teinte des chevrons de l'arbre : le texte attenue, plus clair que text_faint -- sur un theme
+// sombre, celui-ci se perdait dans le fond.
+static Color sbt_chev_color(const Theme *th) { Color c = th->text; c.a = 0.55f; return c; }
+static ULONGLONG g_sbt_reveal_t;     // ... depuis cet instant
+
+typedef struct {
+    const Theme *th;
+    float sx, sw, sb_r;        // geometrie des lignes de la barre
+    float tx0, ind;            // x de l'icone d'un lecteur ; decalage par niveau
+    float row_h, ic;
+    float cx, cy, cw, ch;      // clip de la barre
+    Color fill, edge, white;   // survol
+} SbtCtx;
+
+static int sbt_kid_shown(const SbtKid *k) {
+    return !((k->hidden && !g_show_hidden) || (k->system && !g_show_system));
+}
+// Enfants AFFICHES d'une branche ouverte (sans les caches), -1 tant qu'elle n'est pas lue.
+static int sbt_visible_kids(const char *path, int *slow) {
+    const SbtKid *kids;
+    int n = sbt_kids(path, &kids, slow);
+    if (n < 0) return -1;
+    int v = 0;
+    for (int i = 0; i < n; i++) v += sbt_kid_shown(&kids[i]);
+    return v;
+}
+// Chevron d'une branche ; rouet si sa premiere lecture traine.
+static int sbt_chevron(const SbtCtx *k, float x, float y, float w, float h, int open, int slow, Color c) {
+    if (slow) {
+        g_dirty = 1;   // le rouet tourne
+        return push_spinner(&g_frame_arena, x + w * 0.5f, y + h * 0.5f, 4.5f * g_dpi_scale, c,
+                            (unsigned)GetTickCount64(), k->cx, k->cy, k->cw, k->ch);
+    }
+    return font_emit_icon_sized(&g_frame_arena, &g_font, open ? ICON_CHEVRON_DOWN : ICON_CHEVRON_RIGHT,
+                                x, y, w, h, 10.0f * g_dpi_scale, COL(c), k->cx, k->cy, k->cw, k->ch);
+}
+// Clic sur une branche (ou un lecteur) : y aller ; Ctrl = dans l'autre panneau ; milieu = nouvel onglet.
+static void sbt_click(const char *path, int on_chev) {
+    if (on_chev && (g_click || g_dblclick)) { sbt_toggle(path); settings_mark_dirty(); g_dirty = 1; }
+    else if (g_click) {
+        if (g_click_ctrl) snprintf(g_sb_other_path, sizeof(g_sb_other_path), "%s", path);
+        else {
+            snprintf(g_nav_path,    sizeof(g_nav_path),    "%s", path);
+            snprintf(g_sb_sel_path, sizeof(g_sb_sel_path), "%s", path);
+        }
+    }
+    if (g_mclick) { mclick_open_bg(P, path, 1); g_mclick = 0; }
+}
+
+static int sbt_row(const SbtCtx *k, const SbtKid *kd, const char *kp, int depth, float sy,
+                   int open, int nvis, int slow) {
+    const Theme *th = k->th;
+    int cnt = 0;
+    float rh = k->row_h, icx = k->tx0 + (float)depth * k->ind, chx = icx - k->ind - SBT_CHEV_GAP;
+    int hov = g_mouse_x >= g_sb_x && g_mouse_x < k->sb_r &&
+              g_mouse_y >= sy && g_mouse_y < sy + rh && !fc_hover_blocked();
+    if (hov) g_hover_link = 1;
+    int selected = g_sb_sel_path[0] && sbt_path_eq(g_sb_sel_path, kp);
+    if (selected) {
+        cnt += push_rect(&g_frame_arena, k->sx, sy, k->sw, rh, COL(th->accent_dim), 6, k->cx, k->cy, k->cw, k->ch);
+    } else if (hov) {
+        cnt += push_rect(&g_frame_arena, k->sx, sy, k->sw, rh, COL(k->edge), 6.0f, k->cx, k->cy, k->cw, k->ch);
+        cnt += push_rect(&g_frame_arena, k->sx + 1.0f, sy + 1.0f, k->sw - 2.0f, rh - 2.0f, COL(k->fill), 5.0f,
+                         k->cx, k->cy, k->cw, k->ch);
+    } else if (sbt_path_eq(kp, P->dir)) {   // dossier courant : le gris neutre des emplacements
+        Color cur = { th->sidebar.r + (th->text.r - th->sidebar.r) * 0.13f,
+                      th->sidebar.g + (th->text.g - th->sidebar.g) * 0.13f,
+                      th->sidebar.b + (th->text.b - th->sidebar.b) * 0.13f, 1.0f };
+        cnt += push_rect(&g_frame_arena, k->sx, sy, k->sw, rh, COL(cur), 6, k->cx, k->cy, k->cw, k->ch);
+    }
+    // Chevron : une branche qu'on sait sans sous-dossier (sondee, ou lue et vide) n'en a pas.
+    int has = open ? (nvis != 0)
+                   : (kd->sub == 0 || kd->sub == 1 || (kd->sub == 2 && (g_show_hidden || g_show_system)));
+    Color fg = (hov && !selected) ? k->white : th->text;
+    Color cf = (hov && !selected) ? k->white : sbt_chev_color(th);
+    if (has) cnt += sbt_chevron(k, chx, sy, k->ind, rh, open, open && slow, cf);
+    float u0, v0, u1, v1;
+    if (kd->inarc) icons_get_folder(&u0, &v0, &u1, &v1);       // chemin virtuel : le shell n'en sait rien
+    else           icons_get_path_lazy(kp, !kd->arc, &u0, &v0, &u1, &v1);   // jamais d'I/O a chaque image
+    cnt += push_icon(&g_frame_arena, icx, sy + (rh - k->ic) * 0.5f, k->ic, u0, v0, u1, v1, k->cx, k->cy, k->cw, k->ch);
+    float lx = icx + k->ic + 6.0f;
+    char lb[256];
+    const char *shown = sb_label(lb, sizeof(lb), kd->name, lx, k->sx + k->sw, SB_RES_NONE);
+    font_emit_text(&g_small_arena, &g_menu_font, shown, lx, sy + (rh - g_menu_font.line_height) * 0.5f,
+                   COL(fg), k->cx, k->cy, k->cw, k->ch);
+    if (hov && strcmp(shown, kd->name) != 0 && tooltip_hover(kp, k->sx + k->sw + 8.0f, sy, TT_BELOW))
+        tooltip_row("", kp);   // nom abrege : en entier dans l'infobulle
+    dnd_reg_rect(k->sx, sy, k->sw, rh, 1, kp);   // une branche = cible du glisser-deposer
+    if (hov) sbt_click(kp, has && g_mouse_x >= chx && g_mouse_x < chx + k->ind);
+    return cnt;
+}
+
+// Les enfants de `path` (deplie), recursivement. Les lignes hors de la barre ne sont pas
+// dessinees ; on ne descend que dans les branches ouvertes.
+static int emit_sbtree(const SbtCtx *k, const char *path, int depth, float *psy) {
+    const SbtKid *kids;
+    int n = sbt_kids(path, &kids, NULL);
+    if (n <= 0) return 0;
+    int cnt = 0;
+    int deeper = sbt_open_under(path);   // sinon inutile de demander l'etat de chaque enfant
+    for (int i = 0; i < n; i++) {
+        const SbtKid *kd = &kids[i];
+        if (!sbt_kid_shown(kd)) continue;
+        float sy = *psy;
+        int vis = sy + k->row_h > k->cy && sy < k->cy + k->ch;
+        if (!vis && !deeper && !g_sbt_reveal) { *psy += k->row_h; continue; }
+        char kp[1024];
+        sbt_join(path, kd->name, kp, (int)sizeof(kp));
+        if (g_sbt_reveal && sbt_path_eq(kp, P->dir)) {
+            // Arrivee dans un dossier : sa ligne vient a l'ecran si elle n'y est pas. Tant que des
+            // branches arrivent encore (lues en fond), elles peuvent la repousser : on la suit
+            // jusqu'a ce que tout soit la -- au plus 3 s, la barre ne doit pas lutter contre la molette.
+            float top = sy + g_sb_scroll - k->cy;
+            float ns  = scroll_reveal(g_sb_scroll, k->ch, top, k->row_h);
+            if (ns != g_sb_scroll) { g_sb_scroll = ns; g_dirty = 1; }
+            if (!sbt_loading() || GetTickCount64() - g_sbt_reveal_t > 3000) g_sbt_reveal = 0;
+        }
+        int open = deeper ? sbt_is_open(kp) : SBT_CLOSED;
+        int slow = 0, nvis = open ? sbt_visible_kids(kp, &slow) : -1;
+        if (vis) cnt += sbt_row(k, kd, kp, depth, sy, open, nvis, slow);
+        *psy += k->row_h;
+        if (open) cnt += emit_sbtree(k, kp, depth + 1, psy);
+    }
+    return cnt;
+}
+
 static Shape *build_frame_ui(int w, int h, int *out_count) {
     g_dnd_rects_n = 0; g_dnd_views_n = 0;   // cibles fines du drag : re-enregistrees par CETTE frame
     ui_frame_begin();              // kit : arenes videes, survols (lien, texte) et champ modal oublies
@@ -14589,7 +14737,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         (g_colpop_open && mouse_over_colmenu()) ||
         (g_lockpop_open && mouse_over_lockpop()) ||
         (g_histpop_open && mouse_over_histpop()) ||
-        (g_colpanel_open && mouse_over_colpanel())) { g_mouse_x = -10000; g_mouse_y = -10000; }
+        (g_colrm_open && mouse_over_colrm())) { g_mouse_x = -10000; g_mouse_y = -10000; }
 
     // Creation d'entree demandee au clavier (Ctrl+Maj+N).
     if (g_new_request) { int d = g_new_request; g_new_request = 0; create_new_entry(d == 1); }
@@ -14599,10 +14747,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // Collections : creer, supprimer, ranger, ouvrir. Rien de tout ca ne peut se faire pendant
     // l'emission -- creer une collection remue la liste que le panneau est en train de dessiner,
     // et naviguer remplace le listing sous les lignes qu'on parcourt.
-    // Le menu a demande une collection NEUVE : on ouvre le panneau et on enchaine sur la
-    // creation. Le drapeau reste pose -- c'est la creation, juste dessous, qui le lit pour
-    // savoir qu'il faut y ranger la selection, et qui l'efface ensuite.
-    if (g_col_new_from_sel && !g_col_create_req) { g_colpanel_open = 1; g_col_create_req = 1; }
+    // Le menu a demande une collection NEUVE : on enchaine sur la creation. Le drapeau reste
+    // pose -- c'est la creation, juste dessous, qui le lit pour savoir qu'il faut y ranger la
+    // selection, et qui l'efface ensuite.
+    if (g_col_new_from_sel && !g_col_create_req) g_col_create_req = 1;
     if (g_col_create_req) {
         g_col_create_req = 0;
         int id = col_create(tr(STR_COL_NEWNAME));
@@ -14617,9 +14765,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 if (sn > 0) for (int i = 0; i < sn; i++) col_add(id, sel[i]);
                 else if (g_menu_path[0])                 col_add(id, g_menu_path);
             }
-            g_colname_id = id;
-            snprintf(g_colname_buf, sizeof(g_colname_buf), "%s", col_name(id));
-            ef_select_all(&g_colname_ef, g_colname_buf);
+            colname_begin(id);
             settings_mark_dirty();
         }
         g_col_new_from_sel = 0;
@@ -14670,12 +14816,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     if (g_copyother_req) {
         int mv = (g_copyother_req == 2);
         g_copyother_req = 0;
-        PaneNode *dst = (g_prev_leaf && g_prev_leaf->used && g_prev_leaf->kind == NODE_LEAF &&
-                         g_prev_leaf != g_focus_leaf && g_prev_leaf->ntabs > 0) ? g_prev_leaf : NULL;
-        if (!dst)
-            for (int i = 0; i < MAX_NODES; i++)
-                if (g_nodes[i].used && g_nodes[i].kind == NODE_LEAF && &g_nodes[i] != g_focus_leaf &&
-                    g_nodes[i].ntabs > 0) { dst = &g_nodes[i]; break; }
+        PaneNode *dst = other_leaf();
         int fr3 = (i18n_get_lang() == LANG_FR);
         if (!dst) {
             toast(fr3 ? "Aucun autre panneau" : "No other panel");
@@ -15030,6 +15171,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     //  palette / les Options plus tard. Evite le mini-popup parasite de selection de langue.)
 
     {
+        int sb_nav_before = g_nav_path[0] || g_sb_other_path[0];   // une navigation lancee par la barre ?
         int np; const Place *pl = places_list(&np);
         // Emplacement courant : on grise l'entree dont le chemin est le PREFIXE LE PLUS LONG de
         // P->dir (une seule, la plus precise) -> le gris reste tant qu'on est DANS ce lieu (ex: C:).
@@ -15045,6 +15187,40 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             if (c != 0 && c != '\\') continue;                // doit finir la, ou continuer par un separateur
             if (lp > cur_len) { cur_len = lp; cur_idx = i; }
         }
+        // Arbre des lecteurs : adopter les listes arrivees, puis suivre le dossier courant (son
+        // chemin se deplie, ce que la navigation avait ouvert ailleurs se replie).
+        sbt_pump();
+        const char *sb_root = NULL;
+        int sb_drives_shown = 0;
+        {
+            int hdr2 = -1, first = 1;
+            for (int i = 0; i < np; i++) {
+                const Place *e = &pl[i];
+                if (e->is_header) { hdr2 = e->section; continue; }
+                if (!e->is_drive) continue;
+                if (first) {
+                    first = 0;
+                    sb_drives_shown = !g_thispc_collapsed && !(hdr2 >= 0 && hdr2 < 8 && g_sb_collapsed[hdr2]);
+                }
+                if (!sb_root && sbt_path_under(P->dir, e->path)) sb_root = e->path;
+            }
+        }
+        // Un EMPLACEMENT (Documents, Bureau...) represente deja ce dossier : c'est lui qu'on
+        // marque, et l'arbre ne bouge pas. Sinon un clic sur "Documents" deroulait tout depuis
+        // "Ce PC" jusqu'a C:\Users\...\Documents, et la barre partait avec.
+        if (sb_root && !(cur_idx >= 0 && pl[cur_idx].is_drive)) sb_root = NULL;
+        // Suivi coupe (defaut) : rien ne s'ouvre seul, et ce qu'il avait ouvert se replie.
+        if (sbt_follow(g_sb_follow ? sb_root : NULL, P->dir) && g_sb_follow) {
+            // Venu d'un clic dans la barre : on la regardait, elle ne defile pas sous les yeux.
+            ULONGLONG now = GetTickCount64();
+            int quiet = g_sb_nav_quiet && now - g_sb_nav_quiet < 3000;
+            g_sb_nav_quiet = 0;
+            if (!quiet) { g_sbt_reveal = 1; g_sbt_reveal_t = now; }
+        }
+        // Le dossier courant a sa ligne dans l'arbre : c'est elle qu'on marque, pas l'emplacement
+        // qui le contient -- deux lignes grises pour un seul endroit.
+        if (sb_drives_shown && sbt_reveals(sb_root, P->dir)) cur_idx = -1;
+        else g_sbt_reveal = 0;   // ligne invisible (branche repliee, section fermee) : rien a amener
         // Les lignes s'arretent AVANT la gouttiere de la barre de defilement quand elle est la,
         // comme dans les autres listes : posee par-dessus, elle captait les clics de la
         // corbeille des marque-pages et des chevrons de section (choix user). Le survol
@@ -15072,6 +15248,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         // applique par site selon l'etat de survol). Les icones en couleur restent colorees.
         Color sb_fill = th->accent;
         Color sb_edge = th->accent;
+        SbtCtx sbk = { th, sx, sw, sb_r, sx + 6.0f + sb_indent, 16.0f * g_dpi_scale, row_h, ic,
+                       scx, scy, scw, sch, sb_fill, sb_edge, white_t };
 
         // === Section "Recents" : dossiers recemment ouverts, tout en HAUT (au-dessus des
         // marque-pages). Repliable via g_recents_collapsed. ===
@@ -15225,6 +15403,132 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             }
         }
 
+        // === Section "Collections" : des ensembles d'elements ranges a la main, sous les
+        // marque-pages (les deux sections que l'utilisateur remplit lui-meme). Une ligne par
+        // collection, son nombre d'elements a droite, "Nouvelle collection..." en bas. Les lignes
+        // sont des cibles de depot : y lacher des fichiers les range ; sur "Nouvelle
+        // collection...", ils en forment une nouvelle. Repliable via g_cols_collapsed. ===
+        {
+            float chrh = g_font.line_height + 4.0f;
+            int   ncol = col_count();
+            int chov = g_mouse_x >= sidebar->x && g_mouse_x < sb_r &&
+                       g_mouse_y >= sy && g_mouse_y < sy + chrh && !fc_hover_blocked();
+            if (chov) {
+                g_hover_link = 1;
+                float t = 1.0f, rr = 6.0f;
+                count += push_rect(&g_frame_arena, sx, sy, sw, chrh, COL(sb_edge), rr, scx, scy, scw, sch);
+                count += push_rect(&g_frame_arena, sx + t, sy + t, sw - 2.0f * t, chrh - 2.0f * t, COL(sb_fill), rr - t, scx, scy, scw, sch);
+            }
+            Color chc = chov ? white_t : th->text_faint;
+            if (!chov && ncol == 0) chc.a = 0.45f;   // aucune collection -> grise, comme les marque-pages
+            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_COLLECTION,
+                        sx + 6, sy, ic, chrh, ic, COL(chc), scx, scy, scw, sch);
+            font_emit_text(&g_small_arena, &g_menu_font, tr(STR_COL_TITLE), sx + 6 + ic + 6,
+                           sy + (chrh - g_menu_font.line_height) * 0.5f, COL(chc), scx, scy, scw, sch);
+            count += font_emit_icon_sized(&g_frame_arena, &g_font,
+                        g_cols_collapsed ? ICON_CHEVRON_RIGHT : ICON_CHEVRON_DOWN,
+                        sx + sw - 22.0f * g_dpi_scale, sy, 18.0f * g_dpi_scale, chrh, 11.0f * g_dpi_scale, COL(chc), scx, scy, scw, sch);
+            if (chov && (g_click || g_dblclick)) g_cols_collapsed = !g_cols_collapsed;
+            sy += chrh;
+            int name_hit = 0;   // le clic tombe-t-il sur le champ de nommage ?
+            if (!g_cols_collapsed) {
+                int    cur      = col_path_id(P->dir);
+                double flash_el = (g_col_flash_id >= 0) ? (now_ms() - g_col_flash_t0) : 1e9;
+                if (g_col_flash_id >= 0) { if (flash_el >= COL_FLASH_MS) g_col_flash_id = -1; else g_dirty = 1; }
+                for (int ci = 0; ci <= ncol; ci++) {
+                    int  last = (ci == ncol);   // "Nouvelle collection..."
+                    int  id   = last ? -1 : col_id_at(ci);
+                    int  naming = !last && id == g_colname_id;
+                    char cpath[64];
+                    if (last) snprintf(cpath, sizeof(cpath), "%s", "::col:new");
+                    else      col_path_for(id, cpath, sizeof(cpath));
+                    int rhov = g_mouse_x >= sidebar->x && g_mouse_x < sb_r &&
+                               g_mouse_y >= sy && g_mouse_y < sy + row_h && !fc_hover_blocked();
+                    float trx = sx + sw - 22.0f * g_dpi_scale;
+                    int on_trash = rhov && !last && !naming &&
+                                   g_mouse_x >= trx && g_mouse_x < trx + 18.0f * g_dpi_scale;
+                    // ALLUMEE : survolee, ou visee par le menu du clic droit encore ouvert -- on
+                    // voit sur quelle collection le menu va agir, meme une fois la souris dessus.
+                    int lit = !naming && (rhov || (g_colrm_open && g_colrm_id == id));
+                    if (lit) {
+                        if (rhov) g_hover_link = 1;
+                        float t = 1.0f, rr = 6.0f;
+                        count += push_rect(&g_frame_arena, sx, sy, sw, row_h, COL(sb_edge), rr, scx, scy, scw, sch);
+                        count += push_rect(&g_frame_arena, sx + t, sy + t, sw - 2.0f * t, row_h - 2.0f * t, COL(sb_fill), rr - t, scx, scy, scw, sch);
+                    } else if (id >= 0 && id == cur) {   // la collection ouverte : le gris des emplacements
+                        Color cg = { th->sidebar.r + (th->text.r - th->sidebar.r) * 0.13f,
+                                     th->sidebar.g + (th->text.g - th->sidebar.g) * 0.13f,
+                                     th->sidebar.b + (th->text.b - th->sidebar.b) * 0.13f, 1.0f };
+                        count += push_rect(&g_frame_arena, sx, sy, sw, row_h, COL(cg), 6, scx, scy, scw, sch);
+                    }
+                    if (id >= 0 && id == g_col_flash_id) {   // un depot vient d'y arriver
+                        Color fc = th->accent; fc.a = 0.55f * (float)(1.0 - flash_el / COL_FLASH_MS);
+                        count += push_rect(&g_frame_arena, sx, sy, sw, row_h, COL(fc), 6, scx, scy, scw, sch);
+                    }
+                    float ctx = sx + 6 + sb_indent;
+                    Color icc = lit ? white_t : th->text_dim;
+                    count += font_emit_icon_sized(&g_frame_arena, &g_font, last ? ICON_ADD : ICON_COLLECTION,
+                                ctx, sy, ic, row_h, last ? ic * 0.8f : ic, COL(icc), scx, scy, scw, sch);
+                    float lx = ctx + ic + 6, ly = sy + (row_h - g_menu_font.line_height) * 0.5f;
+                    if (naming) {
+                        // Nommage sur place : le champ occupe la ligne, rien d'autre ne s'y passe.
+                        int fcnt = 0;
+                        float fw = sx + sw - 4.0f * g_dpi_scale - (lx - 4.0f * g_dpi_scale);
+                        field_frame(&g_small_arena, th, lx - 4.0f * g_dpi_scale, sy + 3.0f * g_dpi_scale, fw,
+                                    row_h - 6.0f * g_dpi_scale, 1, 1.0f, scx, scy, scw, sch, &fcnt);
+                        field_text(&g_small_arena, &g_menu_font, th, &g_colname_ef, g_colname_buf, NULL,
+                                   lx, ly, fw - 8.0f * g_dpi_scale, g_menu_font.line_height,
+                                   FIELD_FOCUS, 1.0f, scx, scy, scw, sch, &fcnt);
+                        name_hit = rhov;
+                    } else {
+                        char clb[256], cnt[16] = "";
+                        const char *cname = last ? tr(STR_COL_NEW) : col_name(id);
+                        char cfull[96];
+                        snprintf(cfull, sizeof(cfull), last ? "%s\xE2\x80\xA6" : "%s", cname);
+                        float cw = 0.0f;
+                        if (!last) {
+                            snprintf(cnt, sizeof(cnt), "%d", col_item_count(id));
+                            cw = font_text_width(&g_menu_font, cnt) + 8.0f * g_dpi_scale;
+                        }
+                        const char *shown = sb_label(clb, sizeof(clb), cfull, lx, sx + sw - cw, SB_RES_NONE);
+                        Color lc = lit ? white_t : (last ? th->text_dim : th->text);
+                        font_emit_text(&g_small_arena, &g_menu_font, shown, lx, ly, COL(lc), scx, scy, scw, sch);
+                        Color cntc = th->text_faint;
+                        if (lit) cntc = (Color){ 1.0f, 1.0f, 1.0f, 0.75f };   // lisible sur le bleu
+                        if (!last && !rhov)   // le compte cede la place a la corbeille au survol
+                            font_emit_text(&g_small_arena, &g_menu_font, cnt, sx + sw - cw + 2.0f * g_dpi_scale, ly,
+                                           COL(cntc), scx, scy, scw, sch);
+                        if (rhov && !last) {
+                            Color tcol = on_trash ? white_t : (Color){ 1.0f, 1.0f, 1.0f, 0.65f };
+                            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_TRASH, trx, sy, 18.0f * g_dpi_scale,
+                                        row_h, 13.0f * g_dpi_scale, COL(tcol), scx, scy, scw, sch);
+                        }
+                        if (rhov && !on_trash && strcmp(shown, cfull) != 0 &&
+                            tooltip_hover(cpath, sx + sw + 8.0f, sy, TT_BELOW))
+                            tooltip_row("", cfull);   // nom abrege : en entier
+                    }
+                    dnd_reg_rect(sx, sy, sw, row_h, 1, cpath);   // cible de depot
+                    if (rhov && !naming) {
+                        if (g_click) {
+                            if (last)          g_col_create_req = 1;
+                            else if (on_trash) g_col_delete_req = id;
+                            else               g_col_nav_req    = id;
+                        }
+                        if (g_rclick && !last) {
+                            g_colrm_open = 1; g_colrm_id = id;
+                            g_colrm_x = (float)g_mouse_x; g_colrm_y = (float)g_mouse_y;
+                            g_rclick = 0;
+                        }
+                        if (g_mclick && !last) { mclick_open_bg(P, cpath, 1); g_mclick = 0; }
+                    }
+                    sy += row_h;
+                }
+            }
+            // Nommage en cours et clic AILLEURS : le nom tape est VALIDE. On vient de creer ou de
+            // renommer la collection ; perdre la saisie pour un clic a cote serait perdre le geste.
+            if (g_colname_id >= 0 && (g_click || g_rclick || g_mclick) && !name_hit) colname_commit();
+        }
+
         int hdr_idx = -1;
         for (int i = 0; i < np; i++) {
             const Place *e = &pl[i];
@@ -15319,6 +15623,16 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                                 sx + sw - 22.0f * g_dpi_scale, sy, 18.0f * g_dpi_scale, rh, 11.0f * g_dpi_scale, COL((hov && !selected) ? white_t : th->text_faint), scx, scy, scw, sch);
                 if (on_chevron && (g_click || g_dblclick))   // double-clic = 2 bascules (2 clics separes)
                     g_thispc_collapsed = !g_thispc_collapsed;
+                // LECTEUR : chevron a GAUCHE, dans le retrait sous "Ce PC" -- c'est la racine de
+                // son arbre de dossiers, comme dans le volet de l'Explorateur.
+                int dopen = e->is_drive ? sbt_is_open(e->path) : SBT_CLOSED;
+                int dslow = 0, dvis = dopen ? sbt_visible_kids(e->path, &dslow) : -1;
+                int dhas  = e->is_drive && dvis != 0;
+                float dchx = sx + 6.0f + sb_indent - sbk.ind - SBT_CHEV_GAP;
+                int on_dchev = dhas && hov && g_mouse_x >= dchx && g_mouse_x < dchx + sbk.ind;
+                if (dhas)
+                    count += sbt_chevron(&sbk, dchx, sy + (row_h - ic) * 0.5f + DRIVE_LINE_DROP, sbk.ind, ic,
+                                         dopen, dopen && dslow, (hov && !selected) ? white_t : sbt_chev_color(th));
                 // Poubelle sur les emplacements SAISIS : ils sont a nous, donc retirables.
                 // Les partages decouverts n'en ont pas -- les retirer n'aurait aucun sens,
                 // l'enumeration suivante les ramenerait.
@@ -15331,6 +15645,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                                 nl_trx, sy, 18.0f * g_dpi_scale, row_h, 13.0f * g_dpi_scale, COL(tcol), scx, scy, scw, sch);
                 }
                 if (on_chevron && (g_click || g_dblclick)) { /* deja traite */ }
+                else if (hov && e->is_drive) sbt_click(e->path, on_dchev);
                 else if (hov && g_click && on_nltrash) {
                     netloc_remove(e->netloc_idx);
                     places_network_refresh(); settings_mark_dirty();
@@ -15399,9 +15714,11 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
                 }
                 sy += rh;
+                if (dopen) count += emit_sbtree(&sbk, e->path, 1, &sy);
             }
         }
         sb_sy_end = sy;   // bas atteint par le contenu (encore decale du defilement)
+        if (!sb_nav_before && (g_nav_path[0] || g_sb_other_path[0])) g_sb_nav_quiet = GetTickCount64();
     }
 
     // --- Defilement de la barre laterale : bornage et barre ---
@@ -16253,7 +16570,6 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // verrait qu'un curseur teleporte hors ecran et ne reagirait a rien.
     count += draw_lockpop(th, w, h);
     count += draw_histpop(th, w, h);
-    count += draw_colpanel(th, w, h);
     count += draw_grepop(th, w, h);
 
     // Dropdown du fil d'Ariane : bande petite police, au-dessus du contenu.
@@ -16273,6 +16589,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     draw_cmd_popup(th, w, h);   // palette de commandes (meme bande/police)
     draw_options_popup(th, w, h);   // reglages persistants (hamburger -> Options, Ctrl+,)
     draw_tabmenu(th, w, h);         // menu contextuel des onglets (clic droit sur la bande)
+    draw_colrm(th, w, h);           // menu du clic droit sur une collection de la barre
     draw_rdropmenu(th, w, h);       // menu du drag droit (Copier ici / Deplacer ici / Annuler)
     draw_colmenu(th, w, h);         // menu clic-droit d'un en-tete de colonne
 
@@ -16811,6 +17128,7 @@ static void watcher_drain(void) {
             if (flost) thumbs_invalidate_dir(changed[c]);   // detail perdu : on repasse large
             if (flost) inspector_file_changed(changed[c]);   // detail perdu : tout le dossier
             nameindex_notify_dir(changed[c]);   // index global : reconcilier ce dossier
+            sbt_dir_changed(changed[c]);        // arbre de la barre : relire cette branche
             for (int i = 0; i < MAX_TABS; i++)
                 if (g_tab_used[i] && strcmp(g_tabs[i].dir, changed[c]) == 0) refresh_request(i);
         }
@@ -17258,6 +17576,14 @@ static void render_frame(HWND hwnd) {
     // Navigation demandee : on lance juste un scan en arriere-plan (non bloquant).
     // L'ancienne liste reste affichee jusqu'a l'arrivee du resultat (WM_APP).
     // Une seule navigation par frame (priorite : historique > remonter > entrer > chemin).
+    // Ctrl+clic dans l'arbre de la barre : l'AUTRE panneau prend le focus et y va. Seul, le
+    // panneau courant fait l'affaire -- le geste reste un clic, pas une impasse.
+    if (g_sb_other_path[0]) {
+        PaneNode *dst = other_leaf();
+        if (dst) focus_leaf_set(dst);
+        snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_sb_other_path);
+        g_sb_other_path[0] = 0;
+    }
     if (g_nav_back) {
         g_nav_back = 0;
         navigate_back();
@@ -17509,13 +17835,6 @@ static void fc_menu_close(void)     { g_menu_open = 0; shellmenu_free(); }
 // Un choix deja fait (g_rdrop_do) attend la frame suivante pour s'executer : ne pas l'annuler.
 static void fc_rdrop_close(void)    { if (g_rdrop_do < 0) dnd_rdrop_finish(0); }
 static void fc_opt_close(void)      { g_opt_open = 0; g_opt_drop = -1; }
-// Un nommage en cours est VALIDE en sortant plutot qu'abandonne : on vient de creer la
-// collection, la perdre parce qu'on a clique a cote serait perdre le geste entier.
-static void fc_colpanel_close(void) {
-    if (g_colname_id >= 0) { col_set_name(g_colname_id, g_colname_buf); settings_mark_dirty(); }
-    g_colname_id = -1;
-    g_colpanel_open = 0;
-}
 static void fc_bm_confirm_close(void) { g_bm_confirm = 0; g_bm_confirm_idx = -1; focus_set(0); }
 // Le popup Options COMPREND sa liste de valeurs, qui deborde de la carte : un clic sur une valeur
 // hors de la carte n'est pas un clic "dehors".
@@ -17538,7 +17857,7 @@ static Popup g_popups[] = {
     { &g_hampop_open,     mouse_over_hampop,   NULL,                POPUP_SIMPLE },
     { &g_histpop_open,    mouse_over_histpop,  NULL,                POPUP_SIMPLE },
     { &g_lockpop_open,    mouse_over_lockpop,  NULL,                POPUP_SIMPLE },
-    { &g_colpanel_open,   mouse_over_colpanel, fc_colpanel_close,   0 },
+    { &g_colrm_open,      mouse_over_colrm,    NULL,                POPUP_SIMPLE },
     { &g_tabsw_open,      mouse_over_tabsw,    NULL,                0 },
     { &g_tfpop_open,      mouse_over_tfpop,    NULL,                0 },
     { &g_bcpop_open,      mouse_over_bcpop,    NULL,                POPUP_MODAL },

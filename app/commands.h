@@ -77,4 +77,21 @@ void command_default(int i, int *mods, int *vk);
 // n'est plus resolu d'office : il est AFFICHE en rouge, l'utilisateur tranche.)
 int  command_conflicts(int i);
 
+// GESTES DE SOURIS -> commande de la palette (categorie "Souris"). Les quatre gestes NUS (sans
+// modificateur) occupent toujours les cases 0..3, dans l'ordre MG_* ; les combinaisons avec
+// Ctrl/Maj/Alt ajoutees par l'utilisateur suivent. cmd = id stable de la commande, "" = aucune.
+enum { MG_X1 = 0, MG_X2, MG_TILT_L, MG_TILT_R, MG_COUNT };
+#define MOUSEBIND_MAX 16
+typedef struct MouseBind { int gesture, mods; char cmd[32]; } MouseBind;
+extern MouseBind g_mousebinds[MOUSEBIND_MAX];
+extern int       g_mousebind_n;
+void        mousebind_clear(void);                  // gestes nus, sans commande (avant chargement)
+int         mousebind_find(int gesture, int mods);  // index, -1 si absent
+int         mousebind_add(int gesture, int mods);   // index (existant ou cree), -1 si plein
+void        mousebind_remove(int i);                // combinaison ajoutee seulement (i >= MG_COUNT)
+const char *mousebind_default(int gesture);         // commande d'usine d'un geste nu
+const char *mousebind_key(int gesture);             // cle du JSON : "X1", "X2", "TL", "TR"
+int         mousebind_gesture(const char *key);     // inverse, -1 si inconnue
+void        mousebind_label(int gesture, int mods, char *out, int cap);   // "Ctrl + Bouton 4"
+
 #endif // COMMANDS_H

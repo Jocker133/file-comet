@@ -3,6 +3,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
+#include <string.h>
 #include "commands.h"
 #include "app.h"
 #include "ui_state.h"
@@ -216,8 +217,63 @@ void command_shortcut_id(const char *id, char *out, int cap) {
             char alt[40]; command_combo(g_aliases[a].mods, g_aliases[a].vk, alt, sizeof(alt));
             if (alt[0] && n + 2 < cap) n += snprintf(out + n, (size_t)(cap - n), "\t%s", alt);
         }
+        // Un geste de souris attribue a la meme commande : une colonne de plus.
+        for (int m = 0; m < g_mousebind_n; m++) {
+            if (strcmp(g_mousebinds[m].cmd, id) != 0) continue;
+            char g[64]; mousebind_label(g_mousebinds[m].gesture, g_mousebinds[m].mods, g, sizeof(g));
+            if (n + 2 < cap) n += snprintf(out + n, (size_t)(cap - n), "\t%s", g);
+        }
         return;
     }
+}
+
+// --- Gestes de souris ---------------------------------------------------------------------
+MouseBind g_mousebinds[MOUSEBIND_MAX] = {
+    { MG_X1, 0, "nav.back" }, { MG_X2, 0, "nav.forward" }, { MG_TILT_L, 0, "" }, { MG_TILT_R, 0, "" },
+};
+int g_mousebind_n = MG_COUNT;
+
+static const char *const s_mg_key[MG_COUNT]   = { "X1", "X2", "TL", "TR" };
+static const StrId       s_mg_label[MG_COUNT] = { STR_MOUSE_X1, STR_MOUSE_X2, STR_MOUSE_TILTL, STR_MOUSE_TILTR };
+
+const char *mousebind_default(int g) { return g == MG_X1 ? "nav.back" : g == MG_X2 ? "nav.forward" : ""; }
+
+void mousebind_clear(void) {
+    for (int g = 0; g < MG_COUNT; g++) {
+        g_mousebinds[g].gesture = g; g_mousebinds[g].mods = 0; g_mousebinds[g].cmd[0] = 0;
+    }
+    g_mousebind_n = MG_COUNT;
+}
+int mousebind_find(int g, int mods) {
+    for (int i = 0; i < g_mousebind_n; i++)
+        if (g_mousebinds[i].gesture == g && g_mousebinds[i].mods == mods) return i;
+    return -1;
+}
+int mousebind_add(int g, int mods) {
+    if (g < 0 || g >= MG_COUNT) return -1;
+    int i = mousebind_find(g, mods);
+    if (i >= 0 || g_mousebind_n >= MOUSEBIND_MAX) return i;
+    i = g_mousebind_n++;
+    g_mousebinds[i].gesture = g; g_mousebinds[i].mods = mods; g_mousebinds[i].cmd[0] = 0;
+    return i;
+}
+void mousebind_remove(int i) {
+    if (i < MG_COUNT || i >= g_mousebind_n) return;   // les gestes nus restent (au pire sans commande)
+    memmove(&g_mousebinds[i], &g_mousebinds[i + 1], (size_t)(g_mousebind_n - i - 1) * sizeof(MouseBind));
+    g_mousebind_n--;
+}
+const char *mousebind_key(int g) { return (g >= 0 && g < MG_COUNT) ? s_mg_key[g] : ""; }
+int mousebind_gesture(const char *key) {
+    for (int g = 0; key && g < MG_COUNT; g++)
+        if (strcmp(s_mg_key[g], key) == 0) return g;
+    return -1;
+}
+void mousebind_label(int g, int mods, char *out, int cap) {
+    int n = 0; out[0] = 0;
+    if (mods & MODK_CTRL)  n += snprintf(out + n, (size_t)(cap - n), "%s + ", tr(STR_KEY_CTRL));
+    if (mods & MODK_SHIFT) n += snprintf(out + n, (size_t)(cap - n), "%s + ", tr(STR_KEY_SHIFT));
+    if (mods & MODK_ALT)   n += snprintf(out + n, (size_t)(cap - n), "%s + ", tr(STR_KEY_ALT));
+    if (n < cap) snprintf(out + n, (size_t)(cap - n), "%s", (g >= 0 && g < MG_COUNT) ? tr(s_mg_label[g]) : "?");
 }
 
 static void cmd_set_view_zoom(int pct) { P->view_zoom = pct; P->miller = 0; }   // un mode de zoom quitte la cascade

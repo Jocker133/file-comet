@@ -309,6 +309,7 @@ enum { STARTUP_LAST_SESSION = 0, STARTUP_HOME, STARTUP_THISPC };
 extern int       g_startup;             // cf. STARTUP_*
 extern int       g_charkey;             // action d'une touche de caractere sans modificateur
 extern int       g_compact_paths;       // segments longs du fil d'Ariane tronques
+extern int       g_sb_follow;           // l'arbre de la barre laterale suit le dossier courant
 extern int       g_sys_scheme;          // suivre le mode clair/sombre de Windows
 extern int       g_scheme_light;        // palette quand le systeme est clair
 extern int       g_scheme_dark;         // palette quand le systeme est sombre

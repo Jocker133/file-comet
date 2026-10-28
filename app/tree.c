@@ -12,6 +12,7 @@
 #include "arena.h"
 #include "i18n.h"     // libelles des sections de la chronologie (tr)
 #include "zipfmt.h"   // une archive se parcourt comme un dossier (cascade)
+#include "pool.h"     // listes de l'arbre de la barre laterale, lues en arriere-plan
 
 // =============================== § Tree view ==================================
 // ============================ Vue arborescente (tree view) ============================
@@ -618,4 +619,398 @@ static void group_flatten_sections(Pane *p) {
     }
     p->disp_count  = idx;
     p->disp_active = 1;
+}
+
+// ======================= § Arbre de la barre laterale =======================
+// Deux etats distincts. L'OUVERTURE (s_open) : quelles branches sont depliees, et par qui.
+// Les LISTES (s_lists) : le contenu de chaque branche ouverte, lu par un travail du pool qui
+// depose son resultat dans une boite aux lettres ; le fil d'interface l'adopte dans sbt_pump.
+// Les travaux ne touchent jamais s_open ni s_lists.
+
+#define SBT_OPEN_MAX 256
+#define SBT_LIST_MAX 256
+
+typedef struct SbtResult {
+    int     n;
+    int     final;     // 0 = noms seulement : le sondage des sous-dossiers continue
+    size_t  bytes;     // taille du bloc (en-tete + enfants + noms)
+    SbtKid *kids;      // poses a l'adoption (le bloc a pu etre copie)
+    char   *names;
+} SbtResult;
+
+typedef struct { char path[1024]; int origin; } SbtOpen;
+typedef struct {
+    char       path[1024];
+    int        gen, inflight, stale;
+    ULONGLONG  t_req;
+    SbtResult *res;
+} SbtList;
+
+static SbtOpen s_open[SBT_OPEN_MAX];
+static int     s_nopen;
+static SbtList s_lists[SBT_LIST_MAX];
+static int     s_nlists;
+static int     s_sbt_gen;
+
+typedef struct SbtMail { char path[1024]; int gen; SbtResult *res; struct SbtMail *next; } SbtMail;
+static SRWLOCK  s_mail_lock = SRWLOCK_INIT;
+static SbtMail *s_mail;
+
+typedef struct { char path[1024]; int gen; SbtResult *res; int next; } SbtJob;
+
+static size_t sbt_nlen(const char *p) {
+    size_t n = strlen(p);
+    while (n > 0 && p[n - 1] == '\\') n--;
+    return n;
+}
+int sbt_path_eq(const char *a, const char *b) {
+    size_t la = sbt_nlen(a), lb = sbt_nlen(b);
+    return la == lb && _strnicmp(a, b, la) == 0;
+}
+int sbt_path_under(const char *path, const char *anc) {
+    size_t la = sbt_nlen(anc);
+    if (la == 0 || _strnicmp(path, anc, la) != 0) return 0;
+    return path[la] == 0 || path[la] == '\\';
+}
+void sbt_join(const char *dir, const char *name, char *out, int cap) {
+    size_t n = strlen(dir);
+    if (n > 0 && dir[n - 1] == '\\') snprintf(out, (size_t)cap, "%s%s", dir, name);
+    else                             snprintf(out, (size_t)cap, "%s\\%s", dir, name);
+}
+
+// --- Ouverture -------------------------------------------------------------------------------
+static int sbt_find_open(const char *path) {
+    for (int i = 0; i < s_nopen; i++) if (sbt_path_eq(s_open[i].path, path)) return i;
+    return -1;
+}
+static void sbt_open_add(const char *path, int origin) {
+    int i = sbt_find_open(path);
+    if (i >= 0) { if (origin == SBT_HAND) s_open[i].origin = SBT_HAND; return; }
+    if (s_nopen >= SBT_OPEN_MAX) return;
+    snprintf(s_open[s_nopen].path, sizeof(s_open[0].path), "%s", path);
+    s_open[s_nopen++].origin = origin;
+}
+static void sbt_open_del(int i) { s_open[i] = s_open[--s_nopen]; }
+
+int sbt_is_open(const char *path) {
+    int i = sbt_find_open(path);
+    return i >= 0 ? s_open[i].origin : SBT_CLOSED;
+}
+int sbt_open_under(const char *path) {
+    for (int i = 0; i < s_nopen; i++)
+        if (sbt_path_under(s_open[i].path, path) && !sbt_path_eq(s_open[i].path, path)) return 1;
+    return 0;
+}
+
+static SbtList *sbt_find_list(const char *path) {
+    for (int i = 0; i < s_nlists; i++) if (sbt_path_eq(s_lists[i].path, path)) return &s_lists[i];
+    return NULL;
+}
+static void sbt_stale(const char *path) {
+    SbtList *l = sbt_find_list(path);
+    if (l) l->stale = 1;
+}
+void sbt_dir_changed(const char *dir) { sbt_stale(dir); }
+
+void sbt_toggle(const char *path) {
+    int i = sbt_find_open(path);
+    if (i >= 0) { sbt_open_del(i); return; }   // ce qui etait ouvert dessous le redeviendra avec elle
+    sbt_open_add(path, SBT_HAND);
+    // Deplier a la main fixe aussi les parents : sinon la branche disparaitrait avec eux au
+    // premier depart de la navigation, emportant ce qu'on venait d'ouvrir.
+    for (int k = 0; k < s_nopen; k++)
+        if (s_open[k].origin == SBT_NAV && sbt_path_under(path, s_open[k].path)) s_open[k].origin = SBT_HAND;
+}
+
+int sbt_follow(const char *root, const char *dir) {
+    // Le lecteur suivi compte aussi : activer le suivi (NULL -> lecteur) doit agir aussitot.
+    static char last[1024] = "\x01", last_root[1024];
+    if (strcmp(last, dir) == 0 && strcmp(last_root, root ? root : "") == 0) return 0;
+    snprintf(last, sizeof(last), "%s", dir);
+    snprintf(last_root, sizeof(last_root), "%s", root ? root : "");
+    // Ce que la navigation avait ouvert et qui n'est plus sur le chemin se replie. Une branche
+    // repliee a la main sur le chemin le reste jusqu'ici : c'est la navigation suivante qui la rouvre.
+    for (int i = s_nopen - 1; i >= 0; i--)
+        if (s_open[i].origin == SBT_NAV && !(root && sbt_path_under(dir, s_open[i].path))) sbt_open_del(i);
+    if (!root) return 1;
+    size_t r = sbt_nlen(root), n = sbt_nlen(dir);
+    if (n <= r) return 1;
+    sbt_open_add(root, SBT_NAV);
+    char pre[1024];
+    const char *parent = root;
+    for (size_t k = r + 1; k < n && k < sizeof(pre); k++)
+        if (dir[k] == '\\') { memcpy(pre, dir, k); pre[k] = 0; sbt_open_add(pre, SBT_NAV); parent = pre; }
+    // Le parent du dossier ou l'on arrive : la liste la plus susceptible d'avoir change (un
+    // dossier vient d'y etre cree, renomme). Relue en arriere-plan, l'ancienne reste affichee.
+    sbt_stale(parent);
+    return 1;
+}
+
+int sbt_reveals(const char *root, const char *dir) {
+    if (!root) return 0;
+    size_t r = sbt_nlen(root), n = sbt_nlen(dir);
+    if (n <= r || !sbt_is_open(root)) return 0;
+    char pre[1024];
+    for (size_t k = r + 1; k < n && k < sizeof(pre); k++)
+        if (dir[k] == '\\') { memcpy(pre, dir, k); pre[k] = 0; if (!sbt_is_open(pre)) return 0; }
+    return 1;
+}
+
+int sbt_hand_count(void) {
+    int c = 0;
+    for (int i = 0; i < s_nopen; i++) c += s_open[i].origin == SBT_HAND;
+    return c;
+}
+const char *sbt_hand_at(int i) {
+    for (int k = 0; k < s_nopen; k++)
+        if (s_open[k].origin == SBT_HAND && i-- == 0) return s_open[k].path;
+    return "";
+}
+void sbt_hand_load(const char *path) { if (path && path[0]) sbt_open_add(path, SBT_HAND); }
+
+// --- Lecture en arriere-plan -----------------------------------------------------------------
+typedef struct { wchar_t *w; unsigned char hidden, system, arc, cloud; } SbtRaw;
+typedef struct { SbtRaw *v; int n, cap; } SbtRaws;
+
+static void sbt_raw_push(SbtRaws *a, const wchar_t *w, int hidden, int system, int arc, int cloud) {
+    if (a->n == a->cap) {
+        int nc = a->cap ? a->cap * 2 : 64;
+        SbtRaw *nv = (SbtRaw *)realloc(a->v, (size_t)nc * sizeof(SbtRaw));
+        if (!nv) return;
+        a->v = nv; a->cap = nc;
+    }
+    wchar_t *d = _wcsdup(w);
+    if (!d) return;
+    a->v[a->n++] = (SbtRaw){ d, (unsigned char)hidden, (unsigned char)system, (unsigned char)arc, (unsigned char)cloud };
+}
+// Ordre "naturel" (dossier2 avant dossier10), celui de l'Explorateur.
+static int sbt_raw_cmp(const void *a, const void *b) {
+    return CompareStringEx(LOCALE_NAME_USER_DEFAULT, LINGUISTIC_IGNORECASE | SORT_DIGITSASNUMBERS,
+                           ((const SbtRaw *)a)->w, -1, ((const SbtRaw *)b)->w, -1, NULL, NULL, 0) - 2;
+}
+static int sbt_is_dots(const wchar_t *n) { return n[0] == L'.' && (n[1] == 0 || (n[1] == L'.' && n[2] == 0)); }
+static int sbt_warc(const wchar_t *n) {   // une archive qu'on sait parcourir ?
+    if (!wcsrchr(n, L'.')) return 0;
+    char u8[600];
+    if (!WideCharToMultiByte(CP_UTF8, 0, n, -1, u8, (int)sizeof(u8), NULL, NULL)) return 0;
+    return zip_is_archive_name(u8);
+}
+// "dir\*" en chemin long. 0 si le chemin ne se convertit pas.
+static int sbt_wglob(const char *dir, wchar_t *out, int cap) {
+    int len = files_long_wpath(dir, out, cap - 3);
+    if (len <= 0) return 0;
+    if (out[len - 1] != L'\\') out[len++] = L'\\';
+    out[len++] = L'*'; out[len] = 0;
+    return 1;
+}
+
+static void sbt_scan(const char *path, SbtRaws *a, int *noprobe) {
+    char zp[1024], zin[1024];
+    if (zip_split_path(path, zp, sizeof(zp), zin, sizeof(zin))) {   // une archive : son contenu
+        *noprobe = 1;
+        Arena ea = arena_create(64 * 1024 * 1024), sa = arena_create(64 * 1024 * 1024);
+        FileList fl = zip_scan(&ea, &sa, zp, zin);
+        for (int i = 0; i < fl.count; i++) {
+            if (!fl.entries[i].is_dir) continue;
+            wchar_t w[520];
+            if (MultiByteToWideChar(CP_UTF8, 0, fl.entries[i].name, -1, w, 520))
+                sbt_raw_push(a, w, fl.entries[i].name[0] == '.', 0, 0, 0);
+        }
+        arena_destroy(&ea); arena_destroy(&sa);
+        return;
+    }
+    wchar_t *wp = (wchar_t *)malloc(32768 * sizeof(wchar_t));
+    if (!wp) return;
+    if (sbt_wglob(path, wp, 32768)) {
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileExW(wp, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (pool_aborting()) break;
+                if (sbt_is_dots(fd.cFileName)) continue;
+                DWORD at = fd.dwFileAttributes;
+                int dir = (at & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                int arc = !dir && sbt_warc(fd.cFileName);
+                if (!dir && !arc) continue;
+                sbt_raw_push(a, fd.cFileName,
+                             (at & FILE_ATTRIBUTE_HIDDEN) || fd.cFileName[0] == L'.',
+                             (at & FILE_ATTRIBUTE_SYSTEM) != 0, arc,
+                             (at & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN |
+                                    FILE_ATTRIBUTE_OFFLINE)) != 0);
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+    }
+    free(wp);
+}
+
+static SbtResult *sbt_build(SbtRaws *a, int noprobe) {
+    if (a->n > 1) qsort(a->v, (size_t)a->n, sizeof(SbtRaw), sbt_raw_cmp);
+    size_t names = 0;
+    for (int i = 0; i < a->n; i++)
+        names += (size_t)WideCharToMultiByte(CP_UTF8, 0, a->v[i].w, -1, NULL, 0, NULL, NULL);
+    size_t bytes = sizeof(SbtResult) + (size_t)a->n * sizeof(SbtKid) + names + 1;
+    SbtResult *r = (SbtResult *)calloc(1, bytes);
+    if (!r) return NULL;
+    r->n = a->n; r->bytes = bytes;
+    SbtKid *k = (SbtKid *)(r + 1);
+    char   *nm = (char *)(k + a->n);
+    size_t off = 0;
+    for (int i = 0; i < a->n; i++) {
+        int c = WideCharToMultiByte(CP_UTF8, 0, a->v[i].w, -1, nm + off, (int)(names - off), NULL, NULL);
+        k[i].off = (int)off;
+        k[i].hidden = a->v[i].hidden; k[i].system = a->v[i].system; k[i].arc = a->v[i].arc;
+        // Un dossier "en ligne seulement" se lirait en le telechargeant : on ne sonde pas, il
+        // garde son chevron. Une archive non plus : on ne sait pas ce qu'elle contient sans l'ouvrir.
+        k[i].noprobe = (unsigned char)(noprobe || a->v[i].cloud || a->v[i].arc);
+        k[i].inarc   = (unsigned char)noprobe;   // seul le contenu d'une archive est lu sans sonde
+        if (c > 0) off += (size_t)c; else nm[off++] = 0;
+    }
+    return r;
+}
+
+// Le dossier `dir` contient-il un sous-dossier (ou une archive) ? 1 visible, 2 caches seulement,
+// 3 aucun, 0 = on a renonce (dossier immense : il garde son chevron).
+static unsigned char sbt_probe_one(const char *dir, wchar_t *wp) {
+    if (!sbt_wglob(dir, wp, 32768)) return 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileExW(wp, FindExInfoBasic, &fd, FindExSearchLimitToDirectories, NULL, FIND_FIRST_EX_LARGE_FETCH);
+    if (h == INVALID_HANDLE_VALUE) return 3;   // vide, illisible : rien a deplier
+    unsigned char res = 3;
+    int seen = 0, hid = 0;
+    do {
+        if (++seen > 4096 || pool_aborting()) { res = 0; break; }
+        if (sbt_is_dots(fd.cFileName)) continue;
+        DWORD at = fd.dwFileAttributes;
+        if (!(at & FILE_ATTRIBUTE_DIRECTORY) && !sbt_warc(fd.cFileName)) continue;
+        if ((at & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) || fd.cFileName[0] == L'.') { hid = 1; continue; }
+        res = 1; break;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return (unsigned char)((res == 3 && hid) ? 2 : res);
+}
+// Sonde les enfants a partir de j->next. 1 = termine, 0 = delai depasse (deadline 0 = aucun).
+static int sbt_probe_range(SbtJob *j, ULONGLONG deadline) {
+    SbtResult *r = j->res;
+    SbtKid *k = (SbtKid *)(r + 1);
+    char   *nm = (char *)(k + r->n);
+    wchar_t *wp = (wchar_t *)malloc(32768 * sizeof(wchar_t));
+    if (!wp) return 1;
+    int done = 1;
+    for (; j->next < r->n; j->next++) {
+        if (pool_aborting()) break;
+        if (deadline && GetTickCount64() > deadline) { done = 0; break; }
+        SbtKid *kd = &k[j->next];
+        if (kd->noprobe) continue;
+        char cp[1100];
+        sbt_join(j->path, nm + kd->off, cp, (int)sizeof(cp));
+        kd->sub = sbt_probe_one(cp, wp);
+    }
+    free(wp);
+    return done;
+}
+// Depose un resultat. Final : le bloc change de main ; partiel : une copie (le sondage continue).
+static void sbt_post(SbtJob *j, int final) {
+    SbtMail *m = (SbtMail *)malloc(sizeof(SbtMail));
+    if (!m) return;
+    SbtResult *r = j->res;
+    if (final) j->res = NULL;
+    else {
+        r = (SbtResult *)malloc(j->res->bytes);
+        if (!r) { free(m); return; }
+        memcpy(r, j->res, j->res->bytes);
+    }
+    r->final = final;
+    snprintf(m->path, sizeof(m->path), "%s", j->path);
+    m->gen = j->gen; m->res = r;
+    AcquireSRWLockExclusive(&s_mail_lock);
+    m->next = s_mail; s_mail = m;
+    ReleaseSRWLockExclusive(&s_mail_lock);
+    if (g_hwnd) PostMessageW(g_hwnd, WM_APP, 0, 0);
+}
+
+static void CALLBACK sbt_probe_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
+    (void)inst;
+    SbtJob *j = (SbtJob *)ctx;
+    sbt_probe_range(j, 0);
+    sbt_post(j, 1);
+    free(j->res); free(j);
+    CloseThreadpoolWork(work);
+}
+static void CALLBACK sbt_list_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
+    (void)inst;
+    SbtJob *j = (SbtJob *)ctx;
+    SbtRaws a = { 0 };
+    int noprobe = 0;
+    sbt_scan(j->path, &a, &noprobe);
+    j->res = sbt_build(&a, noprobe);
+    for (int i = 0; i < a.n; i++) free(a.v[i].w);
+    free(a.v);
+    if (!j->res) { free(j); CloseThreadpoolWork(work); return; }
+    // Le sondage des sous-dossiers (qui decide des chevrons) tient d'ordinaire en quelques
+    // millisecondes : on attend qu'il finisse pour ne publier qu'une fois -- sinon chaque dossier
+    // vide montrerait un chevron l'espace d'une image. S'il traine (reseau, dossier immense), la
+    // liste part sans attendre et le sondage continue sur le pool de la vue, hors des gestes.
+    if (sbt_probe_range(j, GetTickCount64() + 120)) { sbt_post(j, 1); free(j); }
+    else { sbt_post(j, 0); pool_submit_view(sbt_probe_work, j); }
+    CloseThreadpoolWork(work);
+}
+
+static void sbt_submit(SbtList *l) {
+    SbtJob *j = (SbtJob *)calloc(1, sizeof(SbtJob));
+    if (!j) return;
+    snprintf(j->path, sizeof(j->path), "%s", l->path);
+    j->gen = l->gen = ++s_sbt_gen;
+    l->inflight = 1; l->stale = 0; l->t_req = GetTickCount64();
+    pool_submit_interactive(sbt_list_work, j);   // un geste : jamais derriere le travail de fond
+}
+
+int sbt_kids(const char *path, const SbtKid **kids, int *slow) {
+    *kids = NULL;
+    if (slow) *slow = 0;
+    SbtList *l = sbt_find_list(path);
+    if (!l) {
+        if (s_nlists >= SBT_LIST_MAX) return -1;
+        l = &s_lists[s_nlists++];
+        memset(l, 0, sizeof(*l));
+        snprintf(l->path, sizeof(l->path), "%s", path);
+        sbt_submit(l);
+    } else if (l->stale && !l->inflight) sbt_submit(l);
+    if (!l->res) {
+        if (slow) *slow = GetTickCount64() - l->t_req > 250;
+        return -1;
+    }
+    *kids = l->res->kids;
+    return l->res->n;
+}
+
+int sbt_loading(void) {
+    int c = 0;
+    for (int i = 0; i < s_nlists; i++) c += s_lists[i].res == NULL;
+    return c;
+}
+
+void sbt_pump(void) {
+    AcquireSRWLockExclusive(&s_mail_lock);
+    SbtMail *m = s_mail; s_mail = NULL;
+    ReleaseSRWLockExclusive(&s_mail_lock);
+    while (m) {
+        SbtMail *nx = m->next;
+        SbtList *l = sbt_find_list(m->path);
+        if (l && l->gen == m->gen) {
+            SbtResult *r = m->res;
+            r->kids  = (SbtKid *)(r + 1);
+            r->names = (char *)(r->kids + r->n);
+            for (int i = 0; i < r->n; i++) r->kids[i].name = r->names + r->kids[i].off;
+            free(l->res);
+            l->res = r; m->res = NULL;
+            if (r->final) l->inflight = 0;
+        }
+        free(m->res); free(m);
+        m = nx;
+    }
+    // Les listes des branches refermees : plus rien ne les montre. Une demande encore en vol
+    // sera jetee a l'arrivee (generation inconnue).
+    for (int i = s_nlists - 1; i >= 0; i--)
+        if (!sbt_is_open(s_lists[i].path)) { free(s_lists[i].res); s_lists[i] = s_lists[--s_nlists]; }
 }

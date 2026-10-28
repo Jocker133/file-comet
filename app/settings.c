@@ -24,6 +24,7 @@
 #include "itemorder.h"    // ordre manuel des dossiers ranges a la main
 #include "netloc.h"
 #include "columns.h"
+#include "tree.h"      // branches de l'arbre de la barre laterale depliees a la main
 #include "places.h"    // THISPC_PATH (dossier de demarrage)
 #include "grepop.h"    // exclusions de la recherche dans le contenu (choix coches)
 #include "json.h"
@@ -429,6 +430,7 @@ void settings_load(void) {
         g_charkey           = json_get_int(g_sroot, "charkey", 0);
         if (g_charkey < 0 || g_charkey > 2) g_charkey = 0;
         g_compact_paths     = json_get_int(g_sroot, "compact_paths", 0);
+        g_sb_follow         = json_get_int(g_sroot, "sidebar_follow", 0);
         g_sys_scheme        = json_get_int(g_sroot, "sys_scheme", 0);
         // Defauts : la palette claire d'origine et la premiere palette sombre. Bornes
         // re-appliquees ici, un index hors table rendrait le theme indefini.
@@ -470,6 +472,21 @@ void settings_load(void) {
                         g_commands[k].vk   = json_get_int(o, "vk",   g_commands[k].vk);
                         break;
                     }
+            }
+        }
+
+        // Gestes de souris : la cle, si elle existe, fait foi -- un geste vide reste vide.
+        {
+            JsonValue *mb = json_obj_get(g_sroot, "mouse");
+            if (mb) {
+                mousebind_clear();
+                for (int i = 0, c = json_arr_count(mb); i < c; i++) {
+                    JsonValue *o = json_arr_at(mb, i);
+                    int k = mousebind_add(mousebind_gesture(json_get_str(o, "gesture", NULL)),
+                                          json_get_int(o, "mods", 0) & (MODK_CTRL | MODK_SHIFT | MODK_ALT));
+                    const char *cmd = json_get_str(o, "cmd", "");
+                    if (k >= 0) snprintf(g_mousebinds[k].cmd, sizeof(g_mousebinds[k].cmd), "%s", cmd ? cmd : "");
+                }
             }
         }
 
@@ -583,6 +600,9 @@ void settings_load(void) {
             const char *p = json_get_str(json_arr_at(nl, i), "path", NULL);
             if (p && p[0]) netloc_add(p);
         }
+        // Arbre de la barre laterale : les branches depliees a la main.
+        JsonValue *st = json_obj_get(g_sroot, "sidebar_tree");
+        for (int i = 0, c = json_arr_count(st); i < c; i++) sbt_hand_load(json_str(json_arr_at(st, i), NULL));
         // Recents (ordre du fichier = plus recent en tete).
         JsonValue *rc = json_obj_get(g_sroot, "recents");
         for (int i = 0, c = json_arr_count(rc); i < c; i++) {
@@ -737,6 +757,7 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "startup", g_startup);
     json_w_kv_int(&w, "charkey", g_charkey);
     json_w_kv_int(&w, "compact_paths", g_compact_paths);
+    json_w_kv_int(&w, "sidebar_follow", g_sb_follow);
     json_w_kv_int(&w, "sys_scheme", g_sys_scheme);
     json_w_kv_int(&w, "scheme_light", g_scheme_light);
     json_w_kv_int(&w, "scheme_dark", g_scheme_dark);
@@ -850,6 +871,16 @@ void settings_save(HWND hwnd) {
         json_w_obj_end(&w);
     }
     json_w_arr_end(&w);
+    json_w_key(&w, "mouse");   // gestes de souris -> id de commande ("" = aucune)
+    json_w_arr_begin(&w);
+    for (int i = 0; i < g_mousebind_n; i++) {
+        json_w_obj_begin(&w);
+        json_w_kv_str(&w, "gesture", mousebind_key(g_mousebinds[i].gesture));
+        json_w_kv_int(&w, "mods", g_mousebinds[i].mods);
+        json_w_kv_str(&w, "cmd", g_mousebinds[i].cmd);
+        json_w_obj_end(&w);
+    }
+    json_w_arr_end(&w);
     json_w_kv_str(&w, "focus", P->dir);
 
     WINDOWPLACEMENT wp; wp.length = sizeof(wp);
@@ -887,6 +918,10 @@ void settings_save(HWND hwnd) {
     }
     json_w_arr_end(&w);
 
+    json_w_key(&w, "sidebar_tree");   // branches de l'arbre depliees a la main
+    json_w_arr_begin(&w);
+    for (int i = 0, c = sbt_hand_count(); i < c; i++) json_w_str(&w, sbt_hand_at(i));
+    json_w_arr_end(&w);
     json_w_key(&w, "recents");
     json_w_arr_begin(&w);
     for (int i = 0, c = recents_count(); i < c; i++) json_w_str(&w, recents_at(i));
