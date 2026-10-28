@@ -17372,6 +17372,7 @@ static void render_frame(HWND hwnd) {
     }
     thumbs_pump();   // miniatures arrivees du worker -> upload atlas (contexte D3D = thread UI)
     if (mtp_pump()) { places_init(); g_dirty = 1; }   // telephone branche/debranche ; fin de copie
+    { char pv[1024]; if (mtp_preview_take(pv, (int)sizeof(pv))) inspector_content_ready(pv); }   // apercu arrive
     gitstat_pump();  // statuts Git recalcules -> adoptes avant toute lecture de la frame
     nameindex_collect();   // generation d'index delaissee : ICI, avant toute lecture de la frame
 

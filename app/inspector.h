@@ -129,4 +129,8 @@ void inspector_copy_selection(void *hwnd); // copie la selection (presse-papier 
 // consommee sur une image. Renvoie 1 si consommee (la liste derriere ne defile pas).
 int  inspector_wheel(int mx, int my, int delta);
 
+// Le contenu de `path` vient d'arriver (copie d'un fichier de telephone) : recharger tout de
+// suite si c'est le fichier montre.
+void inspector_content_ready(const char *path);
+
 #endif // INSPECTOR_H

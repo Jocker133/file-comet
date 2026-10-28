@@ -41,6 +41,12 @@ int  mtp_thumbnail(const char *path, int cell, unsigned char **px, int *w, int *
 int  mtp_extract(const char *dest_dir, const char *const *srcs, int n, int move);
 // Ouvre un fichier de l'appareil : copie temporaire, puis l'application par defaut.
 int  mtp_open(const char *path);
+// APERCU de l'inspecteur : copie temporaire faite en fond. `get` rend la copie prete de `path`
+// (1), `request` la demande (une seule a la fois, la derniere gagne), `take` signale une fois
+// chaque copie arrivee (thread UI : l'inspecteur la recharge).
+int  mtp_preview_get(const char *path, char *out, int cap);
+void mtp_preview_request(const char *path);
+int  mtp_preview_take(char *path, int cap);
 // Presse-papier interne : Ctrl+C sur des elements de l'appareil, Ctrl+V dans un dossier du PC.
 void mtp_clip_set(const char *const *paths, int n);
 int  mtp_clip_paste(const char *dest_dir);                 // 1 = colle depuis l'appareil

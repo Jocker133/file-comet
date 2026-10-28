@@ -17,6 +17,7 @@
 
 #include "inspector.h"
 #include "zipfmt.h"   // preview des entrees d'archive .zip (copie extraite dans %TEMP%)
+#include "mtp.h"      // preview des fichiers d'un telephone (copie faite en fond)
 #include "animimg.h"  // GIF / WebP animes : lecture dans un fil a part
 #include "videoplay.h" // videos : Media Foundation
 #include "mediacover.h" // pochette d'un fichier audio
@@ -1051,6 +1052,10 @@ void inspector_file_changed(const char *dir) {
 // Le fichier AFFICHE a change (ou l'archive qui le contient). Un voisin qui bouge -- un
 // telechargement en cours dans le meme dossier -- ne doit pas relire l'apercu : pour une video,
 // ce serait la ramener au debut toutes les deux secondes.
+void inspector_content_ready(const char *path) {
+    if (g_path[0] && path && _stricmp(g_path, path) == 0) g_reload_force = 1;   // tout de suite : rien a attendre
+}
+
 void inspector_file_touched(const char *path) {
     if (!g_path[0] || !path || !path[0]) return;
     size_t n = strlen(path);
@@ -1398,6 +1403,13 @@ void inspector_set_file(const char *abs_path, const char *name,
         char mat[1024];
         const char *real = abs_path;
         if (!is_dir && zip_materialize(abs_path, mat, sizeof(mat))) real = mat;
+        // Fichier d'un TELEPHONE : sa copie arrive en fond (la faire ici figerait l'interface le
+        // temps du transfert). En attendant, la carte d'infos seule ; inspector_content_ready
+        // recharge a l'arrivee.
+        else if (!is_dir && mtp_is_path(abs_path)) {
+            if (mtp_preview_get(abs_path, mat, sizeof(mat))) real = mat;
+            else { mtp_preview_request(abs_path); real = ""; }
+        }
         MultiByteToWideChar(CP_UTF8, 0, real, -1, wpath, 1024);
     }
 

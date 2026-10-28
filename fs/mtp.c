@@ -167,6 +167,16 @@ static void inv_once(IPortableDeviceManager *mgr) {
 static DWORD WINAPI inv_thread(LPVOID arg) {
     (void)arg;
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    // Les copies temporaires de la session precedente (apercus, fichiers ouverts) : a nous seuls,
+    // et plus personne ne les lit. Videes ici, au fond, pour ne pas allonger le demarrage.
+    {   wchar_t wt[MAX_PATH]; char tmp[1024], dir[1100];
+        DWORD tl = GetTempPathW(MAX_PATH, wt);
+        if (tl && tl < MAX_PATH && WideCharToMultiByte(CP_UTF8, 0, wt, -1, tmp, sizeof(tmp), NULL, NULL)) {
+            size_t L = strlen(tmp);
+            if (L && tmp[L - 1] == '\\') tmp[L - 1] = 0;
+            snprintf(dir, sizeof(dir), "%s\\FileComet-MTP", tmp);
+            fileops_tree_drop(dir);
+        } }
     IPortableDeviceManager *mgr = NULL;
     if (FAILED(CoCreateInstance(&CLSID_PortableDeviceManager, NULL, CLSCTX_INPROC_SERVER,
                                 &IID_IPortableDeviceManager, (void **)&mgr))) mgr = NULL;
@@ -620,32 +630,36 @@ static void free_name(const char *dir, const char *nm, int kind, char *out, int 
     }
 }
 
-static int download(MtpJob *j, const DevRef *d, const JItem *x, const char *dst) {
+// Contenu de l'objet `id` -> fichier `dst`. `overwrite` : remplace un fichier existant (dossiers
+// temporaires a nous) ; sinon l'echec si le nom est pris. `cancel` interrompt, `done` compte les
+// octets. Un fichier entame puis abandonne ne reste pas.
+static int stream_to_file(const DevRef *d, const wchar_t *id, const char *dst, int overwrite, ULONGLONG mtime,
+                          volatile LONG *cancel, volatile LONG64 *done) {
     wchar_t wd[2048];
     if (files_long_wpath(dst, wd, 2048) <= 0) return 0;
-    if (j->kind == 1) DeleteFileW(wd);
+    if (overwrite) DeleteFileW(wd);
     HANDLE f = CreateFileW(wd, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     if (f == INVALID_HANDLE_VALUE) return 0;
     IStream *st = NULL;
     DWORD opt = 0;
-    int ok = SUCCEEDED(IPortableDeviceResources_GetStream(d->r, x->id, &WPD_RESOURCE_DEFAULT, STGM_READ, &opt, &st)) && st;
+    int ok = SUCCEEDED(IPortableDeviceResources_GetStream(d->r, id, &WPD_RESOURCE_DEFAULT, STGM_READ, &opt, &st)) && st;
     if (opt < 64 * 1024) opt = 256 * 1024;
     if (opt > 4u << 20) opt = 4u << 20;
     unsigned char *buf = ok ? (unsigned char *)malloc(opt) : NULL;
     if (!buf) ok = 0;
     while (ok) {
-        if (j->cancel) { ok = 0; break; }
+        if (cancel && *cancel) { ok = 0; break; }
         ULONG got = 0;
         if (FAILED(st->lpVtbl->Read(st, buf, opt, &got))) { ok = 0; break; }
         if (got == 0) break;
         DWORD wr = 0;
         if (!WriteFile(f, buf, got, &wr, NULL) || wr != got) { ok = 0; break; }
-        InterlockedAdd64(&j->done, (LONG64)got);
+        if (done) InterlockedAdd64(done, (LONG64)got);
     }
     free(buf);
     if (st) IStream_Release(st);
-    if (ok && x->mtime) {   // la date de l'appareil, pas celle de la copie
-        FILETIME ft = { (DWORD)x->mtime, (DWORD)(x->mtime >> 32) };
+    if (ok && mtime) {   // la date de l'appareil, pas celle de la copie
+        FILETIME ft = { (DWORD)mtime, (DWORD)(mtime >> 32) };
         SetFileTime(f, NULL, NULL, &ft);
     }
     CloseHandle(f);
@@ -688,7 +702,7 @@ static DWORD WINAPI job_thread(LPVOID arg) {
             if (!strchr(x->rel, '\\')) j->copied++;
             continue;
         }
-        if (download(j, &d, x, dst)) {
+        if (stream_to_file(&d, x->id, dst, j->kind == 1, x->mtime, &j->cancel, &j->done)) {
             if (!strchr(x->rel, '\\')) j->copied++;
             if (j->kind == 1) snprintf(j->opened, sizeof(j->opened), "%s", dst);
         } else if (!j->cancel) {
@@ -773,6 +787,106 @@ int mtp_open(const char *path) {
     const char *one[1] = { path };
     job_start(1, dir, one, 1, label);
     return 1;
+}
+
+// ============================== Apercu de l'inspecteur ==============================
+// L'inspecteur lit un VRAI fichier (WIC, PDF, video, texte). Pour un fichier de l'appareil, on en
+// fait une copie dans %TEMP%\FileComet-MTP\apercu, sur un fil a part : la faire au changement de
+// selection figerait l'interface le temps du transfert. Une seule copie a la fois : une nouvelle
+// selection abandonne celle en cours. Au-dela de PV_MAX, pas d'apercu (une longue video n'a pas a
+// traverser le cable parce qu'on l'a survolee au clavier).
+#define PV_MAX (64ull << 20)
+
+static SRWLOCK       s_pv_lock = SRWLOCK_INIT;
+static char          s_pv_want[1024];        // a copier (vide = rien)
+static char          s_pv_src[1024];         // la derniere copie prete : son adresse...
+static char          s_pv_dst[1200];         // ... et le fichier
+static char          s_pv_new[1024];         // vient d'arriver : a signaler a l'inspecteur
+static volatile LONG s_pv_abort;
+static HANDLE        s_pv_evt;
+
+static DWORD WINAPI pv_thread(LPVOID arg) {
+    (void)arg;
+    CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    for (;;) {
+        WaitForSingleObject(s_pv_evt, INFINITE);
+        for (;;) {
+            char want[1024];
+            AcquireSRWLockExclusive(&s_pv_lock);
+            snprintf(want, sizeof(want), "%s", s_pv_want);
+            InterlockedExchange(&s_pv_abort, 0);
+            ReleaseSRWLockExclusive(&s_pv_lock);
+            if (!want[0]) break;
+            char dir[1100] = "", dst[1200] = "";
+            {   wchar_t wt[MAX_PATH]; char tmp[1024];
+                DWORD tl = GetTempPathW(MAX_PATH, wt);
+                if (tl && tl < MAX_PATH && WideCharToMultiByte(CP_UTF8, 0, wt, -1, tmp, sizeof(tmp), NULL, NULL)) {
+                    size_t L = strlen(tmp);
+                    if (L && tmp[L - 1] == '\\') tmp[L - 1] = 0;
+                    snprintf(dir, sizeof(dir), "%s\\FileComet-MTP", tmp);
+                    wchar_t wd[1100];
+                    if (MultiByteToWideChar(CP_UTF8, 0, dir, -1, wd, 1100) > 0) CreateDirectoryW(wd, NULL);
+                    snprintf(dir + strlen(dir), sizeof(dir) - strlen(dir), "\\apercu");
+                    if (MultiByteToWideChar(CP_UTF8, 0, dir, -1, wd, 1100) > 0) CreateDirectoryW(wd, NULL);
+                    snprintf(dst, sizeof(dst), "%s\\%s", dir, leaf(want));
+                } }
+            DevRef d;
+            wchar_t id[512];
+            ObjInfo o;
+            int ok = 0;
+            IPortableDeviceKeyCollection *keys = obj_keys();
+            if (dst[0] && keys && dev_ref(want, &d, NULL) && resolve(&d, want, id, 512) &&
+                obj_info(&d, keys, id, &o) && !o.is_dir && o.size <= PV_MAX)
+                ok = stream_to_file(&d, id, dst, 1, o.mtime, &s_pv_abort, NULL);
+            if (keys) IPortableDeviceKeyCollection_Release(keys);
+            int post = 0;
+            AcquireSRWLockExclusive(&s_pv_lock);
+            if (strcmp(s_pv_want, want) == 0) {   // toujours voulu : on publie (meme un echec : la demande est close)
+                s_pv_want[0] = 0;
+                if (ok) {
+                    snprintf(s_pv_src, sizeof(s_pv_src), "%s", want);
+                    snprintf(s_pv_dst, sizeof(s_pv_dst), "%s", dst);
+                    snprintf(s_pv_new, sizeof(s_pv_new), "%s", want);
+                    post = 1;
+                }
+            }
+            ReleaseSRWLockExclusive(&s_pv_lock);
+            if (post && s_hwnd) PostMessageW(s_hwnd, WM_APP, 0, 0);
+        }
+    }
+}
+
+int mtp_preview_get(const char *path, char *out, int cap) {
+    int ok = 0;
+    AcquireSRWLockShared(&s_pv_lock);
+    if (s_pv_src[0] && strcmp(s_pv_src, path) == 0) { snprintf(out, (size_t)cap, "%s", s_pv_dst); ok = 1; }
+    ReleaseSRWLockShared(&s_pv_lock);
+    return ok;
+}
+
+void mtp_preview_request(const char *path) {
+    if (!mtp_is_path(path)) return;
+    if (!s_pv_evt) {
+        s_pv_evt = CreateEventW(NULL, FALSE, FALSE, NULL);
+        HANDLE t = s_pv_evt ? CreateThread(NULL, 0, pv_thread, NULL, 0, NULL) : NULL;
+        if (!t) return;
+        CloseHandle(t);
+    }
+    AcquireSRWLockExclusive(&s_pv_lock);
+    if (strcmp(s_pv_want, path) != 0) {
+        snprintf(s_pv_want, sizeof(s_pv_want), "%s", path);
+        InterlockedExchange(&s_pv_abort, 1);   // la copie en cours, s'il y en a une, ne sert plus
+    }
+    ReleaseSRWLockExclusive(&s_pv_lock);
+    SetEvent(s_pv_evt);
+}
+
+int mtp_preview_take(char *path, int cap) {
+    int ok = 0;
+    AcquireSRWLockExclusive(&s_pv_lock);
+    if (s_pv_new[0]) { snprintf(path, (size_t)cap, "%s", s_pv_new); s_pv_new[0] = 0; ok = 1; }
+    ReleaseSRWLockExclusive(&s_pv_lock);
+    return ok;
 }
 
 // ============================== Presse-papier interne ==============================
