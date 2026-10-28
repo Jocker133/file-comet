@@ -14584,6 +14584,12 @@ static char g_sb_other_path[1024];   // Ctrl+clic : a ouvrir dans l'AUTRE pannea
 static int  g_sbt_reveal;            // on vient d'arriver dans un dossier : amener sa ligne a l'ecran
 static ULONGLONG g_sb_nav_quiet;     // navigation lancee D'UN CLIC dans la barre : elle ne defile pas
 #define SBT_CHEV_GAP (5.0f * g_dpi_scale)   // ecart chevron | icone
+// RETRAIT DEGRESSIF : jusqu'au palier, chaque niveau decale d'un plein cran ; au-dela, de quelques
+// pixels seulement, et un trait vertical sous le chevron de chaque dossier ouvert dit ce qu'il
+// contient. Sans cela, au 7e niveau il ne restait qu'une soixantaine de pixels pour le nom.
+// Le pas profond laisse un pixel d'air entre un trait et le chevron de l'enfant (demi-chevron 5).
+#define SBT_DEEP      4
+#define SBT_DEEP_STEP (7.0f * g_dpi_scale)
 
 // Teinte des chevrons de l'arbre : le texte attenue, plus clair que text_faint -- sur un theme
 // sombre, celui-ci se perdait dans le fond.
@@ -14598,6 +14604,12 @@ typedef struct {
     float cx, cy, cw, ch;      // clip de la barre
     Color fill, edge, white;   // survol
 } SbtCtx;
+
+// x de l'icone d'une ligne de profondeur `depth` (0 = le lecteur).
+static float sbt_icon_x(const SbtCtx *k, int depth) {
+    int full = depth < SBT_DEEP ? depth : SBT_DEEP;
+    return k->tx0 + (float)full * k->ind + (float)(depth - full) * SBT_DEEP_STEP;
+}
 
 static int sbt_kid_shown(const SbtKid *k) {
     return !((k->hidden && !g_show_hidden) || (k->system && !g_show_system));
@@ -14638,7 +14650,7 @@ static int sbt_row(const SbtCtx *k, const SbtKid *kd, const char *kp, int depth,
                    int open, int nvis, int slow) {
     const Theme *th = k->th;
     int cnt = 0;
-    float rh = k->row_h, icx = k->tx0 + (float)depth * k->ind, chx = icx - k->ind - SBT_CHEV_GAP;
+    float rh = k->row_h, icx = sbt_icon_x(k, depth), chx = icx - k->ind - SBT_CHEV_GAP;
     int hov = g_mouse_x >= g_sb_x && g_mouse_x < k->sb_r &&
               g_mouse_y >= sy && g_mouse_y < sy + rh && !fc_hover_blocked();
     if (hov) g_hover_link = 1;
@@ -14706,7 +14718,17 @@ static int emit_sbtree(const SbtCtx *k, const char *path, int depth, float *psy)
         int slow = 0, nvis = open ? sbt_visible_kids(kp, &slow) : -1;
         if (vis) cnt += sbt_row(k, kd, kp, depth, sy, open, nvis, slow);
         *psy += k->row_h;
-        if (open) cnt += emit_sbtree(k, kp, depth + 1, psy);
+        if (open) {
+            float g0 = *psy;
+            cnt += emit_sbtree(k, kp, depth + 1, psy);
+            // Trait de niveau, sous le chevron, le long des enfants : au-dela du palier le retrait
+            // est trop court pour dire a lui seul qui contient quoi.
+            if (depth >= SBT_DEEP && *psy > g0 && g0 < k->cy + k->ch && *psy > k->cy) {
+                float gx = (float)(int)(sbt_icon_x(k, depth) - k->ind * 0.5f - SBT_CHEV_GAP);
+                Color gc = k->th->text; gc.a = 0.18f;
+                cnt += push_rect(&g_frame_arena, gx, g0, 1.0f, *psy - g0, COL(gc), 0, k->cx, k->cy, k->cw, k->ch);
+            }
+        }
     }
     return cnt;
 }
@@ -18021,6 +18043,24 @@ static double fc_deadline_ms(void) {
 
 int main(int argc, char **argv) {
     opt_capture_defaults();   // AVANT tout chargement de reglages (cf. opt_capture_defaults)
+    // Les arguments en UTF-8, relus dans la ligne de commande UNICODE. Le `argv` du CRT est dans la
+    // page de code ANSI : un dossier "ete" accentue y arrivait en octets cp1252 -- lus ensuite
+    // comme de l'UTF-8, donc un chemin introuvable -- et un nom japonais en "?". Le tableau vit
+    // aussi longtemps que le processus.
+    {
+        int wargc = 0;
+        LPWSTR *wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
+        char **uargv = wargv ? (char **)calloc((size_t)wargc + 1, sizeof(char *)) : NULL;
+        if (uargv) {
+            for (int a = 0; a < wargc; a++) {
+                int n = WideCharToMultiByte(CP_UTF8, 0, wargv[a], -1, NULL, 0, NULL, NULL);
+                uargv[a] = (char *)calloc(n > 0 ? (size_t)n : 1, 1);
+                if (uargv[a] && n > 0) WideCharToMultiByte(CP_UTF8, 0, wargv[a], -1, uargv[a], n, NULL, NULL);
+            }
+            argc = wargc; argv = uargv;
+        }
+        if (wargv) LocalFree(wargv);
+    }
     // Un DOSSIER peut etre passe en argument : c'est ainsi que "Ouvrir dans une nouvelle
     // fenetre" (popup du chemin) fait viser le bon dossier a la seconde instance. Sans lui,
     // elle rouvrirait la session enregistree. On ne fait que le MEMORISER ici : il est
@@ -18060,7 +18100,10 @@ int main(int argc, char **argv) {
         // GetDriveType ne touche pas le reseau : il lit la table locale des lettres.
         char root[4] = { arg[0], ':', '\\', 0 };
         int remote = path_on_share(arg) || (arg[0] && arg[1] == ':' && GetDriveTypeA(root) == DRIVE_REMOTE);
-        DWORD att = remote ? FILE_ATTRIBUTE_DIRECTORY : GetFileAttributesA(arg);
+        wchar_t warg[1024];
+        DWORD att = remote ? FILE_ATTRIBUTE_DIRECTORY
+                  : MultiByteToWideChar(CP_UTF8, 0, arg, -1, warg, 1024) ? GetFileAttributesW(warg)
+                  : INVALID_FILE_ATTRIBUTES;
         if (att != INVALID_FILE_ATTRIBUTES && (att & FILE_ATTRIBUTE_DIRECTORY)) {
             files_path_normalize(arg, g_cli_dir, (int)sizeof(g_cli_dir));
         } else if (att != INVALID_FILE_ATTRIBUTES) {   // un fichier : son dossier, lui selectionne
