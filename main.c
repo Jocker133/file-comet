@@ -72,6 +72,7 @@
 #include "saferename.h" // renommage multiple securise (carte au centre)
 #include "unc.h"        // unc_split (decoupage "\\serveur\partage")
 #include "settings.h"   // persistance registre (theme/langue/fenetre/layout) (app/settings.c)
+#include "mtp.h"        // telephones et appareils photo (WPD), en lecture seule (fs/mtp.c)
 #include "gitstat.h"    // statut Git des fichiers, sans lancer git (fs/gitstat.c)
 #include "zipops.h"     // ecrire dans les archives .zip (app/zipops.c)
 #include "searchgone.h"  // resultats de recherche disparus du disque
@@ -1330,6 +1331,7 @@ static const char *recent_label(int i, char *buf, int cap) {
     const char *p = g_recents[i];
     if (_stricmp(p, THISPC_PATH) == 0) return tr(STR_SIDEBAR_DRIVES);
     if (places_known_label(p, buf, cap)) return buf;
+    if (mtp_label(p, buf, cap)) return buf;   // racine d'un telephone : son nom
     const char *bs = strrchr(p, '\\');
     return (bs && bs[1]) ? bs + 1 : p;
 }
@@ -1883,6 +1885,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         // encore pret -- reconstruire ici lirait un etat transitoire. drives_pump tranche en
         // debut de frame, sur le masque relu a ce moment-la.
         case WM_DEVICECHANGE:
+            // Un telephone branche ne produit pas de volume : seulement ce signal generique.
+            if (wparam == DBT_DEVNODES_CHANGED || wparam == DBT_DEVICEARRIVAL ||
+                wparam == DBT_DEVICEREMOVECOMPLETE) mtp_devices_rescan();
             if (wparam == DBT_DEVICEARRIVAL || wparam == DBT_DEVICEREMOVECOMPLETE) {
                 InterlockedExchange(&g_devchange, 1);
                 g_dirty = 1;
@@ -9320,7 +9325,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 // nom dans la langue ("Telechargements", la ou le disque dit "Downloads").
                 char dlbl[80];
                 const char *segtxt = (places_drive_label(target, dlbl, sizeof(dlbl)) ||
-                                      places_known_label(target, dlbl, sizeof(dlbl))) ? dlbl : seg;
+                                      places_known_label(target, dlbl, sizeof(dlbl)) ||
+                                      mtp_label(target, dlbl, sizeof(dlbl))) ? dlbl : seg;
                 // Reglage "Chemins compacts" : les segments longs sont tronques avec une
                 // ellipse. On le fait ICI, avant la mesure : la largeur du libelle pilote
                 // toute la geometrie de la pastille (survol, chevron, clic), qui reste donc
@@ -15003,7 +15009,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                              n2, nm3);
                     // Autre panneau DANS une archive : on l'ecrit. Selection DANS une archive : on
                     // l'extrait. Sinon, la copie ordinaire.
-                    if (!zipops_add(dp->dir, paths, n2, mv) && !zipops_extract(dp->dir, paths, n2, mv))
+                    if (!mtp_extract(dp->dir, paths, n2, mv) &&
+                        !zipops_add(dp->dir, paths, n2, mv) && !zipops_extract(dp->dir, paths, n2, mv))
                         fileops_copy_move(paths, n2, dp->dir, mv, g_hwnd, &c);
                 }
                 // Les vues source/cible se rafraichissent via le watcher (dossiers visibles).
@@ -15762,7 +15769,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 sy += hrh;
             } else {
                 if (hdr_idx >= 0 && hdr_idx < 8 && g_sb_collapsed[hdr_idx]) continue;  // section repliee
-                if (e->is_drive && g_thispc_collapsed) continue;   // "Ce PC" replie -> lecteurs masques
+                if ((e->is_drive || e->is_device) && g_thispc_collapsed) continue;   // "Ce PC" replie -> lecteurs masques
 
                 // Les lecteurs sont un peu plus hauts : ils logent une fine barre de remplissage
                 // sous leur nom. L'icone et le nom restent dans le haut (row_h).
@@ -17364,6 +17371,7 @@ static void render_frame(HWND hwnd) {
         dpi_rebuild_fonts();
     }
     thumbs_pump();   // miniatures arrivees du worker -> upload atlas (contexte D3D = thread UI)
+    if (mtp_pump()) { places_init(); g_dirty = 1; }   // telephone branche/debranche ; fin de copie
     gitstat_pump();  // statuts Git recalcules -> adoptes avant toute lecture de la frame
     nameindex_collect();   // generation d'index delaissee : ICI, avant toute lecture de la frame
 
@@ -18441,6 +18449,7 @@ int main(int argc, char **argv) {
     // lecteur, sur le thread d'interface. Une lettre reseau dont le serveur dort ou repond mal
     // bloque alors le delai SMB complet, et rien ne s'affiche pendant ce temps.
     places_init();   // raccourcis sidebar (apres icons_init : icones dans l'atlas, langue fixee)
+    mtp_start(hwnd); // inventaire des telephones, au fond : la barre se rebatit quand il repond
     SetTimer(hwnd, DRIVE_TIMER_ID, 1000, NULL);   // veille des lettres de lecteur (cf. drives_pump)
     BOOT_STEP("lecteurs (places)");
     g_frame_arena = arena_create(64 * 1024 * 1024);  // shapes de la frame (reserve, peu commite)

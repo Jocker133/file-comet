@@ -11,6 +11,7 @@
 // l utilisateur l attend aussi, fenetre vide. Le decoupage sert a savoir QUI attend.
 static double g_pl_icon_ms, g_pl_free_ms, g_pl_free_remote_ms;
 #include "i18n.h"
+#include "mtp.h"        // appareils portables, ranges avec les lecteurs
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -379,6 +380,15 @@ void places_init(void) {
             // Etiquette, espace libre, vraie icone : tout vient du sondage au fond.
             if (g_fs_pending_n < 26) g_fs_pending[g_fs_pending_n++] = (char)('A' + i);
         }
+    }
+
+    // Appareils portables (telephones), a la suite des lecteurs : l'inventaire tourne au fond
+    // (mtp.c), on ne fait que lire sa liste.
+    for (int i = 0, nd = mtp_device_count(); i < nd; i++) {
+        char dpath[200];
+        snprintf(dpath, sizeof(dpath), "%s%s", MTP_PREFIX, mtp_device_name(i));
+        Place *dp = add_entry_ex(mtp_device_name(i), dpath, 0);
+        if (dp) { dp->is_device = 1; icons_get_drive_stock(ICONS_STOCK_PHONE, &dp->u0, &dp->v0, &dp->u1, &dp->v1); }
     }
 
     // En-tete "Emplacements" : ne couvre QUE les dossiers utilisateur ci-dessous (Ce PC est

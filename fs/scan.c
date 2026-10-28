@@ -24,6 +24,7 @@
 #include "collections.h" // ensembles nommes : leurs membres deviennent un listing
 #include "foldercmp.h"   // anciennes adresses de comparaison (onglets enregistres)
 #include "arena.h"
+#include "mtp.h"       // appareils portables (telephones) : un cinquieme producteur
 
 // --- Boite aux lettres worker -> UI (verrou Initialize/Delete dans main()) ---
 CRITICAL_SECTION g_mailbox_lock;
@@ -205,6 +206,8 @@ void CALLBACK scan_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
             list = col_scan(&arena, &arena_s, req->items, req->items_n);
         else if (strcmp(req->path, BIN_PATH) == 0)
             list = bin_scan(&arena, &arena_s);
+        else if (mtp_is_path(req->path))
+            list = mtp_scan(&arena, &arena_s, req->path);
         else if (zip_split_path(req->path, zpath, sizeof(zpath), zinner, sizeof(zinner)))
             list = zip_scan(&arena, &arena_s, zpath, zinner);
         else

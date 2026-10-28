@@ -26,6 +26,7 @@
 #include "files.h"   // files_name_shell_hostile : nom que le shell ne sait pas designer
 #include "app.h"     // app_toast
 #include "i18n.h"    // tr / STR_OP_SKIPPED
+#include "mtp.h"     // un element de telephone n'a pas de chemin a donner aux autres applications
 
 #pragma comment(lib, "ole32.lib")
 
@@ -1214,8 +1215,14 @@ static int dd_begin(const char *const *paths, int count, HWND hwnd, int right) {
     return (eff & DROPEFFECT_MOVE) ? 2 : (eff & DROPEFFECT_COPY) ? 1 : 0;
 }
 
-int dragdrop_begin(const char *const *paths, int count, HWND hwnd)       { return dd_begin(paths, count, hwnd, 0); }
-int dragdrop_begin_right(const char *const *paths, int count, HWND hwnd) { return dd_begin(paths, count, hwnd, 1); }
+int dragdrop_begin(const char *const *paths, int count, HWND hwnd) {
+    if (mtp_any(paths, count)) { app_toast("%s", tr(STR_MTP_NODRAG)); return 0; }
+    return dd_begin(paths, count, hwnd, 0);
+}
+int dragdrop_begin_right(const char *const *paths, int count, HWND hwnd) {
+    if (mtp_any(paths, count)) { app_toast("%s", tr(STR_MTP_NODRAG)); return 0; }
+    return dd_begin(paths, count, hwnd, 1);
+}
 
 static IDropTargetVtbl g_dt_vtbl = {
     dt_QueryInterface, dt_AddRef, dt_Release,

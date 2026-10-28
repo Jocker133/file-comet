@@ -19,6 +19,7 @@
 #include "collections.h" // une collection porte son nom sur son onglet
 #include "files.h"      // files_path_hint : ce qui distingue deux onglets homonymes
 #include "arena.h"
+#include "mtp.h"        // un telephone porte son nom, pas son adresse ::mtp:
 
 // Libelle d'un onglet = dernier segment du chemin ("C:\Projets" -> "Projets", "C:\" -> "C:").
 void tab_label(const char *dir, char *out, int cap) {
@@ -29,6 +30,7 @@ void tab_label(const char *dir, char *out, int cap) {
     {   int cid = col_path_id(dir);
         if (cid >= 0) { snprintf(out, (size_t)cap, "%s", col_name(cid)); return; } }
     if (strcmp(dir, BIN_PATH) == 0) { snprintf(out, (size_t)cap, "%s", tr(STR_FOLDER_RECYCLEBIN)); return; }
+    if (mtp_label(dir, out, cap)) return;            // racine d'un telephone -> son nom
     if (places_drive_label(dir, out, cap)) return;   // racine de lecteur -> "Disque local (C:)"
     if (places_known_label(dir, out, cap)) return;   // dossier connu -> son nom dans la langue ("Telechargements")
     int len = (int)strlen(dir);

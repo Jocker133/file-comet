@@ -17,6 +17,7 @@ typedef struct Place {
     int   is_share;       // 1 = entree de la section Reseau (partage decouvert OU emplacement saisi)
     int   is_netloc;      // 1 = emplacement SAISI a la main -> retirable (poubelle au survol)
     int   is_netadd;      // 1 = ligne d'action "Ajouter un emplacement..." (pas un vrai chemin)
+    int   is_device;      // 1 = appareil portable (telephone) : adresse ::mtp:, range sous "Ce PC"
     int   netloc_idx;     // index dans g_nl si is_netloc
     char  unc[1024];      // racine UNC "\\serveur\partage" si is_remote, "" sinon
     float fill;           // taux de remplissage 0..1 (si is_drive), -1 sinon

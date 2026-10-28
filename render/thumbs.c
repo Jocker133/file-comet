@@ -11,6 +11,7 @@
 #include "thumbs.h"
 #include "renderer.h"
 #include "app.h"        // LOG : un abandon d'extraction doit laisser une trace
+#include "mtp.h"        // fichier d'un telephone : sa vignette vient de l'appareil
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
@@ -138,6 +139,14 @@ static void th_downscale(const unsigned char *src, int sw, int sh,
 // resultat n'a pas pu etre alloue. C'est le SEUL endroit du module qui peut bloquer sans borne :
 // tout ce qui suit `GetImage` appartient au shell et a d'eventuels fournisseurs tiers.
 static ThRes *th_extract_one(const ThReq *rq) {
+    if (mtp_is_path(rq->path)) {   // le shell ne connait pas ces adresses : on demande a l'appareil
+        ThRes *mr = (ThRes *)calloc(1, sizeof(ThRes));
+        if (!mr) return NULL;
+        mr->key = rq->key; mr->cell = rq->cell;
+        unsigned char *mpx = NULL; int mw = 0, mh = 0;
+        if (mtp_thumbnail(rq->path, rq->cell, &mpx, &mw, &mh)) { mr->px = mpx; mr->w = mw; mr->h = mh; }
+        return mr;
+    }
     HBITMAP hbm = NULL;
     wchar_t w[1024];
     if (MultiByteToWideChar(CP_UTF8, 0, rq->path, -1, w, 1024) > 0) {

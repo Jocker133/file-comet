@@ -17,6 +17,7 @@
 #include "widgets.h"    // push_card, button_text, push_checkbox, name_ellide, focus_*
 #include "dragdrop.h"   // dragdrop_progress : la carte montre aussi un collage de fichiers virtuels
 #include "foldercmp.h"  // foldercmp_tray_h : l'encart de comparaison occupe deja le bas
+#include "mtp.h"        // copie depuis un telephone : meme carte d'avancement
 
 int zipops_split(const char *path, char *zp, int zcap, char *inner, int icap) {
     if (!path || !path[0] || path[0] == ':') return 0;
@@ -772,6 +773,7 @@ static int zp_get(FopZipProgress *pr, int *virt, char *title, size_t cap) {
     *virt = 0;
     if (fileops_zip_progress(pr)) return 1;
     if (dragdrop_progress(title, cap, &pr->done, &pr->total, &pr->t0)) { *virt = 1; return 1; }
+    if (mtp_progress(title, cap, &pr->done, &pr->total, &pr->t0))      { *virt = 2; return 1; }
     return 0;
 }
 
@@ -834,7 +836,7 @@ int zipops_progress_draw(const Theme *th, int w, int h) {
                             0, 0, (float)w, (float)h, &cnt, 0);
         if (r & BTN_HOVERED) g_hover_link = 1;
         if (r & BTN_CLICKED) {
-            if (virt) dragdrop_cancel(); else fileops_zip_cancel();
+            if (virt == 2) mtp_cancel(); else if (virt) dragdrop_cancel(); else fileops_zip_cancel();
             g_zp_cancel_asked = 1; g_zp_cancel_t0 = pr.t0; g_dirty = 1;
         }
     }

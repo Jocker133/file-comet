@@ -32,6 +32,8 @@ int g_fail_count  = 0;
 // Les modules lies (fileops, undo) journalisent ; ici, personne n'ecoute.
 void LOG(const char *fmt, ...);
 void LOG(const char *fmt, ...) { (void)fmt; }
+void app_toast(const char *fmt, ...);
+void app_toast(const char *fmt, ...) { (void)fmt; }
 
 // ---- PRNG PCG32 (domaine public, ~10 lignes, deterministe & seedable) ----
 static uint64_t pcg_state, pcg_inc = 0xda3e39cb94b95bdbULL;

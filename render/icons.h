@@ -94,5 +94,7 @@ void icons_get_drivenet(float *u0, float *v0, float *u1, float *v1);
 // affiche tant que le lecteur n'a pas ete sonde au fond (un plateau endormi met des secondes
 // a repondre, le demarrage ne l'attend plus).
 void icons_get_drive_stock(unsigned drive_type, float *u0, float *v0, float *u1, float *v1);
+// Hors des types de GetDriveType : l'icone de stock d'un telephone (appareils portables).
+#define ICONS_STOCK_PHONE 7
 
 #endif // ICONS_H

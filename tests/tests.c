@@ -2022,6 +2022,9 @@ static void test_i18n_completeness_all(void) {
 // tracent (undo) ont quand meme besoin du symbole.
 void LOG(const char *fmt, ...);
 void LOG(const char *fmt, ...) { (void)fmt; }
+// Idem pour les messages a l'utilisateur (fileops, mtp) : pas d'interface ici.
+void app_toast(const char *fmt, ...);
+void app_toast(const char *fmt, ...) { (void)fmt; }
 
 // inflate : bloc STORED forge a la main (bit final + type 00, LEN/~LEN, donnees brutes).
 static void test_zip_inflate_stored(void) {

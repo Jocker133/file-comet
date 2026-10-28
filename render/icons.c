@@ -1050,6 +1050,7 @@ void icons_get_drive_stock(unsigned drive_type, float *u0, float *v0, float *u1,
             case DRIVE_REMOTE:    sid = SIID_DRIVENET;    break;
             case DRIVE_CDROM:     sid = SIID_DRIVECD;     break;
             case DRIVE_RAMDISK:   sid = SIID_DRIVERAM;    break;
+            case ICONS_STOCK_PHONE: sid = SIID_DEVICECELLPHONE; break;
             default: break;
         }
         SHSTOCKICONINFO sii;

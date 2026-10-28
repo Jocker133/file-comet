@@ -5,6 +5,18 @@
 #include "files.h"    // files_long_wpath : chemin "\\?\" (renommage sans normalisation)
 #include "app.h"      // LOG
 #include "binview.h"  // la corbeille du shell : ouverture, chemins d'origine, dates
+#include "mtp.h"      // appareils portables : LECTURE SEULE, refuse ici pour toutes les operations
+#include "i18n.h"     // tr(STR_MTP_READONLY)
+
+// Un appareil portable est en LECTURE SEULE : toute operation qui y ecrirait (supprimer,
+// renommer, deplacer, coller, creer) est refusee ICI, au point de passage commun, avec un
+// message. Ses adresses ::mtp: ne sont de toute facon pas des chemins que le shell sache
+// atteindre -- le refus evite une boite d'erreur incomprehensible a la place.
+static int mtp_refuse(const char *const *paths, int n, const char *dest) {
+    if (!mtp_any(paths, n) && !(dest && mtp_is_path(dest))) return 0;
+    app_toast("%s", tr(STR_MTP_READONLY));
+    return 1;
+}
 #include <shellapi.h>   // DragQueryFileW, FOF_* (drapeaux partages avec IFileOperation)
 #include <shobjidl.h>   // IFileOperation, IShellItem, SHCreateItemFromParsingName
 #include <objbase.h>    // CoInitializeEx / CoCreateInstance
@@ -349,6 +361,13 @@ static int shell_op(FopKind kind, const char *const *paths, int count,
 
 int fileops_clipboard_set(const char *const *paths, int count, int cut, HWND owner) {
     if (count <= 0) return 0;
+    // Elements d'un telephone : retenus par le presse-papier INTERNE (Ctrl+V dans un dossier du
+    // PC les copie depuis l'appareil). Couper ne retirerait rien de l'appareil : c'est une copie.
+    if (mtp_any(paths, count)) {
+        if (cut) app_toast("%s", tr(STR_MTP_MOVE_COPY));
+        mtp_clip_set(paths, count);
+        return 1;
+    }
 
     // Taille de la liste double-null (en wchar_t).
     int total = 0;
@@ -398,6 +417,8 @@ int fileops_clipboard_set(const char *const *paths, int count, int cut, HWND own
 // Lit le presse-papier (obligatoirement MAINTENANT : une lecture differee verrait le contenu
 // que l'utilisateur aura copie entre-temps) et soumet l'operation au worker.
 int fileops_paste(const char *dest_dir, HWND owner, const FopCtx *ctx) {
+    if (mtp_is_path(dest_dir)) { app_toast("%s", tr(STR_MTP_READONLY)); return 1; }
+    if (mtp_clip_paste(dest_dir)) return 1;   // copie depuis un telephone (Ctrl+C dans sa vue)
     if (!OpenClipboard(owner)) return 0;
 
     HDROP drop = (HDROP)GetClipboardData(CF_HDROP);
@@ -447,6 +468,8 @@ static void rename_tmp(const char *src, int i, char *out, int cap) {
 int fileops_rename_set(const struct FopMove *pairs, int n, unsigned char *ok, HWND owner) {
     if (n <= 0) return 0;
     memset(ok, 0, (size_t)n);
+    for (int i = 0; i < n; i++)
+        if (mtp_is_path(pairs[i].src) || mtp_is_path(pairs[i].dst)) { app_toast("%s", tr(STR_MTP_READONLY)); return 0; }
     int two = 0;
     for (int i = 0; i < n && !two; i++)
         for (int j = 0; j < n; j++)
@@ -482,6 +505,7 @@ DWORD fileops_rename_last_error(void) { return g_ren_err; }
 
 int fileops_rename(const char *old_path, const char *new_path, HWND owner) {
     if (!old_path || !new_path) return 0;
+    if (mtp_is_path(old_path) || mtp_is_path(new_path)) { app_toast("%s", tr(STR_MTP_READONLY)); return 0; }
     // RenameItem attend un NOM, pas un chemin -- c'est la difference de contrat avec l'ancien
     // FO_RENAME, a qui on donnait la destination complete. On prend donc le dernier composant.
     const char *leaf = new_path;
@@ -549,6 +573,7 @@ int fileops_open_last_error(void) { return g_open_err; }
 
 int fileops_open(const char *path) {
     g_open_err = 0;
+    if (mtp_open(path)) return 1;   // fichier d'un telephone : copie temporaire, puis ouverture
     if (fileops_open_zip_entry(path)) return 1;   // fichier DANS une archive : extrait + ouvre
     wchar_t w[1024];
     if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) <= 0) { g_open_err = -1; return 0; }
@@ -597,12 +622,14 @@ int fileops_exists(const char *path) {
 }
 
 int fileops_create_dir(const char *path) {
+    if (mtp_is_path(path)) { app_toast("%s", tr(STR_MTP_READONLY)); return 0; }
     wchar_t w[1024];
     if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) <= 0) return 0;
     return CreateDirectoryW(w, NULL) != 0;
 }
 
 int fileops_create_file(const char *path) {
+    if (mtp_is_path(path)) { app_toast("%s", tr(STR_MTP_READONLY)); return 0; }
     wchar_t w[1024];
     if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) <= 0) return 0;
     // CREATE_NEW : echoue si le fichier existe deja (pas d'ecrasement).
@@ -1199,6 +1226,7 @@ static int fop_delete_perm(FopJob *j, int *out_done) {
 
 void fileops_delete_permanent(const char *const *paths, int count, HWND owner,
                               const FopCtx *ctx, const int *sel, int sel_n) {
+    if (mtp_refuse(paths, count, NULL)) return;
     int n = 0;
     wchar_t **w = fop_widen(paths, count, &n);
     int *s2 = NULL;
@@ -1211,6 +1239,7 @@ void fileops_delete_permanent(const char *const *paths, int count, HWND owner,
 
 void fileops_delete(const char *const *paths, int count, HWND owner,
                     const FopCtx *ctx, const int *sel, int sel_n) {
+    if (mtp_refuse(paths, count, NULL)) return;
     int n = 0;
     wchar_t **w = fop_widen(paths, count, &n);
     int *s2 = NULL;
@@ -1256,6 +1285,7 @@ void fileops_bin_empty(HWND owner, const FopCtx *ctx) {
 void fileops_move_named(const char *const *paths, const char *const *names, int count,
                         const char *dest_dir, HWND owner, const FopCtx *ctx) {
     if (count <= 0 || !paths || !names) return;
+    if (mtp_refuse(paths, count, dest_dir)) return;
     wchar_t **w = (wchar_t **)calloc((size_t)count, sizeof(wchar_t *));
     wchar_t **nm = (wchar_t **)calloc((size_t)count, sizeof(wchar_t *));
     if (!w || !nm) { free(w); free(nm); return; }
@@ -1276,6 +1306,8 @@ void fileops_move_named(const char *const *paths, const char *const *names, int 
 void fileops_copy_move(const char *const *paths, int count, const char *dest_dir, int move,
                        HWND owner, const FopCtx *ctx) {
     if (!dest_dir || !dest_dir[0]) return;
+    if (mtp_is_path(dest_dir)) { app_toast("%s", tr(STR_MTP_READONLY)); return; }
+    if (mtp_extract(dest_dir, paths, count, move)) return;   // depuis un telephone : sa propre copie
     int n = 0;
     wchar_t **w = fop_widen(paths, count, &n);
     fop_submit(move ? FOPJ_MOVE : FOPJ_COPY, w, NULL, n, dest_dir, owner, ctx, NULL, 0);
