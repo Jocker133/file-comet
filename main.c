@@ -1439,6 +1439,28 @@ static float g_content_right = 0; // x du bord DROIT des panneaux : au-dela comm
 static int   g_sb_collapsed[8] = { 0, 1 };
 static int   g_thispc_collapsed = 0;   // "Ce PC" replie dans la sidebar -> masque les lecteurs
 char  g_sb_sel_path[1024] = ""; // entree de sidebar SELECTIONNEE (bleu) ; "" = aucune (l'emplacement courant reste grise)
+// Barre laterale au clavier : etat (cf. sbk_row, pres du dessin de la barre).
+typedef struct { unsigned long long key; float y, h; short level; signed char exp; } SbkRow;
+#define SBK_MAX 8192
+static SbkRow g_sbk[2][SBK_MAX];
+static int    g_sbk_n[2], g_sbk_buf;
+static int    g_sb_kbd = 0;                 // la barre a le clavier
+static unsigned long long g_sbk_key = 0;    // ligne courante (0 = aucune)
+static int    g_sbk_act = 0;                // 1 = ouvrir, 2 = plier/deplier : consomme par la ligne visee
+static int    g_sbk_reveal = 0;             // amener la ligne courante a l'ecran
+static int    g_sbk_ate = 0;                // touche prise par la barre : son WM_CHAR ne va pas a la liste
+static float  g_sbk_fy = -1.0f, g_sbk_fh;   // ligne courante dessinee cette image (cadre de focus)
+enum { SBK_FOCUS = 1, SBK_OPEN = 2, SBK_TOGGLE = 4 };
+
+static unsigned long long sbk_key(char kind, const char *s) {
+    unsigned long long h = (1469598103934665603ULL ^ (unsigned char)kind) * 1099511628211ULL;
+    for (; s && *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+        h ^= c; h *= 1099511628211ULL;
+    }
+    return h ? h : 1;
+}
 
 // --- Menu contextuel (clic droit) ---
 int   g_menu_open = 0;
@@ -2204,6 +2226,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
         case WM_LBUTTONDOWN: {
             g_lbtn_held = 1;
+            g_sb_kbd = 0;   // un clic rend le clavier a la liste (la barre ne se pilote au clavier que par Tab)
             // Double-clic detecte par le kit, une seule fois (cf. appwin.c). `is_dbl` ne sert
             // qu'aux rares gestes qui le VEULENT (ouvrir un fichier/dossier, selectionner un mot,
             // agrandir via le titre) ; pour tout le reste, chaque clic = 1 action.
@@ -3727,6 +3750,65 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 return 0;
             }
 
+            // --- BARRE LATERALE AU CLAVIER (cf. sbk_row) : Tab y entre et en sort. Avant les
+            // commandes, pour que les fleches, Entree et Espace lui reviennent ; les combinaisons
+            // avec Ctrl ou Alt passent, elles, a la table comme d'habitude.
+            if (wparam == VK_TAB && !ctrl && !kalt && (g_sb_kbd || g_sidebar_shown)) {
+                g_sb_kbd = !g_sb_kbd;
+                if (g_sb_kbd) {
+                    // On arrive sur la ligne du dossier courant (arbre, sinon emplacement), a
+                    // defaut sur la premiere.
+                    const SbkRow *rw = g_sbk[g_sbk_buf]; int rn = g_sbk_n[g_sbk_buf];
+                    unsigned long long kt = sbk_key('T', P->dir), kp2 = sbk_key('P', P->dir);
+                    g_sbk_key = rn > 0 ? rw[0].key : 0;
+                    for (int k = 0; k < rn; k++) if (rw[k].key == kp2) g_sbk_key = kp2;
+                    for (int k = 0; k < rn; k++) if (rw[k].key == kt)  g_sbk_key = kt;
+                    g_sbk_reveal = 1;
+                }
+                g_sbk_ate = 1;
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
+            if (g_sb_kbd && !ctrl && !kalt) {
+                const SbkRow *rw = g_sbk[g_sbk_buf];
+                int rn = g_sbk_n[g_sbk_buf], i = -1, handled = 1;
+                for (int k = 0; k < rn; k++) if (rw[k].key == g_sbk_key) { i = k; break; }
+                if (i < 0) i = 0;
+                int page = (rn > 0 && rw[i].h > 0.0f) ? (int)(g_sb_h / rw[i].h) - 1 : 1;
+                if (page < 1) page = 1;
+                switch (wparam) {
+                    case VK_UP:    if (i > 0) i--; break;
+                    case VK_DOWN:  if (i < rn - 1) i++; break;
+                    case VK_HOME:  i = 0; break;
+                    case VK_END:   i = rn - 1; break;
+                    case VK_PRIOR: i = (i - page < 0) ? 0 : i - page; break;
+                    case VK_NEXT:  i = (i + page > rn - 1) ? rn - 1 : i + page; break;
+                    case VK_RIGHT:
+                        if (rn > 0 && rw[i].exp == 0) g_sbk_act = 2;
+                        else if (rn > 0 && rw[i].exp == 1 && i + 1 < rn && rw[i + 1].level > rw[i].level) i++;
+                        break;
+                    case VK_LEFT:
+                        if (rn > 0 && rw[i].exp == 1) g_sbk_act = 2;
+                        else for (int k = i - 1; k >= 0; k--) if (rw[k].level < rw[i].level) { i = k; break; }
+                        break;
+                    case VK_RETURN: case VK_SPACE: g_sbk_act = 1; break;
+                    case VK_ESCAPE: g_sb_kbd = 0; break;
+                    // Suppr et F2 visent la SELECTION DE LA LISTE, que l'on ne regarde pas : on ne
+                    // les laisse pas partir pendant que le clavier est dans la barre.
+                    case VK_DELETE: case VK_F2: break;
+                    default: handled = 0; break;
+                }
+                if (handled) {
+                    if (rn > 0 && i >= 0 && i < rn) g_sbk_key = rw[i].key;
+                    g_sbk_reveal = 1;
+                    // Seules ces touches ont un WM_CHAR a avaler ; armer pour une fleche avalerait la
+                    // premiere lettre tapee plus tard dans la liste.
+                    g_sbk_ate = (wparam == VK_RETURN || wparam == VK_SPACE || wparam == VK_ESCAPE);
+                    g_dirty = 1; if (g_ready) render_frame(hwnd);
+                    return 0;
+                }
+            }
+
             // --- COMMANDES REMAPPABLES : UNE source de verite, la table g_commands ---
             // (copier/coller/supprimer, F2, F5, nouveau dossier, popups, theme, splits,
             // Alt+fleches, modes de vue, arbre...). Placees APRES les modes d'edition
@@ -4075,6 +4157,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 return 0;
             }
 
+            // La barre laterale a le clavier, ou vient de prendre la touche (Echap qui la quitte) :
+            // le caractere ne va pas a la liste -- ni recherche par frappe, ni deselection.
+            if (g_sb_kbd || g_sbk_ate) { g_sbk_ate = 0; return 0; }
             // Hors champ de filtre : Echap (inspector > deselection ; un popup ouvert l'a deja
             // pris, cf. popup_char), Retour arriere = remonter, Espace = inspector (preview).
             if (c == 27) {
@@ -14578,6 +14663,36 @@ static TfHdr tfpop_hdr(float px, float py, float pw) {
     return g;
 }
 
+// --- BARRE LATERALE AU CLAVIER -------------------------------------------------------------
+// Tab y entre et en sort. Haut/Bas la parcourent, Debut/Fin/Page aussi ; Droite deplie (ou
+// descend dans la branche deja ouverte), Gauche replie (ou remonte au parent) ; Entree ou Espace
+// ouvre, Echap rend le clavier a la liste. Les lignes s'INSCRIVENT a chaque image, dans l'ordre
+// ou elles sont dessinees (sbk_row) : le clavier se deplace dans la liste de l'image precedente,
+// et le geste (ouvrir, plier) est execute par la ligne visee a l'image suivante -- par le meme
+// chemin qu'un clic, sans en dupliquer la logique.
+// Inscrit une ligne ; renvoie les gestes clavier qui la visent. exp : -1 rien a deplier,
+// 0 repliee, 1 depliee. level : 0 en-tete, 1 element, 2 lecteur, 2 + profondeur dans l'arbre.
+static int sbk_row(unsigned long long key, float y, float h, int level, int exp) {
+    int b = g_sbk_buf;
+    if (g_sbk_n[b] < SBK_MAX) g_sbk[b][g_sbk_n[b]++] = (SbkRow){ key, y, h, (short)level, (signed char)exp };
+    if (!g_sb_kbd || key != g_sbk_key) return 0;
+    g_sbk_fy = y; g_sbk_fh = h;
+    if (g_sbk_reveal) {
+        float ns = scroll_reveal(g_sb_scroll, g_sb_h, y + g_sb_scroll - g_sb_y, h);
+        if (ns != g_sb_scroll) { g_sb_scroll = ns; g_dirty = 1; }
+        g_sbk_reveal = 0;
+    }
+    int f = SBK_FOCUS;
+    if (g_sbk_act == 1) f |= SBK_OPEN;
+    else if (g_sbk_act == 2) f |= SBK_TOGGLE;
+    g_sbk_act = 0;
+    return f;
+}
+static void sbk_open_path(const char *path) {
+    snprintf(g_nav_path,    sizeof(g_nav_path),    "%s", path);
+    snprintf(g_sb_sel_path, sizeof(g_sb_sel_path), "%s", path);
+}
+
 // L'AUTRE panneau : le dernier autre focalise, sinon le premier venu. NULL s'il n'y en a qu'un.
 static PaneNode *other_leaf(void) {
     if (g_prev_leaf && g_prev_leaf->used && g_prev_leaf->kind == NODE_LEAF &&
@@ -14655,6 +14770,12 @@ static void sbt_click(const char *path, int on_chev) {
     if (g_mclick) { mclick_open_bg(P, path, 1); g_mclick = 0; }
 }
 
+// La branche a-t-elle un chevron ? Pas si on la sait sans sous-dossier (sondee, ou lue et vide).
+static int sbt_has(const SbtKid *kd, int open, int nvis) {
+    return open ? (nvis != 0)
+                : (kd->sub == 0 || kd->sub == 1 || (kd->sub == 2 && (g_show_hidden || g_show_system)));
+}
+
 static int sbt_row(const SbtCtx *k, const SbtKid *kd, const char *kp, int depth, float sy,
                    int open, int nvis, int slow) {
     const Theme *th = k->th;
@@ -14676,9 +14797,7 @@ static int sbt_row(const SbtCtx *k, const SbtKid *kd, const char *kp, int depth,
                       th->sidebar.b + (th->text.b - th->sidebar.b) * 0.13f, 1.0f };
         cnt += push_rect(&g_frame_arena, k->sx, sy, k->sw, rh, COL(cur), 6, k->cx, k->cy, k->cw, k->ch);
     }
-    // Chevron : une branche qu'on sait sans sous-dossier (sondee, ou lue et vide) n'en a pas.
-    int has = open ? (nvis != 0)
-                   : (kd->sub == 0 || kd->sub == 1 || (kd->sub == 2 && (g_show_hidden || g_show_system)));
+    int has = sbt_has(kd, open, nvis);
     Color fg = (hov && !selected) ? k->white : th->text;
     Color cf = (hov && !selected) ? k->white : sbt_chev_color(th);
     if (has) cnt += sbt_chevron(k, chx, sy, k->ind, rh, open, open && slow, cf);
@@ -14711,7 +14830,9 @@ static int emit_sbtree(const SbtCtx *k, const char *path, int depth, float *psy)
         if (!sbt_kid_shown(kd)) continue;
         float sy = *psy;
         int vis = sy + k->row_h > k->cy && sy < k->cy + k->ch;
-        if (!vis && !deeper && !g_sbt_reveal) { *psy += k->row_h; continue; }
+        // Hors de l'ecran on saute la ligne -- sauf en mode clavier, ou la liste doit etre
+        // entiere pour que les fleches puissent y descendre.
+        if (!vis && !deeper && !g_sbt_reveal && !g_sb_kbd) { *psy += k->row_h; continue; }
         char kp[1024];
         sbt_join(path, kd->name, kp, (int)sizeof(kp));
         if (g_sbt_reveal && sbt_path_eq(kp, P->dir)) {
@@ -14725,6 +14846,10 @@ static int emit_sbtree(const SbtCtx *k, const char *path, int depth, float *psy)
         }
         int open = deeper ? sbt_is_open(kp) : SBT_CLOSED;
         int slow = 0, nvis = open ? sbt_visible_kids(kp, &slow) : -1;
+        int has = sbt_has(kd, open, nvis);
+        int kf = sbk_row(sbk_key('T', kp), sy, k->row_h, 2 + depth, has ? (open ? 1 : 0) : -1);
+        if ((kf & SBK_TOGGLE) && has) { sbt_toggle(kp); settings_mark_dirty(); g_dirty = 1; }
+        if (kf & SBK_OPEN) sbk_open_path(kp);
         if (vis) cnt += sbt_row(k, kd, kp, depth, sy, open, nvis, slow);
         *psy += k->row_h;
         if (open) {
@@ -15203,6 +15328,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
     {
         int sb_nav_before = g_nav_path[0] || g_sb_other_path[0];   // une navigation lancee par la barre ?
+        g_sbk_buf ^= 1; g_sbk_n[g_sbk_buf] = 0; g_sbk_fy = -1.0f;   // inscription des lignes (clavier)
+        if (!g_sidebar_shown) g_sb_kbd = 0;                         // barre masquee : plus de clavier
         int np; const Place *pl = places_list(&np);
         // Emplacement courant : on grise l'entree dont le chemin est le PREFIXE LE PLUS LONG de
         // P->dir (une seule, la plus precise) -> le gris reste tant qu'on est DANS ce lieu (ex: C:).
@@ -15290,6 +15417,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                         g_mouse_y >= sy && g_mouse_y < sy + rhrh &&
                         !fc_hover_blocked();
             if (rchov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
+            int rckf = sbk_row(sbk_key('H', "recents"), sy, rhrh, 0, g_recents_collapsed ? 0 : 1);
             if (rchov) {
                 float t = 1.0f, rr = 6.0f;
                 count += push_rect(&g_frame_arena, sx, sy, sw, rhrh, COL(sb_edge), rr, scx, scy, scw, sch);
@@ -15303,7 +15431,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             count += font_emit_icon_sized(&g_frame_arena, &g_font,
                         g_recents_collapsed ? ICON_CHEVRON_RIGHT : ICON_CHEVRON_DOWN,
                         sx + sw - 22.0f * g_dpi_scale, sy, 18.0f * g_dpi_scale, rhrh, 11.0f * g_dpi_scale, COL(rchc), scx, scy, scw, sch);
-            if (rchov && (g_click || g_dblclick)) g_recents_collapsed = !g_recents_collapsed;
+            if ((rchov && (g_click || g_dblclick)) || (rckf & (SBK_OPEN | SBK_TOGGLE)))
+                g_recents_collapsed = !g_recents_collapsed;
             sy += rhrh;
             if (!g_recents_collapsed) {
                 for (int ri = 0; ri < g_recents_n; ri++) {
@@ -15352,7 +15481,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     if (rhov && !rtp && tooltip_hover(p, sx + sw + 8.0f, sy, TT_BELOW))
                         tooltip_row("", p);   // un recent : son chemin complet, que la ligne abrege
                     if (!rtp) dnd_reg_rect(sx, sy, sw, row_h, 1, p);   // recent = cible du drag
-                    if (rhov && g_click) snprintf(g_nav_path, sizeof(g_nav_path), "%s", p);
+                    if ((rhov && g_click) || (sbk_row(sbk_key('R', p), sy, row_h, 1, -1) & SBK_OPEN))
+                        snprintf(g_nav_path, sizeof(g_nav_path), "%s", p);
                     sy += row_h;
                 }
             }
@@ -15366,6 +15496,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                         g_mouse_y >= sy && g_mouse_y < sy + bhrh &&
                         !fc_hover_blocked();
             if (bmhov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
+            int bmkf = sbk_row(sbk_key('H', "bookmarks"), sy, bhrh, 0, g_bm_collapsed ? 0 : 1);
             if (bmhov) {
                 float t = 1.0f, rr = 6.0f;
                 count += push_rect(&g_frame_arena, sx, sy, sw, bhrh, COL(sb_edge), rr, scx, scy, scw, sch);
@@ -15382,7 +15513,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             count += font_emit_icon_sized(&g_frame_arena, &g_font,
                         g_bm_collapsed ? ICON_CHEVRON_RIGHT : ICON_CHEVRON_DOWN,
                         sx + sw - 22.0f * g_dpi_scale, sy, 18.0f * g_dpi_scale, bhrh, 11.0f * g_dpi_scale, COL(bmhc), scx, scy, scw, sch);
-            if (bmhov && (g_click || g_dblclick)) g_bm_collapsed = !g_bm_collapsed;
+            if ((bmhov && (g_click || g_dblclick)) || (bmkf & (SBK_OPEN | SBK_TOGGLE)))
+                g_bm_collapsed = !g_bm_collapsed;
             sy += bhrh;
             if (!g_bm_collapsed) {
                 for (int bi = 0; bi < g_bm_n; bi++) {
@@ -15429,6 +15561,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                             toast(tr(STR_LOC_NOT_FOUND));
                         else          snprintf(g_nav_path, sizeof(g_nav_path), "%s", b->path);
                     }
+                    if (sbk_row(sbk_key('B', b->path), sy, row_h, 1, -1) & SBK_OPEN) {
+                        if (g_bm_dead[bi]) toast(tr(STR_LOC_NOT_FOUND));
+                        else               snprintf(g_nav_path, sizeof(g_nav_path), "%s", b->path);
+                    }
                     sy += row_h;
                 }
             }
@@ -15444,6 +15580,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             int   ncol = col_count();
             int chov = g_mouse_x >= sidebar->x && g_mouse_x < sb_r &&
                        g_mouse_y >= sy && g_mouse_y < sy + chrh && !fc_hover_blocked();
+            int chkf = sbk_row(sbk_key('H', "collections"), sy, chrh, 0, g_cols_collapsed ? 0 : 1);
             if (chov) {
                 g_hover_link = 1;
                 float t = 1.0f, rr = 6.0f;
@@ -15459,7 +15596,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             count += font_emit_icon_sized(&g_frame_arena, &g_font,
                         g_cols_collapsed ? ICON_CHEVRON_RIGHT : ICON_CHEVRON_DOWN,
                         sx + sw - 22.0f * g_dpi_scale, sy, 18.0f * g_dpi_scale, chrh, 11.0f * g_dpi_scale, COL(chc), scx, scy, scw, sch);
-            if (chov && (g_click || g_dblclick)) g_cols_collapsed = !g_cols_collapsed;
+            if ((chov && (g_click || g_dblclick)) || (chkf & (SBK_OPEN | SBK_TOGGLE)))
+                g_cols_collapsed = !g_cols_collapsed;
             sy += chrh;
             int name_hit = 0;   // le clic tombe-t-il sur le champ de nommage ?
             if (!g_cols_collapsed) {
@@ -15552,6 +15690,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                         }
                         if (g_mclick && !last) { mclick_open_bg(P, cpath, 1); g_mclick = 0; }
                     }
+                    if ((sbk_row(sbk_key('C', cpath), sy, row_h, 1, -1) & SBK_OPEN) && !naming) {
+                        if (last) g_col_create_req = 1;
+                        else      g_col_nav_req    = id;
+                    }
                     sy += row_h;
                 }
             }
@@ -15570,6 +15712,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 int collapsed = (hdr_idx < 8) ? g_sb_collapsed[hdr_idx] : 0;
                 int hhov = g_mouse_x >= sidebar->x && g_mouse_x < sb_r &&
                            g_mouse_y >= sy && g_mouse_y < sy + hrh;
+                char hkey[16]; snprintf(hkey, sizeof(hkey), "s%d", hdr_idx);
+                int hkf = sbk_row(sbk_key('H', hkey), sy, hrh, 0, collapsed ? 0 : 1);
                 if (hhov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
                 // En-tete de section : simple bascule de pli -> curseur NORMAL (pas de main).
                 if (hhov) {                                 // meme look bleu qu'un element au survol
@@ -15609,7 +15753,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                                 sx + sw - 22.0f * g_dpi_scale, sy, 18.0f * g_dpi_scale, hrh, 11.0f * g_dpi_scale, COL(hcol), scx, scy, scw, sch);
                 }
                 // On accepte AUSSI g_dblclick : sinon un 2e clic rapide (WM_LBUTTONDBLCLK) est ignore.
-                if (hhov && (g_click || g_dblclick) && hdr_idx < 8) {
+                if (((hhov && (g_click || g_dblclick)) || (hkf & (SBK_OPEN | SBK_TOGGLE))) && hdr_idx < 8) {
                     g_sb_collapsed[hdr_idx] = !g_sb_collapsed[hdr_idx];
                     // On DEPLIE le reseau : c'est le moment d'aller voir ce qui existe. Le
                     // repli ne relance rien -- refermer n'est pas une demande.
@@ -15686,6 +15830,16 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     snprintf(g_nav_path,    sizeof(g_nav_path),    "%s", e->path);
                     snprintf(g_sb_sel_path, sizeof(g_sb_sel_path), "%s", e->path);   // entree cliquee -> selectionnee (bleu)
                 }
+                {
+                    int pexp = e->is_thispc ? (g_thispc_collapsed ? 0 : 1)
+                             : (e->is_drive && dhas) ? (dopen ? 1 : 0) : -1;
+                    int pkf = sbk_row(sbk_key('P', e->path), sy, rh, e->is_drive ? 2 : 1, pexp);
+                    if (pkf & SBK_TOGGLE) {
+                        if (e->is_thispc)              g_thispc_collapsed = !g_thispc_collapsed;
+                        else if (e->is_drive && dhas) { sbt_toggle(e->path); settings_mark_dirty(); }
+                    }
+                    if (pkf & SBK_OPEN) sbk_open_path(e->path);
+                }
                 // Ni cible de glissement ni infobulle pour la ligne d'ajout : elle ne designe
                 // aucun emplacement, y deposer des fichiers n'aurait pas de sens.
                 if (!e->is_thispc && !e->is_netadd && e->path[0]) dnd_reg_rect(sx, sy, sw, rh, 1, e->path);
@@ -15749,6 +15903,13 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             }
         }
         sb_sy_end = sy;   // bas atteint par le contenu (encore decale du defilement)
+        g_sbk_act = 0;    // geste vers une ligne qui n'existe plus : oublie
+        // Cadre du focus clavier, PAR-DESSUS les lignes (leurs fonds le couvriraient).
+        if (g_sb_kbd && g_sbk_fy > -0.5f) {
+            Color fc = th->accent;
+            count += push_ring4(&g_frame_arena, sx + 1.0f, g_sbk_fy + 1.0f, sw - 2.0f, g_sbk_fh - 2.0f,
+                                fc.r, fc.g, fc.b, 1.0f, 6.0f, 6.0f, 6.0f, 6.0f, 2.0f, scx, scy, scw, sch);
+        }
         if (!sb_nav_before && (g_nav_path[0] || g_sb_other_path[0])) g_sb_nav_quiet = GetTickCount64();
     }
 
