@@ -1108,6 +1108,22 @@ static void test_query_tags(void) {
     query_parse(&q, "-tag:Inconnue");
     CHECK(query_tags_ok(&q, "C:\\x\\rien.pdf"));
     CHECK(!query_empty(&q));
+    // L'index de noms ne verifie pas les etiquettes : une requete qui n'a qu'elles n'a aucun
+    // critere pour lui (sinon il rendrait des noms au hasard).
+    CHECK(!query_has_name_criteria(&q));
+    query_parse(&q, "tag:urgent devis");
+    CHECK(query_has_name_criteria(&q));
+    query_parse(&q, "type:image tag:urgent");
+    CHECK(query_has_name_criteria(&q));
+
+    // Retrait des jetons d'etiquette, guillemets compris ; le reste garde son ordre.
+    char out[128];
+    query_strip_tags("devis tag:\"Client A\" -tag:Urgent type:pdf -brouillon", out, (int)sizeof(out));
+    CHECK_STR(out, "devis type:pdf -brouillon");
+    query_strip_tags("tag:a", out, (int)sizeof(out));
+    CHECK_STR(out, "");
+    query_strip_tags("  tagada  -tagline ", out, (int)sizeof(out));   // ce ne sont pas des etiquettes
+    CHECK_STR(out, "tagada -tagline");
     query_set_tags(NULL, NULL, NULL);
 }
 

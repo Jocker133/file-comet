@@ -192,6 +192,46 @@ static int take_tag(Query *q, const char *s, int len, int neg) {
     return 1;
 }
 
+// Debut et fin du jeton qui commence en `p` : jusqu'au blanc suivant, sauf un nom d'etiquette
+// entre guillemets, qui va jusqu'au guillemet fermant.
+static const char *token_end(const char *p) {
+    const char *t = (*p == '-') ? p + 1 : p;
+    if ((t[0] | 32) == 't' && (t[1] | 32) == 'a' && (t[2] | 32) == 'g' && t[3] == ':' && t[4] == '"') {
+        p = t + 5;
+        while (*p && *p != '"') p++;
+        if (*p == '"') p++;
+    }
+    while (*p && *p != ' ' && *p != '\t') p++;
+    return p;
+}
+
+static int is_tag_token(const char *s, int len) {
+    if (len > 0 && s[0] == '-') { s++; len--; }
+    return len >= 4 && (s[0] | 32) == 't' && (s[1] | 32) == 'a' && (s[2] | 32) == 'g' && s[3] == ':';
+}
+
+void query_strip_tags(const char *text, char *out, int cap) {
+    int n = 0;
+    if (cap <= 0) return;
+    out[0] = 0;
+    if (!text) return;
+    for (const char *p = text; *p; ) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        const char *s = p;
+        p = token_end(p);
+        int len = (int)(p - s);
+        if (is_tag_token(s, len)) continue;
+        if (n > 0 && n < cap - 1) out[n++] = ' ';
+        for (int i = 0; i < len && n < cap - 1; i++) out[n++] = s[i];
+        out[n] = 0;
+    }
+}
+
+int query_has_name_criteria(const Query *q) {
+    return q->inc_n > 0 || q->exc_n > 0 || q->kinds != 0 || q->ext_n > 0;
+}
+
 void query_parse(Query *q, const char *text) {
     memset(q, 0, sizeof(*q));
     if (!text) return;
@@ -199,15 +239,7 @@ void query_parse(Query *q, const char *text) {
         while (*p == ' ' || *p == '\t') p++;
         if (!*p) break;
         const char *s = p;
-        // Un nom d'etiquette entre guillemets peut contenir des espaces : le jeton va alors
-        // jusqu'au guillemet fermant.
-        const char *t = (*p == '-') ? p + 1 : p;
-        if ((t[0] | 32) == 't' && (t[1] | 32) == 'a' && (t[2] | 32) == 'g' && t[3] == ':' && t[4] == '"') {
-            p = t + 5;
-            while (*p && *p != '"') p++;
-            if (*p == '"') p++;
-        }
-        while (*p && *p != ' ' && *p != '\t') p++;
+        p = token_end(p);   // un nom d'etiquette entre guillemets peut contenir des espaces
         int len = (int)(p - s);
         if (len <= 0) continue;
 

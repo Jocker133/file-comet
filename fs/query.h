@@ -82,6 +82,11 @@ unsigned query_tags_gen(void);
 // l'element, que query_match ne recoit pas : c'est a l'appelant de le fournir ici.
 int      query_has_tags(const Query *q);
 int      query_tags_ok(const Query *q, const char *path);
+// `text` sans ses jetons d'etiquette ("tag:x", "-tag:\"x y\""), pour un consommateur qui ne sait
+// pas les verifier (l'index de noms ne connait pas les chemins de ses candidats a l'avance).
+void     query_strip_tags(const char *text, char *out, int cap);
+// La requete porte-t-elle un critere que l'index de noms sait verifier (terme, nature, extension) ?
+int      query_has_name_criteria(const Query *q);
 
 // 1 si la requete ne contraint RIEN (champ vide) -- l'appelant peut alors court-circuiter.
 int  query_empty(const Query *q);

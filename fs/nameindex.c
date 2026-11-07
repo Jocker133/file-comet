@@ -820,7 +820,9 @@ int nameindex_search(const char *needle, const char *tags, NameHit *out, int cap
     if (needle[0] && tags[0]) snprintf(full, sizeof(full), "%s %s", needle, tags);
     else                      snprintf(full, sizeof(full), "%s", needle[0] ? needle : tags);
     Query q; query_parse(&q, full);
-    if (query_empty(&q)) return 0;
+    // Les etiquettes ne se verifient pas ici (l'index ne connait pas les chemins a l'avance) :
+    // une requete qui n'aurait qu'elles ne filtrerait rien, et rendrait des noms au hasard.
+    if (query_empty(&q) || !query_has_name_criteria(&q)) return 0;
     // Le masque de lettres est un pre-filtre : le nom doit porter toutes les lettres EXIGEES.
     // Seuls les termes inclus y contribuent -- un mot-cle ("type:image") ne dit rien des lettres
     // du nom, et l'y verser rejetterait tout ce qui ne contient pas "t", "y", "p"...
