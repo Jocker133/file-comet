@@ -9103,6 +9103,17 @@ static void emit_tag_dots(Arena *a, Font *f, const Theme *th, unsigned long long
     }
 }
 
+// Taille d'une cellule alignee a droite qui doit tenir dans `avail` px. Coupee par la gauche,
+// "1.5 MB" se lisait ".5 MB" -- une AUTRE valeur. On raccourcit donc ("2MB"), et si meme ca ne
+// tient pas, la cellule reste vide : une colonne ecrasee ne doit pas afficher un nombre faux.
+static void size_fit(unsigned long long bytes, char *out, int cap, float avail) {
+    files_format_size(bytes, out, cap);
+    if (font_text_width(&g_menu_font, out) <= avail) return;
+    files_format_size_short(bytes, out, cap);
+    if (font_text_width(&g_menu_font, out) <= avail) return;
+    out[0] = 0;
+}
+
 // Couleur de reperage (0xAARRGGBB) -> Color du moteur de rendu.
 static Color labelcolor_to_color(unsigned argb) {
     Color c;
@@ -10688,7 +10699,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             // Taille (recherche) : alignee a droite dans la derniere colonne.
             char sz[32];
             if (e->is_dir) snprintf(sz, sizeof(sz), "--");          // dossiers : taille non calculee
-            else           files_format_size(e->size, sz, sizeof(sz));
+            else           size_fit(e->size, sz, (int)sizeof(sz), c_size_w - 8);
             float tw = font_text_width(&g_menu_font, sz);
             font_emit_text(&g_small_arena, &g_menu_font, sz, x_size + c_size_w - 8 - tw, ty_s,
                            COL(rsel ? sel_d : th->text_faint), x_size, cy, c_size_w, ch);
@@ -10731,7 +10742,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     int shov = dirstat_ask(pane, fl, e, cx, cx + cw, (float)row->y, (float)row_h, rowpath);
                     if (e->is_dir && !e->size_ready) snprintf(sz, sizeof(sz), "%s", dir_pending_mark(pane, e));
                     else if (e->is_dir && e->size == 0) snprintf(sz, sizeof(sz), "--");
-                    else files_format_size(e->size, sz, sizeof(sz));
+                    else size_fit(e->size, sz, (int)sizeof(sz), cw - 8);
                     float tw = font_text_width(&g_menu_font, sz);
                     font_emit_text(&g_small_arena, &g_menu_font, sz, cx + cw - 8 - tw, ty_s,
                                    COL(shov ? th->accent : cfaint), cx, cy, cw, ch);

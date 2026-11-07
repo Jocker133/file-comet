@@ -14,7 +14,8 @@
 // Une option se note par MOTS de la requete (coupee aux espaces) : chaque mot sur le titre, sur
 // la description (qui compte pour 3/4) et sur chaque mot-cle. Le total est la somme ; une option
 // n'est retenue que s'il est positif -- une seule lettre perdue dans une longue description ne
-// suffit pas. Le classement est par total decroissant.
+// suffit pas. Le classement est par total decroissant. Avec plusieurs mots, une option qui les
+// trouve TOUS passe devant une option a qui il en manque (bonus par mot trouve).
 //
 // Comparaison sans la casse ni les accents (latin, grec et cyrillique de base).
 

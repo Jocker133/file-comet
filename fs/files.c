@@ -303,6 +303,16 @@ void files_format_size(unsigned long long bytes, char *out, int out_size) {
     snprintf(out, (size_t)out_size, "%.1f %s", v, units[u]);
 }
 
+void files_format_size_short(unsigned long long bytes, char *out, int out_size) {
+    const char *units[] = { "B", "kB", "MB", "GB", "TB" };
+    double v = (double)bytes;
+    int u = 0;
+    while (v >= 1024.0 && u < 4) { v /= 1024.0; u++; }
+    // Arrondi a l'entier : 1023,6 kB deviendrait "1024kB", on passe alors a l'unite suivante.
+    if (v >= 1023.5 && u < 4) { v /= 1024.0; u++; }
+    snprintf(out, (size_t)out_size, "%.0f%s", v, units[u]);
+}
+
 void files_format_count(unsigned n, char *out, int out_size) {
     size_t cap = (size_t)out_size;
     // Troncature (pas d'arrondi) ; une decimale tant que l'unite est < 10.

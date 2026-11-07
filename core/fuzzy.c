@@ -6,6 +6,7 @@
 #define FZ_MAXLEN    1024        // caracteres pris en compte par texte
 #define FZ_RECURSION 10          // appels par texte et par mot
 #define FZ_POOL      (256 * 1024)
+#define FZ_WORD_BONUS 100000     // par mot trouve, requete de plusieurs mots (cf. fuzzy_score_item)
 
 typedef unsigned int u32;
 
@@ -166,19 +167,22 @@ static int fz_word(const u32 *w, int wl, const u32 *t, int tl, int maxm, int *sc
 static u32 s_t[FZ_MAXLEN], s_d[FZ_MAXLEN], s_w[FZ_MAXLEN];
 
 // Titre (+ description) pour tous les mots de la requete : totaux du titre et de la description.
+// `hit` (peut etre NULL) : bit k = le k-ieme mot de la requete a trouve une correspondance ici.
 static int fz_fields(const char *query, const u32 *t, int tl, const u32 *d, int dl,
-                     int *ts, int *ds, FuzzyMarks *tm, FuzzyMarks *dm) {
-    int maxm = tl > dl ? tl : dl, any = 0;
+                     int *ts, int *ds, FuzzyMarks *tm, FuzzyMarks *dm, unsigned *hit) {
+    int maxm = tl > dl ? tl : dl, any = 0, k = 0;
     *ts = *ds = 0;
-    for (const char *q = query; *q; ) {
+    if (hit) *hit = 0;
+    for (const char *q = query; *q; k++) {
         while (*q == ' ') q++;
         const char *e = q;
         while (*e && *e != ' ') e++;
         if (e == q) break;
-        int wl = utf8_to_u32(q, (int)(e - q), s_w, FZ_MAXLEN), sc;
-        if (fz_word(s_w, wl, t, tl, maxm, &sc, tm)) any = 1;
+        int wl = utf8_to_u32(q, (int)(e - q), s_w, FZ_MAXLEN), sc, found = 0;
+        if (fz_word(s_w, wl, t, tl, maxm, &sc, tm)) any = found = 1;
         *ts += sc;
-        if (fz_word(s_w, wl, d, dl, maxm, &sc, dm)) any = 1;
+        if (fz_word(s_w, wl, d, dl, maxm, &sc, dm)) any = found = 1;
+        if (found && hit && k < 32) *hit |= 1u << k;
         float v = (float)sc * 0.75f;               // la description compte pour 3/4
         *ds += (int)(v < 0.0f ? v - 0.5f : v + 0.5f);
         q = e;
@@ -196,7 +200,8 @@ int fuzzy_score_item(const char *query, const char *title, const char *desc, con
     int tl = utf8_to_u32(title ? title : "", (int)strlen(title ? title : ""), s_t, FZ_MAXLEN);
     int dl = utf8_to_u32(desc ? desc : "", (int)strlen(desc ? desc : ""), s_d, FZ_MAXLEN);
     int ts, ds;
-    int any = fz_fields(query, s_t, tl, s_d, dl, &ts, &ds, tm, dm);
+    unsigned hit = 0, khit = 0;
+    int any = fz_fields(query, s_t, tl, s_d, dl, &ts, &ds, tm, dm, &hit);
     int total = ts + ds;
     // Mots-cles : chacun se note comme un titre, sans description ; ne compte que s'il a servi,
     // et seulement en bien. Un mot-cle est invisible : s'il pouvait faire BAISSER une option
@@ -206,9 +211,27 @@ int fuzzy_score_item(const char *query, const char *title, const char *desc, con
         while (*e && *e != ',') e++;
         if (e > k) {
             int kl = utf8_to_u32(k, (int)(e - k), s_t, FZ_MAXLEN), kts, kds;
-            if (fz_fields(query, s_t, kl, s_d, 0, &kts, &kds, NULL, NULL) && kts > 0) { total += kts; any = 1; }
+            if (fz_fields(query, s_t, kl, s_d, 0, &kts, &kds, NULL, NULL, &khit) && kts > 0) {
+                total += kts; any = 1; hit |= khit;
+            }
         }
         k = *e ? e + 1 : e;
+    }
+    // Requete de PLUSIEURS mots : une option qui les contient tous passe devant une option a qui
+    // il en manque, quel que soit l'ecart de score. Un mot absent ne coutait rien : "taille max"
+    // classait "Taille de police" (titre court, mot en tete) avant "Recherche de texte : taille
+    // maximale". Le bonus par mot trouve depasse tout score atteignable par un mot seul.
+    int words = 0;
+    for (const char *q = query; *q; ) {
+        while (*q == ' ') q++;
+        if (!*q) break;
+        words++;
+        while (*q && *q != ' ') q++;
+    }
+    if (words > 1 && total > 0) {
+        int found = 0;
+        for (unsigned h = hit; h; h &= h - 1) found++;
+        total += found * FZ_WORD_BONUS;
     }
     *score = total;
     return any;

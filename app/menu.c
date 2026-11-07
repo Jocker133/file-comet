@@ -241,7 +241,13 @@ int draw_context_menu(const Theme *th, int w, int h) {
 
     // Le survol DEPLACE le courant -- calcule AVANT la boucle de dessin. (Le faire dans la boucle
     // laissait deux items surlignes : l'item deja dessine avec l'ancien courant, plus le nouveau.)
-    if (g_mouse_x >= mx && g_mouse_x < mx + row_w &&
+    // Seulement quand la souris BOUGE (ou que la liste defile sous elle) : une souris immobile
+    // sur le menu reimposait sa ligne a chaque image, et les fleches ne deplacaient plus rien.
+    static int s_hov_mx = -1, s_hov_my = -1;
+    static float s_hov_scroll = -1.0f;
+    int moved = g_mouse_x != s_hov_mx || g_mouse_y != s_hov_my || g_menu_scroll != s_hov_scroll;
+    s_hov_mx = g_mouse_x; s_hov_my = g_mouse_y; s_hov_scroll = g_menu_scroll;
+    if (moved && g_mouse_x >= mx && g_mouse_x < mx + row_w &&
         g_mouse_y >= my + sh && g_mouse_y < my + vh) {
         int hit = menu_hit(h);
         if (hit >= 0 && !g_menu_items[hit].dis) g_menu_cur = hit;

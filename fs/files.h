@@ -135,6 +135,8 @@ void files_type_label(const FileEntry *e, char *out, int out_size);
 
 // Formate une taille en octets de facon lisible (ex: "1.5 Ko") dans `out`.
 void files_format_size(unsigned long long bytes, char *out, int out_size);
+// Forme COURTE, pour une colonne trop etroite : entier arrondi, sans espace ("978kB", "2GB").
+void files_format_size_short(unsigned long long bytes, char *out, int out_size);
 
 // Formate un compteur de fa\xC3\xA7on compacte (1234 -> "1.2K", 29561 -> "29K",
 // 1234567 -> "1.2M") dans `out` ; < 1000 reste un nombre exact. Troncature (pas d'arrondi).

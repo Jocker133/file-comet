@@ -382,6 +382,12 @@ static void test_format_size(void) {
     files_format_size(1024, out, sizeof(out));     CHECK_STR(out, "1.0 kB");
     files_format_size(1536, out, sizeof(out));     CHECK_STR(out, "1.5 kB");
     files_format_size(1048576, out, sizeof(out));  CHECK_STR(out, "1.0 MB");
+    // Forme courte : entier arrondi, sans espace ; l'arrondi qui atteindrait 1024 change d'unite.
+    files_format_size_short(512, out, sizeof(out));            CHECK_STR(out, "512B");
+    files_format_size_short(1536, out, sizeof(out));           CHECK_STR(out, "2kB");
+    files_format_size_short(1001298, out, sizeof(out));        CHECK_STR(out, "978kB");
+    files_format_size_short(1048300, out, sizeof(out));        CHECK_STR(out, "1MB");     // 1023,7 kB
+    files_format_size_short(5368709120ULL, out, sizeof(out));  CHECK_STR(out, "5GB");
 }
 
 static void set_entry(FileEntry *e, const char *name, int is_dir) {
@@ -4208,6 +4214,12 @@ static void test_fuzzy(void) {
     CHECK_EQ(tm.n, 6);
     CHECK_EQ(tm.pos[5], 5);
     CHECK(sc > 0);
+    // Plusieurs mots : l'option qui les contient TOUS passe devant, meme plus longue et avec le
+    // premier mot plus loin -- un mot absent ne doit pas etre gratuit.
+    {   int one = 0, both = 0;
+        CHECK(fuzzy_score_item("size max", "Size", "Changes the size.", NULL, &one, NULL, NULL));
+        CHECK(fuzzy_score_item("size max", "Search: maximum file size", "", NULL, &both, NULL, NULL));
+        CHECK(both > one); }
     // Rien : lettres absentes, requete vide.
     CHECK(!fuzzy_score_item("xyz", "Font", "Size", NULL, &sc, NULL, NULL));
     CHECK_EQ(sc, 0);
