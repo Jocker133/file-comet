@@ -179,12 +179,6 @@ void tree_collapse_path(Pane *p, const char *path) { tree_collapse(p, path); }
 // Portee : les branches DEPLIEES. Une branche repliee n'est pas scannee, donc une
 // correspondance qui s'y trouve reste invisible -- c'est l'objet de l'etape suivante.
 
-// L'entree passe-t-elle les filtres qui, eux, sont tri-etats (texte et type) ?
-static int tree_entry_matches(Pane *p, const FileEntry *e) {
-    if (p->filter[0] && !filter_match_entry(e->name, e->is_dir, p->filter)) return 0;
-    if (type_is_hidden(p, e)) return 0;
-    return 1;
-}
 
 // Dossier PARENT d'une entree du listing. Le listing le PORTE lui-meme quand ses entrees viennent
 // de plusieurs endroits (une collection) ; sinon c'est le dossier de base du niveau. Les quatre
@@ -195,6 +189,20 @@ static const char *entry_base(const FileList *fl, int ei, const char *base) {
     return (fl->dirs && fl->dirs[ei]) ? fl->dirs[ei] : base;
 }
 
+// L'entree passe-t-elle les filtres qui, eux, sont tri-etats (texte et type) ? Les etiquettes du
+// filtre demandent le chemin : il n'est fabrique que si le filtre en porte.
+static int tree_entry_matches(Pane *p, const FileList *fl, int ei, const char *base) {
+    const FileEntry *e = &fl->entries[ei];
+    if (p->filter[0] && !filter_match_entry(e->name, e->is_dir, p->filter)) return 0;
+    if (p->filter[0] && filter_has_tags(p->filter)) {
+        char path[1024];
+        files_path_join(path, sizeof(path), entry_base(fl, ei, base), e->name);
+        if (!filter_tags_ok(path, p->filter)) return 0;
+    }
+    if (type_is_hidden(p, e)) return 0;
+    return 1;
+}
+
 // Une branche DEPLIEE mene-t-elle a au moins une correspondance ? Meme predicat que l'emission,
 // sinon un ancetre serait garde alors que rien ne s'afficherait dessous (ligne fantome).
 static int tree_any_kept(Pane *p, const char *base, FileList *fl, int *order, int count) {
@@ -202,7 +210,7 @@ static int tree_any_kept(Pane *p, const char *base, FileList *fl, int *order, in
     for (int i = 0; i < count; i++) {
         FileEntry *e = &fl->entries[order[i]];
         if (entry_attr_hidden(p, e)) continue;          // cache/systeme : binaire, jamais un resultat
-        if (tree_entry_matches(p, e)) return 1;
+        if (tree_entry_matches(p, fl, order[i], base)) return 1;
         if (e->is_dir) {
             files_path_join(path, sizeof(path), entry_base(fl, order[i], base), e->name);
             TreeDir *t = tree_find(p, path);
@@ -227,7 +235,7 @@ static int tree_walk(Pane *p, const char *base, FileList *fl, int *order, int co
 
         int match = 1, dim = 0;
         if (filtering && !exempt) {
-            match = tree_entry_matches(p, e);
+            match = tree_entry_matches(p, fl, order[i], base);
             if (!match) {
                 // Pas une correspondance : on ne le garde que s'il MENE a l'une d'elles.
                 if (!t || !tree_any_kept(p, t->path, &t->files, t->sorted, t->count)) continue;
@@ -279,7 +287,7 @@ static void tree_count_rec(Pane *p, const char *base, FileList *fl,
         // Masque par ses attributs : ni compte comme affiche, ni parcouru. On ne descend pas
         // dans un dossier cache -- il n'est pas deplie, son contenu n'est pas a l'ecran.
         if (entry_attr_hidden(p, e)) continue;
-        if (tree_entry_matches(p, e)) { if (e->is_dir) (*sfold)++; else (*sfil)++; }
+        if (tree_entry_matches(p, fl, i, base)) { if (e->is_dir) (*sfold)++; else (*sfil)++; }
         if (e->is_dir) {
             files_path_join(path, sizeof(path), entry_base(fl, i, base), e->name);
             TreeDir *t = tree_find(p, path);

@@ -65,6 +65,7 @@ typedef struct Walk {
     int      recursive;
     const char *skip;            // dossiers a ne pas ouvrir (masque de noms), NULL = aucun
     const char *skip_files;      // fichiers a ne pas retenir (masque de noms), NULL = aucun
+    const char *keep_files;      // les seuls fichiers a retenir, NULL = tous
     int    (*aborted)(void *); void *ctx;
     CRITICAL_SECTION   lock;
     CONDITION_VARIABLE cv;
@@ -132,6 +133,7 @@ static void walk_dir(Walk *w, Local *lc, const char *dir) {
         // Un type de fichier qu'aucune recherche de texte ne lit (images, archives...) n'entre
         // pas dans l'ensemble : il n'occupe ni memoire ni passe.
         if (w->skip_files && w->skip_files[0] && grepset_mask_match(name, w->skip_files)) continue;
+        if (w->keep_files && !(w->keep_files[0] && grepset_mask_match(name, w->keep_files))) continue;
         size_t nl = strlen(name) + 1;
         if (!local_reserve(&lc->names, &lc->ncap, lc->nlen + nl)) break;
         if (lc->count == lc->cap) {
@@ -202,10 +204,10 @@ static DWORD WINAPI walker_thread(LPVOID arg) {
 }
 
 int grepset_walk(GrepSet *s, const char *dir, int recursive, int (*aborted)(void *), void *ctx,
-                 const char *skip_dirs, const char *skip_files) {
+                 const char *skip_dirs, const char *skip_files, const char *keep_files) {
     Walk w; memset(&w, 0, sizeof(w));
     w.s = s; w.recursive = recursive; w.aborted = aborted; w.ctx = ctx; w.skip = skip_dirs;
-    w.skip_files = skip_files;
+    w.skip_files = skip_files; w.keep_files = keep_files;
     InitializeCriticalSection(&w.lock);
     InitializeConditionVariable(&w.cv);
     w.q = arena_create((size_t)256 << 20);

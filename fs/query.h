@@ -41,6 +41,8 @@ enum {
 #define QC_ANY_CAT (QC_IMAGE | QC_VIDEO | QC_AUDIO | QC_DOC | QC_ARCHIVE | QC_CODE)
 
 #define Q_RAWLEN 128
+#define Q_TAGS   8
+#define Q_TAGLEN 64
 
 typedef struct Query {
     SMatchNeedle inc[Q_TERMS];   int inc_n;   // termes exiges : TOUS doivent etre presents
@@ -55,10 +57,31 @@ typedef struct Query {
     char         ext[Q_EXTS][Q_EXTLEN]; int ext_n;   // extensions exigees (minuscules, sans point)
     int          keywords;                     // nb de mots-cles reconnus (l'UI s'en sert pour
                                                // montrer les filtres actifs)
+    // ETIQUETTES : "tag:Nom" exige, "-tag:Nom" exclut ; plusieurs "tag:" se cumulent en ET. Les
+    // noms sont resolus a l'analyse en bits (cf. query_set_tags) ; une etiquette exigee qui
+    // n'existe pas ne laisse rien passer -- une faute de frappe doit vider la liste, pas
+    // l'ignorer et tout montrer.
+    char               tag_inc[Q_TAGS][Q_TAGLEN]; int tag_inc_n;
+    char               tag_exc[Q_TAGS][Q_TAGLEN]; int tag_exc_n;
+    unsigned long long tag_inc_mask, tag_exc_mask;
+    int                tag_never;              // une etiquette exigee est inconnue
 } Query;
 
 // Analyse `text`. Toujours reussi : ce qui n'est pas un mot-cle connu reste un terme de nom.
 void query_parse(Query *q, const char *text);
+
+// --- Etiquettes -------------------------------------------------------------------------------
+// Ce module ne sait pas ce qu'est une etiquette : l'application lui donne de quoi traduire un nom
+// en bit, un chemin en masque, et un compteur qui change a chaque modification (une requete mise
+// en cache est a relire quand il bouge). Sans branchement, "tag:" ne laisse rien passer.
+void     query_set_tags(unsigned long long (*name_bit)(const char *name),
+                        unsigned long long (*path_mask)(const char *path),
+                        unsigned (*generation)(void));
+unsigned query_tags_gen(void);
+// La requete porte-t-elle des etiquettes ? Si oui, le test demande le CHEMIN complet de
+// l'element, que query_match ne recoit pas : c'est a l'appelant de le fournir ici.
+int      query_has_tags(const Query *q);
+int      query_tags_ok(const Query *q, const char *path);
 
 // 1 si la requete ne contraint RIEN (champ vide) -- l'appelant peut alors court-circuiter.
 int  query_empty(const Query *q);

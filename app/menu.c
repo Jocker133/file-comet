@@ -844,6 +844,31 @@ void menu_shell_pump(int w, int h) {
 static MNode *mroot_sub(const char *label);
 static MNode *mchild_add(MNode *parent, const char *label, int action, unsigned int icon, const char *shortcut);
 
+// L'etiquette `id` est-elle posee sur TOUTE la selection ? Sans selection, sur l'element vise.
+// Meme parcours que collect_selected_paths (lignes visibles seulement), sans rien allouer : le
+// menu se construit pendant l'image.
+static int tag_on_selection(int id) {
+    int any = 0;
+    char path[1024];
+    if (P->disp_active) {
+        for (int i = 0; i < P->disp_count; i++) {
+            if (!P->disp[i].e->selected) continue;
+            any = 1;
+            if (!col_contains(id, P->disp[i].path)) return 0;
+        }
+    } else {
+        FileList *fl = pane_list(P);
+        int *flt = pane_filt(P), fc = pane_fcount(P);
+        for (int k = 0; k < fc; k++) {
+            if (!fl->entries[flt[k]].selected) continue;
+            any = 1;
+            entry_abs_path(P, flt[k], path, (int)sizeof(path));
+            if (!col_contains(id, path)) return 0;
+        }
+    }
+    return any ? 1 : col_contains(id, g_menu_path);
+}
+
 // Menu pour un clic droit SUR une entree (`ei` = index dans P->files).
 // COMPARER : "Comparer avec..." retient le dossier `path` ; un premier deja retenu, c'est "Comparer
 // avec << premier >>" qui le rejoint (cf. app/foldercmp.c). `two` : la selection compte exactement
@@ -950,16 +975,24 @@ void menu_open_for_item(int ei, int w, int h) {
         if (kn) kn->dis = (cur == 0);
         cm->sep_after = 1;
     }
-    // Groupe : collections. La case a cocher de chaque ligne dit si l'element y est DEJA range --
-    // sans elle, on redepose le meme fichier sans jamais s'en apercevoir, et le menu ne repond
-    // pas a la question qu'on se pose le plus souvent devant lui : "je l'ai deja mis ou ?".
+    // Groupe : etiquettes. La pastille dit la couleur, la case si l'etiquette est DEJA posee sur
+    // toute la selection -- sans elle, le menu ne repond pas a la question qu'on se pose le plus
+    // souvent devant lui : "je l'ai deja mise ?". Cocher pose, decocher retire, sur tout le lot.
+    // Les neuf premieres montrent leur raccourci (commandes tag.toggle1..9, remappables).
     {
+        static char tag_sc[9][48];
         MNode *cm = mroot_sub(tr(STR_COL_TITLE));
         int nc = col_count();
         for (int i = 0; i < nc && i < 32; i++) {
             int id = col_id_at(i);
-            MNode *k = mchild_add(cm, col_name(id), ACT_COL_BASE + i, 0, NULL);
-            if (k) k->check = col_contains(id, g_menu_path) ? 2 : 1;
+            const char *sc = NULL;
+            if (i < 9) {
+                char cid[24]; snprintf(cid, sizeof(cid), "tag.toggle%d", i + 1);
+                command_shortcut_id(cid, tag_sc[i], sizeof(tag_sc[i]));
+                if (tag_sc[i][0]) sc = tag_sc[i];
+            }
+            MNode *k = mchild_add(cm, col_name(id), ACT_COL_BASE + i, 0, sc);
+            if (k) { k->check = tag_on_selection(id) ? 2 : 1; k->tint = col_color(id); }
         }
         mchild_add(cm, tr(STR_COL_NEW), ACT_COL_NEW, ICON_M_NEWDIR, NULL);
         // "Retirer" n'apparait que DANS une collection : ailleurs, il faudrait deviner de

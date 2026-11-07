@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include "arena.h"     // xstrdup
 #include "grepop.h"
-#include "i18n.h"       // libelles des exclusions
+#include "i18n.h"       // libelles des filtres
 #include "ui_state.h"   // g_dirty
 #include "files.h"      // files_long_wpath, files_path_join, files_path_within
 #include "settings.h"   // settings_dir : ou vivent les index
@@ -32,74 +32,106 @@ char *grepop_focus_buf(int *cap) {
     *cap = (int)sizeof(g_grepop_query); return g_grepop_query;
 }
 
-// --- Exclusions ------------------------------------------------------------------------------
-// Les DOSSIERS d'abord, coches pour les quatre premiers : le depot git et node_modules qu'aucune
-// recherche ne vise, la corbeille et le dossier de restauration de Windows -- ce qu'on a jete
-// n'est presque jamais ce qu'on cherche, et il ressortait en tete des resultats. Puis les TYPES,
-// tous decoches : lire une image ou une archive ne rend rien, mais c'est a l'utilisateur de
-// dire s'il veut aussi ecarter les PDF et les documents, ou l'on trouve du texte.
-// Le bit d'un choix est son rang ici : la table ne se reordonne pas, elle s'allonge (le masque
+// --- Filtres ----------------------------------------------------------------------------------
+// DOSSIERS, coches pour les quatre premiers : le depot git et node_modules qu'aucune recherche ne
+// vise, la corbeille et le dossier de restauration de Windows -- ce qu'on a jete n'est presque
+// jamais ce qu'on cherche, et il ressortait en tete des resultats.
+// TYPES, tous coches : lire une image ou une archive ne rend rien, mais c'est a l'utilisateur de
+// dire s'il veut aussi laisser les PDF et les documents, ou l'on trouve du texte.
+// Le bit d'un choix est son rang ici : une table ne se reordonne pas, elle s'allonge (le masque
 // coche est persiste).
-const GrepExcl g_grepop_excl_tab[] = {
-    { 0, ".git",                       1, 1 },
-    { 0, "node_modules",               1, 1 },
-    { 0, "$Recycle.Bin",               1, 1 },
-    { 0, "System Volume Information",  1, 1 },
-    { 0, "__pycache__",                1, 0 },
-    { 0, ".vs, .idea, .vscode",        1, 0 },
-    { 0, "target, build, dist, out",   1, 0 },
-    { 0, "bin, obj",                   1, 0 },
-    { STR_GREP_EXCL_IMAGES,   "*.png, *.jpg, *.jpeg, *.gif, *.bmp, *.webp, *.avif, *.svg, *.ico, *.tif, *.tiff, *.heic, *.psd", 0, 0 },
-    { STR_GREP_EXCL_PDF,      "*.pdf", 0, 0 },
-    { STR_GREP_EXCL_OFFICE,   "*.docx, *.xlsx, *.pptx, *.doc, *.xls, *.ppt, *.odt, *.ods, *.odp", 0, 0 },
-    { STR_GREP_EXCL_ARCHIVES, "*.zip, *.7z, *.rar, *.tar, *.gz, *.bz2, *.xz, *.zst, *.cab, *.iso", 0, 0 },
-    { STR_GREP_EXCL_MEDIA,    "*.mp3, *.flac, *.wav, *.ogg, *.m4a, *.aac, *.wma, *.mp4, *.mkv, *.avi, *.mov, *.webm, *.wmv", 0, 0 },
-    { STR_GREP_EXCL_BIN,      "*.exe, *.dll, *.sys, *.msi, *.obj, *.lib, *.pdb, *.o, *.a, *.so, *.class, *.pyc", 0, 0 },
-    { STR_GREP_EXCL_FONTS,    "*.ttf, *.otf, *.woff, *.woff2", 0, 0 },
+static const GrepChoice s_dirs[] = {
+    { 0, ".git",                       1 },
+    { 0, "node_modules",               1 },
+    { 0, "$Recycle.Bin",               1 },
+    { 0, "System Volume Information",  1 },
+    { 0, "__pycache__",                0 },
+    { 0, ".vs, .idea, .vscode",        0 },
+    { 0, "target, build, dist, out",   0 },
+    { 0, "bin, obj",                   0 },
 };
-const int g_grepop_excl_n = (int)(sizeof(g_grepop_excl_tab) / sizeof(g_grepop_excl_tab[0]));
-unsigned  g_grepop_excl = 0x0Fu;   // = grepop_excl_default() : les quatre premiers (verifie au chargement)
-int       g_grepop_excl_open = 0;
-float g_grepop_excl_bx, g_grepop_excl_by, g_grepop_excl_bw, g_grepop_excl_bh;
-float g_grepop_excl_lx, g_grepop_excl_ly, g_grepop_excl_lw, g_grepop_excl_lh;
+static const GrepChoice s_types[] = {
+    { STR_GREP_TYPE_OTHER,    NULL, 1 },
+    { STR_GREP_EXCL_IMAGES,   "*.png, *.jpg, *.jpeg, *.gif, *.bmp, *.webp, *.avif, *.svg, *.ico, *.tif, *.tiff, *.heic, *.psd", 1 },
+    { STR_GREP_EXCL_PDF,      "*.pdf", 1 },
+    { STR_GREP_EXCL_OFFICE,   "*.docx, *.xlsx, *.pptx, *.doc, *.xls, *.ppt, *.odt, *.ods, *.odp", 1 },
+    { STR_GREP_EXCL_ARCHIVES, "*.zip, *.7z, *.rar, *.tar, *.gz, *.bz2, *.xz, *.zst, *.cab, *.iso", 1 },
+    { STR_GREP_EXCL_MEDIA,    "*.mp3, *.flac, *.wav, *.ogg, *.m4a, *.aac, *.wma, *.mp4, *.mkv, *.avi, *.mov, *.webm, *.wmv", 1 },
+    { STR_GREP_EXCL_BIN,      "*.exe, *.dll, *.sys, *.msi, *.obj, *.lib, *.pdb, *.o, *.a, *.so, *.class, *.pyc", 1 },
+    { STR_GREP_EXCL_FONTS,    "*.ttf, *.otf, *.woff, *.woff2", 1 },
+};
+#define NDIRS  ((int)(sizeof(s_dirs) / sizeof(s_dirs[0])))
+#define NTYPES ((int)(sizeof(s_types) / sizeof(s_types[0])))
+const GrepChoice *const g_grepop_pick_tab[2] = { s_dirs, s_types };
+const int g_grepop_pick_n[2] = { NDIRS, NTYPES };
+unsigned  g_grepop_pick[2] = { 0x0Fu, 0xFFu };   // = grepop_pick_default() (verifie au chargement)
+int       g_grepop_pick_open = -1;
+float g_grepop_pick_bx[2], g_grepop_pick_by[2], g_grepop_pick_bw[2], g_grepop_pick_bh[2];
+float g_grepop_pick_lx, g_grepop_pick_ly, g_grepop_pick_lw, g_grepop_pick_lh;
 
-unsigned grepop_excl_default(void) {
+unsigned grepop_pick_default(int fam) {
     unsigned m = 0;
-    for (int i = 0; i < g_grepop_excl_n; i++) if (g_grepop_excl_tab[i].on_default) m |= 1u << i;
+    for (int i = 0; i < g_grepop_pick_n[fam]; i++) if (g_grepop_pick_tab[fam][i].on_default) m |= 1u << i;
     return m;
 }
-const char *grepop_excl_label(int i) {
-    if (i < 0 || i >= g_grepop_excl_n) return "";
-    return g_grepop_excl_tab[i].label_id ? tr(g_grepop_excl_tab[i].label_id) : g_grepop_excl_tab[i].pattern;
+// L'ancien masque rangeait les dossiers puis les types ECARTES, dans l'ordre de s_types sans sa
+// premiere ligne (qui n'existait pas : tout le reste etait lu).
+unsigned grepop_types_from_v1(unsigned excl) {
+    unsigned m = grepop_pick_default(GREPOP_TYPES);
+    for (int i = 1; i < NTYPES; i++) if (excl & (1u << (NDIRS + i - 1))) m &= ~(1u << i);
+    return m;
 }
-void grepop_excl_toggle(int i) {
-    if (i < 0 || i >= g_grepop_excl_n) return;
-    g_grepop_excl ^= 1u << i;
+const char *grepop_pick_label(int fam, int i) {
+    if (i < 0 || i >= g_grepop_pick_n[fam]) return "";
+    const GrepChoice *c = &g_grepop_pick_tab[fam][i];
+    return c->label_id ? tr(c->label_id) : c->pattern;
 }
-// Concatene les motifs coches d'une famille. Chaque motif est SUIVI d'une virgule : un motif
-// seul qui contient des espaces ("System Volume Information") resterait sinon sans virgule, et
-// le masque se couperait sur ses espaces.
-static int excl_join(char *out, int cap, int is_dir) {
+void grepop_pick_toggle(int fam, int i) {
+    if (i < 0 || i >= g_grepop_pick_n[fam]) return;
+    g_grepop_pick[fam] ^= 1u << i;
+}
+// Concatene les motifs d'une famille dont la case vaut `on`. Chaque motif est SUIVI d'une
+// virgule : un motif seul qui contient des espaces ("System Volume Information") resterait sinon
+// sans virgule, et le masque se couperait sur ses espaces.
+static int pick_join(char *out, int cap, int fam, int on) {
     int len = 0;
     out[0] = 0;
-    for (int i = 0; i < g_grepop_excl_n; i++) {
-        if (!(g_grepop_excl & (1u << i)) || g_grepop_excl_tab[i].is_dir != is_dir) continue;
-        len += snprintf(out + len, (size_t)(cap - len), "%s%s,", len ? " " : "", g_grepop_excl_tab[i].pattern);
+    for (int i = 0; i < g_grepop_pick_n[fam]; i++) {
+        const GrepChoice *c = &g_grepop_pick_tab[fam][i];
+        if (!c->pattern || (int)((g_grepop_pick[fam] >> i) & 1u) != on) continue;
+        len += snprintf(out + len, (size_t)(cap - len), "%s%s,", len ? " " : "", c->pattern);
         if (len >= cap) { len = cap - 1; break; }
     }
     return len;
 }
-int grepop_excl_dirs(char *out, int cap)  { return excl_join(out, cap, 1); }
-int grepop_excl_files(char *out, int cap) { return excl_join(out, cap, 0); }
-int grepop_excl_summary(char *out, int cap) {
+int grepop_skip_dirs(char *out, int cap)  { return pick_join(out, cap, GREPOP_DIRS, 1); }
+int grepop_skip_files(char *out, int cap) { return pick_join(out, cap, GREPOP_TYPES, 0); }
+int grepop_keep_files(char *out, int cap) {
+    if (g_grepop_pick[GREPOP_TYPES] & 1u) { out[0] = 0; return -1; }   // le reste est lu : rien a restreindre
+    return pick_join(out, cap, GREPOP_TYPES, 1);
+}
+static int pick_list(char *out, int cap, int fam, int on) {
     int len = 0;
     out[0] = 0;
-    for (int i = 0; i < g_grepop_excl_n; i++) {
-        if (!(g_grepop_excl & (1u << i))) continue;
-        len += snprintf(out + len, (size_t)(cap - len), "%s%s", len ? ", " : "", grepop_excl_label(i));
+    for (int i = 0; i < g_grepop_pick_n[fam]; i++) {
+        if ((int)((g_grepop_pick[fam] >> i) & 1u) != on) continue;
+        len += snprintf(out + len, (size_t)(cap - len), "%s%s", len ? ", " : "", grepop_pick_label(fam, i));
         if (len >= cap) { len = cap - 1; break; }
     }
     return len;
+}
+int grepop_pick_summary(int fam, char *out, int cap) {
+    if (fam == GREPOP_DIRS) return pick_list(out, cap, fam, 1);
+    unsigned all = (1u << NTYPES) - 1u, m = g_grepop_pick[fam] & all;
+    if (m == all) return snprintf(out, (size_t)cap, "%s", tr(STR_GREP_TYPES_ALL));
+    // Le reste lu et quelques types ecartes : dire ce qui manque est plus court que tout lister.
+    if (m & 1u) {
+        char off[400];
+        pick_list(off, (int)sizeof(off), fam, 0);
+        int len = snprintf(out, (size_t)cap, tr(STR_GREP_TYPES_BUT), off);
+        return len < cap ? len : cap - 1;
+    }
+    return pick_list(out, cap, fam, 1);
 }
 int       g_grepop_case  = 0;
 int       g_grepop_word  = 0;
@@ -219,6 +251,8 @@ typedef struct SetBuild {
     int            recursive;
     char           skip[256];    // dossiers exclus, figes pour ce parcours
     char           skip_files[1024];   // types de fichiers ecartes, figes de meme
+    char           keep_files[1024];   // les seuls types a lire, quand le reste ne l'est pas
+    int            keep;               // keep_files s'applique
     char           idx_path[1200];   // index a charger avant le parcours ("" = deja la)
     volatile LONG  cancel, done;
     unsigned long long t0;
@@ -228,9 +262,14 @@ typedef struct SetBuild {
 static GrepSet  *s_set;          // l'ensemble courant (NULL = aucun)
 static SetBuild *s_build;        // sa construction en cours (NULL sinon)
 static int       s_need_set = 1; // la portee a change : reconstruire
-static unsigned  s_set_excl;           // les exclusions avec lesquelles l'ensemble courant a ete bati
-static unsigned  s_seen_excl;          // dernier etat vu des cases (anti-rebond : on en coche plusieurs)
+static unsigned long long s_set_excl;  // les filtres avec lesquels l'ensemble courant a ete bati
+static unsigned long long s_seen_excl; // dernier etat vu des cases (anti-rebond : on en coche plusieurs)
 static double    s_seen_excl_t;
+
+// Les deux masques de cases en une cle : changer l'un ou l'autre rebatit l'ensemble.
+static unsigned long long picks_key(void) {
+    return ((unsigned long long)g_grepop_pick[GREPOP_TYPES] << 32) | g_grepop_pick[GREPOP_DIRS];
+}
 
 static int build_aborted(void *ctx) {
     SetBuild *b = (SetBuild *)ctx;
@@ -263,7 +302,8 @@ static void CALLBACK build_run(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK w
         WIN32_FILE_ATTRIBUTE_DATA fad;
         if (!GetFileAttributesExW(w, GetFileExInfoStandard, &fad)) continue;   // membre disparu
         if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            grepset_walk(b->set, p, b->recursive, build_aborted, b, b->skip, b->skip_files);
+            grepset_walk(b->set, p, b->recursive, build_aborted, b, b->skip, b->skip_files,
+                         b->keep ? b->keep_files : NULL);
         } else {
             char dir[1024]; snprintf(dir, sizeof(dir), "%s", p);
             char *bs = strrchr(dir, '\\');
@@ -334,9 +374,10 @@ static void build_start(void) {
         strs_copy(&b->seeds, &b->n, (const char *const *)s_folders, s_nfolders);
         b->recursive = (g_grepop_scope == GREPOP_SCOPE_TREE);
     }
-    grepop_excl_dirs(b->skip, sizeof(b->skip));
-    grepop_excl_files(b->skip_files, sizeof(b->skip_files));
-    s_set_excl = g_grepop_excl;
+    grepop_skip_dirs(b->skip, sizeof(b->skip));
+    grepop_skip_files(b->skip_files, sizeof(b->skip_files));
+    b->keep = grepop_keep_files(b->keep_files, sizeof(b->keep_files)) >= 0;
+    s_set_excl = picks_key();
     // L'index suit la racine : une autre racine, un autre index. L'ancien se ferme quand plus
     // personne ne le lit (la passe est annulee) ni ne l'ecrit (le vidage est attendu).
     if (strcmp(s_idx_root, g_grepop_root) != 0 || !s_idx) {
@@ -347,8 +388,9 @@ static void build_start(void) {
     }
     s_build = b;
     b->t0 = GetTickCount64(); b->next_log = 50000;
-    LOG("grepop: ensemble en construction (portee %d, %d departs, recursif=%d, dossiers exclus \"%s\", types exclus \"%s\") depuis \"%s\"",
-        g_grepop_scope, b->n, b->recursive, b->skip, b->skip_files, b->n > 0 ? b->seeds[0] : "");
+    LOG("grepop: ensemble en construction (portee %d, %d departs, recursif=%d, dossiers exclus \"%s\", types exclus \"%s\", seuls types lus \"%s\") depuis \"%s\"",
+        g_grepop_scope, b->n, b->recursive, b->skip, b->skip_files, b->keep ? b->keep_files : "*",
+        b->n > 0 ? b->seeds[0] : "");
     log_mem("avant parcours");
     pool_submit(build_run, b);
 }
@@ -542,7 +584,7 @@ void grepop_open(const char *root, const char *const *folders, int nfolders,
     g_grepop_focus = 0;
     ef_select_all(&g_grepop_ef, g_grepop_query);
     ef_clamp(&g_grepop_mask_ef, g_grepop_mask);
-    g_grepop_excl_open = 0;
+    g_grepop_pick_open = -1;
     g_grepop_hist_open = 0;
     g_grepop_go_line = 0;
 }
@@ -586,11 +628,12 @@ void grepop_tick(void) {
         s_idx_arena  = arena_create((size_t)GREP_HITS_MAX * sizeof(int) + 4096);
     }
 
-    // Les exclusions changent la PORTEE : l'ensemble se reconstruit, une fois les cases posees
+    // Les filtres changent la PORTEE : l'ensemble se reconstruit, une fois les cases posees
     // (on en coche souvent plusieurs d'affilee ; un parcours par case serait du gaspillage).
     double tnow = now_ms();
-    if (s_seen_excl != g_grepop_excl) { s_seen_excl = g_grepop_excl; s_seen_excl_t = tnow; }
-    if (s_set && s_set_excl != g_grepop_excl) {
+    unsigned long long key = picks_key();
+    if (s_seen_excl != key) { s_seen_excl = key; s_seen_excl_t = tnow; }
+    if (s_set && s_set_excl != key) {
         if (tnow - s_seen_excl_t >= GREPOP_DEBOUNCE_MS) s_need_set = 1;
         else g_dirty = 1;
     }

@@ -63,8 +63,9 @@ int  grepset_add(GrepSet *s, const char *dir, const char *name, unsigned long lo
 // NULL ou vide = aucun. Un depot git range des milliers d'objets qu'aucune recherche ne vise.
 // `skip_files` : noms de fichiers a ne pas retenir ("*.png, *.zip"), meme syntaxe, NULL ou vide
 // = aucun. Ce qu'on ecarte ici n'occupe ni l'ensemble ni la passe.
+// `keep_files` : NULL = tous les fichiers ; sinon les seuls noms a retenir ("*.pdf"), vide = aucun.
 int  grepset_walk(GrepSet *s, const char *dir, int recursive, int (*aborted)(void *), void *ctx,
-                  const char *skip_dirs, const char *skip_files);
+                  const char *skip_dirs, const char *skip_files, const char *keep_files);
 
 static inline const char *grepset_name(const GrepSet *s, int i) { return (const char *)s->strs.base + s->f[i].name_off; }
 static inline const char *grepset_dir (const GrepSet *s, int i) { return (const char *)s->strs.base + s->f[i].dir_off;  }

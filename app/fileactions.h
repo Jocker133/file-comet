@@ -9,6 +9,7 @@
 // Rassemble les chemins UTF-8 des entrees selectionnees dans l'arene de frame.
 // Renvoie le nombre d'entrees ; *out pointe vers un tableau de `count` chemins.
 int  collect_selected_paths(const char ***out);
+void tag_toggle_rank(int rank);   // pose/retire l'etiquette de rang `rank` sur la selection
 
 void refresh_current_dir(void);  // re-scanne le dossier courant (apres une operation fichier)
 void start_rename(int ei);       // ouvre le champ d'edition sur l'entree `ei` (index P->files)

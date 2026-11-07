@@ -389,8 +389,13 @@ void settings_load(void) {
         g_single_click      = json_get_int(g_sroot, "single_click", 0);
         g_single_click_dirs = json_get_int(g_sroot, "single_click_dirs", 0);
         g_hover_select      = json_get_int(g_sroot, "hover_select", 0);
-        // Exclusions de la recherche dans le contenu : un bit par choix de la table (grepop.c).
-        g_grepop_excl       = (unsigned)json_get_int(g_sroot, "grep_exclude", (int)grepop_excl_default());
+        // Filtres de la recherche dans le contenu : un bit par choix des tables (grepop.c). Les
+        // types ont longtemps ete des exclusions rangees apres les dossiers dans "grep_exclude" :
+        // sans "grep_types", on les en deduit.
+        {   unsigned ex = (unsigned)json_get_int(g_sroot, "grep_exclude", (int)grepop_pick_default(GREPOP_DIRS));
+            int ty = json_get_int(g_sroot, "grep_types", -1);
+            g_grepop_pick[GREPOP_DIRS]  = ex & ((1u << g_grepop_pick_n[GREPOP_DIRS]) - 1u);
+            g_grepop_pick[GREPOP_TYPES] = ty >= 0 ? (unsigned)ty : grepop_types_from_v1(ex); }
         // Le reste du popup se retrouve tel qu'on l'a laisse : options, portee, masque,
         // phrases deja cherchees, partage liste / apercu, plafond de taille.
         g_grepop_case       = json_get_int(g_sroot, "grep_case", 0) != 0;
@@ -506,7 +511,8 @@ void settings_load(void) {
                 JsonValue *e = json_arr_at(co, i);
                 int id = json_get_int(e, "id", 0);
                 if (id <= 0) continue;
-                col_load_add(id, json_get_str(e, "name", ""));
+                col_load_add(id, json_get_str(e, "name", ""),
+                             (unsigned)json_get_int(e, "rgb", 0) & 0xFFFFFFu);   // 0 = pas encore de couleur
                 JsonValue *it = json_obj_get(e, "items");
                 for (int k = 0, n = json_arr_count(it); k < n; k++) {
                     const char *pp = json_str(json_arr_at(it, k), NULL);
@@ -738,7 +744,8 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "single_click", g_single_click);
     json_w_kv_int(&w, "single_click_dirs", g_single_click_dirs);
     json_w_kv_int(&w, "hover_select", g_hover_select);
-    json_w_kv_int(&w, "grep_exclude", (int)g_grepop_excl);
+    json_w_kv_int(&w, "grep_exclude", (int)g_grepop_pick[GREPOP_DIRS]);
+    json_w_kv_int(&w, "grep_types", (int)g_grepop_pick[GREPOP_TYPES]);
     json_w_kv_int(&w, "grep_case", g_grepop_case);
     json_w_kv_int(&w, "grep_word", g_grepop_word);
     json_w_kv_int(&w, "grep_scope", g_grepop_scope);
@@ -836,6 +843,7 @@ void settings_save(HWND hwnd) {
         json_w_obj_begin(&w);
         json_w_kv_int(&w, "id", id);
         json_w_kv_str(&w, "name", col_name(id));
+        json_w_kv_int(&w, "rgb", (int)(col_color(id) & 0xFFFFFFu));
         json_w_key(&w, "items");
         json_w_arr_begin(&w);
         for (int k = 0, m = col_item_count(id); k < m; k++) json_w_str(&w, col_item(id, k));

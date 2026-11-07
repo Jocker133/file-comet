@@ -22,4 +22,9 @@ int filter_match(const char *name, const char *filter);
 // "ext:pdf", "-brouillon") en plus des termes de nom. Voir fs/query.h.
 int filter_match_entry(const char *name, int is_dir, const char *filter);
 
+// Etiquettes ("tag:Nom", "-tag:Nom") : le seul critere qui demande le CHEMIN de l'element.
+// L'appelant ne fabrique le chemin que si filter_has_tags le reclame.
+int filter_has_tags(const char *filter);
+int filter_tags_ok(const char *path, const char *filter);
+
 #endif // FILTER_H

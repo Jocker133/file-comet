@@ -875,6 +875,17 @@ static void final_merge(Pane *pn) {
 // Sur le thread UI : applique un nouveau filtre au tri global deja calcule. Pas de buckets,
 // pas de re-walk disque : juste un filter_match sur search_sorted (ou sur search_filtered
 // en mode extension, gain ~2x sur la frappe progressive).
+// Etiquettes d'un resultat : il faut son chemin complet, racine + dossier relatif + nom. Fabrique
+// seulement quand la requete porte des "tag:".
+static int result_tags_ok(Pane *pane, const Query *q, int idx) {
+    char dir[1024], path[1024];
+    const char *rel = pane->search_reldir ? pane->search_reldir[idx] : NULL;
+    if (rel && rel[0]) files_path_join(dir, sizeof(dir), pane->search_root, rel);
+    else               snprintf(dir, sizeof(dir), "%s", pane->search_root);
+    files_path_join(path, sizeof(path), dir, pane->search_files.entries[idx].name);
+    return query_tags_ok(q, path);
+}
+
 static void apply_filter_impl(Pane *pane, const char *newq, int force_full) {
     if (!pane->search_sorted) return;
     if (!force_full && strcmp(pane->search_query, newq) == 0) return;
@@ -898,6 +909,7 @@ static void apply_filter_impl(Pane *pane, const char *newq, int force_full) {
     // -> zero appel systeme par entree, meme sur des millions de noms accentues. Le nom BRUT
     // reste passe a cote : c'est lui qui porte l'extension.
     Query q; query_parse(&q, newq);
+    int tags = query_has_tags(&q);
     // VUE A PLAT : requete vide, donc on regarde le CONTENU d'une arborescence, pas des
     // resultats. Un dossier n'y est plus une destination -- ce qu'il contient est deja dans la
     // liste, juste en dessous. Le garder ferait doublon a l'ecran et mentirait sur le compte
@@ -916,7 +928,8 @@ static void apply_filter_impl(Pane *pane, const char *newq, int force_full) {
             if (!(drop_dirs && pane->search_files.entries[idx].is_dir) &&
                 query_match_folded(&q, pane->search_files.entries[idx].name,
                                    pane->search_foldn[idx],
-                                   pane->search_files.entries[idx].is_dir)) {
+                                   pane->search_files.entries[idx].is_dir) &&
+                (!tags || result_tags_ok(pane, &q, idx))) {
                 pane->search_filtered[w++] = idx;
                 if (pane->search_files.entries[idx].is_dir) mf++; else mfi++;
             }
@@ -932,7 +945,8 @@ static void apply_filter_impl(Pane *pane, const char *newq, int force_full) {
             // Un resultat DISPARU (supprime depuis, d'ici ou d'ailleurs) ne revient pas parce
             // qu'on change le filtre.
             int ok = !fe->is_missing && !(drop_dirs && fe->is_dir) &&
-                     query_match_folded(&q, fe->name, pane->search_foldn[idx], fe->is_dir);
+                     query_match_folded(&q, fe->name, pane->search_foldn[idx], fe->is_dir) &&
+                     (!tags || result_tags_ok(pane, &q, idx));
             if (ok) {
                 f_dst[w++] = idx;
                 if (pane->search_files.entries[idx].is_dir) mf++; else mfi++;

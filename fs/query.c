@@ -150,6 +150,48 @@ static int take_keyword(Query *q, const char *tok, int len) {
     return 1;
 }
 
+static unsigned long long (*s_tag_name_bit)(const char *);
+static unsigned long long (*s_tag_path_mask)(const char *);
+static unsigned (*s_tag_gen)(void);
+
+void query_set_tags(unsigned long long (*name_bit)(const char *name),
+                    unsigned long long (*path_mask)(const char *path),
+                    unsigned (*generation)(void)) {
+    s_tag_name_bit = name_bit; s_tag_path_mask = path_mask; s_tag_gen = generation;
+}
+unsigned query_tags_gen(void) { return s_tag_gen ? s_tag_gen() : 0; }
+
+int query_has_tags(const Query *q) { return q->tag_inc_n > 0 || q->tag_exc_n > 0; }
+
+int query_tags_ok(const Query *q, const char *path) {
+    if (!query_has_tags(q)) return 1;
+    if (q->tag_never || !s_tag_path_mask) return 0;
+    unsigned long long m = s_tag_path_mask(path);
+    return (m & q->tag_inc_mask) == q->tag_inc_mask && !(m & q->tag_exc_mask);
+}
+
+// "tag:Nom", "tag:\"Nom avec espaces\"" -- et sa forme niee. `s` pointe apres le '-' eventuel.
+static int take_tag(Query *q, const char *s, int len, int neg) {
+    if (len < 5 || (s[0] | 32) != 't' || (s[1] | 32) != 'a' || (s[2] | 32) != 'g' || s[3] != ':') return 0;
+    const char *v = s + 4; int vl = len - 4;
+    if (vl >= 2 && v[0] == '"' && v[vl - 1] == '"') { v++; vl -= 2; }
+    if (vl <= 0 || vl >= Q_TAGLEN) return 0;
+    char name[Q_TAGLEN];
+    memcpy(name, v, (size_t)vl); name[vl] = 0;
+    unsigned long long bit = s_tag_name_bit ? s_tag_name_bit(name) : 0;
+    if (neg) {
+        if (q->tag_exc_n >= Q_TAGS) return 1;
+        memcpy(q->tag_exc[q->tag_exc_n++], name, (size_t)vl + 1);
+        q->tag_exc_mask |= bit;   // exclure une etiquette inconnue n'ecarte rien
+    } else {
+        if (q->tag_inc_n >= Q_TAGS) return 1;
+        memcpy(q->tag_inc[q->tag_inc_n++], name, (size_t)vl + 1);
+        if (bit) q->tag_inc_mask |= bit; else q->tag_never = 1;
+    }
+    q->keywords++;
+    return 1;
+}
+
 void query_parse(Query *q, const char *text) {
     memset(q, 0, sizeof(*q));
     if (!text) return;
@@ -157,12 +199,21 @@ void query_parse(Query *q, const char *text) {
         while (*p == ' ' || *p == '\t') p++;
         if (!*p) break;
         const char *s = p;
+        // Un nom d'etiquette entre guillemets peut contenir des espaces : le jeton va alors
+        // jusqu'au guillemet fermant.
+        const char *t = (*p == '-') ? p + 1 : p;
+        if ((t[0] | 32) == 't' && (t[1] | 32) == 'a' && (t[2] | 32) == 'g' && t[3] == ':' && t[4] == '"') {
+            p = t + 5;
+            while (*p && *p != '"') p++;
+            if (*p == '"') p++;
+        }
         while (*p && *p != ' ' && *p != '\t') p++;
         int len = (int)(p - s);
         if (len <= 0) continue;
 
         int neg = 0;
         if (s[0] == '-' && len > 1) { neg = 1; s++; len--; }   // "-brouillon" : a exclure
+        if (take_tag(q, s, len, neg)) continue;
 
         if (!neg && take_keyword(q, s, len)) continue;
 
@@ -184,7 +235,7 @@ void query_parse(Query *q, const char *text) {
 }
 
 int query_empty(const Query *q) {
-    return q->inc_n == 0 && q->exc_n == 0 && q->kinds == 0 && q->ext_n == 0;
+    return q->inc_n == 0 && q->exc_n == 0 && q->kinds == 0 && q->ext_n == 0 && !query_has_tags(q);
 }
 
 // Partie NON textuelle du test : nature, categorie, extension. Commune aux deux entrees.

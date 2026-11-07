@@ -1020,6 +1020,97 @@ static void test_collections(void) {
     CHECK_EQ(col_count(), 0);
 }
 
+// Les collections vues en ETIQUETTES : couleur, masque par chemin, bascule d'un lot, nom de requete.
+static void test_tags(void) {
+    int a = col_create("Client A"), b = col_create("Urgent");
+    // Deux etiquettes neuves ne prennent pas la meme couleur.
+    CHECK(col_color(a) != 0 && col_color(b) != 0 && col_color(a) != col_color(b));
+    col_set_color(b, 0x00123456u);
+    CHECK_EQ(col_color(b), 0xFF123456u);
+
+    const char *lot[] = { "C:\\d\\devis.pdf", "C:\\d\\budget.xlsx" };
+    // Le lot ne l'a pas : poser. Le lot l'a en entier : retirer. Le meme geste fait les deux.
+    CHECK_EQ(col_toggle(a, lot, 2), 1);
+    CHECK_EQ(col_mask_of("c:/D/DEVIS.PDF"), 1ull << 0);        // casse et barre indifferentes
+    CHECK_EQ(col_toggle(b, lot, 1), 1);
+    CHECK_EQ(col_mask_of("C:\\d\\devis.pdf"), (1ull << 0) | (1ull << 1));
+    CHECK_EQ(col_mask_of("C:\\d\\budget.xlsx"), 1ull << 0);
+    // Lot MIXTE (l'un l'a, l'autre non) : on complete, on ne retire pas.
+    CHECK_EQ(col_toggle(b, lot, 2), 1);
+    CHECK_EQ(col_item_count(b), 2);
+    CHECK_EQ(col_toggle(b, lot, 2), -1);
+    CHECK_EQ(col_item_count(b), 0);
+    CHECK_EQ(col_mask_of("C:\\d\\devis.pdf"), 1ull << 0);
+    CHECK_EQ(col_mask_of("C:\\d\\autre.pdf"), 0);
+
+    // Un renommage suit dans le masque aussi.
+    unsigned g0 = col_generation();
+    collections_path_renamed("C:\\d\\devis.pdf", "C:\\d\\devis-v2.pdf");
+    CHECK(col_generation() != g0);
+    CHECK_EQ(col_mask_of("C:\\d\\devis-v2.pdf"), 1ull << 0);
+    CHECK_EQ(col_mask_of("C:\\d\\devis.pdf"), 0);
+
+    // Nom de requete : casse indifferente, '_' pour l'espace.
+    CHECK_EQ(col_find_name("client_a"), a);
+    CHECK_EQ(col_find_name("URGENT"), b);
+    CHECK_EQ(col_find_name("Client"), -1);
+
+    // Supprimer une etiquette fait glisser les rangs suivants : le masque suit.
+    col_add(b, "C:\\d\\budget.xlsx");
+    CHECK_EQ(col_mask_of("C:\\d\\budget.xlsx"), (1ull << 0) | (1ull << 1));
+    col_delete(a);
+    CHECK_EQ(col_mask_of("C:\\d\\budget.xlsx"), 1ull << 0);
+
+    collections_free_all();
+    CHECK_EQ(col_mask_of("C:\\d\\budget.xlsx"), 0);
+}
+
+// "tag:" dans une requete, avec un traducteur factice : Client A = bit 0, Urgent = bit 1.
+static unsigned long long fake_tag_bit(const char *n) {
+    if (_stricmp(n, "Client A") == 0 || _stricmp(n, "client_a") == 0) return 1ull << 0;
+    if (_stricmp(n, "Urgent") == 0) return 1ull << 1;
+    return 0;
+}
+static unsigned long long fake_tag_mask(const char *p) {
+    if (strcmp(p, "C:\\x\\les-deux.pdf") == 0) return 3;
+    if (strcmp(p, "C:\\x\\client.pdf") == 0)   return 1;
+    return 0;
+}
+static unsigned fake_tag_gen(void) { return 7; }
+
+static void test_query_tags(void) {
+    Query q;
+    query_set_tags(NULL, NULL, NULL);
+    query_parse(&q, "tag:Urgent");
+    CHECK(query_has_tags(&q));
+    CHECK(!query_tags_ok(&q, "C:\\x\\les-deux.pdf"));   // sans branchement, rien ne passe
+
+    query_set_tags(fake_tag_bit, fake_tag_mask, fake_tag_gen);
+    CHECK_EQ(query_tags_gen(), 7u);
+    query_parse(&q, "tag:\"Client A\" devis");
+    CHECK_EQ(q.tag_inc_n, 1);
+    CHECK_STR(q.tag_inc[0], "Client A");
+    CHECK_EQ(q.inc_n, 1);                                // "devis" reste un terme de nom
+    CHECK(query_tags_ok(&q, "C:\\x\\client.pdf"));
+    CHECK(!query_tags_ok(&q, "C:\\x\\rien.pdf"));
+
+    // Plusieurs tag: = ET ; -tag: = SAUF.
+    query_parse(&q, "tag:client_a tag:urgent");
+    CHECK(query_tags_ok(&q, "C:\\x\\les-deux.pdf"));
+    CHECK(!query_tags_ok(&q, "C:\\x\\client.pdf"));
+    query_parse(&q, "tag:client_a -tag:Urgent");
+    CHECK(!query_tags_ok(&q, "C:\\x\\les-deux.pdf"));
+    CHECK(query_tags_ok(&q, "C:\\x\\client.pdf"));
+
+    // Une etiquette exigee inconnue ne laisse RIEN passer ; exclure une inconnue n'ecarte rien.
+    query_parse(&q, "tag:Clie");
+    CHECK(!query_tags_ok(&q, "C:\\x\\client.pdf"));
+    query_parse(&q, "-tag:Inconnue");
+    CHECK(query_tags_ok(&q, "C:\\x\\rien.pdf"));
+    CHECK(!query_empty(&q));
+    query_set_tags(NULL, NULL, NULL);
+}
+
 static void test_prunegate(void) {
     PruneGate g = { 0 };
     const char *s1[] = { "a.txt", "b.xlsx", "c.pdf" };
@@ -1233,7 +1324,7 @@ static void test_grepset(void) {
 
     GrepSet s; grepset_init(&s);
     // A plat : les deux fichiers de la racine, un seul dossier lu.
-    CHECK(grepset_walk(&s, root, 0, NULL, NULL, NULL, NULL));
+    CHECK(grepset_walk(&s, root, 0, NULL, NULL, NULL, NULL, NULL));
     CHECK_EQ(s.n, 2); CHECK_EQ(s.dirs, 1);
     CHECK_STR(grepset_dir(&s, 0), root);
     CHECK_EQ(s.f[0].dir_off, s.f[1].dir_off);   // le dossier n'est pose qu'une fois par dossier
@@ -1250,7 +1341,7 @@ static void test_grepset(void) {
     // En profondeur, .git EXCLU : quatre fichiers, quatre dossiers lus (dont le vide) ; les
     // fichiers de la racine AVANT ceux des enfants, et d.txt tout au fond.
     grepset_init(&s);
-    CHECK(grepset_walk(&s, root, 1, NULL, NULL, ".git, node_modules", NULL));
+    CHECK(grepset_walk(&s, root, 1, NULL, NULL, ".git, node_modules", NULL, NULL));
     CHECK_EQ(s.n, 4); CHECK_EQ(s.dirs, 4); CHECK(!s.truncated);
     CHECK_STR(grepset_dir(&s, 0), root); CHECK_STR(grepset_dir(&s, 1), root);
     {   int id = -1;
@@ -1263,31 +1354,46 @@ static void test_grepset(void) {
 
     // Sans exclusion : le .git et son fichier entrent dans l'ensemble.
     grepset_init(&s);
-    CHECK(grepset_walk(&s, root, 1, NULL, NULL, NULL, NULL));
+    CHECK(grepset_walk(&s, root, 1, NULL, NULL, NULL, NULL, NULL));
     CHECK_EQ(s.n, 5); CHECK_EQ(s.dirs, 5);
     grepset_free(&s);
 
     // Types de fichiers ecartes : les .txt n'entrent pas, les dossiers sont tous lus quand meme.
     grepset_init(&s);
-    CHECK(grepset_walk(&s, root, 1, NULL, NULL, ".git", "*.txt, *.png"));
+    CHECK(grepset_walk(&s, root, 1, NULL, NULL, ".git", "*.txt, *.png", NULL));
     CHECK_EQ(s.n, 1); CHECK_EQ(s.dirs, 4);
     CHECK_STR(grepset_name(&s, 0), "b.c");
     grepset_free(&s);
+    // Seuls types lus : le reste n'entre pas ; ce qui est aussi ecarte non plus.
+    grepset_init(&s);
+    CHECK(grepset_walk(&s, root, 1, NULL, NULL, ".git", NULL, "*.c,"));
+    CHECK_EQ(s.n, 1); CHECK_EQ(s.dirs, 4);
+    CHECK_STR(grepset_name(&s, 0), "b.c");
+    grepset_free(&s);
+    grepset_init(&s);
+    CHECK(grepset_walk(&s, root, 1, NULL, NULL, ".git", "*.txt,", "*.txt, *.c,"));
+    CHECK_EQ(s.n, 1);
+    grepset_free(&s);
+    // Aucun type lu : aucun fichier, les dossiers sont parcourus quand meme.
+    grepset_init(&s);
+    CHECK(grepset_walk(&s, root, 1, NULL, NULL, ".git", NULL, ""));
+    CHECK_EQ(s.n, 0); CHECK_EQ(s.dirs, 4);
+    grepset_free(&s);
     // Un seul motif avec des espaces, virgule finale : reste en mode virgule, donc entier.
     grepset_init(&s);
-    CHECK(grepset_walk(&s, root, 1, NULL, NULL, NULL, "a b c,"));
+    CHECK(grepset_walk(&s, root, 1, NULL, NULL, NULL, "a b c,", NULL));
     CHECK_EQ(s.n, 5);
     grepset_free(&s);
 
     // Abandon : sonde a chaque entree, le parcours rend 0 et n'a rien range.
     grepset_init(&s);
-    CHECK(!grepset_walk(&s, root, 1, abort_always, NULL, NULL, NULL));
+    CHECK(!grepset_walk(&s, root, 1, abort_always, NULL, NULL, NULL, NULL));
     CHECK_EQ(s.n, 0);
     grepset_free(&s);
 
     // Dossier inexistant : pas une erreur, juste rien.
     grepset_init(&s);
-    CHECK(grepset_walk(&s, "C:\\n_existe_pas_fc_grepset", 1, NULL, NULL, NULL, NULL));
+    CHECK(grepset_walk(&s, "C:\\n_existe_pas_fc_grepset", 1, NULL, NULL, NULL, NULL, NULL));
     CHECK_EQ(s.n, 0); CHECK_EQ(s.dirs, 0);
     grepset_free(&s);
 
@@ -1353,6 +1459,10 @@ static void test_filter_relation(void) {
     CHECK_EQ(filter_relation("docu", "image"), FILTER_DISJOINT);
     CHECK_EQ(filter_relation("",     "a"),     FILTER_EXTENSION);   // 1re lettre
     CHECK_EQ(filter_relation("a",    ""),      FILTER_REDUCTION);   // tout efface
+    // Un mot-cle change de nature en cours de frappe : "tag:Cli" ne laisse rien passer,
+    // "tag:Client" elargit. Jamais de raccourci des qu'un ':' ou un '-' est en jeu.
+    CHECK_EQ(filter_relation("tag:Cli", "tag:Client"), FILTER_DISJOINT);
+    CHECK_EQ(filter_relation("-bro",    "-brou"),      FILTER_DISJOINT);
 }
 
 static void test_filter_match(void) {
@@ -4364,6 +4474,8 @@ int main(void) {
     RUN_TEST(test_query_key);
     RUN_TEST(test_rename_batch);
     RUN_TEST(test_collections);
+    RUN_TEST(test_tags);
+    RUN_TEST(test_query_tags);
     RUN_TEST(test_prunegate);
     RUN_TEST(test_grep);
     RUN_TEST(test_grepset);

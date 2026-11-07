@@ -15,6 +15,11 @@ FilterRelation filter_relation(const char *old_f, const char *new_f) {
     // ne garantit plus l'inclusion des ensembles de resultats des qu'il y a de l'Unicode.
     // -> par securite, si l'un des filtres est non-ASCII, on force une re-evaluation complete.
     if (has_non_ascii(old_f) || has_non_ascii(new_f)) return FILTER_DISJOINT;
+    // Un mot-cle n'est pas monotone non plus : "tag:Cli" (inconnue, ne laisse rien passer) puis
+    // "tag:Client" doit ELARGIR le resultat. ':' et '-' sont les deux caracteres qui peuvent
+    // changer la nature d'un jeton.
+    if (strchr(old_f, ':') || strchr(new_f, ':') || strchr(old_f, '-') || strchr(new_f, '-'))
+        return FILTER_DISJOINT;
 
     size_t lo = strlen(old_f);
     size_t ln = strlen(new_f);
@@ -47,15 +52,32 @@ int filter_match(const char *name, const char *filter) {
 // qu'au changement de texte, chaque entree ne paie que le test. La requete est un peu plus
 // couteuse a preparer qu'une aiguille seule -- raison de plus pour ne la preparer qu'une fois
 // par passe de filtrage, et non par entree.
-int filter_match_entry(const char *name, int is_dir, const char *filter) {
-    if (filter[0] == 0) return 1;
-    static __declspec(thread) Query qq;
-    static __declspec(thread) char  qlast[300] = { 1, 0 };   // sentinelle != "" : force le 1er parse
-    static __declspec(thread) int   qready = 0;
-    if (!qready || strcmp(qlast, filter) != 0) {
+// La requete est aussi a relire quand les ETIQUETTES changent : "tag:Client" designe un bit qui
+// peut glisser (etiquette supprimee avant elle) ou apparaitre (etiquette creee apres la frappe).
+static const Query *cached_query(const char *filter) {
+    static __declspec(thread) Query    qq;
+    static __declspec(thread) char     qlast[300] = { 1, 0 };   // sentinelle != "" : force le 1er parse
+    static __declspec(thread) int      qready = 0;
+    static __declspec(thread) unsigned qgen = 0;
+    unsigned gen = query_tags_gen();
+    if (!qready || qgen != gen || strcmp(qlast, filter) != 0) {
         int i = 0; for (; filter[i] && i < 299; i++) qlast[i] = filter[i]; qlast[i] = 0;
         query_parse(&qq, filter);
-        qready = 1;
+        qready = 1; qgen = gen;
     }
-    return query_match(&qq, name, is_dir);
+    return &qq;
+}
+
+int filter_match_entry(const char *name, int is_dir, const char *filter) {
+    if (filter[0] == 0) return 1;
+    return query_match(cached_query(filter), name, is_dir);
+}
+
+int filter_has_tags(const char *filter) {
+    return filter[0] && strstr(filter, ":") && query_has_tags(cached_query(filter));
+}
+
+int filter_tags_ok(const char *path, const char *filter) {
+    if (filter[0] == 0) return 1;
+    return query_tags_ok(cached_query(filter), path);
 }

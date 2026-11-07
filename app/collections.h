@@ -50,6 +50,38 @@ int         col_remove(int id, const char *path);   // 1 = retire, 0 = absent
 // ranges : sans ce reperage, on ajoute deux fois le meme fichier sans jamais s'en apercevoir.
 int  col_membership(const char *path);
 
+// --- ETIQUETTES -----------------------------------------------------------------------------
+// A l'ecran, une collection s'appelle une ETIQUETTE : elle porte une couleur, et chaque ligne de
+// la liste montre en pastilles celles qu'elle porte. C'est le meme objet -- un ensemble nomme de
+// chemins -- vu depuis le fichier plutot que depuis l'ensemble.
+//
+// Palette proposee : douze teintes MOYENNES, lisibles sur fond clair comme sur fond sombre. La
+// couleur est stockee en RVB, pas en indice : un selecteur libre pourra s'ajouter sans rien
+// invalider.
+#define COL_PALETTE_N 12
+extern const unsigned col_palette[COL_PALETTE_N];
+
+unsigned col_color(int id);                       // 0xFFRRGGBB ; jamais 0 pour une etiquette existante
+void     col_set_color(int id, unsigned argb);
+
+// Etiquettes portees par un chemin : bit k = la collection de RANG k (l'ordre de la barre
+// laterale, COL_MAX = 64 tient dans le masque). Lu a chaque ligne visible, a chaque image : une
+// table de hachage tenue a jour a chaque modification, pas un parcours des membres.
+unsigned long long col_mask_of(const char *path);
+
+// Numero de la collection dont le nom repond a `name` (casse indifferente ; '_' vaut une espace,
+// pour qu'un nom compose s'ecrive d'un seul mot dans une requete), ou -1.
+int col_find_name(const char *name);
+
+// Pose ou retire une etiquette sur un LOT : si tous les chemins la portent deja, elle est retiree
+// de tous ; sinon elle est posee sur ceux qui ne l'ont pas. Le meme geste fait donc les deux,
+// comme une case a cocher. Renvoie 1 = posee, -1 = retiree, 0 = rien a faire.
+int col_toggle(int id, const char *const *paths, int n);
+
+// Compteur de modifications : change a chaque ajout, retrait, renommage ou suppression. Un
+// consommateur qui a mis en cache une requete "tag:" sait ainsi qu'elle est a relire.
+unsigned col_generation(void);
+
 // Renommer ou deplacer un element n'en fait pas un autre : son appartenance le suit, dans toutes
 // les collections a la fois.
 void collections_path_renamed(const char *old_path, const char *new_path);
@@ -67,6 +99,6 @@ int  col_path_id(const char *path);              // numero designe par une adres
 
 // Rechargement depuis le JSON (settings.c seul). Le numero est REPRIS tel quel : c'est lui que
 // les onglets et l'historique enregistres designent.
-void col_load_add(int id, const char *name);
+void col_load_add(int id, const char *name, unsigned argb);   // argb 0 = couleur par defaut
 
 #endif // COLLECTIONS_H

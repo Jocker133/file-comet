@@ -39,6 +39,19 @@ void refresh_current_dir(void) {
 
 // Rassemble les chemins UTF-8 des entrees selectionnees dans l'arene de frame.
 // Renvoie le nombre d'entrees ; *out pointe vers un tableau de `count` chemins.
+// Raccourci "etiquette n" (commandes tag.toggle1..9) : meme geste que la case du menu, sur la
+// selection. Rang 0 = la premiere etiquette de la barre laterale.
+void tag_toggle_rank(int rank) {
+    int id = col_id_at(rank);
+    if (id < 0) return;
+    const char **sel = NULL;
+    int sn = collect_selected_paths(&sel);
+    if (sn <= 0) return;
+    int r = col_toggle(id, sel, sn);
+    if (r < 0 && col_path_id(P->dir) == id) refresh_current_dir();
+    if (r) { settings_mark_dirty(); g_dirty = 1; }
+}
+
 int collect_selected_paths(const char ***out) {
     // Mode arbre (Details) : on parcourt l'affichage aplati, chaque ligne porte son chemin
     // absolu (racine OU enfant d'un dossier deplie) -- indispensable pour les enfants.
@@ -480,8 +493,11 @@ void menu_action(int action) {
                 else if (g_menu_path[0])                 col_remove(id, g_menu_path);
                 refresh_current_dir();   // on est DEDANS : le listing doit perdre les lignes retirees
             } else {
-                if (sn > 0) for (int i = 0; i < sn; i++) col_add(id, sel[i]);
-                else if (g_menu_path[0])                 col_add(id, g_menu_path);
+                // Case du menu : pose sur tout le lot, ou retire si tout le lot l'avait deja.
+                const char *one = g_menu_path;
+                int r = (sn > 0) ? col_toggle(id, sel, sn) : (one[0] ? col_toggle(id, &one, 1) : 0);
+                // Retiree de l'etiquette qu'on regarde : le listing doit perdre ces lignes.
+                if (r < 0 && col_path_id(P->dir) == id) refresh_current_dir();
             }
             settings_mark_dirty();
         }

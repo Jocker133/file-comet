@@ -8,6 +8,7 @@
 #include "app.h"
 #include "ui_state.h"
 #include "i18n.h"
+#include "fileactions.h" // tag_toggle_rank
 #include "inspector.h"   // inspector_media_active : les raccourcis media ne prennent la touche
                          // que s'il y a quelque chose a lire
 
@@ -15,6 +16,7 @@ static void cmd_set_view_zoom(int pct);   // defini plus bas (a besoin de P / vi
 static void cmd_tree_toggle(int unused);  // plie/deplie le dossier focus (mode arbre Details)
 static void cmd_toggle_miller(int unused);   // vue en cascade : entre / sort
 static void cmd_app(int what) { command_app_action(what); }   // relais vers main.c (etats internes)
+static void cmd_tag(int rank) { tag_toggle_rank(rank); }      // etiquette de rang `rank` sur la selection
 
 // Table des commandes. ORDRE = celui des lignes du popup "taille d'affichage" (XL..Details),
 // pour que la ligne r du popup corresponde a g_commands[r].
@@ -92,6 +94,18 @@ Command g_commands[] = {
     // fleches seules deplacent la selection -- ici c'est l'ELEMENT qui se deplace, pas le focus.
     { "order.up",     STR_CMDA_ORDER_UP,   MODK_CTRL, VK_UP,   cmd_app, CMDA_ORDER_UP },
     { "order.down",   STR_CMDA_ORDER_DOWN, MODK_CTRL, VK_DOWN, cmd_app, CMDA_ORDER_DOWN },
+    // Etiquettes : Ctrl+chiffre pose ou retire l'etiquette de ce rang dans la barre laterale.
+    // Les chiffres de la rangee du haut, pas le pave : sur AZERTY ils demandent Maj pour ecrire
+    // un chiffre, mais la touche virtuelle reste '1'..'9' -- Ctrl+& est bien Ctrl+1.
+    { "tag.toggle1", STR_CMD_TAG1, MODK_CTRL, '1', cmd_tag, 0 },
+    { "tag.toggle2", STR_CMD_TAG2, MODK_CTRL, '2', cmd_tag, 1 },
+    { "tag.toggle3", STR_CMD_TAG3, MODK_CTRL, '3', cmd_tag, 2 },
+    { "tag.toggle4", STR_CMD_TAG4, MODK_CTRL, '4', cmd_tag, 3 },
+    { "tag.toggle5", STR_CMD_TAG5, MODK_CTRL, '5', cmd_tag, 4 },
+    { "tag.toggle6", STR_CMD_TAG6, MODK_CTRL, '6', cmd_tag, 5 },
+    { "tag.toggle7", STR_CMD_TAG7, MODK_CTRL, '7', cmd_tag, 6 },
+    { "tag.toggle8", STR_CMD_TAG8, MODK_CTRL, '8', cmd_tag, 7 },
+    { "tag.toggle9", STR_CMD_TAG9, MODK_CTRL, '9', cmd_tag, 8 },
 };
 #define N_COMMANDS ((int)(sizeof(g_commands) / sizeof(g_commands[0])))
 
@@ -213,7 +227,10 @@ void command_shortcut_id(const char *id, char *out, int cap) {
         command_shortcut(&g_commands[i], out, cap);
         int n = (int)strlen(out);
         for (int a = 0; a < N_ALIASES; a++) {
-            if (g_aliases[a].action != g_commands[i].arg) continue;
+            // Une alternative designe une action CMDA_* : seules les commandes relayees par cmd_app
+            // en portent. Comparer le seul numero rattachait Ctrl+Inser (copier, 1) a toute
+            // commande dont le parametre vaut 1.
+            if (g_commands[i].run != cmd_app || g_aliases[a].action != g_commands[i].arg) continue;
             char alt[40]; command_combo(g_aliases[a].mods, g_aliases[a].vk, alt, sizeof(alt));
             if (alt[0] && n + 2 < cap) n += snprintf(out + n, (size_t)(cap - n), "\t%s", alt);
         }
