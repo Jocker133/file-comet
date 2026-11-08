@@ -4455,6 +4455,121 @@ static void test_zip64(void) {
     RemoveDirectoryA(sub); RemoveDirectoryA(dir);
 }
 
+#include "startmenu.h"
+#include <shlobj.h>
+#include <objbase.h>
+
+static void sm_touch(const wchar_t *p) {
+    HANDLE h = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+}
+// Raccourci de test, avec une description : elle doit survivre au repointage d'une epingle.
+static const GUID t_CLSID_ShellLink =
+    { 0x00021401, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+static const GUID t_IID_IShellLinkW =
+    { 0x000214F9, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+static const GUID t_IID_IPersistFile =
+    { 0x0000010b, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+static int sm_lnk(const wchar_t *lnk, const wchar_t *target, const wchar_t *desc, int write) {
+    IShellLinkW *sl = NULL; IPersistFile *pf = NULL; int ok = 0;
+    if (FAILED(CoCreateInstance(&t_CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &t_IID_IShellLinkW, (void **)&sl))) return 0;
+    if (SUCCEEDED(sl->lpVtbl->QueryInterface(sl, &t_IID_IPersistFile, (void **)&pf))) {
+        if (write) {
+            ok = SUCCEEDED(sl->lpVtbl->SetPath(sl, target)) && SUCCEEDED(sl->lpVtbl->SetDescription(sl, desc)) &&
+                 SUCCEEDED(pf->lpVtbl->Save(pf, lnk, TRUE));
+        } else {   // lecture : la description doit valoir `desc`
+            wchar_t d[256] = { 0 };
+            ok = SUCCEEDED(pf->lpVtbl->Load(pf, lnk, STGM_READ)) &&
+                 SUCCEEDED(sl->lpVtbl->GetDescription(sl, d, 256)) && wcscmp(d, desc) == 0;
+        }
+        pf->lpVtbl->Release(pf);
+    }
+    sl->lpVtbl->Release(sl);
+    return ok;
+}
+
+static int sm_reg_get(const wchar_t *key, const wchar_t *name, wchar_t *out, DWORD cap_bytes) {
+    out[0] = 0;
+    return RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_SZ, NULL, out, &cap_bytes) == ERROR_SUCCESS;
+}
+
+// Raccourci du menu Demarrer : dans un dossier temporaire et sous une cle de TEST -- jamais le
+// vrai menu Demarrer de l'utilisateur.
+static void test_startmenu(void) {
+    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    const wchar_t *key = L"Software\\FileCometTests\\App Paths\\FileComet.exe";
+    wchar_t tmp[MAX_PATH], dir[MAX_PATH], da[MAX_PATH], db[MAX_PATH], ea[MAX_PATH], eb[MAX_PATH],
+            lnk[MAX_PATH], got[MAX_PATH * 2];
+    GetTempPathW(MAX_PATH, tmp);
+    _snwprintf_s(dir, MAX_PATH, _TRUNCATE, L"%sfc_startmenu_%lu", tmp, GetCurrentProcessId());
+    _snwprintf_s(da, MAX_PATH, _TRUNCATE, L"%s\\copie A", dir);
+    _snwprintf_s(db, MAX_PATH, _TRUNCATE, L"%s\\copie B", dir);
+    _snwprintf_s(ea, MAX_PATH, _TRUNCATE, L"%s\\FileComet.exe", da);
+    _snwprintf_s(eb, MAX_PATH, _TRUNCATE, L"%s\\FileComet.exe", db);
+    _snwprintf_s(lnk, MAX_PATH, _TRUNCATE, L"%s\\File Comet.lnk", dir);
+    CreateDirectoryW(dir, NULL); CreateDirectoryW(da, NULL); CreateDirectoryW(db, NULL);
+    sm_touch(ea); sm_touch(eb);
+
+    // Pose : raccourci + entree Win+R, toutes deux sur l'exe A.
+    CHECK(sm_install(lnk, key, ea));
+    CHECK(GetFileAttributesW(lnk) != INVALID_FILE_ATTRIBUTES);
+    CHECK(sm_read_target(lnk, got, MAX_PATH * 2));
+    CHECK(_wcsicmp(got, ea) == 0);
+    CHECK(sm_reg_get(key, NULL, got, sizeof(got)) && _wcsicmp(got, ea) == 0);
+    CHECK(sm_reg_get(key, L"Path", got, sizeof(got)) && _wcsicmp(got, da) == 0);
+
+    // Une AUTRE copie lancee alors que A existe toujours : on ne lui cede pas le raccourci.
+    CHECK_EQ(sm_refresh(lnk, key, eb), 0);
+    CHECK(sm_read_target(lnk, got, MAX_PATH * 2) && _wcsicmp(got, ea) == 0);
+    // La copie visee elle-meme : rien a faire.
+    CHECK_EQ(sm_refresh(lnk, key, ea), 0);
+
+    // A deplacee (disparue) : le premier lancement de B repointe raccourci ET Win+R.
+    DeleteFileW(ea);
+    CHECK_EQ(sm_refresh(lnk, key, eb), 1);
+    CHECK(sm_read_target(lnk, got, MAX_PATH * 2) && _wcsicmp(got, eb) == 0);
+    CHECK(sm_reg_get(key, NULL, got, sizeof(got)) && _wcsicmp(got, eb) == 0);
+    CHECK(sm_reg_get(key, L"Path", got, sizeof(got)) && _wcsicmp(got, db) == 0);
+
+    // Retrait : les deux traces disparaissent ; recommencer ne doit pas echouer.
+    CHECK(sm_uninstall(lnk, key));
+    CHECK(GetFileAttributesW(lnk) == INVALID_FILE_ATTRIBUTES);
+    CHECK(!sm_reg_get(key, NULL, got, sizeof(got)));
+    CHECK(sm_uninstall(lnk, key));
+    // Pas de raccourci : rien a repointer.
+    CHECK_EQ(sm_refresh(lnk, key, eb), 0);
+    CHECK(GetFileAttributesW(lnk) == INVALID_FILE_ATTRIBUTES);
+
+    // Epingles de la barre des taches (copies a part du raccourci).
+    wchar_t pins[MAX_PATH], p1[MAX_PATH], p2[MAX_PATH], p3[MAX_PATH], p4[MAX_PATH], old[MAX_PATH], other[MAX_PATH];
+    _snwprintf_s(pins, MAX_PATH, _TRUNCATE, L"%s\\TaskBar", dir);
+    _snwprintf_s(p1, MAX_PATH, _TRUNCATE, L"%s\\File Comet.lnk", pins);    // ancienne place : a repointer
+    _snwprintf_s(p2, MAX_PATH, _TRUNCATE, L"%s\\Autre.lnk", pins);         // autre appli disparue
+    _snwprintf_s(p3, MAX_PATH, _TRUNCATE, L"%s\\Copie.lnk", pins);         // copie encore presente
+    _snwprintf_s(p4, MAX_PATH, _TRUNCATE, L"%s\\lisez-moi.txt", pins);     // pas un raccourci
+    _snwprintf_s(old, MAX_PATH, _TRUNCATE, L"%s\\disparu\\FileComet.exe", dir);
+    _snwprintf_s(other, MAX_PATH, _TRUNCATE, L"%s\\disparu\\Autre.exe", dir);
+    CreateDirectoryW(pins, NULL);
+    sm_touch(ea);   // la copie A existe de nouveau
+    CHECK(sm_lnk(p1, old, L"garde", 1));
+    CHECK(sm_lnk(p2, other, L"autre", 1));
+    CHECK(sm_lnk(p3, ea, L"copie", 1));
+    sm_touch(p4);
+    CHECK_EQ(sm_refresh_pins(pins, eb), 1);
+    CHECK(sm_read_target(p1, got, MAX_PATH * 2) && _wcsicmp(got, eb) == 0);
+    CHECK(sm_lnk(p1, NULL, L"garde", 0));                                   // modifiee, pas recreee
+    CHECK(sm_read_target(p2, got, MAX_PATH * 2) && _wcsicmp(got, other) == 0);
+    CHECK(sm_read_target(p3, got, MAX_PATH * 2) && _wcsicmp(got, ea) == 0);
+    CHECK_EQ(sm_refresh_pins(pins, eb), 0);                                  // deja a jour
+    CHECK_EQ(sm_refresh_pins(L"C:\\nexiste\\pas", eb), 0);                   // dossier absent
+    DeleteFileW(p1); DeleteFileW(p2); DeleteFileW(p3); DeleteFileW(p4); RemoveDirectoryW(pins);
+
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\FileCometTests");
+    DeleteFileW(ea); DeleteFileW(eb);
+    RemoveDirectoryW(da); RemoveDirectoryW(db); RemoveDirectoryW(dir);
+    CoUninitialize();
+}
+
 int main(void) {
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
@@ -4504,6 +4619,7 @@ int main(void) {
     RUN_TEST(test_collections);
     RUN_TEST(test_tags);
     RUN_TEST(test_query_tags);
+    RUN_TEST(test_startmenu);
     RUN_TEST(test_prunegate);
     RUN_TEST(test_grep);
     RUN_TEST(test_grepset);

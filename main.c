@@ -31,6 +31,7 @@
 #include "folderview.h" // reglages de vue figes par dossier (le cadenas)
 #include "labelcolor.h"
 #include "collections.h"   // ensembles nommes d'elements ranges par l'utilisateur
+#include "startmenu.h"     // raccourci du menu Demarrer + Win+R
 #include "crashdump.h"     // minidump sur plantage, a cote de l'executable
 #include "appwin.h"        // squelette du kit : fenetre, entrees generiques, cadence, boucle
 #include "popup.h"         // comportement commun des popups (clic dehors, Echap, survol bloque)
@@ -263,6 +264,9 @@ static float g_sidebar_w_anim = 250.0f;   // largeur ANIMEE (logique) : glisse v
 // deja ouverte, au lieu d'une fenetre de plus. Defaut ON -- c'est le defaut inverse qui est
 // la plainte ; qui veut plusieurs fenetres le demande, avec ce reglage ou --new-window.
 int          g_attach_existing = 1;       // non-static : lu/ecrit par settings.c
+// Raccourci du menu Demarrer present ? PAS un reglage persiste : c'est l'existence du fichier,
+// relue au demarrage (cf. startmenu.h).
+static int   g_startmenu = 0;
 int          g_font_delta   = 0;          // delta de taille de police UI (px), persiste (settings.c)
 int          g_recents_track = 1;         // suivi des dossiers recents (Options ; persiste)
 int          g_thumbs_on     = 1;         // miniatures du contenu (Options ; persiste)
@@ -13286,7 +13290,8 @@ enum {
     OPT_CALC_SSD, OPT_CALC_HDD, OPT_CALC_NET, OPT_TOOLTIPS, OPT_CHECKBOXES, OPT_SINGLECLICK,
     OPT_SINGLECLICK_DIRS, OPT_HOVER_SELECT, OPT_HOVER_UNDERLINE, OPT_DBLCLICK_PARENT,
     OPT_OVERSCROLL, OPT_REVERSE_SCROLL, OPT_CHARKEY, OPT_INSPECTOR_LAYOUT, OPT_STARTUP,
-    OPT_NEWTAB, OPT_VIDEO_AUTOPLAY, OPT_GIT_STATUS, OPT_CLEARTYPE, OPT_GREP_MAXSIZE, OPT_SBT_FOLLOW
+    OPT_NEWTAB, OPT_VIDEO_AUTOPLAY, OPT_GIT_STATUS, OPT_CLEARTYPE, OPT_GREP_MAXSIZE, OPT_SBT_FOLLOW,
+    OPT_STARTMENU
 };
 
 typedef struct {
@@ -13372,6 +13377,7 @@ static const OptRow g_optrows[] = {
     // --- Démarrage, disposition, moteur graphique ---
     { OPT_INSPECTOR_LAYOUT, STR_OPTL_INSPECTOR_LAYOUT, STR_OPTD_INSPECTOR_LAYOUT, STR_OPTK_INSPECTOR_LAYOUT, 1, 1, "Auto", 0, 0 },
     { OPT_VIDEO_AUTOPLAY, STR_OPTL_VIDEO_AUTOPLAY, STR_OPTD_VIDEO_AUTOPLAY, STR_OPTK_VIDEO_AUTOPLAY, 0, 1, 0, 0, 0 },
+    { OPT_STARTMENU, STR_OPT_STARTMENU, STR_OPTD_STARTMENU, STR_OPTK_STARTMENU, 0, 1, 0, 0, 0 },
     { OPT_STARTUP, STR_OPTL_STARTUP, STR_OPTD_STARTUP, STR_OPTK_STARTUP, 1, 1, "Last Session", 0, 0 },
     { OPT_NEWTAB, STR_OPTL_NEWTAB, STR_OPTD_NEWTAB, STR_OPTK_NEWTAB, 1, 1, "Home", 0, 0 },
     // Pas de reglage "moteur graphique" : le backend GPU est un choix de PLATEFORME fixe a la
@@ -13432,6 +13438,7 @@ static int opt_toggle_state(int id) {
         case OPT_COMPACT_PATHS:    return g_compact_paths;
         case OPT_SBT_FOLLOW:       return g_sb_follow;
         case OPT_CLEARTYPE:        return g_cleartype;
+        case OPT_STARTMENU:        return g_startmenu;
     }
     return 0;
 }
@@ -13529,6 +13536,10 @@ static void opt_activate_id(int id, int dir) {
             settings_mark_dirty();
             break;
         }
+        case OPT_STARTMENU:   // raccourci du menu Demarrer : rien a enregistrer, le fichier fait foi
+            if (!startmenu_set(!g_startmenu)) toast("%s", tr(STR_STARTMENU_FAIL));
+            g_startmenu = startmenu_installed();
+            break;
         case OPT_ATTACH:   // rattachement a la fenetre existante
             g_attach_existing = !g_attach_existing;
             settings_mark_dirty();
@@ -13762,6 +13773,7 @@ static StrId opt_note(int id) {
         case OPT_SCHEME_DARK:       return STR_OPTN_SCHEME;
         case OPT_INACTIVE_OPACITY:  return STR_OPTN_INACTIVE_OPACITY;
         case OPT_LONGPATHS:         return STR_OPTN_LONGPATHS;
+        case OPT_STARTMENU:         return STR_OPTN_STARTMENU;
     }
     return STR_COUNT;
 }
@@ -18720,6 +18732,9 @@ int main(int argc, char **argv) {
     BOOT_STEP("modules de fond");
     settings_load();
     BOOT_STEP("reglages");
+    // Raccourci du menu Demarrer : exe deplace -> le raccourci le suit ; puis etat de la case.
+    startmenu_startup_refresh();
+    g_startmenu = startmenu_installed();
     fc_popups_register();   // comportement commun des popups (cf. § Popups)
     // places_init a tourne AVANT settings_load : la section reseau a donc ete batie alors que
     // la liste des emplacements saisis etait encore vide. On la rebatit maintenant qu'ils sont
