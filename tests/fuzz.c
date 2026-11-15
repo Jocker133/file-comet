@@ -20,6 +20,7 @@
 #include "fileops.h"
 #include "pdftext.h"
 #include "officetext.h"
+#include "mailtext.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -490,6 +491,40 @@ static void inv_doctext(int it) {
     t = officetext_strip((const char *)in, xn, &out);
     check_text_out(t, out);
     free(t);
+
+    // Mail : en-tetes plies et encodes, multipart imbrique, quoted-printable, base64, HTML.
+    static const char eml_seed[] =
+        "From: =?utf-8?Q?Ren=C3=A9?= <r@x.fr>\r\nTo: a@b.c,\r\n =?iso-8859-1?B?6XTp?= <d@e.f>\r\n"
+        "Subject: =?utf-8?B?w6l0w6k=?= ok\r\nDate: Tue, 11 Nov 2026 10:00:00 +0100\r\n"
+        "Content-Type: multipart/mixed; boundary=\"XX\"\r\n\r\npre\r\n--XX\r\n"
+        "Content-Type: multipart/alternative; boundary=YY\r\n\r\n--YY\r\n"
+        "Content-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n"
+        "Bonjour =E9t=E9=\r\n suite\r\n--YY\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+        "<p>a&eacute;<br>b &#x20AC;</p><li>c</li><style>x</style>\r\n--YY--\r\n--XX\r\n"
+        "Content-Type: application/pdf; name=\"a.pdf\"\r\n"
+        "Content-Disposition: attachment; filename*0*=utf-8''r%C3%A9; filename*1=s.pdf\r\n"
+        "Content-Transfer-Encoding: base64\r\n\r\nAAECAwQ=\r\n--XX--\r\n";
+    unsigned char em[2048];
+    size_t en = sizeof(eml_seed) - 1;
+    memcpy(em, eml_seed, en);
+    if (rnd(16)) en = mutate(em, en, sizeof(em));
+    in = guarded_copy(em, en);
+    if (!in) return;
+    if (g_trace) { fprintf(g_trace, "%d eml\n", it); fflush(g_trace); }
+    if (it == g_dump_iter) dump_case("eml", em, en);
+    MailDoc md;
+    if (mailtext_parse_eml((const char *)in, en, &md)) {
+        static const char *const lab[MAIL_LAB_COUNT] = { "De :", "A :", "Cc :", "Date :", "Objet :", "PJ :" };
+        t = mailtext_format(&md, lab, &out);
+        check_text_out(t, out);
+        free(t);
+        mailtext_free(&md);
+    }
+    t = mailtext_html_to_text((const char *)in, en, &out);   // les memes octets, vus comme du HTML
+    check_text_out(t, out);
+    free(t);
+    char *hd = mailtext_decode_header((const char *)in, en < 200 ? en : 200);
+    if (hd) { CHECK(MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, hd, -1, NULL, 0) > 0); free(hd); }
 }
 
 int main(int argc, char **argv) {

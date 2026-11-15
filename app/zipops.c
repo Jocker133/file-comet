@@ -767,15 +767,25 @@ static float     g_zp_x, g_zp_y, g_zp_w, g_zp_h;
 static int       g_zp_vis, g_zp_cancel_asked;
 static ULONGLONG g_zp_cancel_t0;   // le travail dont l'abandon est demande (un autre peut suivre)
 
-// Le travail montre : celui d'archive, sinon une ecriture de fichiers virtuels (collage depuis une
-// session distante, depot d'un navigateur). `title` : le titre tout fait de ce dernier.
+// Le travail montre : celui d'archive, sinon une copie de notre moteur (virt 3, detail dans
+// g_zp_copy), sinon une ecriture de fichiers virtuels (collage depuis une session distante, depot
+// d'un navigateur). `title` : le titre tout fait de ce dernier.
+static FopCopyProgress g_zp_copy;
 static int zp_get(FopZipProgress *pr, int *virt, char *title, size_t cap) {
     *virt = 0;
     if (fileops_zip_progress(pr)) return 1;
+    FopCopyQuestion q;
+    if (fileops_copy_progress(&g_zp_copy) && !fileops_copy_question(&q)) {   // une question passe seule
+        *virt = 3;
+        pr->done = g_zp_copy.done; pr->total = g_zp_copy.total; pr->t0 = g_zp_copy.t0;
+        return 1;
+    }
     if (dragdrop_progress(title, cap, &pr->done, &pr->total, &pr->t0)) { *virt = 1; return 1; }
     if (mtp_progress(title, cap, &pr->done, &pr->total, &pr->t0))      { *virt = 2; return 1; }
     return 0;
 }
+
+float zipops_progress_top(void) { return g_zp_vis ? g_zp_y : -1.0f; }
 
 int zipops_progress_over(void) {
     return g_zp_vis && g_mouse_x >= g_zp_x && g_mouse_x < g_zp_x + g_zp_w &&
@@ -805,39 +815,90 @@ int zipops_progress_draw(const Theme *th, int w, int h) {
     int virt;
     g_zp_vis = 0;
     if (!zp_get(&pr, &virt, vt, sizeof(vt))) { g_zp_cancel_asked = 0; return 0; }
-    if (g_zp_cancel_asked && pr.t0 != g_zp_cancel_t0) g_zp_cancel_asked = 0;
-    ULONGLONG el = GetTickCount64() - pr.t0;
-    if (el < ZP_SHOW_MS) return 0;
+    // Copie : le depart recule de chaque pause ; PENDANT une pause, le temps est arrete a son debut
+    // (sans quoi le debit fondrait a vue d'oeil et le temps restant grimperait).
+    int copy = virt == 3;
+    // Le travail dont l'abandon est demande : une copie se reconnait a son numero (son depart
+    // recule a chaque pause), le reste a son depart.
+    ULONGLONG key = copy ? (ULONGLONG)g_zp_copy.seq : pr.t0;
+    if (g_zp_cancel_asked && key != g_zp_cancel_t0) g_zp_cancel_asked = 0;
+    ULONGLONG now = copy && g_zp_copy.paused_at ? g_zp_copy.paused_at : GetTickCount64();
+    ULONGLONG el = now > pr.t0 ? now - pr.t0 : 0;
+    if (el < ZP_SHOW_MS && !(copy && g_zp_copy.paused)) return 0;
     int cnt = 0;
     float s = g_dpi_scale, pad = 14.0f * s, lh = g_font.line_height, bh = 28.0f * s, barh = 6.0f * s;
-    float cw = 440.0f * s;
+    float cw = (copy ? 520.0f : 440.0f) * s;   // une copie a deux boutons et deux noms dans son titre
     if (cw > (float)w - 32.0f * s) cw = (float)w - 32.0f * s;
     float chh = pad + bh + 10.0f * s + barh + 10.0f * s + lh + pad;
+    if (copy) chh += lh + 4.0f * s;   // le fichier en cours et le compte des fichiers
     float cx = (float)(int)(((float)w - cw) * 0.5f);
     float cy = (float)(int)((float)h - chh - 96.0f * s - foldercmp_tray_h());   // au-dessus des messages (et de l'encart)
     g_zp_x = cx; g_zp_y = cy; g_zp_w = cw; g_zp_h = chh;
     g_zp_vis = 1;
     cnt += push_card(&g_frame_arena, th, &CARD_POPUP, cx, cy, cw, chh, th->menu_bg, 1.0f, 0, 0, (float)w, (float)h);
 
-    // Titre et Annuler.
+    // Titre, Pause (copie) et Annuler.
     const char *cl = tr(STR_ZIP_CANCEL);
     float bw = font_text_width(&g_font, cl) + 28.0f * s;
     if (bw < 90.0f * s) bw = 90.0f * s;
+    const char *pl = tr(copy && g_zp_copy.paused ? STR_COPY_RESUME : STR_COPY_PAUSE);
+    float pbw = 0.0f;
+    if (copy) {
+        pbw = font_text_width(&g_font, tr(STR_COPY_PAUSE)) + 28.0f * s;
+        float alt = font_text_width(&g_font, tr(STR_COPY_RESUME)) + 28.0f * s;   // largeur fixe : le bouton ne saute pas
+        if (alt > pbw) pbw = alt;
+        if (pbw < 90.0f * s) pbw = 90.0f * s;
+    }
+    float tw_avail = cw - bw - pbw - (copy ? 3.0f : 2.0f) * pad;
     char nm[300], title[600];
     name_ellide(nm, sizeof(nm), leaf_of(pr.zip), cw - bw - 3.0f * pad - 140.0f * s);
     if (g_zp_cancel_asked) snprintf(title, sizeof(title), "%s", tr(STR_ZIP_CANCELING));
+    else if (copy) {
+        // "Copie de X vers Y" : chaque nom recoit sa part de la place, sinon le premier mange tout.
+        char what[300], a[300], b[300], body[700];
+        if (g_zp_copy.count == 1) snprintf(what, sizeof(what), "%s", g_zp_copy.first);
+        else snprintf(what, sizeof(what), tr(STR_COPY_ITEMS), g_zp_copy.count);
+        // Place des deux noms = le titre moins ses mots fixes (et le "En pause" eventuel). Un nom
+        // court garde toute sa largeur, l'autre prend le reste ; deux noms longs se partagent.
+        char fixedtxt[300], pp[200];
+        snprintf(fixedtxt, sizeof(fixedtxt), tr(g_zp_copy.move ? STR_MOVE_WORKING : STR_COPY_WORKING), "", "");
+        float fixed = font_text_width(&g_font, fixedtxt);
+        if (g_zp_copy.paused) { snprintf(pp, sizeof(pp), tr(STR_COPY_PAUSED), ""); fixed += font_text_width(&g_font, pp); }
+        float room = tw_avail - fixed - 4.0f * s;
+        if (room < 80.0f * s) room = 80.0f * s;
+        float wa = font_text_width(&g_font, what), wb = font_text_width(&g_font, g_zp_copy.dest);
+        float ra = wa, rb = wb;
+        if (wa + wb > room) {
+            float half = room * 0.5f;
+            if (wa <= half)      { ra = wa; rb = room - wa; }
+            else if (wb <= half) { rb = wb; ra = room - wb; }
+            else                 { ra = rb = half; }
+        }
+        name_ellide(a, sizeof(a), what, ra);
+        name_ellide(b, sizeof(b), g_zp_copy.dest, rb);
+        snprintf(body, sizeof(body), tr(g_zp_copy.move ? STR_MOVE_WORKING : STR_COPY_WORKING), a, b);
+        if (g_zp_copy.paused) snprintf(title, sizeof(title), tr(STR_COPY_PAUSED), body);
+        else snprintf(title, sizeof(title), "%s", body);
+    }
     else if (virt) snprintf(title, sizeof(title), "%s", vt);
     else snprintf(title, sizeof(title), tr(pr.extract ? STR_ZIPX_WORKING : STR_ZIP_WORKING), nm);
     float ty = cy + pad;
     cnt += font_emit_text(&g_frame_arena, &g_font, title, cx + pad, ty + (bh - lh) * 0.5f, COL(th->text),
-                          cx, cy, cw - bw - 2.0f * pad, chh);
+                          cx, cy, tw_avail + pad, chh);
     if (!g_zp_cancel_asked) {
         int r = button_text(&g_frame_arena, &g_font, th, &BTN_SECONDARY, cx + cw - pad - bw, ty, bw, bh, cl, 0, 1.0f,
                             0, 0, (float)w, (float)h, &cnt, 0);
         if (r & BTN_HOVERED) g_hover_link = 1;
         if (r & BTN_CLICKED) {
-            if (virt == 2) mtp_cancel(); else if (virt) dragdrop_cancel(); else fileops_zip_cancel();
-            g_zp_cancel_asked = 1; g_zp_cancel_t0 = pr.t0; g_dirty = 1;
+            if (copy) fileops_copy_cancel();
+            else if (virt == 2) mtp_cancel(); else if (virt) dragdrop_cancel(); else fileops_zip_cancel();
+            g_zp_cancel_asked = 1; g_zp_cancel_t0 = key; g_dirty = 1;
+        }
+        if (copy) {
+            int rp = button_text(&g_frame_arena, &g_font, th, &BTN_SECONDARY, cx + cw - 2.0f * pad - bw - pbw, ty, pbw, bh,
+                                 pl, 0, 1.0f, 0, 0, (float)w, (float)h, &cnt, 0);
+            if (rp & BTN_HOVERED) g_hover_link = 1;
+            if (rp & BTN_CLICKED) { fileops_copy_pause(!g_zp_copy.paused); g_dirty = 1; }
         }
     }
 
@@ -863,9 +924,30 @@ int zipops_progress_draw(const Theme *th, int w, int h) {
     files_format_size(pr.total, d2, sizeof(d2));
     files_format_size((unsigned long long)bps, rate, sizeof(rate));
     zp_dur(eta, sizeof(eta), bps > 0.0 && pr.total > pr.done ? (double)(pr.total - pr.done) / bps : 0.0);
-    snprintf(line, sizeof(line), tr(STR_ZIP_PROGRESS), d1, d2, rate, eta);
-    cnt += font_emit_text(&g_frame_arena, &g_font, line, cx + pad, by + barh + 10.0f * s, COL(th->text_dim),
+    if (copy && g_zp_copy.scanning) snprintf(line, sizeof(line), "%s", tr(STR_COPY_PREPARING));
+    else snprintf(line, sizeof(line), tr(STR_ZIP_PROGRESS), d1, d2, rate, eta);
+    float ly = by + barh + 10.0f * s;
+    cnt += font_emit_text(&g_frame_arena, &g_font, line, cx + pad, ly, COL(th->text_dim),
                           cx, cy, cw, chh);
+
+    // Copie : le fichier en cours, et ou on en est en nombre de fichiers.
+    if (copy && !g_zp_copy.scanning) {
+        char fc[200], q[64];
+        snprintf(fc, sizeof(fc), tr(STR_COPY_FILES), g_zp_copy.files_done, g_zp_copy.files_total);
+        if (g_zp_copy.queued > 0) {   // la file : d'autres copies attendent derriere celle-ci
+            snprintf(q, sizeof(q), tr(STR_COPY_QUEUED), g_zp_copy.queued);
+            size_t l = strlen(fc);
+            snprintf(fc + l, sizeof(fc) - l, " \xC2\xB7 %s", q);   // point median, en UTF-8
+        }
+        float fw = font_text_width(&g_font, fc);
+        float fy = ly + lh + 4.0f * s;
+        char cur[300], vf[340];
+        const char *shown = g_zp_copy.cur;
+        if (g_zp_copy.verifying) { snprintf(vf, sizeof(vf), tr(STR_COPY_VERIFYING), g_zp_copy.cur); shown = vf; }
+        name_ellide(cur, sizeof(cur), shown, cw - 3.0f * pad - fw);
+        cnt += font_emit_text(&g_frame_arena, &g_font, cur, cx + pad, fy, COL(th->text_faint), cx, cy, cw, chh);
+        cnt += font_emit_text(&g_frame_arena, &g_font, fc, cx + cw - pad - fw, fy, COL(th->text_faint), cx, cy, cw, chh);
+    }
     g_dirty = 1;
     return cnt;
 }

@@ -107,7 +107,10 @@ static LRESULT CALLBACK appwin_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             g_mouse_y = (int)(short)HIWORD(lparam);
             static DWORD s_last_t = 0; static int s_last_x = 0, s_last_y = 0;
             DWORD now = (DWORD)GetMessageTime();
-            int cx = GetSystemMetrics(SM_CXDOUBLECLK) / 2, cy = GetSystemMetrics(SM_CYDOUBLECLK) / 2;
+            // Tolerance du double-clic au DPI de CETTE fenetre (en pixels physiques, comme la souris).
+            UINT ddpi = GetDpiForWindow(hwnd);
+            if (!ddpi) ddpi = 96;
+            int cx = GetSystemMetricsForDpi(SM_CXDOUBLECLK, ddpi) / 2, cy = GetSystemMetricsForDpi(SM_CYDOUBLECLK, ddpi) / 2;
             s_down_double = 0;
             if (s_last_t && (now - s_last_t) <= GetDoubleClickTime() &&
                 g_mouse_x - s_last_x >= -cx && g_mouse_x - s_last_x <= cx &&
@@ -179,8 +182,12 @@ static LRESULT CALLBACK appwin_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 NCCALCSIZE_PARAMS *p = (NCCALCSIZE_PARAMS *)lparam;
                 WINDOWPLACEMENT wp = { sizeof(wp) };
                 if (GetWindowPlacement(hwnd, &wp) && wp.showCmd == SW_SHOWMAXIMIZED) {
-                    int bx = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
-                    int by = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                    // Epaisseur du cadre au DPI de CETTE fenetre : GetSystemMetrics la donne pour
+                    // l'ecran principal, fausse sur un ecran d'une autre echelle.
+                    UINT wdpi = GetDpiForWindow(hwnd);
+                    if (!wdpi) wdpi = 96;
+                    int bx = GetSystemMetricsForDpi(SM_CXFRAME, wdpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, wdpi);
+                    int by = GetSystemMetricsForDpi(SM_CYFRAME, wdpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, wdpi);
                     p->rgrc[0].left   += bx;
                     p->rgrc[0].right  -= bx;
                     p->rgrc[0].top    += by;

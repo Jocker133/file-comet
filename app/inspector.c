@@ -21,6 +21,8 @@
 #include "animimg.h"  // GIF / WebP animes : lecture dans un fil a part
 #include "videoplay.h" // videos : Media Foundation
 #include "mediacover.h" // pochette d'un fichier audio
+#include "mailtext.h"   // mails (.eml, .msg) mis en texte
+#include <limits.h>
 #include "app.h"
 #include "ui_state.h"
 #include "ui.h"           // push_rect, push_shadow, shape_clip_clamp
@@ -619,11 +621,14 @@ static int is_text_ext(const char *name) {
         ".c", ".h", ".cpp", ".hpp", ".cs", ".java", ".py", ".rs", ".go", ".lua",
         ".ini", ".cfg", ".conf", ".bat", ".cmd", ".ps1", ".sh", ".yml", ".yaml",
         ".toml", ".csv", ".sql", ".gitignore", ".rc",
+        ".eml",   // un .eml qui n'est pas un mail lisible reste du texte (cf. load_mail)
     };
     for (int i = 0; i < (int)(sizeof(exts) / sizeof(exts[0])); i++)
         if (_stricmp(dot, exts[i]) == 0) return 1;
     return 0;
 }
+
+static void text_install(char *utf8, int ulen);
 
 // Charge un fichier texte : detection d'encodage pragmatique (BOM UTF-8 / UTF-16 LE,
 // sinon UTF-8 tente, sinon ANSI), puis NORMALISATION (\r\n -> \n, tab -> 4 espaces) et
@@ -680,6 +685,12 @@ static void load_text(const wchar_t *wpath) {
         }
     }
     free(raw);
+    text_install(utf8, ulen);
+}
+
+// Installe un texte UTF-8 dans la visionneuse (en prend possession : `utf8` est libere).
+static void text_install(char *utf8, int ulen) {
+    drop_text();
     if (!utf8) return;
 
     // --- Normalisation : \r jetes, \t -> 4 espaces (notre rendu n'a ni l'un ni l'autre) ---
@@ -716,6 +727,22 @@ static void load_text(const wchar_t *wpath) {
     g_txt_active = 1;
 }
 
+// Un mail (.eml, .msg) : ses en-tetes, ses pieces jointes et son corps, mis en texte. 1 si OK.
+static int load_mail(const wchar_t *wpath) {
+    MailDoc d;
+    if (!mailtext_load(wpath, &d)) return 0;
+    const char *lab[MAIL_LAB_COUNT] = {
+        tr(STR_MAIL_FROM), tr(STR_MAIL_TO), tr(STR_MAIL_CC), tr(STR_MAIL_DATE), tr(STR_MAIL_SUBJECT),
+        tr(STR_MAIL_ATTACH),
+    };
+    size_t n = 0;
+    char *t = mailtext_format(&d, lab, &n);
+    mailtext_free(&d);
+    if (!t || n > (size_t)INT_MAX / 4) { free(t); return 0; }
+    text_install(t, (int)n);
+    return g_txt_active;
+}
+
 // Installe des pixels BGRA comme image de preview (mutualise images WIC et pages PDF).
 static void set_preview_pixels(const unsigned char *px, int w, int h) {
     g_img_scale = 1.0f;   // page PDF : rendue directement a la taille voulue, rien de reduit
@@ -732,9 +759,14 @@ static void set_preview_pixels(const unsigned char *px, int w, int h) {
 // Rend la page `page` du PDF courant comme image de preview. 1 si OK.
 static int load_pdf_page(const wchar_t *wpath, int page) {
     int w = 0, h = 0, pages = 0;
-    unsigned char *px = pdfview_render(wpath, page, 1600, &w, &h, &pages);
+    char why[160];
+    unsigned char *px = pdfview_render(wpath, page, 1600, &w, &h, &pages, why, sizeof(why));
     g_pdf_pages = pages;
-    if (!px) return 0;
+    if (!px) {
+        // Sans cette trace, un apercu absent (l'icone a la place) ne disait rien de sa cause.
+        LOG("pdf: apercu impossible, page %d : %s -- \"%ls\"", page + 1, why, wpath);
+        return 0;
+    }
     drop_image();
     set_preview_pixels(px, w, h);
     free(px);
@@ -1436,11 +1468,13 @@ void inspector_set_file(const char *abs_path, const char *name,
         } else if (is_media_name(name)) {
             load_video(wpath);
         } else {
-            load_image(wpath);
             // Un fichier ou la recherche a trouve du texte EST du texte, quelle que soit son
-            // extension : on le charge comme tel quand une ligne y est attendue.
+            // extension : on le charge comme tel quand une ligne y est attendue. Un mail aussi --
+            // la ligne trouvee est celle du fichier brut, pas celle de sa mise en page.
             int wanted = g_goto_line > 0 && strcmp(abs_path, g_goto_path) == 0;
-            if (!g_tex && (is_text_ext(name) || wanted)) load_text(wpath);
+            if (!wanted && mailtext_is_name(name) && load_mail(wpath)) { /* montre */ }
+            else load_image(wpath);
+            if (!g_tex && !g_txt_active && (is_text_ext(name) || wanted)) load_text(wpath);
             if (wanted && g_txt_active) { g_txt_goto = g_goto_line; g_goto_line = 0; g_goto_path[0] = 0; }
         }
     }

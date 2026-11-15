@@ -64,6 +64,7 @@ int  zipops_inside(const char *dir, const char *zip);
 int    zipops_progress_draw(const Theme *th, int w, int h);
 int    zipops_progress_over(void);       // la souris est sur la carte (rien dessous ne reagit)
 double zipops_progress_due_ms(void);     // prochain redessin voulu (ms), -1 = rien en cours
+float  zipops_progress_top(void);        // haut de la carte affichee, -1 = aucune
 
 // --- Carte de conflit (popup modal) ---
 extern int g_zc_open;

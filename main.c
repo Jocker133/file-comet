@@ -32,6 +32,7 @@
 #include "labelcolor.h"
 #include "collections.h"   // ensembles nommes d'elements ranges par l'utilisateur
 #include "startmenu.h"     // raccourci du menu Demarrer + Win+R
+#include "copyui.h"        // cartes de conflit et d'echecs des copies
 #include "crashdump.h"     // minidump sur plantage, a cote de l'executable
 #include "appwin.h"        // squelette du kit : fenetre, entrees generiques, cadence, boucle
 #include "popup.h"         // comportement commun des popups (clic dehors, Echap, survol bloque)
@@ -283,6 +284,8 @@ int          g_hover_underline = 0;       // souligne le nom de la ligne survole
 int          g_overscroll     = 0;        // autorise a defiler au-dela du dernier element
 int          g_dblclick_parent = 0;       // double-clic dans le vide = remonter au parent
 int          g_video_autoplay = 0;        // apercu : la video attend un clic sur Lecture
+int          g_shell_copy = 0;            // 1 = copies confiees a la boite de Windows (non-static : settings.c)
+int          g_copy_verify = 0;           // 1 = chaque fichier copie est relu et compare (non-static : settings.c)
 int          g_video_muted = 0;           // apercu : son des videos actif
 int          g_video_volume = 100;        // apercu : volume (0..100)
 int          g_git_status = 1;            // marques Git dans les listes + branche en bas
@@ -1052,6 +1055,12 @@ static float g_sb_x, g_sb_y, g_sb_w, g_sb_h;           // rect ecran, pour le te
 #define SIDEBAR_W_DEFAULT 250
 float g_sidebar_w = (float)SIDEBAR_W_DEFAULT;
 #define SIDEBAR_W_MIN 120.0f
+// Plancher de la colonne Nom quand le panneau devient etroit : en pixels LOGIQUES. En pixels bruts,
+// il fondait avec l'echelle -- a 250 %, 120 px ne laissaient que l'icone et "..".
+#define NAME_MIN_W (120.0f * g_dpi_scale)
+// Un cran de molette : 60 px logiques. En pixels bruts, un cran ne descendait plus que d'une
+// fraction de ligne a forte echelle (les lignes, elles, grandissent).
+#define WHEEL_STEP (60.0f * g_dpi_scale)
 #define SIDEBAR_W_MAX 520.0f
 static int g_sbdrag = 0;                               // frontiere en cours de glissement
 
@@ -2261,13 +2270,13 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (sp->mc_on && sp->mc_cw > 0.0f && mwp.y >= (int)sp->mc_y0 && mwp.y < (int)sp->mc_y1) {
                 int ci = (int)floorf(((float)mwp.x - sp->mc_x0) / sp->mc_cw);
                 if (ci >= 0 && ci < sp->mc_ncols && ci < 32 && ci != sp->mc_active) {
-                    sp->mc_scroll[ci] -= wdelta / 120.0f * 60.0f;   // borne au dessin
+                    sp->mc_scroll[ci] -= wdelta / 120.0f * WHEEL_STEP;   // borne au dessin
                     g_dirty = 1;
                     if (g_ready) render_frame(hwnd);
                     return 0;
                 }
             }
-            sp->scroll_y -= wdelta / 120.0f * 60.0f;              // 60 px par cran
+            sp->scroll_y -= wdelta / 120.0f * WHEEL_STEP;         // 60 px logiques par cran
             g_dirty = 1;
             if (g_ready) render_frame(hwnd);
             return 0;
@@ -2552,9 +2561,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 // Decalage des onglets vers la droite si sidebar MASQUEE (place pour les 2
                 // boutons a gauche) -- meme condition que dans emit_leaf_tabs.
                 float lr = (strip->y < LEAF_TAB_H + 2.0f && strip->x <= g_content_left + 2.0f) ? fmaxf(TABS_LGAP, SB_BTNZONE - strip->x) : 0.0f;
-                int ti = (int)((g_mouse_x - strip->x - lr) / strip->tabw);
-                if (ti >= 0 && ti < strip->ntabs) {
-                    float tx = strip->x + lr + ti * strip->tabw;
+                int ti = strip->tab0 + (int)((g_mouse_x - strip->x - lr) / strip->tabw);
+                if (g_mouse_x >= strip->x + lr && ti < strip->tab0 + strip->tabvis && ti < strip->ntabs) {
+                    float tx = strip->x + lr + (float)(ti - strip->tab0) * strip->tabw;
                     int on_close = (g_mouse_x >= tx + strip->tabw - 33.0f * g_dpi_scale &&
                                     g_mouse_x <  tx + strip->tabw - 15.0f * g_dpi_scale);   // zone croix (suit cxx)
                     if (!on_close && is_dbl) {   // double-clic : renommer l'onglet sur place
@@ -2571,7 +2580,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 } else {
                     // 3) Zone vide de la barre (hors onglets, hors boutons + / fermer-panneau)
                     //    : armer un drag du PANNEAU entier. Clic simple = focus.
-                    float px = strip->x + lr + strip->ntabs * strip->tabw + 4.0f * g_dpi_scale;
+                    float px = strip->x + lr + (float)strip->tabvis * strip->tabw + 4.0f * g_dpi_scale;
                     {   // meme clamp que le rendu : le "+" ne passe jamais sous les boutons fenetre
                         float wbr = (strip->y < LEAF_TAB_H + 4.0f && strip->x + strip->w >= (float)g_surf_w - 2.0f)
                                     ? TOPRIGHT_RESERVE : 0.0f;
@@ -3128,6 +3137,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             // Conflit de noms dans une archive : carte MODALE, elle prend tout le clavier.
             if (zipops_card_key((unsigned)wparam)) { if (g_ready) render_frame(hwnd); return 0; }
+            // Conflit de noms d'une copie : la question est MODALE, elle prend tout le clavier.
+            if (copyui_key((unsigned)wparam)) { if (g_ready) render_frame(hwnd); return 0; }
             // Dialogue "retirer ce marque-page ?" : MODAL, il prend TOUT le clavier. Avant, il ne
             // repondait qu'a la souris -- ni Echap, ni Entree : on ne pouvait pas en sortir au clavier.
             if (g_bm_confirm) {
@@ -3990,7 +4001,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             s_hi = 0;   // toujours oublier un haut en attente (bas isole / caractere normal)
             if (g_fcp_open) return 0;   // popup de comparaison : ses touches sont prises en WM_KEYDOWN
             if (saferename_char(c)) { g_dirty = 1; if (g_ready) render_frame(hwnd); return 0; }
-            if (g_zc_open) return 0;   // carte de conflit : ses touches sont prises en WM_KEYDOWN
+            if (g_zc_open || g_cq_open) return 0;   // cartes de conflit : leurs touches sont prises en WM_KEYDOWN
 
             // Caractere ESC (27) FANTOME : sur certaines dispositions (AZERTY), Ctrl+5 emet
             // le caractere de controle de '[' (qui vit sur la touche 5) = 27, SANS que la
@@ -5632,7 +5643,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         if (name_k >= 0) {
             float avail = inner_w - cols_right_pad;
             float nw2   = avail - fixed_w;
-            if (nw2 < 120.0f) {
+            if (nw2 < NAME_MIN_W) {
                 // Le nom a atteint son plancher : il ne peut plus tout absorber. Le laisser
                 // simplement abandonner poussait les dernieres colonnes AU-DELA du bord droit,
                 // ou elles n'etaient pas seulement invisibles mais INATTEIGNABLES -- aucun
@@ -5645,17 +5656,36 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
                 // FRACTIONS -- plus c'est etroit, plus il pese lourd), ou activer beaucoup de
                 // colonnes (les douze hors Nom sommant a ~1,6 fois la largeur disponible).
                 //
-                // Volontairement AUCUN plancher par colonne ici : en imposer un rendrait le
-                // debordement possible a nouveau des que leur nombre depasse la place. Passe une
-                // certaine etroitesse tout devient donc illisible -- c'est la, et seulement la,
-                // qu'un vrai defilement horizontal aurait un sens.
-                nw2 = (avail < 120.0f) ? avail : 120.0f;
+                // Comprimer a l'infini laissait pourtant des LAMELLES : a forte echelle, ou dans un
+                // panneau etroit, chaque colonne finissait en trois pixels de texte coupe et un trait
+                // d'en-tete. Une colonne qui ne peut plus rien montrer de lisible n'est pas montree :
+                // on retire alors la plus a DROITE (l'ordre dit ce qui compte le moins), et on
+                // recomprime les autres. Rien ne deborde, et rien n'est perdu pour autant -- le
+                // modele n'est pas touche, la colonne revient des que le panneau s'elargit.
+                nw2 = (avail < NAME_MIN_W) ? avail : NAME_MIN_W;
                 if (nw2 < 0.0f) nw2 = 0.0f;
-                float k = (fixed_w > 0.0f) ? (avail - nw2) / fixed_w : 0.0f;
-                if (k < 0.0f) k = 0.0f;
-                if (k > 1.0f) k = 1.0f;
+                const float col_min = 40.0f * g_dpi_scale;   // en dessous, plus rien de lisible
+                float k;
+                for (;;) {
+                    k = (fixed_w > 0.0f) ? (avail - nw2) / fixed_w : 0.0f;
+                    if (k < 0.0f) k = 0.0f;
+                    if (k > 1.0f) k = 1.0f;
+                    int drop = -1;
+                    float narrowest = 1e9f;
+                    for (int j = 0; j < vncol; j++)
+                        if (j != name_k && vcol_w[j] * k < narrowest) narrowest = vcol_w[j] * k;
+                    if (narrowest >= col_min) break;
+                    for (int j = vncol - 1; j >= 0; j--) if (j != name_k) { drop = j; break; }
+                    if (drop < 0) break;
+                    fixed_w -= vcol_w[drop];
+                    for (int j = drop; j + 1 < vncol; j++) { vcol_id[j] = vcol_id[j + 1]; vcol_w[j] = vcol_w[j + 1]; }
+                    vncol--;
+                    if (drop < name_k) name_k--;
+                }
                 for (int j = 0; j < vncol; j++)
                     if (j != name_k) vcol_w[j] *= k;
+                nw2 = avail - fixed_w * k;   // la place des colonnes retirees revient au nom
+                if (nw2 < 0.0f) nw2 = 0.0f;
             }
             vcol_w[name_k] = nw2;
         }
@@ -5705,7 +5735,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
             if (g_colanim_prev[i].visible && g_colanim_prev[i].id != COL_NAME)
                 fixed_o += g_colanim_prev[i].frac * inner_w;
         float name_wo = (inner_w - cols_right_pad) - fixed_o;
-        if (name_wo < 120.0f) name_wo = 120.0f;
+        if (name_wo < NAME_MIN_W) name_wo = NAME_MIN_W;
         float rx = list_x;
         for (int i = 0; i < COL_COUNT; i++) {
             if (!g_colanim_prev[i].visible) continue;
@@ -6110,13 +6140,13 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
                 // s'y trouve). Au-dela, la barre bute simplement.
                 float bxmin, bxmax;
                 if (ln_is_name) {
-                    bxmin = vcol_x[k - 1] + 120.0f;
+                    bxmin = vcol_x[k - 1] + NAME_MIN_W;
                     bxmax = 1e9f;
                 } else {
                     bxmin = boundary - (lnfrac0 - 0.04f) * inner_w;
                     bxmax = boundary + (0.60f - lnfrac0) * inner_w;
                 }
-                float rmin = rlim - 0.04f * inner_w * (float)(nR > 0 ? nR : 1) - (name_in_r ? 120.0f : 0.0f);
+                float rmin = rlim - 0.04f * inner_w * (float)(nR > 0 ? nR : 1) - (name_in_r ? NAME_MIN_W : 0.0f);
                 if (bxmax > rmin) bxmax = rmin;
                 g_colresize_on     = 1;
                 g_colresize_pane   = (int)(pane - g_tabs);
@@ -10898,7 +10928,22 @@ static void layout_node(UiContext *ui, const Theme *th, PaneNode *n,
         float avail    = w - reserved; if (avail < 1.0f) avail = 1.0f;
         float tw = 194.0f * g_dpi_scale;   // largeur d'onglet alignee (blanc visible ~189px ; tw inclut les retraits)
         if (n->ntabs > 0 && n->ntabs * tw > avail) tw = avail / n->ntabs;
-        if (tw < 60.0f * g_dpi_scale) tw = 60.0f * g_dpi_scale;
+        // Sous la largeur minimale, les onglets ne se serrent plus : la rangee montre ceux qui
+        // TIENNENT. Laisser deborder les posait sous le "+", la croix du panneau et les boutons de
+        // la fenetre (a forte echelle, ou un panneau etroit en porte vite trop). Les autres
+        // restent au selecteur d'onglets ; l'actif, lui, est toujours montre.
+        int vis = n->ntabs;
+        if (tw < 60.0f * g_dpi_scale) {
+            tw = 60.0f * g_dpi_scale;
+            vis = (int)(avail / tw);
+            if (vis < 1) vis = 1;
+            if (vis > n->ntabs) vis = n->ntabs;
+        }
+        if (n->tab0 > n->active) n->tab0 = n->active;
+        if (n->active >= n->tab0 + vis) n->tab0 = n->active - vis + 1;
+        if (n->tab0 > n->ntabs - vis) n->tab0 = n->ntabs - vis;
+        if (n->tab0 < 0) n->tab0 = 0;
+        n->tabvis = vis;
         n->tabw = tw;
 
         float cy = y + LEAF_TAB_H, chh = h - LEAF_TAB_H;
@@ -10909,11 +10954,11 @@ static void layout_node(UiContext *ui, const Theme *th, PaneNode *n,
         return;
     }
     if (n->dir == SPLIT_V) {
-        float aw = ui_split_left_width(w, DIV_W, n->ratio, 160.0f);
+        float aw = ui_split_left_width(w, DIV_W, n->ratio, 160.0f * g_dpi_scale);   // largeur minimale d'un panneau, logique
         layout_node(ui, th, n->a, x, y, aw, h, wnd_w, wnd_h);
         layout_node(ui, th, n->b, x + aw + DIV_W, y, w - aw - DIV_W, h, wnd_w, wnd_h);
     } else {
-        float ah = ui_split_left_width(h, DIV_W, n->ratio, 120.0f);
+        float ah = ui_split_left_width(h, DIV_W, n->ratio, 120.0f * g_dpi_scale);
         layout_node(ui, th, n->a, x, y, w, ah, wnd_w, wnd_h);
         layout_node(ui, th, n->b, x, y + ah + DIV_W, w, h - ah - DIV_W, wnd_w, wnd_h);
     }
@@ -10958,8 +11003,8 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
                    th->text_faint.b * 0.36f + th->panel.b * 0.64f, 1.0f };   // epaisseur/teinte UNIFORMES
       count += push_rect(&g_frame_arena, bgx, sy + LEAF_TAB_H - 1.0f, bgw, 1.0f, COL(bl), 0, 0, 0, (float)w, (float)h); }
 
-    for (int i = 0; i < n->ntabs; i++) {
-        float tx = sx + i * tw;
+    for (int i = n->tab0; i < n->tab0 + n->tabvis && i < n->ntabs; i++) {
+        float tx = sx + (float)(i - n->tab0) * tw;
         int active = (i == n->active);
         {   // deposer sur un onglet = dans le dossier de CET onglet (meme inactif)
             Pane *tdd = &g_tabs[n->tabs[i]];
@@ -11131,7 +11176,7 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
 
     // Bouton "+" (nouvel onglet dans CE panneau). CLAMPE avant les boutons fenetre : si le
     // minimum de largeur d'onglet (60px) deborde quand meme, le "+" reste utilisable.
-    float px = sx + n->ntabs * tw + 4.0f * k;
+    float px = sx + (float)n->tabvis * tw + 4.0f * k;
     { float pxmax = sx + sw - winbtn_reserve - 24.0f * k; if (px > pxmax) px = pxmax; }
     int phov = (g_mouse_x >= px && g_mouse_x < px + 22.0f * k && g_mouse_y >= sy && g_mouse_y < sy + LEAF_TAB_H);
     if (phov)    // pastille 29x26 r8 (mesure validee par le user), centree sur le + et la bande
@@ -11164,8 +11209,8 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
         g_mouse_x >= bgx && g_mouse_x < bgx + bgw) {
         int ti = -1;
         if ((float)g_mouse_x >= sx && tw > 0.5f) {
-            int kt = (int)(((float)g_mouse_x - sx) / tw);
-            if (kt >= 0 && kt < n->ntabs) ti = kt;
+            int kt = n->tab0 + (int)(((float)g_mouse_x - sx) / tw);
+            if (kt >= n->tab0 && kt < n->tab0 + n->tabvis && kt < n->ntabs) ti = kt;
         }
         g_tabmenu_open = 1;
         g_tabmenu_leaf = n;
@@ -13291,7 +13336,7 @@ enum {
     OPT_SINGLECLICK_DIRS, OPT_HOVER_SELECT, OPT_HOVER_UNDERLINE, OPT_DBLCLICK_PARENT,
     OPT_OVERSCROLL, OPT_REVERSE_SCROLL, OPT_CHARKEY, OPT_INSPECTOR_LAYOUT, OPT_STARTUP,
     OPT_NEWTAB, OPT_VIDEO_AUTOPLAY, OPT_GIT_STATUS, OPT_CLEARTYPE, OPT_GREP_MAXSIZE, OPT_SBT_FOLLOW,
-    OPT_STARTMENU
+    OPT_STARTMENU, OPT_SHELLCOPY, OPT_COPYVERIFY
 };
 
 typedef struct {
@@ -13361,6 +13406,10 @@ static const OptRow g_optrows[] = {
 
     // --- Recherche dans le contenu ---
     { OPT_GREP_MAXSIZE, STR_OPT_GREP_MAXSIZE, STR_OPTD_GREP_MAXSIZE, STR_OPTK_GREP_MAXSIZE, 2, 1, 0, 0, 0 },
+
+    // --- Copies ---
+    { OPT_COPYVERIFY, STR_OPT_VERIFY, STR_OPTD_VERIFY, STR_OPTK_VERIFY, 0, 1, 0, 0, 0 },
+    { OPT_SHELLCOPY, STR_OPT_SHELLCOPY, STR_OPTD_SHELLCOPY, STR_OPTK_SHELLCOPY, 0, 1, 0, 0, 0 },
 
     // --- Interaction ---
     { OPT_TOOLTIPS, STR_OPTL_TOOLTIPS, STR_OPTD_TOOLTIPS, STR_OPTK_TOOLTIPS, 0, 1, 0, 1, 0 },
@@ -13439,6 +13488,8 @@ static int opt_toggle_state(int id) {
         case OPT_SBT_FOLLOW:       return g_sb_follow;
         case OPT_CLEARTYPE:        return g_cleartype;
         case OPT_STARTMENU:        return g_startmenu;
+        case OPT_SHELLCOPY:        return g_shell_copy;
+        case OPT_COPYVERIFY:       return g_copy_verify;
     }
     return 0;
 }
@@ -13602,6 +13653,10 @@ static void opt_activate_id(int id, int dir) {
         case OPT_OVERSCROLL:      g_overscroll       = !g_overscroll;       settings_mark_dirty(); break;
         case OPT_DBLCLICK_PARENT: g_dblclick_parent  = !g_dblclick_parent;  settings_mark_dirty(); break;
         case OPT_VIDEO_AUTOPLAY:  g_video_autoplay   = !g_video_autoplay;   settings_mark_dirty(); break;
+        case OPT_SHELLCOPY:       g_shell_copy = !g_shell_copy; fileops_set_shell_copy(g_shell_copy);
+                                  settings_mark_dirty(); break;
+        case OPT_COPYVERIFY:      g_copy_verify = !g_copy_verify; fileops_set_copy_verify(g_copy_verify);
+                                  settings_mark_dirty(); break;
         case OPT_GIT_STATUS:      g_git_status       = !g_git_status;       gitstat_enable(g_git_status);
                                   settings_mark_dirty(); break;
         case OPT_CHECKBOXES:      g_show_checkboxes  = !g_show_checkboxes;  settings_mark_dirty(); break;
@@ -13774,6 +13829,7 @@ static StrId opt_note(int id) {
         case OPT_INACTIVE_OPACITY:  return STR_OPTN_INACTIVE_OPACITY;
         case OPT_LONGPATHS:         return STR_OPTN_LONGPATHS;
         case OPT_STARTMENU:         return STR_OPTN_STARTMENU;
+        case OPT_COPYVERIFY:        return STR_OPTN_VERIFY;
     }
     return STR_COUNT;
 }
@@ -14698,7 +14754,7 @@ int dnd_resolve_target(int cx, int cy, char *out, int cap) {
 void dnd_wheel(int cx, int cy, int delta) {
     Pane *sp = pane_at(cx, cy);
     if (!sp) return;
-    sp->scroll_y -= (float)delta / 120.0f * 60.0f;
+    sp->scroll_y -= (float)delta / 120.0f * WHEEL_STEP;
     dnd_repaint();
 }
 
@@ -16717,6 +16773,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     count += foldercmp_draw(th, w, h);        // ... et leur comparaison
     count += zipops_progress_draw(th, w, h);   // sous la carte de conflit : une question passe devant
     count += zipops_card_draw(th, w, h);
+    count += copyui_draw(th, w, h);   // conflits et echecs des copies
     if (g_bm_confirm && g_bm_confirm_idx >= 0 && g_bm_confirm_idx < g_bm_n) {
         float px, py, pw, ph, ox, oy, ow, oh, ax, ay, aw, ah;
         bm_confirm_geom(w, h, &px, &py, &pw, &ph, &ox, &oy, &ow, &oh, &ax, &ay, &aw, &ah);
@@ -17335,11 +17392,25 @@ static void fileops_pump(void) {
         // le message de reussite, et que l'operation ait abouti ou non -- une suppression qui
         // ne supprime rien se terminait jusqu'ici sans un mot.
         if (d.skipped > 0) toast(tr(STR_OP_SKIPPED), d.skipped);
+        // Copie ou deplacement de NOTRE moteur arrete en route : le dire -- le shell montrait ses
+        // propres boites, le moteur n'a que ce message. Ce qui etait termine reste, et le journal
+        // ci-dessus permet de le retirer par Ctrl+Z.
+        copyui_done(&d);   // elements sautes en route : la carte des echecs, avec "Reessayer"
+        if ((d.kind == 2 || d.kind == 3 || d.kind == 4) && !d.ok) {
+            if (d.canceled) toast("%s", tr(d.kind == 3 ? STR_MOVE_CANCELED : STR_COPY_CANCELED));
+            else if (d.err) {
+                char why[400];
+                fileops_err_text(d.err, why, sizeof(why));
+                const char *lf = strrchr(d.errpath, '\\');
+                toast(tr(STR_COPY_FAIL), lf ? lf + 1 : d.errpath, why);
+            }
+        }
         // Suppression definitive : on annonce ce qui est REELLEMENT parti. Le dire meme quand
         // rien n'a abouti -- une action irreversible ne se termine pas sans un mot.
         if (d.kind == 6) toast(tr(STR_DELPERM_DONE), d.count);
         if (d.ok) {
-            if (d.toast[0] && d.skipped == 0) toast("%s", d.toast);
+            if (d.verified > 0) toast(tr(STR_COPY_VERIFIED), d.verified);   // ce que l'option a garanti
+            else if (d.toast[0] && d.skipped == 0) toast("%s", d.toast);
 
             // Vue de RECHERCHE : rien ne la rafraichit tout seul (re-indexer coute une passe
             // complete), on retire donc les lignes visees. Seulement si la recherche n'a pas
@@ -17377,6 +17448,7 @@ static void fileops_pump(void) {
         foldercmp_after_op(d.dir);   // la popup de comparaison se relit si l'operation l'a touchee
         free(d.sel);
         free(d.moves);
+        free(d.fails);
         g_dirty = 1;
     }
 }
@@ -18327,6 +18399,7 @@ static Popup g_popups[] = {
     { &g_sr_open,         saferename_over,     saferename_close_request, POPUP_MODAL },
     { &g_fcp_open,        foldercmp_over,      foldercmp_click_outside,  POPUP_MODAL },
     { &g_zc_open,         zipops_card_over,    zipops_card_close,   POPUP_MODAL },
+    { &g_cq_open,         copyui_conflict_over, copyui_conflict_close, POPUP_MODAL },
 };
 
 static void fc_popups_register(void) {
@@ -18335,7 +18408,7 @@ static void fc_popups_register(void) {
 
 // Le survol et la molette s'arretent ici : sur un popup, sous un popup modal, ou sur le popup de
 // taille d'affichage (affiche au survol, il n'a pas d'ouverture a gerer).
-static int fc_hover_blocked(void) { return popup_blocks() || mouse_over_viewpop() || zipops_progress_over() || foldercmp_tray_over(); }
+static int fc_hover_blocked(void) { return popup_blocks() || mouse_over_viewpop() || zipops_progress_over() || copyui_fails_over() || foldercmp_tray_over(); }
 
 // Position de la fenetre a l'ecran, pour la regle de la bande de titre (cf. popup.h).
 static void fc_popup_title_resolve(HWND hwnd) {
@@ -18735,6 +18808,8 @@ int main(int argc, char **argv) {
     // Raccourci du menu Demarrer : exe deplace -> le raccourci le suit ; puis etat de la case.
     startmenu_startup_refresh();
     g_startmenu = startmenu_installed();
+    fileops_set_shell_copy(g_shell_copy);
+    fileops_set_copy_verify(g_copy_verify);
     fc_popups_register();   // comportement commun des popups (cf. § Popups)
     // places_init a tourne AVANT settings_load : la section reseau a donc ete batie alors que
     // la liste des emplacements saisis etait encore vide. On la rebatit maintenant qu'ils sont
@@ -18797,6 +18872,7 @@ int main(int argc, char **argv) {
     watcher_stop();
     gitstat_stop();
     fileops_zip_shutdown(3000);   // une ecriture d'archive en cours lache, sans rien laisser derriere
+    fileops_copy_shutdown(3000);  // une copie en cours aussi : l'element entame est retire
     fileops_zip_cleanup(1);   // les sauvegardes d'annulation de CE processus n'ont plus d'usage
     // Les jobs du pool (listing, tailles, recherche) ecrivent dans g_size_queue et la boite
     // aux lettres du scan, sous les sections critiques ci-dessous. Les detruire pendant qu'un

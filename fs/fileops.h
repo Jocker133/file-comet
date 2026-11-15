@@ -54,6 +54,16 @@ typedef struct FopDone {
     struct FopMove { char src[1024]; char dst[1024]; } *moves;
     int  moves_n;
     struct FopZip  *zip;    // kind 9 (archive) : le travail, rendu a l'appelant -- fileops_zip_free
+    // Copies et deplacements faits par NOTRE moteur (fs/copyeng.c) : arret demande, ou erreur
+    // (code Windows et fichier en cause). Le shell, lui, montrait ses propres boites.
+    int  canceled;
+    unsigned long err;
+    char errpath[512];
+    // Elements SAUTES en route (la copie a continue) : de quoi les montrer et les reessayer.
+    // A LIBERER par l'appelant, comme `sel`.
+    struct FopFail { char src[1024]; char dst[1024]; unsigned long err; } *fails;
+    int  fails_n;
+    int  verified;          // fichiers relus et trouves identiques (option de verification)
     struct FopDone *next;   // usage interne
 } FopDone;
 
@@ -191,7 +201,8 @@ void fileops_move_named(const char *const *paths, const char *const *names, int 
                         const char *dest_dir, HWND owner, const FopCtx *ctx);
 
 // Copie (move=0) ou deplace (move=1) `count` fichiers/dossiers (chemins UTF-8) vers `dest_dir`.
-// Boite de progression native (debit, pause, annulation). Soumise, pas executee ici.
+// Soumise, pas executee ici. Faite par notre moteur (fs/copyeng.c, carte d'avancement), sauf ce
+// qu'il rend a Windows (conflit de noms, liens, dossier protege) ou si l'option le demande.
 void fileops_copy_move(const char *const *paths, int count, const char *dest_dir, int move,
                        HWND owner, const FopCtx *ctx);
 
@@ -252,5 +263,47 @@ void fileops_new_name(char *out, int cap, const char *stem, const char *ext, int
 // present (pour indexer au lieu d'empiler les "- Copie"). Ex:
 //   ("a.txt",1)->"a - Copie.txt" ; ("a - Copie.txt",2)->"a - Copie (2).txt".
 void fileops_copy_name(char *out, int cap, const char *leaf, int n);
+
+// === Avancement des copies et deplacements de NOTRE moteur ==================================
+typedef struct {
+    int                move, count, paused, scanning, verifying;
+    int                queued;          // copies et deplacements en attente derriere celle-ci
+    unsigned           seq;             // numero du travail (distingue deux copies successives)
+    unsigned long long done, total;     // octets (total 0 = releve en cours)
+    unsigned           files_done, files_total;
+    ULONGLONG          t0;              // depart, recule des pauses
+    ULONGLONG          paused_at;       // debut de la pause en cours (0 = aucune)
+    char               first[260];      // nom du premier element
+    char               dest[260];       // nom du dossier d'arrivee
+    char               cur[260];        // fichier en cours
+} FopCopyProgress;
+int  fileops_copy_progress(FopCopyProgress *out);   // 1 si une copie de notre moteur est en cours
+void fileops_copy_cancel(void);
+void fileops_copy_pause(int on);
+// Fermeture : abandonne la copie en cours et l'attend (au plus `ms`) -- le fichier a moitie
+// ecrit et l'element entame sont alors retires au lieu de rester sur le disque.
+void fileops_copy_shutdown(DWORD ms);
+// 1 = confier copies et deplacements a la boite de copie de Windows, comme avant le moteur.
+void fileops_set_shell_copy(int on);
+// 1 = relire chaque fichier copie, depuis le disque, et le comparer a l'original.
+void fileops_set_copy_verify(int on);
+int  fileops_copy_queued(void);
+
+// Conflit de nom : le worker POSE la question et attend. L'interface la lit a chaque frame et y
+// repond ; "all" = la meme reponse pour les conflits suivants du meme travail.
+enum { FOP_ACT_REPLACE = 1, FOP_ACT_KEEP, FOP_ACT_SKIP, FOP_ACT_CANCEL };   // = CeAct (copyeng.h)
+typedef struct {
+    char     src[1024], dst[1024];
+    int      src_dir, dst_dir;   // deux dossiers : "Remplacer" les fusionne
+    int      left;               // conflits restants apres celui-ci
+    int      move;
+    unsigned seq;                // change a chaque question
+} FopCopyQuestion;
+int  fileops_copy_question(FopCopyQuestion *q);   // 1 si une question attend
+void fileops_copy_answer(int act, int all);
+// Reessayer les elements en echec d'un travail (FopDone.fails), chacun vers son chemin d'arrivee.
+void fileops_copy_retry(const struct FopFail *f, int n, int move, HWND owner, const FopCtx *ctx);
+// Texte de l'erreur Windows `err`, dans la langue du systeme, sans point final.
+void fileops_err_text(unsigned long err, char *out, int cap);
 
 #endif // FILEOPS_H

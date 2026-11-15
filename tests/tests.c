@@ -3087,6 +3087,193 @@ static void test_officetext(void) {
 }
 
 // ------------------------------------------------------------------------------------------------
+// Mails (.eml, .msg) mis en texte pour l'apercu.
+
+#include "mailtext.h"
+#include <objbase.h>
+#undef small   // rpcndr.h en fait un type ("#define small char") : la suite du fichier l'emploie comme nom
+
+// Un flux d'un fichier compose : le contenu `data` (n octets).
+static void stg_put(IStorage *stg, const wchar_t *name, const void *data, ULONG n) {
+    IStream *st = NULL;
+    HRESULT hr = stg->lpVtbl->CreateStream(stg, name, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &st);
+    CHECK(SUCCEEDED(hr));
+    if (FAILED(hr)) return;
+    ULONG w = 0;
+    st->lpVtbl->Write(st, data, n, &w);
+    st->lpVtbl->Release(st);
+}
+static void stg_put_w(IStorage *stg, const wchar_t *name, const wchar_t *s) {
+    stg_put(stg, name, s, (ULONG)(wcslen(s) * sizeof(wchar_t)));
+}
+// Une entree de propriete fixe (16 octets) : etiquette, drapeaux, valeur.
+static size_t prop_entry(unsigned char *p, unsigned tag, unsigned long long v) {
+    unsigned fl = 6;
+    memcpy(p, &tag, 4); memcpy(p + 4, &fl, 4); memcpy(p + 8, &v, 8);
+    return 16;
+}
+
+static void test_mailtext(void) {
+    // --- En-tetes RFC 2047 : mots encodes adjacents colles, texte litteral garde ---
+    char *h = mailtext_decode_header("=?utf-8?Q?caf=C3=A9?= =?ISO-8859-1?B?6XTp?=", 43);
+    CHECK(h != NULL); if (h) { CHECK_STR(h, "caf\xC3\xA9\xC3\xA9t\xC3\xA9"); free(h); }
+    const char *h2s = "Re: =?utf-8?B?w6l0w6k=?= ok";
+    h = mailtext_decode_header(h2s, strlen(h2s));
+    CHECK(h != NULL); if (h) { CHECK_STR(h, "Re: \xC3\xA9t\xC3\xA9 ok"); free(h); }
+    h = mailtext_decode_header("=?x  =?utf-8?Q?a", 16);   // mal forme : reste tel quel
+    CHECK(h != NULL); if (h) { CHECK_STR(h, "=?x =?utf-8?Q?a"); free(h); }
+    h = mailtext_decode_header("caf\xE9", 4);              // 8 bits sans jeu declare, pas UTF-8 : 1252
+    CHECK(h != NULL); if (h) { CHECK_STR(h, "caf\xC3\xA9"); free(h); }
+
+    // --- Dates ---
+    SYSTEMTIME st = { 2026, 11, 0, 11, 9, 0, 0, 0 };   // 10 h a +0100 = 9 h UTC
+    FILETIME ft; SystemTimeToFileTime(&st, &ft);
+    unsigned long long want = ((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+    CHECK(mailtext_parse_date("Tue, 11 Nov 2026 10:00:00 +0100") == want);
+    CHECK(mailtext_parse_date("11 Nov 2026 04:00 EST") == want);
+    SYSTEMTIME st2 = { 1999, 1, 0, 1, 0, 0, 0, 0 };
+    SystemTimeToFileTime(&st2, &ft);
+    CHECK(mailtext_parse_date("1 Jan 99 00:00:00 GMT") == (((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime));
+    CHECK(mailtext_parse_date("pas une date") == 0);
+    CHECK(mailtext_parse_date("32 Jan 2026 10:00") == 0);
+    CHECK(mailtext_parse_date(NULL) == 0);
+
+    // --- HTML -> texte ---
+    const char *html = "<html><head><style>p{color:red}</style></head><body><p>Bonjour&nbsp;&eacute;t&#233;</p>"
+                       "<div>a<br>b</div><ul><li>un</li><li>deux</li></ul>x &amp; y &lt; z<!-- <p>non</p> --></body></html>";
+    size_t n = 0;
+    char *t = mailtext_html_to_text(html, strlen(html), &n);
+    CHECK(t != NULL);
+    if (t) {
+        CHECK_STR(t, "Bonjour \xC3\xA9t\xC3\xA9\n\na\nb\n\xE2\x80\xA2 un\n\xE2\x80\xA2 deux\nx & y < z");
+        CHECK(n == strlen(t)); free(t);
+    }
+    CHECK(mailtext_html_to_text("<p> </p>", 8, &n) == NULL);
+
+    // --- Un .eml complet : multipart imbrique, texte en quoted-printable latin-1, piece jointe
+    // au nom encode (RFC 2231) ---
+    const char *eml =
+        "From: =?utf-8?Q?Ren=C3=A9?= <rene@example.com>\r\n"
+        "To: Alice <a@example.com>,\r\n Bob <b@example.com>\r\n"
+        "Subject: Rapport\r\n"
+        "Date: Tue, 11 Nov 2026 10:00:00 +0100\r\n"
+        "MIME-Version: 1.0\r\n"
+        "Content-Type: multipart/mixed; boundary=\"XX\"\r\n"
+        "\r\n"
+        "preambule\r\n"
+        "--XX\r\n"
+        "Content-Type: multipart/alternative; boundary=YY\r\n"
+        "\r\n"
+        "--YY\r\n"
+        "Content-Type: text/plain; charset=iso-8859-1\r\n"
+        "Content-Transfer-Encoding: quoted-printable\r\n"
+        "\r\n"
+        "Bonjour =E9t=E9=\r\n"
+        " suite\r\n"
+        "--YY\r\n"
+        "Content-Type: text/html; charset=utf-8\r\n"
+        "\r\n"
+        "<p>html</p>\r\n"
+        "--YY--\r\n"
+        "--XX\r\n"
+        "Content-Type: application/pdf; name=\"a.pdf\"\r\n"
+        "Content-Disposition: attachment;\r\n filename*=utf-8''r%C3%A9sum%C3%A9.pdf\r\n"
+        "Content-Transfer-Encoding: base64\r\n"
+        "\r\n"
+        "AAECAwQ=\r\n"
+        "--XX--\r\n";
+    MailDoc d;
+    CHECK(mailtext_parse_eml(eml, strlen(eml), &d) == 1);
+    if (d.from) CHECK_STR(d.from, "Ren\xC3\xA9 <rene@example.com>"); else CHECK(0);
+    if (d.to) CHECK_STR(d.to, "Alice <a@example.com>, Bob <b@example.com>"); else CHECK(0);
+    if (d.subject) CHECK_STR(d.subject, "Rapport"); else CHECK(0);
+    CHECK(d.date_ft == want);
+    if (d.body) CHECK_STR(d.body, "Bonjour \xC3\xA9t\xC3\xA9 suite"); else CHECK(0);
+    CHECK(!d.body_from_html);
+    CHECK(d.natt == 1);
+    if (d.natt == 1) { CHECK_STR(d.att[0].name, "r\xC3\xA9sum\xC3\xA9.pdf"); CHECK(d.att[0].size == 5); }
+    const char *lab[MAIL_LAB_COUNT] = { "De :", "A :", "Cc :", "Date :", "Objet :", "PJ :" };
+    t = mailtext_format(&d, lab, &n);
+    CHECK(t != NULL);
+    if (t) {
+        CHECK(strncmp(t, "De : Ren\xC3\xA9 <rene@example.com>\nA : Alice", 38) == 0);
+        CHECK(strstr(t, "\nObjet : Rapport\n") != NULL);
+        CHECK(strstr(t, "\nPJ : r\xC3\xA9sum\xC3\xA9.pdf (") != NULL);
+        CHECK(n >= 22 && strcmp(t + n - 22, ")\n\nBonjour \xC3\xA9t\xC3\xA9 suite") == 0);
+        CHECK(strchr(t, '\r') == NULL);
+        free(t);
+    }
+    mailtext_free(&d);
+    CHECK(d.from == NULL && d.natt == 0);
+
+    // Corps en HTML seul ; en-tete Subject absent, From present.
+    const char *eml2 = "From: x@y.z\nDate: 1 Jan 2020 00:00 +0000\nContent-Type: text/html\n\n<b>Gras</b> et <i>pas</i>\n";
+    CHECK(mailtext_parse_eml(eml2, strlen(eml2), &d) == 1);
+    if (d.body) CHECK_STR(d.body, "Gras et pas"); else CHECK(0);
+    CHECK(d.body_from_html);
+    mailtext_free(&d);
+
+    // Un texte qui n'est pas un mail : refuse (la visionneuse de texte le montrera tel quel).
+    CHECK(mailtext_parse_eml("Bonjour\nle monde\n", 17, &d) == 0);
+    CHECK(mailtext_parse_eml("Subject: x\n\ncorps", 17, &d) == 0);   // ni From ni Date
+    CHECK(mailtext_parse_eml(NULL, 0, &d) == 0);
+    CHECK(mailtext_is_name("a.EML") && mailtext_is_name("b.msg") && !mailtext_is_name("c.mbox") && !mailtext_is_name(NULL));
+
+    // --- Un .msg forge avec l'API des fichiers composes ---
+    ILockBytes *lb = NULL;
+    IStorage *stg = NULL;
+    CHECK(SUCCEEDED(CreateILockBytesOnHGlobal(NULL, TRUE, &lb)));
+    if (lb && SUCCEEDED(StgCreateDocfileOnILockBytes(lb, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &stg))) {
+        stg_put_w(stg, L"__substg1.0_0037001F", L"R\x00e9union");
+        stg_put_w(stg, L"__substg1.0_0C1A001F", L"Bob");
+        stg_put_w(stg, L"__substg1.0_5D01001F", L"bob@example.com");
+        stg_put_w(stg, L"__substg1.0_0E04001F", L"Alice");
+        stg_put_w(stg, L"__substg1.0_1000001F", L"Corps\r\nligne 2");
+        unsigned char props[32 + 16 * 2] = { 0 };
+        unsigned next_att = 2;   // la piece jointe 0 a ete supprimee : seule la 1 existe
+        memcpy(props + 12, &next_att, 4);
+        size_t pl = 32;
+        pl += prop_entry(props + pl, 0x00390040u, want);
+        pl += prop_entry(props + pl, 0x3FFD0003u, 1252);
+        stg_put(stg, L"__properties_version1.0", props, (ULONG)pl);
+        IStorage *as = NULL;
+        if (SUCCEEDED(stg->lpVtbl->CreateStorage(stg, L"__attach_version1.0_#00000001",
+                                                  STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, 0, &as))) {
+            // 8 bits, page 1252, avec son 0 final (Outlook l'ecrit) : il ne doit pas finir dans le nom.
+            stg_put(as, L"__substg1.0_3707001E", "plan \xE9t\xE9.pdf", 13);
+            unsigned char ap[8 + 16] = { 0 };
+            prop_entry(ap + 8, 0x0E200003u, 1234);
+            stg_put(as, L"__properties_version1.0", ap, sizeof(ap));
+            as->lpVtbl->Release(as);
+        }
+        stg->lpVtbl->Commit(stg, STGC_DEFAULT);
+        stg->lpVtbl->Release(stg);
+        STATSTG ss;
+        HGLOBAL hg = NULL;
+        if (SUCCEEDED(lb->lpVtbl->Stat(lb, &ss, STATFLAG_NONAME)) && SUCCEEDED(GetHGlobalFromILockBytes(lb, &hg))) {
+            const void *raw = GlobalLock(hg);
+            int ok = raw && mailtext_parse_msg(raw, (size_t)ss.cbSize.QuadPart, &d);
+            CHECK(ok);
+            if (raw) GlobalUnlock(hg);
+            if (ok) {
+                if (d.subject) CHECK_STR(d.subject, "R\xC3\xA9union"); else CHECK(0);
+                if (d.from) CHECK_STR(d.from, "Bob <bob@example.com>"); else CHECK(0);
+                if (d.to) CHECK_STR(d.to, "Alice"); else CHECK(0);
+                CHECK(d.cc == NULL);
+                CHECK(d.date_ft == want);
+                if (d.body) CHECK_STR(d.body, "Corps\r\nligne 2"); else CHECK(0);
+                CHECK(d.natt == 1);
+                if (d.natt == 1) { CHECK_STR(d.att[0].name, "plan \xC3\xA9t\xC3\xA9.pdf"); CHECK(d.att[0].size == 1234); }
+                mailtext_free(&d);
+            }
+        } else CHECK(0);
+    } else CHECK(0);
+    if (lb) lb->lpVtbl->Release(lb);
+    // Pas un fichier compose : refuse sans rien ouvrir.
+    CHECK(mailtext_parse_msg("pas un msg", 10, &d) == 0);
+}
+
+// ------------------------------------------------------------------------------------------------
 // Corbeille : la part pure du listing (choix du nom, date de suppression).
 
 static void test_binview(void) {
@@ -4570,6 +4757,421 @@ static void test_startmenu(void) {
     CoUninitialize();
 }
 
+#include "copyeng.h"
+#include <process.h>   // _beginthreadex
+
+// --- Moteur de copie ------------------------------------------------------------------------
+static void ce_write(const wchar_t *p, const char *data, size_t n) {
+    HANDLE h = CreateFileW(p, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD w; WriteFile(h, data, (DWORD)n, &w, NULL); CloseHandle(h);
+}
+static void ce_write_big(const wchar_t *p, size_t n) {   // contenu non uniforme, reproductible
+    char *b = (char *)malloc(n);
+    if (!b) return;
+    unsigned x = 2463534242u;
+    for (size_t i = 0; i < n; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; b[i] = (char)x; }
+    ce_write(p, b, n); free(b);
+}
+static int ce_same(const wchar_t *a, const wchar_t *b) {   // contenus identiques ?
+    HANDLE ha = CreateFileW(a, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    HANDLE hb = CreateFileW(b, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    int same = ha != INVALID_HANDLE_VALUE && hb != INVALID_HANDLE_VALUE;
+    static char ba[65536], bb[65536];
+    while (same) {
+        DWORD ra = 0, rb = 0;
+        ReadFile(ha, ba, sizeof(ba), &ra, NULL); ReadFile(hb, bb, sizeof(bb), &rb, NULL);
+        if (ra != rb || memcmp(ba, bb, ra) != 0) same = 0;
+        if (ra == 0) break;
+    }
+    if (ha != INVALID_HANDLE_VALUE) CloseHandle(ha);
+    if (hb != INVALID_HANDLE_VALUE) CloseHandle(hb);
+    return same;
+}
+static int ce_exists(const wchar_t *p) { return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES; }
+static void ce_rmtree(const wchar_t *p) {   // nettoyage des tests (chemins etendus)
+    wchar_t x[1100];
+    _snwprintf_s(x, 1100, _TRUNCATE, L"\\\\?\\%s", p);
+    DWORD a = GetFileAttributesW(x);
+    if (a == INVALID_FILE_ATTRIBUTES) return;
+    SetFileAttributesW(x, a & ~(DWORD)FILE_ATTRIBUTE_READONLY);
+    if (!(a & FILE_ATTRIBUTE_DIRECTORY)) { DeleteFileW(x); return; }
+    if (a & FILE_ATTRIBUTE_REPARSE_POINT) { RemoveDirectoryW(x); return; }
+    wchar_t pat[1100]; WIN32_FIND_DATAW fd;
+    _snwprintf_s(pat, 1100, _TRUNCATE, L"%s\\*", x);
+    HANDLE h = FindFirstFileW(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            wchar_t c[1100]; _snwprintf_s(c, 1100, _TRUNCATE, L"%s\\%s", p, fd.cFileName);
+            ce_rmtree(c);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryW(x);
+}
+typedef struct { int n; wchar_t dst[4][MAX_PATH]; CopyProgress *cancel_after_first; } CeLog;
+static void ce_on_done(void *ctx, const wchar_t *src, const wchar_t *dst) {
+    (void)src;
+    CeLog *l = (CeLog *)ctx;
+    if (l->n < 4) wcsncpy_s(l->dst[l->n], MAX_PATH, dst, _TRUNCATE);
+    l->n++;
+    if (l->cancel_after_first) l->cancel_after_first->cancel = 1;
+}
+// Echecs rapportes, reponses scriptees aux conflits, et une "Corbeille" de test (un dossier) :
+// les tests ne remplissent jamais la vraie.
+static int     g_ce_fail_n;
+static DWORD   g_ce_fail_err;
+static wchar_t g_ce_fail_src[MAX_PATH];
+static void ce_on_fail(void *ctx, const wchar_t *src, const wchar_t *dst, DWORD err) {
+    (void)ctx; (void)dst;
+    g_ce_fail_n++; g_ce_fail_err = err;
+    wcsncpy_s(g_ce_fail_src, MAX_PATH, src, _TRUNCATE);
+}
+static CeAct   g_ce_answers[8];
+static int     g_ce_asked, g_ce_last_left, g_ce_last_merge;
+static CeAct ce_ask(void *ctx, const wchar_t *src, const wchar_t *dst, int sdir, int ddir, int left) {
+    (void)ctx; (void)src; (void)dst;
+    g_ce_last_left = left; g_ce_last_merge = sdir && ddir;
+    return g_ce_answers[g_ce_asked++ & 7];
+}
+static wchar_t g_ce_bin[MAX_PATH];
+static int     g_ce_binned, g_ce_binseq;   // recus par ce test / numero du prochain (jamais remis a zero)
+static int ce_recycle(void *ctx, const wchar_t *path) {
+    (void)ctx;
+    wchar_t to[MAX_PATH];
+    _snwprintf_s(to, MAX_PATH, _TRUNCATE, L"%s\\%d", g_ce_bin, g_ce_binseq++);
+    if (!MoveFileExW(path, to, 0)) return 0;
+    g_ce_binned++;
+    return 1;
+}
+static int ce_read(const wchar_t *p, char *out, int cap) {   // petit fichier -> texte
+    HANDLE h = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) { out[0] = 0; return 0; }
+    DWORD n = 0; ReadFile(h, out, (DWORD)cap - 1, &n, NULL); CloseHandle(h);
+    out[n] = 0;
+    return (int)n;
+}
+
+typedef struct { CopyReq *r; CopyResult *res; } CeThr;
+static unsigned __stdcall ce_thread(void *a) { CeThr *t = (CeThr *)a; copyeng_run(t->r, t->res); return 0; }
+
+static void test_copyeng(void) {
+    wchar_t tmp[MAX_PATH], T[MAX_PATH], S[MAX_PATH], D[MAX_PATH], D2[MAX_PATH], p[MAX_PATH], q[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    _snwprintf_s(T, MAX_PATH, _TRUNCATE, L"%sfc_copyeng_%lu", tmp, GetCurrentProcessId());
+    ce_rmtree(T);
+    CreateDirectoryW(T, NULL);
+    _snwprintf_s(S, MAX_PATH, _TRUNCATE, L"%s\\src", T);
+    _snwprintf_s(D, MAX_PATH, _TRUNCATE, L"%s\\dest", T);
+    _snwprintf_s(D2, MAX_PATH, _TRUNCATE, L"%s\\dest2", T);
+    CreateDirectoryW(S, NULL); CreateDirectoryW(D, NULL); CreateDirectoryW(D2, NULL);
+    // src\a.txt ; src\dir\{h.txt cache, r.txt lecture seule, "fin." , sub\b.bin 1 Mo, vide\}
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\a.txt", S); ce_write(p, "bonjour", 7);
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\dir", S); CreateDirectoryW(p, NULL);
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\dir\\sub", S); CreateDirectoryW(p, NULL);
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\dir\\vide", S); CreateDirectoryW(p, NULL);
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\dir\\sub\\b.bin", S); ce_write_big(p, 1 << 20);
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\dir\\h.txt", S); ce_write(p, "cache", 5);
+    SetFileAttributesW(p, FILE_ATTRIBUTE_HIDDEN);
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\dir\\r.txt", S); ce_write(p, "lecture", 7);
+    SetFileAttributesW(p, FILE_ATTRIBUTE_READONLY);
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"\\\\?\\%s\\dir\\fin.", S); ce_write(p, "point", 5);
+
+    wchar_t a[MAX_PATH], dir[MAX_PATH];
+    _snwprintf_s(a, MAX_PATH, _TRUNCATE, L"%s\\a.txt", S);
+    _snwprintf_s(dir, MAX_PATH, _TRUNCATE, L"%s\\dir", S);
+    const wchar_t *two[2] = { a, dir };
+    CopyProgress pr; copyprogress_init(&pr);
+    CeLog lg; memset(&lg, 0, sizeof(lg));
+    CopyReq r; memset(&r, 0, sizeof(r));
+    CopyResult res;
+
+    // 1) Copie d'un fichier et d'un dossier.
+    r.src = two; r.n = 2; r.dest = D; r.pr = &pr; r.on_done = ce_on_done; r.ctx = &lg;
+    CHECK_EQ(copyeng_run(&r, &res), CE_OK);
+    CHECK_EQ(res.done, 2);
+    CHECK_EQ(lg.n, 2);
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\a.txt", D);
+    CHECK(_wcsicmp(lg.dst[0], p) == 0);
+    CHECK(ce_same(a, p));
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\dir\\sub\\b.bin", S);
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\dir\\sub\\b.bin", D);
+    CHECK(ce_same(p, q));
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\dir\\vide", D);
+    CHECK(GetFileAttributesW(q) != INVALID_FILE_ATTRIBUTES && (GetFileAttributesW(q) & FILE_ATTRIBUTE_DIRECTORY));
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\dir\\h.txt", D);
+    CHECK(ce_exists(q) && (GetFileAttributesW(q) & FILE_ATTRIBUTE_HIDDEN));
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\dir\\r.txt", D);
+    CHECK(ce_exists(q) && (GetFileAttributesW(q) & FILE_ATTRIBUTE_READONLY));
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"\\\\?\\%s\\dir\\fin.", D);
+    CHECK(ce_exists(q));
+    CHECK_EQ((long long)pr.total, (long long)(7 + (1 << 20) + 5 + 7 + 5));
+    CHECK_EQ((long long)pr.done, (long long)pr.total);
+    CHECK_EQ(pr.files_total, 5);
+    CHECK_EQ(pr.files_done, 5);
+
+    // 2) Meme copie : le nom est pris -> rien n'est fait, a confier a Windows.
+    copyprogress_init(&pr); lg.n = 0;
+    CHECK_EQ(copyeng_run(&r, &res), CE_FALLBACK);
+    CHECK_EQ(res.why, CEF_CONFLICT);
+    CHECK_EQ(lg.n, 0);
+
+    // 3) Un dossier copie dans son propre sous-dossier.
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\dir\\sub", S);
+    const wchar_t *one_dir[1] = { dir };
+    r.src = one_dir; r.n = 1; r.dest = p;
+    CHECK_EQ(copyeng_run(&r, &res), CE_FALLBACK);
+    CHECK_EQ(res.why, CEF_INSIDE);
+
+    // 4) Nom d'arrivee impose.
+    const wchar_t *one_a[1] = { a };
+    const wchar_t *nm[1] = { L"z.txt" };
+    r.src = one_a; r.names = nm; r.dest = D;
+    CHECK_EQ(copyeng_run(&r, &res), CE_OK);
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\z.txt", D);
+    CHECK(ce_same(a, p));
+    r.names = NULL;
+
+    // 5) Deplacement sur le meme volume (renommage).
+    wchar_t z[MAX_PATH];
+    _snwprintf_s(z, MAX_PATH, _TRUNCATE, L"%s\\z.txt", D);
+    const wchar_t *one_z[1] = { z };
+    r.src = one_z; r.dest = D2; r.move = 1;
+    CHECK_EQ(copyeng_run(&r, &res), CE_OK);
+    CHECK(!ce_exists(z));
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\z.txt", D2);
+    CHECK(ce_same(a, p));
+
+    // 6) Deplacement par copie + effacement (comme entre deux disques).
+    wchar_t ddir[MAX_PATH];
+    _snwprintf_s(ddir, MAX_PATH, _TRUNCATE, L"%s\\dir", D);
+    const wchar_t *one_dd[1] = { ddir };
+    r.src = one_dd; r.force_copy = 1;
+    CHECK_EQ(copyeng_run(&r, &res), CE_OK);
+    CHECK(!ce_exists(ddir));
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\dir\\sub\\b.bin", S);
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\dir\\sub\\b.bin", D2);
+    CHECK(ce_same(p, q));
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\dir\\r.txt", D2);
+    CHECK(ce_exists(q));                       // la lecture seule n'a pas empeche d'effacer la source
+    r.move = 0; r.force_copy = 0;
+
+    // 7) Annulation apres le premier element : il reste (annulable), le second n'est pas fait.
+    ce_rmtree(D); CreateDirectoryW(D, NULL);
+    copyprogress_init(&pr); lg.n = 0; lg.cancel_after_first = &pr;
+    r.src = two; r.n = 2; r.dest = D;
+    CHECK_EQ(copyeng_run(&r, &res), CE_CANCELED);
+    CHECK_EQ(res.at, 1);
+    CHECK_EQ(lg.n, 1);
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\a.txt", D);
+    CHECK(ce_exists(p));
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\dir", D);
+    CHECK(!ce_exists(p));
+    lg.cancel_after_first = NULL;
+
+    // 8) Fichier verrouille au milieu d'un dossier : il est SAUTE (echec rapporte, avec sa cause),
+    //    le reste du dossier est copie.
+    ce_rmtree(D); CreateDirectoryW(D, NULL);
+    copyprogress_init(&pr);
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\dir\\sub\\b.bin", S);
+    HANDLE lock = CreateFileW(p, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+    r.src = one_dir; r.n = 1; r.on_fail = ce_on_fail; g_ce_fail_n = 0;
+    CHECK_EQ(copyeng_run(&r, &res), CE_OK);
+    CHECK_EQ(res.failed, 1);
+    CHECK_EQ(g_ce_fail_n, 1);
+    CHECK_EQ(g_ce_fail_err, (DWORD)ERROR_SHARING_VIOLATION);
+    CHECK(wcsstr(g_ce_fail_src, L"b.bin") != NULL);
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\dir\\sub\\b.bin", D);
+    CHECK(!ce_exists(q));
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\dir\\h.txt", D);
+    CHECK(ce_exists(q));
+    CloseHandle(lock);
+    // 8b) Reessayer : le meme fichier, vise par son chemin d'arrivee COMPLET.
+    {
+        wchar_t dq[MAX_PATH];
+        _snwprintf_s(dq, MAX_PATH, _TRUNCATE, L"%s\\dir\\sub\\b.bin", D);
+        const wchar_t *rs[1] = { p }, *rd[1] = { dq };
+        r.src = rs; r.dsts = rd; r.dest = NULL; g_ce_fail_n = 0;
+        CHECK_EQ(copyeng_run(&r, &res), CE_OK);
+        CHECK_EQ(g_ce_fail_n, 0);
+        CHECK(ce_same(p, dq));
+        r.dsts = NULL; r.dest = D;
+    }
+    ce_rmtree(D); CreateDirectoryW(D, NULL);
+
+    // 9) Source disparue : ecartee sans erreur. Destination absente : erreur.
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\nexiste-pas.txt", S);
+    const wchar_t *gone[1] = { p };
+    r.src = gone;
+    CHECK_EQ(copyeng_run(&r, &res), CE_OK);
+    CHECK_EQ(res.done, 0);
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\nexiste-pas", T);
+    r.src = one_a; r.dest = q;
+    CHECK_EQ(copyeng_run(&r, &res), CE_ERROR);
+    CHECK_EQ(res.err, (DWORD)ERROR_PATH_NOT_FOUND);
+    r.dest = D;
+
+    // 10) Une jonction dans l'arbre : rien n'est fait, a confier a Windows.
+    wchar_t cmd[1200];
+    _snwprintf_s(cmd, 1200, _TRUNCATE, L"mklink /J \"%s\\dir\\lien\" \"%s\" >nul", S, D2);
+    _wsystem(cmd);
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\dir\\lien", S);
+    if (ce_exists(p)) {
+        r.src = one_dir;
+        CHECK_EQ(copyeng_run(&r, &res), CE_FALLBACK);
+        CHECK_EQ(res.why, CEF_LINK);
+        _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\dir", D);
+        CHECK(!ce_exists(q));
+        RemoveDirectoryW(p);
+    }
+
+    // 10b) Deux elements du lot visent le meme nom (deux "dup.txt" d'une recherche) : le second
+    //      prend un nom de copie -- personne n'a a choisir entre deux fichiers qu'il copie.
+    {
+        wchar_t x1[MAX_PATH], x2[MAX_PATH];
+        _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\x", S); CreateDirectoryW(p, NULL);
+        _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\y", S); CreateDirectoryW(p, NULL);
+        _snwprintf_s(x1, MAX_PATH, _TRUNCATE, L"%s\\x\\dup.txt", S); ce_write(x1, "1", 1);
+        _snwprintf_s(x2, MAX_PATH, _TRUNCATE, L"%s\\y\\DUP.txt", S); ce_write(x2, "2", 1);
+        const wchar_t *dup[2] = { x1, x2 };
+        r.src = dup; r.n = 2; r.dest = D;
+        CHECK_EQ(copyeng_run(&r, &res), CE_OK);
+        char t1[16], t2[16];
+        _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\dup.txt", D);
+        CHECK(ce_read(q, t1, sizeof(t1)) == 1 && t1[0] == '1');
+        _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\DUP (2).txt", D);
+        CHECK(ce_read(q, t2, sizeof(t2)) == 1 && t2[0] == '2');
+    }
+
+    // 12) Conflits, avec reponses : Garder les deux pour le fichier, Ignorer pour le dossier.
+    _snwprintf_s(g_ce_bin, MAX_PATH, _TRUNCATE, L"%s\\corbeille", T);
+    CreateDirectoryW(g_ce_bin, NULL);
+    r.recycle = ce_recycle; r.ask = ce_ask;
+    ce_rmtree(D); CreateDirectoryW(D, NULL);
+    r.src = two; r.n = 2; r.dest = D; r.ask = NULL;
+    CHECK_EQ(copyeng_run(&r, &res), CE_OK);   // la base : a.txt et dir dans D
+    r.ask = ce_ask;
+    g_ce_asked = 0; g_ce_answers[0] = CE_ACT_KEEP; g_ce_answers[1] = CE_ACT_SKIP;
+    CHECK_EQ(copyeng_run(&r, &res), CE_OK);
+    CHECK_EQ(g_ce_asked, 2);
+    CHECK_EQ(g_ce_last_left, 0);
+    CHECK_EQ(res.skipped, 1);
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\a (2).txt", D);
+    CHECK(ce_same(a, q));
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\dir (2)", D);
+    CHECK(!ce_exists(q));
+
+    // 13) Remplacer un fichier : l'ancien part a la Corbeille, le nouveau prend sa place.
+    ce_write(a, "nouveau", 7);
+    g_ce_asked = 0; g_ce_binned = 0; g_ce_answers[0] = CE_ACT_REPLACE;
+    r.src = one_a; r.n = 1;
+    CHECK_EQ(copyeng_run(&r, &res), CE_OK);
+    CHECK_EQ(g_ce_binned, 1);
+    {
+        char t[16];
+        _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\a.txt", D);
+        CHECK(ce_read(q, t, sizeof(t)) == 7 && memcmp(t, "nouveau", 7) == 0);
+        _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\0", g_ce_bin);
+        CHECK(ce_read(q, t, sizeof(t)) == 7 && memcmp(t, "bonjour", 7) == 0);
+    }
+
+    // 14) Remplacer un dossier = FUSION : ce qui n'existait que dans l'arrivee reste, les fichiers
+    //     de meme nom sont remplaces (a la Corbeille), le journal ne nomme jamais le dossier lui-meme.
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\dir\\garde.txt", D); ce_write(q, "g", 1);
+    _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\dir\\nouveau.txt", S); ce_write(p, "n", 1);
+    g_ce_asked = 0; g_ce_binned = 0; g_ce_answers[0] = CE_ACT_REPLACE;
+    lg.n = 0;
+    r.src = one_dir; r.n = 1;
+    CHECK_EQ(copyeng_run(&r, &res), CE_OK);
+    CHECK_EQ(g_ce_last_merge, 1);
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\dir\\garde.txt", D);
+    CHECK(ce_exists(q));
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\dir\\nouveau.txt", D);
+    CHECK(ce_exists(q));
+    // h.txt, r.txt (lecture seule) et sub\b.bin vont a la Corbeille. "fin." non : la Corbeille
+    // recoit un chemin ordinaire, ou Windows retire le point final -- comme le vrai shell, qui ne
+    // sait pas designer ce nom. Son remplacement est donc un ECHEC rapporte, pas un oubli muet.
+    CHECK_EQ(g_ce_binned, 3);
+    CHECK_EQ(res.failed, 1);
+    CHECK_EQ(lg.n, 4);                         // les 3 remplaces + nouveau.txt
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\dir", D);
+    for (int k = 0; k < 4 && k < lg.n; k++) CHECK(_wcsicmp(lg.dst[k], q) != 0);
+
+    // 15) Annuler a la question : rien n'est fait.
+    g_ce_asked = 0; g_ce_answers[0] = CE_ACT_CANCEL; lg.n = 0;
+    r.src = two; r.n = 2;
+    CHECK_EQ(copyeng_run(&r, &res), CE_CANCELED);
+    CHECK_EQ(lg.n, 0);
+
+    // 16) Une copie sur elle-meme prend un nom de copie, sans question.
+    g_ce_asked = 0;
+    r.src = one_a; r.n = 1; r.dest = S;
+    CHECK_EQ(copyeng_run(&r, &res), CE_OK);
+    CHECK_EQ(g_ce_asked, 0);
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\a (2).txt", S);
+    CHECK(ce_same(a, q));
+    DeleteFileW(q);
+    r.dest = D;
+
+    // 17) Deplacement sur le meme volume dans un dossier existant (fusion par renommages).
+    {
+        wchar_t m1[MAX_PATH], m[MAX_PATH];
+        char t[16];
+        _snwprintf_s(m1, MAX_PATH, _TRUNCATE, L"%s\\m1", T); CreateDirectoryW(m1, NULL);
+        _snwprintf_s(m, MAX_PATH, _TRUNCATE, L"%s\\m", m1); CreateDirectoryW(m, NULL);
+        _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\x.txt", m); ce_write(p, "x", 1);
+        _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\y.txt", m); ce_write(p, "Y", 1);
+        _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\m", D2); CreateDirectoryW(p, NULL);
+        _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\m\\y.txt", D2); ce_write(p, "y", 1);
+        _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\m\\z.txt", D2); ce_write(p, "z", 1);
+        const wchar_t *mm[1] = { m };
+        g_ce_asked = 0; g_ce_binned = 0; g_ce_answers[0] = CE_ACT_REPLACE;
+        r.src = mm; r.n = 1; r.dest = D2; r.move = 1;
+        CHECK_EQ(copyeng_run(&r, &res), CE_OK);
+        CHECK(!ce_exists(m));
+        _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\m\\y.txt", D2);
+        CHECK(ce_read(p, t, sizeof(t)) == 1 && t[0] == 'Y');
+        _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\m\\x.txt", D2); CHECK(ce_exists(p));
+        _snwprintf_s(p, MAX_PATH, _TRUNCATE, L"%s\\m\\z.txt", D2); CHECK(ce_exists(p));
+        CHECK_EQ(g_ce_binned, 1);
+        r.move = 0;
+    }
+
+    // 18) Verification : chaque fichier relu, la barre compte chaque octet deux fois.
+    ce_rmtree(D); CreateDirectoryW(D, NULL);
+    copyprogress_init(&pr);
+    r.src = one_dir; r.n = 1; r.dest = D; r.verify = 1; r.pr = &pr;
+    CHECK_EQ(copyeng_run(&r, &res), CE_OK);
+    CHECK_EQ(res.verified, (int)pr.files_total);
+    CHECK_EQ((long long)pr.done, (long long)pr.total);
+    r.verify = 0;
+    r.ask = NULL; r.recycle = NULL; r.on_fail = NULL;
+
+    // 11) Pause pendant un gros fichier : rien n'avance, puis la copie reprend et aboutit ; le
+    //     depart recule de la duree de la pause.
+    wchar_t big[MAX_PATH];
+    _snwprintf_s(big, MAX_PATH, _TRUNCATE, L"%s\\gros.bin", S);
+    ce_write_big(big, 48u << 20);
+    const wchar_t *one_big[1] = { big };
+    copyprogress_init(&pr);
+    pr.pause = 1;
+    ULONGLONG t0 = pr.t0;
+    r.src = one_big; r.n = 1; r.dest = D; r.pr = &pr;
+    CeThr th = { &r, &res };
+    HANDLE ht = (HANDLE)_beginthreadex(NULL, 0, ce_thread, &th, 0, NULL);
+    Sleep(400);
+    CHECK_EQ((long long)pr.done, 0LL);
+    pr.pause = 0;
+    WaitForSingleObject(ht, 30000); CloseHandle(ht);
+    CHECK_EQ(res.st, CE_OK);
+    CHECK(pr.t0 >= t0 + 300);
+    _snwprintf_s(q, MAX_PATH, _TRUNCATE, L"%s\\gros.bin", D);
+    CHECK(ce_same(big, q));
+
+    ce_rmtree(T);
+}
+
 int main(void) {
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
@@ -4620,11 +5222,13 @@ int main(void) {
     RUN_TEST(test_tags);
     RUN_TEST(test_query_tags);
     RUN_TEST(test_startmenu);
+    RUN_TEST(test_copyeng);
     RUN_TEST(test_prunegate);
     RUN_TEST(test_grep);
     RUN_TEST(test_grepset);
     RUN_TEST(test_pdftext);
     RUN_TEST(test_officetext);
+    RUN_TEST(test_mailtext);
     RUN_TEST(test_sigindex);
     RUN_TEST(test_binview);
     RUN_TEST(test_pool_interactive);

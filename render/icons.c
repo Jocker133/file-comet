@@ -194,16 +194,16 @@ static FileIcon *ficache_find(unsigned long long hsh) {
 }
 
 void icons_init(float dpi_scale) {
-    // GetSystemMetrics repond pour le DPI SYSTEME. Sur une application consciente du DPI par
-    // moniteur, il renvoie donc 16 sur un ecran a 200 % pendant que tout le reste double : les
-    // icones se retrouvent deux fois trop petites a cote du texte. On applique l'echelle nous-
-    // memes plutot que de faire confiance a une valeur qui decrit un autre ecran.
+    // GetSystemMetrics repond pour le DPI SYSTEME (celui de l'ecran principal a l'ouverture de
+    // session), pas pour celui de la fenetre. On part donc de la taille A 100 % et on applique
+    // NOTRE echelle, une seule fois. Partir de GetSystemMetrics la doublait quand l'ecran
+    // principal est lui-meme agrandi : 40 px x 2,5 = 100 px a 250 %, des icones enormes.
     //
     // Agrandir la cellule ne coute AUCUNE qualite : la source est un image-list JUMBO (256 px)
     // reduit a la taille voulue. On paie seulement de la place d'atlas, dont la geometrie se
     // recalcule plus bas a partir de g_sm.
     if (dpi_scale > 0.0f) g_dpi = dpi_scale;
-    int base = GetSystemMetrics(SM_CXSMICON); if (base <= 0) base = 16;
+    int base = GetSystemMetricsForDpi(SM_CXSMICON, 96); if (base <= 0) base = 16;
     base = (int)((float)base * g_dpi + 0.5f);
     g_disp = base;
     g_sm   = g_disp;
@@ -371,6 +371,22 @@ void icons_pump(void) {
 
 // Decode un HICON dans une petite cellule de l'atlas -> index, ou -1. Ne DETRUIT PAS l'icone :
 // l'appelant sait d'ou elle vient et si elle lui appartient.
+// Cote REEL d'une icone recue de Windows. SHGetFileInfo et les icones de stock suivent l'echelle
+// de l'ecran PRINCIPAL a l'ouverture de session : 16 px a 100 %, 40 px a 250 %. Supposer 16 (ou
+// 32) faisait decoder une icone de 40 px comme si elle en faisait 16 -- on mesure donc l'icone.
+static int icon_px(HICON h, int fallback) {
+    int w = 0;
+    ICONINFO ii;
+    if (h && GetIconInfo(h, &ii)) {
+        BITMAP bm;
+        HBITMAP b = ii.hbmColor ? ii.hbmColor : ii.hbmMask;
+        if (b && GetObject(b, sizeof(bm), &bm)) w = bm.bmWidth;
+        if (ii.hbmColor) DeleteObject(ii.hbmColor);
+        if (ii.hbmMask)  DeleteObject(ii.hbmMask);
+    }
+    return w > 0 ? w : fallback;
+}
+
 static int store_small_from_icon(HICON hic, int src) {
     if (!hic || src <= 0) return -1;
     int idx = -1;
@@ -427,8 +443,7 @@ static int store_small(const wchar_t *path, DWORD attr, UINT flags) {
         if (!SHGetFileInfoW(path, attr, &sfi, sizeof(sfi), flags | SHGFI_ICON | want) || !sfi.hIcon)
             return -1;
         hic = sfi.hIcon;
-        src = (g_sm > 16) ? GetSystemMetrics(SM_CXICON) : 16;
-        if (src <= 0) src = (g_sm > 16) ? 32 : 16;
+        src = icon_px(hic, (g_sm > 16) ? 32 : 16);
     }
 
     int idx = store_small_from_icon(hic, src);
@@ -881,8 +896,7 @@ static void ico_drain(void) {
         HICON jumbo = NULL;
         if (r.iicon >= 0 && g_himl)
             g_himl->lpVtbl->GetIcon(g_himl, r.iicon, ILD_TRANSPARENT, &jumbo);
-        int big_src = GetSystemMetrics(SM_CXICON);
-        if (big_src <= 0) big_src = 32;
+        int big_src = icon_px(r.hlg, 32);
 
         int sm = -1, lg = -1;
         if (need_sm) {
@@ -890,7 +904,7 @@ static void ico_drain(void) {
                 if (jumbo)            sm = store_small_from_icon(jumbo, g_src);
                 if (sm < 0 && r.hlg)  sm = store_small_from_icon(r.hlg, big_src);
             } else if (r.hsm) {
-                sm = store_small_from_icon(r.hsm, 16);
+                sm = store_small_from_icon(r.hsm, icon_px(r.hsm, 16));
             }
         }
         if (need_lg) {
@@ -1057,8 +1071,7 @@ void icons_get_drive_stock(unsigned drive_type, float *u0, float *v0, float *u1,
         memset(&sii, 0, sizeof(sii));
         sii.cbSize = sizeof(sii);
         if (SUCCEEDED(SHGetStockIconInfo(sid, SHGSI_ICON | SHGSI_SMALLICON, &sii)) && sii.hIcon) {
-            int sz = GetSystemMetrics(SM_CXSMICON); if (sz <= 0) sz = 16;
-            idx[t] = store_small_from_icon(sii.hIcon, sz);
+            idx[t] = store_small_from_icon(sii.hIcon, icon_px(sii.hIcon, 16));
             DestroyIcon(sii.hIcon);
         }
     }

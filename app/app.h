@@ -237,6 +237,8 @@ struct PaneNode {
     // Transitoire (recalcule chaque frame) :
     float     x, y, w, h;           // rectangle attribue
     float     tabw;                 // largeur d'un onglet dans sa barre (hit-test souris)
+    int       tab0, tabvis;         // premier onglet MONTRE et nombre d'onglets qui tiennent : une
+                                    //   barre trop etroite n'en montre qu'une partie, l'actif toujours
     PaneView *view;                 // geometrie de la liste, dans l'arene de frame
 };
 
@@ -280,6 +282,8 @@ extern int       g_overscroll;          // defilement au-dela du dernier element
 extern int       g_miller_col_w;        // largeur d'une colonne de la cascade (px a 100 %)
 extern int       g_dblclick_parent;     // double-clic dans le vide = remonter au parent
 extern int       g_video_autoplay;      // apercu : une video demarre des sa selection
+extern int       g_shell_copy;          // copies confiees a la boite de Windows (sinon notre moteur)
+extern int       g_copy_verify;         // chaque fichier copie est relu et compare a l'original
 extern int       g_video_muted;         // apercu : son des videos coupe (memorise)
 extern int       g_video_volume;        // apercu : volume 0..100 (memorise)
 extern int       g_git_status;          // statut Git : marques dans les listes + branche

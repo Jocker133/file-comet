@@ -277,7 +277,9 @@ Files that are **already self-contained** (one concept = one file):
 | `filter.c/.h` | Current-folder filter (delegates to the matcher). |
 | `search_match.c/.h` | **Unicode** substring search (case + accent insensitive), ASCII fast path. |
 | `utf8.c/.h` | UTF-8 encode/decode/edit (caret, insert/delete). |
-| `fileops.c/.h` | Copy/cut/paste/delete (shell clipboard), copy names. |
+| `fileops.c/.h` | Copy/cut/paste/delete (shell clipboard), copy names. Serial worker queue; copies and moves go to `copyeng`, the rest (recycle bin, elevation) to the shell. |
+| `copyeng.c/.h` | Own copy/move engine (unit-tested): `CopyFile2` per file, same-volume moves as renames, pause/cancel, progress for the card. All name-conflict questions are asked before copying (replace = old item to the Recycle Bin, two folders merge; keep both; skip); errors skip the item and the copy goes on (list + retry); optional verification re-reads each copy uncached and compares it byte for byte. Hands back to the shell, before touching anything: a folder copied into itself, links/junctions; and an access denied before any write (elevation). |
+| `copyui.c/.h` | The engine's conflict card (modal, answered from the worker's question) and failures card (retry). |
 | `watcher.c/.h` | Watches the visible folders (auto-refresh). |
 | `icons.c/.h` | System (shell) icon atlas; per-file icons. |
 | `places.c/.h` | Sidebar shortcuts (known folders, drives). |
@@ -285,6 +287,7 @@ Files that are **already self-contained** (one concept = one file):
 | `i18n.c/.h` | Translations (31 languages; Arabic, Hebrew and Persian as text only, the layout is not mirrored), plural forms (`trn`, up to 6 forms), regional variants detected from the full LANGID (Traditional Chinese, Brazilian Portuguese). |
 | `shellmenu.c/.h` | Windows context menu (shell verbs, submenus). |
 | `inspector.c/.h` | Preview pane (Space bar): WIC image decoding → preview texture (shape mode 4), procedural transparency checkerboard (mode 5), fit/1:1/fill zoom + % badge, auto/right/bottom placement with draggable divider, and a 2-level info card (basic + full shell property store). Plays animated images and videos (below). |
+| `mailtext.c/.h` | Saved mails for the preview (unit-tested, fuzzed): `.eml` (MIME: folded and RFC 2047 headers, nested multipart, quoted-printable/base64, charsets, RFC 2231 file names) and Outlook `.msg` (OLE compound file opened on an in-memory copy, MAPI property streams). Yields sender, recipients, date, subject, attachment list and a text body (an HTML-only body is reduced to its text); the inspector shows it in its text viewer. |
 | `animframes.c/.h` | Animated images, pure part (unit-tested): WebP animation container parsing, single-frame WebP rebuild, frame compositing (blend / replace / GIF binary transparency), disposal, rotation. |
 | `animimg.c/.h` | Animated GIF / WebP playback: one decoding thread per animation (WIC), always one frame ahead; wakes the UI only if it had to wait. |
 | `videoplay.c/.h` | Video playback (Media Foundation `IMFMediaEngine`, frame-server mode): hardware decoding on a private D3D11 device, frame read back at the displayed size; file opened with full sharing (rename/delete stay possible). Also plays audio-only files. |

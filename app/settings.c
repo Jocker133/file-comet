@@ -365,6 +365,8 @@ void settings_load(void) {
         if (g_miller_col_w < 120 || g_miller_col_w > 600) g_miller_col_w = 220;
         g_dblclick_parent  = json_get_int(g_sroot, "dblclick_parent", 0);
         g_video_autoplay   = json_get_int(g_sroot, "video_autoplay", 0);
+        g_shell_copy       = json_get_int(g_sroot, "shell_copy", 0);
+        g_copy_verify      = json_get_int(g_sroot, "copy_verify", 0);
         g_video_muted      = json_get_int(g_sroot, "video_muted", 0);
         g_video_volume     = json_get_int(g_sroot, "video_volume", 100);
         if (g_video_volume < 0 || g_video_volume > 100) g_video_volume = 100;
@@ -725,6 +727,8 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "miller_col_w", g_miller_col_w);
     json_w_kv_int(&w, "dblclick_parent", g_dblclick_parent);
     json_w_kv_int(&w, "video_autoplay", g_video_autoplay);
+    json_w_kv_int(&w, "shell_copy", g_shell_copy);
+    json_w_kv_int(&w, "copy_verify", g_copy_verify);
     json_w_kv_int(&w, "video_muted", g_video_muted);
     json_w_kv_int(&w, "video_volume", g_video_volume);
     json_w_kv_int(&w, "git_status", g_git_status);

@@ -13,9 +13,11 @@ extern "C" {
 
 // Rasterise la page `page` (0-based) de `path` en largeur ~target_w. Renvoie un buffer
 // BGRA 8 bits (a liberer par free()), ou NULL. *out_w/h = dimensions du rendu,
-// *out_pages = nombre de pages du document.
+// *out_pages = nombre de pages du document. En cas d'echec, `why` (facultatif) recoit l'etape
+// qui a coince et son code d'erreur, pour le journal.
 unsigned char *pdfview_render(const wchar_t *path, int page, int target_w,
-                              int *out_w, int *out_h, int *out_pages);
+                              int *out_w, int *out_h, int *out_pages,
+                              char *why, int why_cap);
 
 #ifdef __cplusplus
 }

@@ -7,6 +7,7 @@
 #include "binview.h"  // la corbeille du shell : ouverture, chemins d'origine, dates
 #include "mtp.h"      // appareils portables : LECTURE SEULE, refuse ici pour toutes les operations
 #include "i18n.h"     // tr(STR_MTP_READONLY)
+#include "copyeng.h"  // notre moteur de copie et de deplacement
 
 // Un appareil portable est en LECTURE SEULE : toute operation qui y ecrirait (supprimer,
 // renommer, deplacer, coller, creer) est refusee ICI, au point de passage commun, avec un
@@ -735,6 +736,7 @@ typedef struct FopJob {
     wchar_t       **src;          // count pointeurs, chacun alloue
     wchar_t       **names;        // nom d'arrivee impose par element (NULL en usage normal ;
                                   // rempli par l'annulation d'un deplacement)
+    wchar_t       **dsts;         // OU chemin d'arrivee complet par element (Reessayer)
     int             count;
     wchar_t         wdest[1024];
     char            dest8[1024];  // le calcul des noms uniques travaille en UTF-8
@@ -758,6 +760,7 @@ static void fop_job_free(FopJob *j) {
     for (int i = 0; i < j->count; i++) free(j->src[i]);
     free(j->src);
     if (j->names) { for (int i = 0; i < j->count; i++) free(j->names[i]); free(j->names); }
+    if (j->dsts)  { for (int i = 0; i < j->count; i++) free(j->dsts[i]);  free(j->dsts); }
     free(j->sel);
     fileops_zip_free(j->zip);
     free(j);
@@ -897,7 +900,277 @@ static int fop_bin_empty(FopJob *j) {
     return SUCCEEDED(hr);
 }
 
-static int fop_paste_copy(FopJob *j, MoveLog *log, int *out_skipped) {
+// === Copies et deplacements par NOTRE moteur ==============================================
+// fs/copyeng.c fait le travail ; ici, la colle avec la file : l'etat d'avancement que lit la carte,
+// la question de conflit posee a l'interface (le worker attend la reponse), la Corbeille pour ce
+// qui est remplace, les noms de copie, les echecs rendus avec le resultat (pour "Reessayer"), le
+// journal, et le repli sur le shell pour ce que le moteur ne traite pas -- il le dit AVANT d'avoir
+// rien touche, ou, pour un dossier protege, en rendant les elements restants : le shell sait
+// demander l'elevation.
+typedef struct {
+    int              canceled;
+    DWORD            err;
+    char             errpath[512];
+    struct FopFail  *fails;
+    int              fails_n, fails_cap;
+    int              verified;
+} FopRunInfo;
+
+typedef struct { MoveLog *log; FopRunInfo *info; } CpCtx;
+
+static volatile LONG s_shell_copy;               // option : tout confier a Windows
+static volatile LONG s_copy_verify;              // option : relire chaque fichier copie
+void fileops_set_shell_copy(int on)  { InterlockedExchange(&s_shell_copy, on ? 1 : 0); }
+void fileops_set_copy_verify(int on) { InterlockedExchange(&s_copy_verify, on ? 1 : 0); }
+
+static CopyProgress   s_cp;
+static INIT_ONCE      s_cp_once = INIT_ONCE_STATIC_INIT;
+static SRWLOCK        s_cp_meta = SRWLOCK_INIT;  // protege les champs ci-dessous
+static volatile LONG  s_cp_active;
+static int            s_cp_move, s_cp_count;
+static unsigned       s_cp_seq;
+static char           s_cp_first[260], s_cp_dest[260];
+static BOOL CALLBACK cp_init(PINIT_ONCE io, void *p, void **c) { (void)io; (void)p; (void)c; copyprogress_init(&s_cp); return TRUE; }
+
+// Question de conflit en attente : posee par le worker, lue et tranchee par l'interface.
+static SRWLOCK         s_q_lock = SRWLOCK_INIT;
+static HANDLE          s_q_evt;
+static volatile LONG   s_q_pending, s_q_answer, s_q_all;
+static FopCopyQuestion s_q;
+static int             s_q_sticky;   // reponse "pareil pour les suivants" du travail en cours
+
+static void leaf8_of(const wchar_t *path, char *out, int cap) {
+    size_t n = wcslen(path);
+    while (n > 0 && path[n - 1] == L'\\') n--;
+    size_t b = n;
+    while (b > 0 && path[b - 1] != L'\\') b--;
+    wchar_t tmp[260];
+    size_t k = n - b < 259 ? n - b : 259;
+    wmemcpy(tmp, path + b, k); tmp[k] = 0;
+    if (WideCharToMultiByte(CP_UTF8, 0, tmp, -1, out, cap, NULL, NULL) <= 0) out[0] = 0;
+}
+
+static void cp_begin(int move, int count, const wchar_t *first, const wchar_t *dest) {
+    InitOnceExecuteOnce(&s_cp_once, cp_init, NULL, NULL);
+    AcquireSRWLockExclusive(&s_cp_meta);
+    s_cp.done = s_cp.total = 0;
+    s_cp.files_done = s_cp.files_total = 0;
+    s_cp.cancel = s_cp.pause = 0;
+    s_cp.scanning = 1;
+    s_cp.verifying = 0;
+    s_cp.paused_at = 0;
+    s_cp.t0 = GetTickCount64();
+    AcquireSRWLockExclusive(&s_cp.lock); s_cp.cur[0] = 0; ReleaseSRWLockExclusive(&s_cp.lock);
+    s_cp_move = move; s_cp_count = count; s_cp_seq++;
+    s_q_sticky = 0;
+    leaf8_of(first, s_cp_first, sizeof(s_cp_first));
+    leaf8_of(dest, s_cp_dest, sizeof(s_cp_dest));
+    InterlockedExchange(&s_cp_active, 1);
+    ReleaseSRWLockExclusive(&s_cp_meta);
+}
+
+static void cp_end(void) {
+    AcquireSRWLockExclusive(&s_cp_meta);
+    InterlockedExchange(&s_cp_active, 0);
+    ReleaseSRWLockExclusive(&s_cp_meta);
+}
+
+int fileops_copy_queued(void) {
+    if (!g_fop_started) return 0;
+    int n = 0;
+    EnterCriticalSection(&g_fop_lock);
+    for (FopJob *j = g_fop_head; j; j = j->next)
+        if (j->kind == FOPJ_COPY || j->kind == FOPJ_MOVE || j->kind == FOPJ_PASTE_COPY) n++;
+    LeaveCriticalSection(&g_fop_lock);
+    return n;
+}
+
+int fileops_copy_progress(FopCopyProgress *o) {
+    if (!s_cp_active) return 0;
+    AcquireSRWLockShared(&s_cp_meta);
+    int on = s_cp_active != 0;
+    if (on) {
+        o->move = s_cp_move; o->count = s_cp_count; o->seq = s_cp_seq;
+        o->paused = s_cp.pause != 0; o->scanning = s_cp.scanning != 0; o->verifying = s_cp.verifying != 0;
+        o->done = (unsigned long long)s_cp.done; o->total = (unsigned long long)s_cp.total;
+        o->files_done = (unsigned)s_cp.files_done; o->files_total = (unsigned)s_cp.files_total;
+        o->t0 = s_cp.t0; o->paused_at = s_cp.paused_at;
+        snprintf(o->first, sizeof(o->first), "%s", s_cp_first);
+        snprintf(o->dest, sizeof(o->dest), "%s", s_cp_dest);
+        AcquireSRWLockShared(&s_cp.lock);
+        if (WideCharToMultiByte(CP_UTF8, 0, s_cp.cur, -1, o->cur, sizeof(o->cur), NULL, NULL) <= 0) o->cur[0] = 0;
+        ReleaseSRWLockShared(&s_cp.lock);
+    }
+    ReleaseSRWLockShared(&s_cp_meta);
+    if (on) o->queued = fileops_copy_queued();
+    return on;
+}
+
+void fileops_copy_cancel(void) { if (s_cp_active) { InterlockedExchange(&s_cp.cancel, 1); InterlockedExchange(&s_cp.pause, 0); } }
+void fileops_copy_pause(int on) { if (s_cp_active) InterlockedExchange(&s_cp.pause, on ? 1 : 0); }
+void fileops_copy_shutdown(DWORD ms) {
+    if (!s_cp_active) return;
+    fileops_copy_cancel();   // une question en attente se lache aussi (cf. cp_ask)
+    for (DWORD w = 0; w < ms && s_cp_active; w += 10) Sleep(10);
+}
+
+void fileops_err_text(unsigned long err, char *out, int cap) {
+    wchar_t w[512];
+    DWORD n = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, err, 0, w, 512, NULL);
+    while (n > 0 && (w[n - 1] == L'\r' || w[n - 1] == L'\n' || w[n - 1] == L' ' || w[n - 1] == L'.')) w[--n] = 0;
+    if (n == 0 || WideCharToMultiByte(CP_UTF8, 0, w, -1, out, cap, NULL, NULL) <= 0)
+        snprintf(out, (size_t)cap, "0x%08lx", err);
+}
+
+// --- Question de conflit -------------------------------------------------------------------
+int fileops_copy_question(FopCopyQuestion *q) {
+    if (!s_q_pending) return 0;
+    AcquireSRWLockShared(&s_q_lock);
+    *q = s_q;
+    ReleaseSRWLockShared(&s_q_lock);
+    return 1;
+}
+
+void fileops_copy_answer(int act, int all) {
+    if (!s_q_pending || !s_q_evt) return;
+    InterlockedExchange(&s_q_all, all ? 1 : 0);
+    InterlockedExchange(&s_q_answer, act);
+    SetEvent(s_q_evt);
+}
+
+// Sur le worker : publie la question, reveille l'interface, attend sa reponse (ou l'abandon).
+static CeAct cp_ask(void *ctx, const wchar_t *src, const wchar_t *dst, int sdir, int ddir, int left) {
+    (void)ctx;
+    if (s_q_sticky) return (CeAct)s_q_sticky;
+    if (!s_q_evt) s_q_evt = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!s_q_evt) return CE_ACT_CANCEL;
+    AcquireSRWLockExclusive(&s_q_lock);
+    if (WideCharToMultiByte(CP_UTF8, 0, src, -1, s_q.src, sizeof(s_q.src), NULL, NULL) <= 0) s_q.src[0] = 0;
+    if (WideCharToMultiByte(CP_UTF8, 0, dst, -1, s_q.dst, sizeof(s_q.dst), NULL, NULL) <= 0) s_q.dst[0] = 0;
+    s_q.src_dir = sdir; s_q.dst_dir = ddir; s_q.left = left; s_q.move = s_cp_move; s_q.seq++;
+    ReleaseSRWLockExclusive(&s_q_lock);
+    InterlockedExchange(&s_q_answer, 0);
+    InterlockedExchange(&s_q_all, 0);
+    ResetEvent(s_q_evt);
+    InterlockedExchange(&s_q_pending, 1);
+    if (g_fop_wake) PostMessageA(g_fop_wake, WM_APP, 0, 0);
+    while (WaitForSingleObject(s_q_evt, 100) != WAIT_OBJECT_0)
+        if (s_cp.cancel) { InterlockedExchange(&s_q_answer, CE_ACT_CANCEL); break; }
+    InterlockedExchange(&s_q_pending, 0);
+    if (g_fop_wake) PostMessageA(g_fop_wake, WM_APP, 0, 0);
+    CeAct a = (CeAct)s_q_answer;
+    if (a < CE_ACT_REPLACE || a > CE_ACT_CANCEL) a = CE_ACT_CANCEL;
+    if (s_q_all && a != CE_ACT_CANCEL) s_q_sticky = (int)a;
+    return a;
+}
+
+// --- Rappels du moteur ----------------------------------------------------------------------
+static void cp_on_done(void *ctx, const wchar_t *src, const wchar_t *dst) {
+    char s8[1024], d8[1024];
+    if (WideCharToMultiByte(CP_UTF8, 0, src, -1, s8, sizeof(s8), NULL, NULL) > 0 &&
+        WideCharToMultiByte(CP_UTF8, 0, dst, -1, d8, sizeof(d8), NULL, NULL) > 0)
+        movelog_add(((CpCtx *)ctx)->log, s8, d8);
+}
+
+static void cp_on_fail(void *ctx, const wchar_t *src, const wchar_t *dst, DWORD err) {
+    FopRunInfo *in = ((CpCtx *)ctx)->info;
+    if (in->fails_n == in->fails_cap) {
+        int nc = in->fails_cap ? in->fails_cap * 2 : 16;
+        struct FopFail *nv = (struct FopFail *)realloc(in->fails, sizeof(struct FopFail) * (size_t)nc);
+        if (!nv) return;
+        in->fails = nv; in->fails_cap = nc;
+    }
+    struct FopFail *f = &in->fails[in->fails_n++];
+    if (WideCharToMultiByte(CP_UTF8, 0, src, -1, f->src, sizeof(f->src), NULL, NULL) <= 0) f->src[0] = 0;
+    if (WideCharToMultiByte(CP_UTF8, 0, dst, -1, f->dst, sizeof(f->dst), NULL, NULL) <= 0) f->dst[0] = 0;
+    f->err = err;
+    LOG("copie: echec sur \"%ls\" (erreur %lu), la copie continue", src, (unsigned long)err);
+}
+
+// Ce qui est remplace part a la CORBEILLE : un remplacement ne doit pas etre plus destructeur que
+// ce que l'utilisateur a demande -- s'il s'est trompe, l'ancien se recupere.
+static int cp_recycle(void *ctx, const wchar_t *path) {
+    (void)ctx;
+    const wchar_t *one[1] = { path };
+    return shell_op_w(FOP_DELETE, one, 1, NULL, NULL, NULL, FOF_NO_UI, NULL, NULL, NULL);
+}
+
+// Copie sur elle-meme : "x - Copie.txt", le meme nom que le collage.
+static void cp_self_name(void *ctx, const wchar_t *leaf, int k, wchar_t *out, int cap) {
+    (void)ctx;
+    char l8[768], o8[800];
+    if (WideCharToMultiByte(CP_UTF8, 0, leaf, -1, l8, sizeof(l8), NULL, NULL) <= 0) { out[0] = 0; return; }
+    fileops_copy_name(o8, sizeof(o8), l8, k);
+    if (MultiByteToWideChar(CP_UTF8, 0, o8, -1, out, cap) <= 0) out[0] = 0;
+}
+
+// Repli sur le shell d'elements vises par leur chemin d'arrivee COMPLET (Reessayer) : un appel
+// par element, chacun avec son dossier et son nom.
+static int shell_pairs(FopKind sk, wchar_t **srcs, wchar_t **dsts, int n, HWND owner, MoveLog *log, int *skipped) {
+    int ok = 1;
+    for (int i = 0; i < n; i++) {
+        wchar_t dir[1024];
+        wcsncpy_s(dir, 1024, dsts[i], _TRUNCATE);
+        wchar_t *bs = wcsrchr(dir, L'\\');
+        if (!bs) { ok = 0; continue; }
+        *bs = 0;
+        const wchar_t *nm[1] = { dsts[i] + (bs + 1 - dir) };
+        const wchar_t *one[1] = { srcs[i] };
+        if (!shell_op_w(sk, one, 1, dir, NULL, nm, 0, owner, log, skipped)) ok = 0;
+    }
+    return ok;
+}
+
+static int fop_copy_run(FopJob *j, wchar_t **srcs, wchar_t **names, wchar_t **dsts, int n, int move,
+                        DWORD shell_extra, MoveLog *log, int *skipped, FopRunInfo *info) {
+    FopKind sk = move ? FOP_MOVE : FOP_COPY;
+    if (s_shell_copy) {
+        if (dsts) return shell_pairs(sk, srcs, dsts, n, j->owner, log, skipped);
+        return shell_op_w(sk, (const wchar_t *const *)srcs, n, j->wdest, NULL,
+                          (const wchar_t *const *)names, shell_extra, j->owner, log, skipped);
+    }
+    cp_begin(move, n, srcs[0], dsts ? dsts[0] : j->wdest);
+    CpCtx cc = { log, info };
+    CopyReq r;
+    memset(&r, 0, sizeof(r));
+    r.src = (const wchar_t *const *)srcs; r.names = (const wchar_t *const *)names;
+    r.dsts = (const wchar_t *const *)dsts; r.n = n;
+    r.dest = j->wdest; r.move = move; r.verify = s_copy_verify != 0; r.pr = &s_cp;
+    r.ctx = &cc; r.on_done = cp_on_done; r.on_fail = cp_on_fail; r.ask = cp_ask;
+    r.self_name = cp_self_name; r.recycle = cp_recycle;
+    CopyResult res;
+    CeStatus st = copyeng_run(&r, &res);
+    cp_end();
+    info->verified = res.verified;
+    switch (st) {
+        case CE_OK:
+            return res.failed == 0;
+        case CE_FALLBACK:
+            LOG("copie: confiee a Windows (%s), %d element(s)",
+                res.why == CEF_INSIDE ? "dossier dans lui-meme" : res.why == CEF_LINK ? "lien ou jonction" : "chemin", n);
+            if (dsts) return shell_pairs(sk, srcs, dsts, n, j->owner, log, skipped);
+            return shell_op_w(sk, (const wchar_t *const *)srcs, n, j->wdest, NULL,
+                              (const wchar_t *const *)names, shell_extra, j->owner, log, skipped);
+        case CE_DENIED:
+            LOG("copie: acces refuse sur \"%ls\", %d element(s) restant(s) confies a Windows", res.path, n - res.at);
+            if (dsts) return shell_pairs(sk, srcs + res.at, dsts + res.at, n - res.at, j->owner, log, skipped);
+            return shell_op_w(sk, (const wchar_t *const *)(srcs + res.at), n - res.at, j->wdest, NULL,
+                              names ? (const wchar_t *const *)(names + res.at) : NULL, shell_extra,
+                              j->owner, log, skipped);
+        case CE_CANCELED:
+            info->canceled = 1;
+            return 0;
+        case CE_ERROR:
+        default:
+            info->err = res.err;
+            if (WideCharToMultiByte(CP_UTF8, 0, res.path, -1, info->errpath, sizeof(info->errpath), NULL, NULL) <= 0)
+                info->errpath[0] = 0;
+            LOG("copie: arret sur \"%ls\" (erreur %lu)", res.path, (unsigned long)res.err);
+            return 0;
+    }
+}
+
+static int fop_paste_copy(FopJob *j, MoveLog *log, int *out_skipped, FopRunInfo *info) {
     size_t ddl = strlen(j->dest8);
     int has_sep = ddl > 0 && (j->dest8[ddl - 1] == '\\' || j->dest8[ddl - 1] == '/');
     int ok = 1, n = 0;
@@ -948,9 +1221,7 @@ static int fop_paste_copy(FopJob *j, MoveLog *log, int *out_skipped) {
     // Il ne change RIEN au nommage courant : c'est le notre qui s'applique, il n'a pas
     // l'occasion de s'exprimer. Reserve a CE chemin -- deplacer ou renommer sur un nom deja
     // pris doit continuer de poser la question.
-    if (n > 0 && !shell_op_w(FOP_COPY, (const wchar_t *const *)srcs, n, j->wdest, NULL,
-                             (const wchar_t *const *)names, FOF_RENAMEONCOLLISION, j->owner,
-                             log, out_skipped)) ok = 0;
+    if (n > 0 && !fop_copy_run(j, srcs, names, NULL, n, 0, FOF_RENAMEONCOLLISION, log, out_skipped, info)) ok = 0;
 
     for (int i = 0; i < n; i++) free(names[i]);
     // `ns.slot` peut etre nul (calloc rate) : nset_take le tolere deja en ne bloquant aucun
@@ -987,6 +1258,8 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
         // pour les copies : c'est de la que l'annulation tire les chemins d'arrivee, noms
         // resolus par le shell compris.
         MoveLog mlog = { NULL, 0, 0 };
+        FopRunInfo info;
+        memset(&info, 0, sizeof(info));
         switch (j->kind) {
             case FOPJ_DELETE:
                 ok = shell_op_w(FOP_DELETE, (const wchar_t *const *)j->src, j->count, NULL, NULL, NULL, 0, j->owner, &mlog, &skipped);
@@ -1001,14 +1274,13 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
                 ok = fop_bin_empty(j);
                 break;
             case FOPJ_COPY:
-                ok = shell_op_w(FOP_COPY, (const wchar_t *const *)j->src, j->count, j->wdest, NULL, NULL, 0, j->owner, &mlog, &skipped);
+                ok = fop_copy_run(j, j->src, NULL, j->dsts, j->count, 0, 0, &mlog, &skipped, &info);
                 break;
             case FOPJ_MOVE:
-                ok = shell_op_w(FOP_MOVE, (const wchar_t *const *)j->src, j->count, j->wdest, NULL,
-                                (const wchar_t *const *)j->names, 0, j->owner, &mlog, &skipped);
+                ok = fop_copy_run(j, j->src, j->names, j->dsts, j->count, 1, 0, &mlog, &skipped, &info);
                 break;
             case FOPJ_PASTE_COPY:
-                ok = fop_paste_copy(j, &mlog, &skipped);
+                ok = fop_paste_copy(j, &mlog, &skipped, &info);
                 break;
             case FOPJ_DELETE_PERM:
                 // Rien a journaliser : il n'y a plus rien a ramener. `mlog` reste vide, donc
@@ -1039,8 +1311,15 @@ static DWORD WINAPI fop_worker(LPVOID arg) {
             d->moves = mlog.v;  d->moves_n = mlog.n;
             mlog.v   = NULL;    mlog.n = 0;     // idem : le journal part avec le resultat
             d->zip   = j->zip;  j->zip = NULL;  // idem : le travail d'archive revient a l'appelant
+            d->canceled = info.canceled;
+            d->err      = info.err;
+            snprintf(d->errpath, sizeof(d->errpath), "%s", info.errpath);
+            d->fails    = info.fails;   d->fails_n = info.fails_n;   // possession transferee
+            info.fails  = NULL;
+            d->verified = info.verified;
         }
         free(mlog.v);   // sans resultat a porter, le journal n'a plus de destinataire
+        free(info.fails);
 
         EnterCriticalSection(&g_fop_lock);
         g_fop_inflight = 0;
@@ -1301,6 +1580,38 @@ void fileops_move_named(const char *const *paths, const char *const *names, int 
     }
     if (n <= 0) { free(w); free(nm); return; }
     fop_submit(FOPJ_MOVE, w, nm, n, dest_dir, owner, ctx, NULL, 0);
+}
+
+// Reessayer : chaque element vise par son chemin d'arrivee complet. Un seul travail, en file.
+void fileops_copy_retry(const struct FopFail *f, int n, int move, HWND owner, const FopCtx *ctx) {
+    if (n <= 0 || !f) return;
+    FopJob *j = (FopJob *)calloc(1, sizeof(FopJob));
+    wchar_t **src = (wchar_t **)calloc((size_t)n, sizeof(wchar_t *));
+    wchar_t **dst = (wchar_t **)calloc((size_t)n, sizeof(wchar_t *));
+    if (!j || !src || !dst) { free(j); free(src); free(dst); return; }
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        int ns = MultiByteToWideChar(CP_UTF8, 0, f[i].src, -1, NULL, 0);
+        int nd = MultiByteToWideChar(CP_UTF8, 0, f[i].dst, -1, NULL, 0);
+        if (ns <= 0 || nd <= 0) continue;
+        src[k] = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)ns);
+        dst[k] = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)nd);
+        if (!src[k] || !dst[k]) { free(src[k]); free(dst[k]); src[k] = dst[k] = NULL; continue; }
+        MultiByteToWideChar(CP_UTF8, 0, f[i].src, -1, src[k], ns);
+        MultiByteToWideChar(CP_UTF8, 0, f[i].dst, -1, dst[k], nd);
+        k++;
+    }
+    if (k == 0) { free(j); free(src); free(dst); return; }
+    j->kind = move ? FOPJ_MOVE : FOPJ_COPY;
+    j->src = src; j->dsts = dst; j->count = k;
+    j->owner = owner;
+    if (ctx) j->ctx = *ctx;
+    if (owner) g_fop_wake = owner;
+    EnterCriticalSection(&g_fop_lock);
+    if (g_fop_tail) g_fop_tail->next = j; else g_fop_head = j;
+    g_fop_tail = j;
+    LeaveCriticalSection(&g_fop_lock);
+    WakeConditionVariable(&g_fop_cv);
 }
 
 void fileops_copy_move(const char *const *paths, int count, const char *dest_dir, int move,
