@@ -39,9 +39,11 @@ extern const ScrollStyle SCROLL_CARD;
 typedef struct ScrollView {
     float *off;                   // decalage (px), possede par l'application
     float  x, y, w, h;            // zone visible ; la barre est contre son bord droit
-    float  content;               // hauteur du contenu
+    float  content;               // longueur du contenu le long de l'axe
     int    has_bar;               // le contenu deborde : barre affichee, gouttiere reservee
-    float  bar_x, thumb_y, thumb_h;
+    int    horiz;                 // 1 = defilement HORIZONTAL (scroll_layout_h) : barre en bas
+    float  bar_x, bar_y;          // abscisse de la barre verticale ; ordonnee de l'horizontale
+    float  thumb_y, thumb_h;      // curseur LE LONG DE L'AXE : y/hauteur, ou x/largeur si horiz
     int    hot;                   // survol (ou glisser) : curseur allume
     float  grab;                  // prise dans le curseur au debut du glisser
 } ScrollView;
@@ -49,6 +51,10 @@ typedef struct ScrollView {
 // Pose la zone et la hauteur du contenu, borne *off dans [0, contenu - zone], place la barre.
 void  scroll_layout(ScrollView *s, const ScrollStyle *st, float *off,
                     float x, float y, float w, float h, float content_h);
+// La meme, a l'HORIZONTALE : la barre court le long du bord BAS de la zone, et l'appelant lui
+// reserve scroll_gutter en hauteur (la prise deborde vers le contenu, comme hit_left a droite).
+void  scroll_layout_h(ScrollView *s, const ScrollStyle *st, float *off,
+                      float x, float y, float w, float h, float content_w);
 // Glisser en cours (le decalage suit la souris), ou clic sur la barre : sur le curseur, le
 // glisser commence ; sur la piste, une page vers le clic. Renvoie 1 si le clic a ete pris
 // (g_click remis a 0 : le contenu dessous ne le recoit pas).

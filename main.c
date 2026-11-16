@@ -1113,6 +1113,15 @@ static ScrollView g_tfpop_sv;              // barre du popup de filtre par type 
 static ScrollView g_grepop_sv;             // barre des resultats de la recherche de contenu
 static ScrollView g_grepop_pv_sv;          // barre de son apercu
 static float      g_grepop_pv_scroll;      // defilement de l'apercu (px)
+// Defilement HORIZONTAL de l'apercu : les lignes longues ne sont plus coupees au bord. La marge
+// des numeros reste fixe ; seul le texte glisse.
+static ScrollView g_grepop_pv_hsv;
+static float      g_grepop_pv_hscroll;     // decalage (px)
+static float      g_grepop_pv_wseen;       // plus large ligne VUE (mesuree) : complete l'estimation
+static int        g_grepop_pv_wgen = -1;   // ... pour ce fichier (cf. grepop_preview_gen)
+// Caler la vue sur une plage : 1 = la premiere correspondance de la ligne (nouveau resultat),
+// 2 = la plage (ligne, c0, c1) donnee (occurrence Ctrl+F). Resolu a la frame, largeurs connues.
+static int        g_grepop_pv_hrev, g_grepop_pv_hrev_l, g_grepop_pv_hrev_c0, g_grepop_pv_hrev_c1;
 static int        g_grepop_pv_sel = -1, g_grepop_pv_line = -1;   // la correspondance sur laquelle il est cale
 static float      g_grepop_pv_y, g_grepop_pv_h;                  // rect de l'apercu (molette)
 static int        g_grepop_split_drag;     // separateur liste / apercu saisi
@@ -2238,8 +2247,13 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                         g_grepop_reveal = 1;
                     }
                 }
-                else if (inx && wp.y >= (int)g_grepop_pv_y && wp.y < (int)(g_grepop_pv_y + g_grepop_pv_h))
-                    scroll_wheel(&g_grepop_pv_sv, delta, g_font.line_height * 3.0f);
+                else if (inx && wp.y >= (int)g_grepop_pv_y && wp.y < (int)(g_grepop_pv_y + g_grepop_pv_h)) {
+                    // Maj + molette : a l'horizontale, comme dans un editeur.
+                    if (GET_KEYSTATE_WPARAM(wparam) & MK_SHIFT)
+                        scroll_wheel(&g_grepop_pv_hsv, delta, g_font.line_height * 3.0f);
+                    else
+                        scroll_wheel(&g_grepop_pv_sv, delta, g_font.line_height * 3.0f);
+                }
                 g_dirty = 1;
                 if (g_ready) render_frame(hwnd);
                 return 0;
@@ -2888,6 +2902,18 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             return TRUE;   // convention WM_XBUTTONDOWN : TRUE = traite
         }
         case WM_MOUSEHWHEEL: {   // molette inclinee : geste attribuable, comme les boutons lateraux
+            // Sauf sur l'apercu de la recherche dans le contenu : la, elle fait ce qu'on attend
+            // d'elle dans un texte -- defiler a l'horizontale, cran par cran (vers la droite = > 0).
+            if (g_grepop_open) {
+                POINT wp = { (short)LOWORD(lparam), (short)HIWORD(lparam) };
+                ScreenToClient(hwnd, &wp);
+                if (wp.x >= (int)g_grepop_x && wp.x < (int)(g_grepop_x + g_grepop_w) &&
+                    wp.y >= (int)g_grepop_pv_y && wp.y < (int)(g_grepop_pv_y + g_grepop_pv_h)) {
+                    scroll_wheel(&g_grepop_pv_hsv, -GET_WHEEL_DELTA_WPARAM(wparam), g_font.line_height * 3.0f);
+                    if (g_ready) render_frame(hwnd);
+                    return 0;
+                }
+            }
             // Tant que la molette reste inclinee, le pilote envoie une RAFALE de crans : on cumule
             // jusqu'a un cran plein, puis on ignore la suite tant qu'elle continue sans pause --
             // une inclinaison = une commande, pas une par cran.
@@ -7066,7 +7092,7 @@ static int grepop_field(const Theme *th, EditField *ef, char *buf, const char *h
 // Largeur d'un PREFIXE en chasse fixe (les extraits et l'apercu sont dans cette face : du texte
 // qu'on lit en colonnes, et dont les correspondances doivent s'aligner sous les yeux).
 static float mono_prefix_width(const char *s, int n) {
-    char tmp[1032];
+    char tmp[GREP_PV_LINE + 8];
     if (n < 0) n = 0;
     if (n > (int)sizeof(tmp) - 1) n = (int)sizeof(tmp) - 1;
     memcpy(tmp, s, (size_t)n); tmp[n] = 0;
@@ -7081,34 +7107,52 @@ static const Color GREP_HL_FG = { 0.11f, 0.10f, 0.07f, 1.0f };
 
 typedef struct { int lo, hi; } HlRange;
 
-// Emet s[a, b) en chasse fixe a son abscisse dans la ligne (la largeur du prefixe la donne).
-static int emit_mono_seg(const char *s, int a, int b, float x, float y, Color c,
-                         float cx, float cy, float cw, float ch) {
-    char seg[1032];
+// Largeur de s[a, b) en chasse fixe.
+static float mono_seg_width(const char *s, int a, int b) {
+    char seg[GREP_PV_LINE + 8];
     int n = b - a;
+    if (n <= 0) return 0.0f;
+    if (n > (int)sizeof(seg) - 1) n = (int)sizeof(seg) - 1;
+    memcpy(seg, s + a, (size_t)n); seg[n] = 0;
+    return font_text_width_mono(&g_font, seg);
+}
+
+// Emet s[a, b) en chasse fixe a l'abscisse `x` (celle de s[a]) et en rend la largeur dans *w.
+static int emit_mono_seg(const char *s, int a, int b, float x, float y, Color c,
+                         float cx, float cy, float cw, float ch, float *w) {
+    char seg[GREP_PV_LINE + 8];
+    int n = b - a;
+    *w = 0.0f;
     if (n <= 0) return 0;
     if (n > (int)sizeof(seg) - 1) n = (int)sizeof(seg) - 1;
     memcpy(seg, s + a, (size_t)n); seg[n] = 0;
-    return font_emit_text_mono(&g_frame_arena, &g_font, seg, x + mono_prefix_width(s, a), y, COL(c), cx, cy, cw, ch);
+    *w = font_text_width_mono(&g_font, seg);
+    if (x > cx + cw || x + *w < cx) return 0;   // tout entier hors du clip : rien a emettre
+    return font_emit_text_mono(&g_frame_arena, &g_font, seg, x, y, COL(c), cx, cy, cw, ch);
 }
 
 // Une ligne en chasse fixe dont les plages `r` (octets, croissantes, disjointes) sont surlignees :
 // le fond sur la bande [bandy, bandy + bandh), puis le texte par morceaux, fonce sur le jaune.
 static int emit_hl_mono(const char *s, float x, float y, float bandy, float bandh, Color fg,
                         const HlRange *r, int nr, float cx, float cy, float cw, float ch) {
+    // L'abscisse avance morceau par morceau : remesurer le prefixe a chaque morceau coutait la
+    // longueur de la ligne PAR morceau, et une ligne d'apercu fait jusqu'a GREP_PV_LINE.
     int count = 0, len = (int)strlen(s), pos = 0;
+    float px = x, w;
     for (int k = 0; k <= nr; k++) {
         int lo = k < nr ? r[k].lo : len, hi = k < nr ? r[k].hi : len;
         if (lo < pos) lo = pos;
         if (lo > len) lo = len;
         if (hi > len) hi = len;
         if (hi < lo)  hi = lo;
-        count += emit_mono_seg(s, pos, lo, x, y, fg, cx, cy, cw, ch);
-        if (hi > lo) {
-            float x0 = x + mono_prefix_width(s, lo), x1 = x + mono_prefix_width(s, hi);
-            count += push_rect(&g_frame_arena, x0 - 1.0f, bandy, x1 - x0 + 2.0f, bandh, COL(GREP_HL_BG),
+        count += emit_mono_seg(s, pos, lo, px, y, fg, cx, cy, cw, ch, &w);
+        px += w;
+        if (hi > lo) {   // le fond jaune d'abord, le texte par-dessus
+            float hw = mono_seg_width(s, lo, hi);
+            count += push_rect(&g_frame_arena, px - 1.0f, bandy, hw + 2.0f, bandh, COL(GREP_HL_BG),
                                2.0f * g_dpi_scale, cx, cy, cw, ch);
-            count += emit_mono_seg(s, lo, hi, x, y, GREP_HL_FG, cx, cy, cw, ch);
+            count += emit_mono_seg(s, lo, hi, px, y, GREP_HL_FG, cx, cy, cw, ch, &w);
+            px += w;
         }
         pos = hi;
     }
@@ -7150,7 +7194,7 @@ static void grepop_ps_copy(HWND hwnd) {
 static void grepop_ps_select_all(void) {
     int nl = grepop_preview_nlines();
     if (nl <= 0) return;
-    char b[1024];
+    char b[GREP_PV_LINE];
     g_grepop_ps_on = 1;
     g_grepop_ps_l0 = 1;  g_grepop_ps_c0 = 0;
     g_grepop_ps_l1 = nl; g_grepop_ps_c1 = grepop_preview_line(nl, b, sizeof(b));
@@ -7161,7 +7205,7 @@ static void grepop_ps_select_all(void) {
 static void grepop_pf_show(void) {
     int l0, c0, l1, c1;
     if (grepop_ps_range(&l0, &c0, &l1, &c1) && l0 == l1) {
-        char b[1024];
+        char b[GREP_PV_LINE];
         int ln = grepop_preview_line(l0, b, sizeof(b));
         if (c1 > ln) c1 = ln;
         int k = c1 - c0;
@@ -7708,6 +7752,8 @@ static int draw_grepop(const Theme *th, int w, int h) {
             g_grepop_pv_sel = g_grepop_sel; g_grepop_pv_line = ht->line;
             g_grepop_pv_scroll = ctop + (float)(ht->line - 1) * pvlh - (pvh - pvlh) * 0.5f;
             if (g_grepop_pv_scroll < 0.0f) g_grepop_pv_scroll = 0.0f;
+            g_grepop_pv_hscroll = 0.0f;   // depuis le debut de ligne, puis cale sur le mot trouve
+            g_grepop_pv_hrev = 1; g_grepop_pv_hrev_l = ht->line;
             g_grepop_ps_on = 0; g_grepop_ps_drag = 0;   // une autre ligne, peut-etre un autre fichier
         }
         // --- RECHERCHE DANS LE FICHIER (Ctrl+F). Les occurrences se refont quand la requete ou
@@ -7744,6 +7790,8 @@ static int draw_grepop(const Theme *th, int w, int h) {
                 g_grepop_pf_cur = c;
                 g_grepop_ps_on = 1; g_grepop_ps_drag = 0;   // l'occurrence courante = la selection
                 g_grepop_ps_l0 = g_grepop_ps_l1 = fm->line; g_grepop_ps_c0 = fm->c0; g_grepop_ps_c1 = fm->c1;
+                g_grepop_pv_hrev = 2; g_grepop_pv_hrev_l = fm->line;
+                g_grepop_pv_hrev_c0 = fm->c0; g_grepop_pv_hrev_c1 = fm->c1;
                 float ly = ctop + (float)(fm->line - 1) * pvlh;
                 if (ly < g_grepop_pv_scroll || ly + pvlh > g_grepop_pv_scroll + pvh) {
                     g_grepop_pv_scroll = ly - (pvh - pvlh) * 0.5f;
@@ -7753,16 +7801,70 @@ static int draw_grepop(const Theme *th, int w, int h) {
             }
         }
         g_grepop_pf_go = 0;
-        scroll_layout(&g_grepop_pv_sv, &SCROLL_CARD, &g_grepop_pv_scroll, pvx, pvy, pvw, pvh, (float)nl * pvlh + 2.0f * ctop);
-        scroll_input(&g_grepop_pv_sv, &SCROLL_CARD);
-        count += scroll_draw(&g_frame_arena, th, &SCROLL_CARD, &g_grepop_pv_sv, 1.0f, pvx, pvy, pvw, pvh, NULL);
-        float cw = pvw - (g_grepop_pv_sv.has_bar ? scroll_gutter(&SCROLL_CARD) : 0.0f);
         char numbuf[16]; snprintf(numbuf, sizeof(numbuf), "%d", nl);
         float gut = font_text_width(&g_font, numbuf) + 22.0f * dpi;
+        // DEUX AXES. La barre horizontale court sous le TEXTE seulement : la marge des numeros ne
+        // defile pas. Chaque barre prend sa gouttiere a l'autre -- on pose la verticale, puis
+        // l'horizontale sur la largeur qui reste ; si celle-ci apparait, la verticale se refait
+        // sur la hauteur qui reste (et l'horizontale avec, si la verticale apparait a son tour).
+        // La largeur du contenu : la plus longue ligne du fichier en caracteres (calculee au
+        // chargement) fois la chasse ; un caractere que la face fixe n'a pas prend son glyphe de
+        // texte, d'une autre largeur -- les lignes VUES, mesurees, completent l'estimation.
+        if (grepop_preview_gen() != g_grepop_pv_wgen) { g_grepop_pv_wgen = grepop_preview_gen(); g_grepop_pv_wseen = 0.0f; }
+        float adv = font_text_width_mono(&g_font, "0");
+        float hcontent = (float)grepop_preview_maxcols() * adv;
+        if (g_grepop_pv_wseen > hcontent) hcontent = g_grepop_pv_wseen;
+        hcontent += 24.0f * dpi;   // de l'air apres le dernier caractere (et le "..." d'une ligne coupee)
+        float vh = pvh, cw = pvw, tx = 0.0f, tw = 0.0f;
+        for (int pass = 0; pass < 2; pass++) {
+            scroll_layout(&g_grepop_pv_sv, &SCROLL_CARD, &g_grepop_pv_scroll, pvx, pvy, pvw, vh, (float)nl * pvlh + 2.0f * ctop);
+            cw = pvw - (g_grepop_pv_sv.has_bar ? scroll_gutter(&SCROLL_CARD) : 0.0f);
+            tx = pvx + gut + 10.0f * dpi; tw = pvx + cw - tx - 4.0f * dpi;
+            if (g_grepop_pv_hrev && pass == 0) {   // caler la vue sur la plage demandee
+                char rb[GREP_PV_LINE];
+                int rn = grepop_preview_line(g_grepop_pv_hrev_l, rb, sizeof(rb));
+                int c0 = g_grepop_pv_hrev_c0, c1 = g_grepop_pv_hrev_c1;
+                if (g_grepop_pv_hrev == 1) {   // la premiere correspondance de la recherche sur la ligne
+                    c0 = c1 = -1;
+                    if (rn > 0 && g_grepop_needle.len > 0) {
+                        GrepHit rh[1]; GrepStats rst;
+                        if (grep_buffer(rb, (size_t)rn, &g_grepop_needle, rh, 1, &rst) > 0) {
+                            c0 = rh[0].base + rh[0].lo; c1 = rh[0].base + rh[0].hi;
+                        }
+                    }
+                    // Pas dans ce qu'on garde de la ligne : il est AU-DELA de la coupure. On montre
+                    // la fin, et le "..." qui dit que la ligne continue.
+                    if (c0 < 0 && grepop_preview_line_cut(g_grepop_pv_hrev_l)) {
+                        float endx = mono_prefix_width(rb, rn) + 24.0f * dpi - tw;
+                        if (endx > g_grepop_pv_hscroll) g_grepop_pv_hscroll = endx;
+                    }
+                }
+                if (c0 >= 0) {
+                    if (c0 > rn) c0 = rn;
+                    if (c1 > rn) c1 = rn;
+                    float x0 = mono_prefix_width(rb, c0), x1 = mono_prefix_width(rb, c1);
+                    // Deja entierement visible : on ne bouge pas. Sinon le mot vient au quart
+                    // gauche, avec du contexte avant lui.
+                    if (x0 < g_grepop_pv_hscroll || x1 > g_grepop_pv_hscroll + tw) {
+                        g_grepop_pv_hscroll = x1 - x0 > tw * 0.75f ? x0 - 8.0f * dpi : x0 - tw * 0.25f;
+                        if (g_grepop_pv_hscroll < 0.0f) g_grepop_pv_hscroll = 0.0f;
+                    }
+                }
+                g_grepop_pv_hrev = 0;
+            }
+            scroll_layout_h(&g_grepop_pv_hsv, &SCROLL_CARD, &g_grepop_pv_hscroll, tx, pvy, tw, pvh, hcontent);
+            float nvh = pvh - (g_grepop_pv_hsv.has_bar ? scroll_gutter(&SCROLL_CARD) : 0.0f);
+            if (nvh == vh) break;
+            vh = nvh;
+        }
+        scroll_input(&g_grepop_pv_sv, &SCROLL_CARD);
+        scroll_input(&g_grepop_pv_hsv, &SCROLL_CARD);
+        count += scroll_draw(&g_frame_arena, th, &SCROLL_CARD, &g_grepop_pv_sv, 1.0f, pvx, pvy, pvw, pvh, NULL);
+        count += scroll_draw(&g_frame_arena, th, &SCROLL_CARD, &g_grepop_pv_hsv, 1.0f, pvx, pvy, pvw, pvh, NULL);
         // La marge des numeros se separe du texte par un filet : c'est ce qui fait lire les
         // numeros comme des reperes et non comme le debut de chaque ligne.
         count += push_rect(&g_frame_arena, pvx + gut, pvy, 1.0f, pvh, COL(th->separator), 0, pvx, pvy, pvw, pvh);
-        float tx = pvx + gut + 10.0f * dpi, tw = pvx + cw - tx - 4.0f * dpi;
+        float txs = tx - g_grepop_pv_hscroll;   // origine du TEXTE, decalee ; le clip reste [tx, tx + tw)
         // La barre de recherche, en haut a droite du texte : loupe, champ, compte, precedente,
         // suivante, fermer.
         float fbh = lh + 12.0f * dpi, fbw = 420.0f * dpi, fbx = 0.0f, fby = pvy + 6.0f * dpi;
@@ -7796,7 +7898,7 @@ static int draw_grepop(const Theme *th, int w, int h) {
         int hov_line = 0;   // la ligne survolee : grisee comme celle qu'on a trouvee
         {   float ax = pvx + gut + 1.0f, aw = pvx + cw - ax;
             int smx = g_mouse_x, smy = g_mouse_y;
-            int over = !over_pf && smx >= (int)ax && smx < (int)(ax + aw) && smy >= (int)pvy && smy < (int)(pvy + pvh);
+            int over = !over_pf && smx >= (int)ax && smx < (int)(ax + aw) && smy >= (int)pvy && smy < (int)(pvy + vh);
             if (over) {
                 float hr = (float)smy - pvy - ctop + g_grepop_pv_scroll;
                 if (hr >= 0.0f && (int)(hr / pvlh) < nl) hov_line = (int)(hr / pvlh) + 1;
@@ -7807,15 +7909,21 @@ static int draw_grepop(const Theme *th, int w, int h) {
             if (want) {
                 if (g_grepop_ps_drag) {   // la vue suit le glisser au-dela des bords
                     if (smy < (int)pvy)              { g_grepop_pv_scroll -= pvlh * 0.5f; g_dirty = 1; }
-                    else if (smy >= (int)(pvy + pvh)) { g_grepop_pv_scroll += pvlh * 0.5f; g_dirty = 1; }
+                    else if (smy >= (int)(pvy + vh))  { g_grepop_pv_scroll += pvlh * 0.5f; g_dirty = 1; }
                     if (g_grepop_pv_scroll < 0.0f) g_grepop_pv_scroll = 0.0f;
+                    float hmax = hcontent - tw;   // ... et a gauche / a droite, deux caracteres par frame
+                    if (smx < (int)tx)                     { g_grepop_pv_hscroll -= adv * 2.0f; g_dirty = 1; }
+                    else if (smx >= (int)(tx + tw) && hmax > 0.0f) { g_grepop_pv_hscroll += adv * 2.0f; g_dirty = 1; }
+                    if (g_grepop_pv_hscroll > hmax) g_grepop_pv_hscroll = hmax;
+                    if (g_grepop_pv_hscroll < 0.0f) g_grepop_pv_hscroll = 0.0f;
+                    txs = tx - g_grepop_pv_hscroll;
                 }
                 float rel = (float)smy - pvy - ctop + g_grepop_pv_scroll;
                 int hl, hc;
-                char hb[1024]; hb[0] = 0;
+                char hb[GREP_PV_LINE]; hb[0] = 0;
                 if (rel < 0.0f)               { hl = 1; hc = 0; }
                 else if ((int)(rel / pvlh) >= nl) { hl = nl; hc = grepop_preview_line(nl, hb, sizeof(hb)); }
-                else { hl = (int)(rel / pvlh) + 1; grepop_preview_line(hl, hb, sizeof(hb)); hc = mono_col_at(hb, (float)smx - tx); }
+                else { hl = (int)(rel / pvlh) + 1; grepop_preview_line(hl, hb, sizeof(hb)); hc = mono_col_at(hb, (float)smx - txs); }
                 if (g_click || g_dblclick) {
                     g_grepop_focus = 2;   // le clavier va a l'apercu : Ctrl+C, Ctrl+A
                     if (g_grepop_nclick >= 3 && !g_dblclick) {   // la ligne, fin de ligne comprise
@@ -7853,18 +7961,20 @@ static int draw_grepop(const Theme *th, int w, int h) {
         for (int k = firstl; k < nl; k++) {
             int line = k + 1;
             float y = pvy + ctop + (float)k * pvlh - g_grepop_pv_scroll;
-            if (y > pvy + pvh) break;
+            if (y > pvy + vh) break;
             if (y + pvlh < pvy) continue;
-            char lbuf[1024];
+            char lbuf[GREP_PV_LINE];
             int ln = grepop_preview_line(line, lbuf, sizeof(lbuf));
+            float tlw = mono_prefix_width(lbuf, ln);
+            if (tlw > g_grepop_pv_wseen) { g_grepop_pv_wseen = tlw; g_dirty = 1; }   // la barre se refera
             if (line == ht->line || line == hov_line) {
                 Color mc = th->text; mc.a = 0.07f;   // neutre : le jaune et l'accent disent deja autre chose
-                count += push_rect(&g_frame_arena, pvx, y, cw, pvlh, COL(mc), 0, pvx, pvy, cw, pvh);
+                count += push_rect(&g_frame_arena, pvx, y, cw, pvlh, COL(mc), 0, pvx, pvy, cw, vh);
             }
-            if (line == hov_line && !g_grepop_ps_drag) {   // I-beam sur le texte, fleche au-dela
-                float tlw = mono_prefix_width(lbuf, ln);
-                if (ln > 0 && g_mouse_x >= (int)tx && g_mouse_x < (int)(tx + tlw)) {
-                    ui_modal_field(tx, y, tlw, pvlh);
+            if (line == hov_line && !g_grepop_ps_drag) {   // I-beam sur le texte (sa partie visible), fleche au-dela
+                float ix0 = txs > tx ? txs : tx, ix1 = txs + tlw < tx + tw ? txs + tlw : tx + tw;
+                if (ln > 0 && ix1 > ix0 && g_mouse_x >= (int)ix0 && g_mouse_x < (int)ix1) {
+                    ui_modal_field(ix0, y, ix1 - ix0, pvlh);
                     g_hover_text = 1;
                 }
             }
@@ -7873,25 +7983,25 @@ static int draw_grepop(const Theme *th, int w, int h) {
                 while (a0 < b0) { int mid = (a0 + b0) / 2; if (g_grepop_pf_m[mid].line < line) a0 = mid + 1; else b0 = mid; }
                 Color oc = th->text; oc.a = 0.16f;
                 for (int m = a0; m < g_grepop_pf_n && g_grepop_pf_m[m].line == line; m++) {
-                    float x0 = tx + mono_prefix_width(lbuf, g_grepop_pf_m[m].c0);
-                    float x1 = tx + mono_prefix_width(lbuf, g_grepop_pf_m[m].c1);
+                    float x0 = txs + mono_prefix_width(lbuf, g_grepop_pf_m[m].c0);
+                    float x1 = txs + mono_prefix_width(lbuf, g_grepop_pf_m[m].c1);
                     if (m != g_grepop_pf_cur && x1 > x0)
-                        count += push_rect(&g_frame_arena, x0, y, x1 - x0, pvlh, COL(oc), 0, tx, pvy, tw, pvh);
+                        count += push_rect(&g_frame_arena, x0, y, x1 - x0, pvlh, COL(oc), 0, tx, pvy, tw, vh);
                 }
             }
             if (has_sel && line >= sl0 && line <= sl1) {
                 int a = line == sl0 ? sc0 : 0, b = line == sl1 ? sc1 : ln;
                 if (a > ln) a = ln;
                 if (b > ln) b = ln;
-                float x0 = tx + mono_prefix_width(lbuf, a), x1 = tx + mono_prefix_width(lbuf, b);
+                float x0 = txs + mono_prefix_width(lbuf, a), x1 = txs + mono_prefix_width(lbuf, b);
                 if (line < sl1) x1 += 6.0f * dpi;   // la fin de ligne fait partie de la selection
                 if (x1 > x0)
-                    count += push_rect(&g_frame_arena, x0, y, x1 - x0, pvlh, COL(selc), 0, tx, pvy, tw, pvh);
+                    count += push_rect(&g_frame_arena, x0, y, x1 - x0, pvlh, COL(selc), 0, tx, pvy, tw, vh);
             }
             snprintf(numbuf, sizeof(numbuf), "%d", line);
             float nw = font_text_width(&g_font, numbuf);
             count += font_emit_text(&g_frame_arena, &g_font, numbuf, pvx + gut - nw - 10.0f * dpi, y + (pvlh - lh) * 0.5f,
-                                    COL(line == ht->line ? th->text_dim : th->text_faint), pvx, pvy, pvw, pvh);
+                                    COL(line == ht->line ? th->text_dim : th->text_faint), pvx, pvy, pvw, vh);
             HlRange rr[16]; int nr = 0;
             if (ln > 0 && g_grepop_needle.len > 0) {
                 GrepStats st;
@@ -7902,8 +8012,13 @@ static int draw_grepop(const Theme *th, int w, int h) {
                     rr[nr].lo = lo; rr[nr].hi = hi; nr++;
                 }
             }
-            count += emit_hl_mono(lbuf, tx, y + (pvlh - lh) * 0.5f, y + 1.0f * dpi, pvlh - 2.0f * dpi, th->text,
-                                  rr, nr, tx, pvy, tw, pvh);
+            count += emit_hl_mono(lbuf, txs, y + (pvlh - lh) * 0.5f, y + 1.0f * dpi, pvlh - 2.0f * dpi, th->text,
+                                  rr, nr, tx, pvy, tw, vh);
+            // Ligne plus longue que ce que l'apercu en garde : on le DIT, plutot que de laisser
+            // croire que le fichier s'arrete la.
+            if (ln > 0 && grepop_preview_line_cut(line))
+                count += font_emit_text(&g_frame_arena, &g_font, "\xE2\x80\xA6", txs + tlw + 4.0f * dpi, y + (pvlh - lh) * 0.5f,
+                                        COL(th->text_faint), tx, pvy, tw, vh);
         }
         if (g_grepop_pf_open) {
             count += push_card(&g_frame_arena, th, &CARD_POPUP, fbx, fby, fbw, fbh, gbg, 1.0f, pvx, pvy, pvw, pvh);

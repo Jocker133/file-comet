@@ -446,14 +446,35 @@ static char  *s_pv_text;
 static size_t s_pv_len;
 static int   *s_pv_lines, s_pv_nlines;
 static int    s_pv_ok;
+static int    s_pv_maxcols;   // cf. grepop_preview_maxcols
 
 static int s_pv_gen = 0;   // cf. grepop_preview_gen
 
 static void preview_drop(void) {
     free(s_pv_text); s_pv_text = NULL; s_pv_len = 0;
     free(s_pv_lines); s_pv_lines = NULL; s_pv_nlines = 0;
-    s_pv_path[0] = 0; s_pv_ok = 0;
+    s_pv_path[0] = 0; s_pv_ok = 0; s_pv_maxcols = 0;
     s_pv_gen++;
+}
+
+// Ce que grepop_preview_line ferait de la ligne, sans la copier : son nombre de CARACTERES
+// affiches (tabulation = 4 espaces, CR ignores) dans la limite de GREP_PV_LINE, et si elle
+// la depasse (*cut).
+static int pv_line_cols(int line, int *cut) {
+    int a = s_pv_lines[line - 1];
+    int b = (line < s_pv_nlines) ? s_pv_lines[line] - 1 : (int)s_pv_len;
+    int w = 0, cols = 0, k = a;
+    *cut = 0;
+    for (; k < b; k++) {
+        unsigned char c = (unsigned char)s_pv_text[k];
+        if (c == '\r') continue;
+        int add = c == '\t' ? 4 : 1;
+        if (w + add > GREP_PV_LINE - 1) { *cut = 1; break; }
+        w += add;
+        if (c == '\t') cols += 4;
+        else if ((c & 0xC0) != 0x80) cols++;   // un octet de suite UTF-8 ne fait pas un caractere
+    }
+    return cols;
 }
 
 int grepop_preview_load(int i) {
@@ -481,9 +502,22 @@ int grepop_preview_load(int i) {
         s_pv_lines[n++] = (int)k + 1;
     }
     s_pv_nlines = n;
+    s_pv_maxcols = 0;
+    for (int line = 1; line <= n; line++) {
+        int cut, c = pv_line_cols(line, &cut);
+        if (c > s_pv_maxcols) s_pv_maxcols = c;
+    }
     s_pv_ok = 1;
     s_pv_gen++;
     return 1;
+}
+
+int grepop_preview_maxcols(void) { return s_pv_ok ? s_pv_maxcols : 0; }
+int grepop_preview_line_cut(int line) {
+    if (!s_pv_ok || line < 1 || line > s_pv_nlines) return 0;
+    int cut;
+    pv_line_cols(line, &cut);
+    return cut;
 }
 
 int grepop_preview_nlines(void) { return s_pv_ok ? s_pv_nlines : 0; }
@@ -493,7 +527,7 @@ int grepop_preview_find(const GrepNeedle *q, GrepPvMatch *out, int cap) {
     int total = 0, nl = grepop_preview_nlines();
     if (!q || q->len <= 0) return 0;
     for (int line = 1; line <= nl; line++) {
-        char buf[1024];
+        char buf[GREP_PV_LINE];
         GrepHit h[32];
         GrepStats st;
         int ln = grepop_preview_line(line, buf, sizeof(buf));

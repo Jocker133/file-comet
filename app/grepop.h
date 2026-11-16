@@ -141,6 +141,14 @@ int  grepop_preview_load(int i);
 int  grepop_preview_nlines(void);
 // Copie la ligne `line` (a partir de 1), tabulations converties, CR/LF retires ; rend sa longueur.
 int  grepop_preview_line(int line, char *out, int cap);
+// Tampon d'une ligne d'apercu (octets d'affichage, zero final compris). Au-dela, la ligne est
+// COUPEE : un fichier minifie peut tenir en une ligne de plusieurs Mo, qu'on ne dessine pas.
+#define GREP_PV_LINE 4096
+// La plus longue ligne du fichier, en CARACTERES (tabulation = 4), bornee a GREP_PV_LINE :
+// la largeur que le defilement horizontal doit pouvoir atteindre. Calculee au chargement.
+int  grepop_preview_maxcols(void);
+// 1 si la ligne `line` depasse GREP_PV_LINE (l'apercu en montre le debut, suivi de "...").
+int  grepop_preview_line_cut(int line);
 // Le texte BRUT du fichier entre (l0, c0) et (l1, c1) -- lignes a partir de 1, colonnes
 // d'affichage de grepop_preview_line --, tabulations d'origine, fins de ligne en CRLF. A liberer
 // par free ; NULL si la plage est vide.

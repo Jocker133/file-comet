@@ -13,8 +13,13 @@ const ScrollStyle SCROLL_CARD = { 10.0f, 5.0f, 0.0f, 28.0f, 8.0f, 4.0f, 0, 0, 0,
 
 static ScrollView *s_drag;   // la vue dont on tire le curseur (une seule a la fois)
 
+// L'AXE de defilement : vertical (y, h) ou horizontal (x, w). Tout le reste en decoule.
+static float ax_org(const ScrollView *s) { return s->horiz ? s->x : s->y; }
+static float ax_len(const ScrollView *s) { return s->horiz ? s->w : s->h; }
+static float ax_mouse(const ScrollView *s) { return s->horiz ? (float)g_mouse_x : (float)g_mouse_y; }
+
 static float max_off(const ScrollView *s) {
-    float m = s->content - s->h;
+    float m = s->content - ax_len(s);
     return m > 0.0f ? m : 0.0f;
 }
 
@@ -26,39 +31,55 @@ static void clamp_off(ScrollView *s) {
 
 static void place_thumb(ScrollView *s) {
     float m = max_off(s);
-    float span = s->h - s->thumb_h;
-    s->thumb_y = s->y + (m > 0.0f ? *s->off / m : 0.0f) * span;
+    float span = ax_len(s) - s->thumb_h;
+    s->thumb_y = ax_org(s) + (m > 0.0f ? *s->off / m : 0.0f) * span;
 }
 
-void scroll_layout(ScrollView *s, const ScrollStyle *st, float *off,
-                   float x, float y, float w, float h, float content_h) {
+static void layout_axis(ScrollView *s, const ScrollStyle *st, float *off,
+                        float x, float y, float w, float h, float content, int horiz) {
     float d = g_dpi_scale;
-    s->off = off; s->x = x; s->y = y; s->w = w; s->h = h; s->content = content_h;
+    s->off = off; s->x = x; s->y = y; s->w = w; s->h = h; s->content = content; s->horiz = horiz;
     clamp_off(s);
-    s->has_bar = content_h > h + 0.5f;
-    s->bar_x   = x + w - (st->inset + st->width) * d;
+    float len = ax_len(s);
+    s->has_bar = content > len + 0.5f;
+    s->bar_x   = x + w - (st->inset + st->width) * d;   // vertical : contre le bord droit
+    s->bar_y   = y + h - (st->inset + st->width) * d;   // horizontal : contre le bord bas
     s->thumb_h = 0.0f;
     if (s->has_bar) {
-        s->thumb_h = h * (h / content_h);
+        s->thumb_h = len * (len / content);
         if (s->thumb_h < st->min_thumb * d) s->thumb_h = st->min_thumb * d;
-        if (s->thumb_h > h) s->thumb_h = h;
+        if (s->thumb_h > len) s->thumb_h = len;
     }
     place_thumb(s);
     if (!s->has_bar && s_drag == s) s_drag = NULL;
 }
 
+void scroll_layout(ScrollView *s, const ScrollStyle *st, float *off,
+                   float x, float y, float w, float h, float content_h) {
+    layout_axis(s, st, off, x, y, w, h, content_h, 0);
+}
+
+void scroll_layout_h(ScrollView *s, const ScrollStyle *st, float *off,
+                     float x, float y, float w, float h, float content_w) {
+    layout_axis(s, st, off, x, y, w, h, content_w, 1);
+}
+
 int scroll_bar_at(const ScrollView *s, const ScrollStyle *st, float px, float py) {
     float d = g_dpi_scale;
-    return s->has_bar && px >= s->bar_x - st->hit_left * d && px < s->bar_x + (st->width + st->hit_right) * d &&
+    if (!s->has_bar) return 0;
+    if (s->horiz)   // la prise deborde vers le CONTENU (au-dessus) et vers le bord (dessous)
+        return py >= s->bar_y - st->hit_left * d && py < s->bar_y + (st->width + st->hit_right) * d &&
+               px >= s->x && px < s->x + s->w;
+    return px >= s->bar_x - st->hit_left * d && px < s->bar_x + (st->width + st->hit_right) * d &&
            py >= s->y && py < s->y + s->h;
 }
 
 int scroll_input(ScrollView *s, const ScrollStyle *st) {
-    float mx = (float)g_mouse_x, my = (float)g_mouse_y;
+    float mx = (float)g_mouse_x, my = (float)g_mouse_y, ma = ax_mouse(s);
     if (!s->has_bar) { s->hot = 0; return 0; }
     if (s_drag == s) {   // glisser en cours : le decalage suit la souris
-        float span = s->h - s->thumb_h;
-        float t = span > 0.0f ? (my - s->grab - s->y) / span : 0.0f;
+        float span = ax_len(s) - s->thumb_h;
+        float t = span > 0.0f ? (ma - s->grab - ax_org(s)) / span : 0.0f;
         if (t < 0.0f) t = 0.0f;
         if (t > 1.0f) t = 1.0f;
         *s->off = t * max_off(s);
@@ -67,12 +88,12 @@ int scroll_input(ScrollView *s, const ScrollStyle *st) {
         return 0;
     }
     int on_bar   = scroll_bar_at(s, st, mx, my);
-    int on_thumb = on_bar && my >= s->thumb_y && my < s->thumb_y + s->thumb_h;
+    int on_thumb = on_bar && ma >= s->thumb_y && ma < s->thumb_y + s->thumb_h;
     s->hot = st->hot_thumb ? on_thumb : on_bar;
     if (!on_bar || !g_click) return 0;
-    if (on_thumb) { s_drag = s; s->grab = my - s->thumb_y; s->hot = 1; }
+    if (on_thumb) { s_drag = s; s->grab = ma - s->thumb_y; s->hot = 1; }
     else {   // sur la piste : une page vers le clic
-        *s->off += (my < s->thumb_y) ? -s->h : s->h;
+        *s->off += (ma < s->thumb_y) ? -ax_len(s) : ax_len(s);
         clamp_off(s);
         place_thumb(s);
     }
@@ -86,9 +107,12 @@ int scroll_draw(Arena *a, const Theme *th, const ScrollStyle *st, const ScrollVi
     if (!s->has_bar) return 0;
     float d = g_dpi_scale, bw = st->width * d, pad = st->pad * d;
     int n = 0;
+    // Rectangle de la barre (piste) : colonne a droite, ou bande en bas.
+    float bx = s->horiz ? s->x : s->bar_x, by = s->horiz ? s->bar_y : s->y;
+    float bW = s->horiz ? s->w : bw,       bH = s->horiz ? bw : s->h;
     if (st->track) {
         Color tr = th->scroll_track; tr.a *= opacity;
-        n += push_rect(a, s->bar_x, s->y, bw, s->h, COL(tr), bw * 0.5f, s->bar_x, s->y, bw, s->h);
+        n += push_rect(a, bx, by, bW, bH, COL(tr), bw * 0.5f, bx, by, bW, bH);
     }
     int hot = s->hot || s_drag == s;
     Color tc;
@@ -98,9 +122,13 @@ int scroll_draw(Arena *a, const Theme *th, const ScrollStyle *st, const ScrollVi
     float iw = bw - 2.0f * pad;
     // Le curseur est coupe au clip de l'appelant ET a la barre (une piste dessinee le borne).
     float cx = clx, cy = cly, cw = clw, ch = clh;
-    if (st->track) { cx = s->bar_x; cy = s->y; cw = bw; ch = s->h; }
-    n += push_rect(a, s->bar_x + pad, s->thumb_y + pad, iw, s->thumb_h - 2.0f * pad, COL(tc), iw * 0.5f,
-                   cx, cy, cw, ch);
+    if (st->track) { cx = bx; cy = by; cw = bW; ch = bH; }
+    if (s->horiz)
+        n += push_rect(a, s->thumb_y + pad, s->bar_y + pad, s->thumb_h - 2.0f * pad, iw, COL(tc), iw * 0.5f,
+                       cx, cy, cw, ch);
+    else
+        n += push_rect(a, s->bar_x + pad, s->thumb_y + pad, iw, s->thumb_h - 2.0f * pad, COL(tc), iw * 0.5f,
+                       cx, cy, cw, ch);
     if (cnt) *cnt += n;
     return n;
 }
