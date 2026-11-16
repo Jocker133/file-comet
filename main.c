@@ -268,6 +268,13 @@ int          g_attach_existing = 1;       // non-static : lu/ecrit par settings.
 // Raccourci du menu Demarrer present ? PAS un reglage persiste : c'est l'existence du fichier,
 // relue au demarrage (cf. startmenu.h).
 static int   g_startmenu = 0;
+// Chemins de plus de 260 caracteres : interrupteur de WINDOWS pour tout le systeme (registre,
+// HKLM), pas un reglage de l'app -- rien dans le JSON, relu au demarrage. L'ecrire demande
+// les droits administrateur (g_elevated). Il ne suffit pas seul : l'app doit aussi le
+// declarer dans son manifeste (longPathAware, deja fait), et Windows ne le lit qu'au
+// lancement d'un processus -- un changement vaut pour les applications lancees ensuite.
+static int   g_longpaths = 0;
+static int   g_elevated  = 0;   // processus lance en administrateur (jeton eleve)
 int          g_font_delta   = 0;          // delta de taille de police UI (px), persiste (settings.c)
 int          g_recents_track = 1;         // suivi des dossiers recents (Options ; persiste)
 int          g_thumbs_on     = 1;         // miniatures du contenu (Options ; persiste)
@@ -1925,11 +1932,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         // bascule clair/sombre : elle arrive avec la chaine "ImmersiveColorSet" en lparam.
         // On re-lit le registre plutot que de deviner -- la notification dit QUE quelque chose
         // a change, pas vers quoi.
+        // La classe est W : lparam est une chaine LARGE (un strcmp n'y voyait que "I", et la
+        // bascule n'etait jamais suivie en cours de session). Et on ne rend RIEN ici :
+        // apply_system_scheme ne pose g_dirty que si le theme change vraiment, la boucle rend
+        // a la cadence de l'ecran. Ces diffusions arrivent parfois en rafale (installation de
+        // mises a jour) : chacune ne coute alors qu'une lecture de registre.
         case WM_SETTINGCHANGE:
-            if (lparam && strcmp((const char *)lparam, "ImmersiveColorSet") == 0) {
+            if (lparam && wcscmp((const wchar_t *)lparam, L"ImmersiveColorSet") == 0)
                 apply_system_scheme();
-                if (g_ready) render_frame(hwnd);
-            }
             return 0;
 
         // Un volume est apparu ou a disparu (carte SD, cle USB, lettre reseau), ou le MEDIA a
@@ -13350,7 +13360,8 @@ typedef struct {
     int         def_on;        // kind 0 (affichage seul) : position de l'interrupteur
     const char *nv;            // kind 2 (affichage seul) : valeur montree
     int         dis;           // 1 = ligne INACTIVE : grisee, insensible au clic, avec une
-                               //     infobulle au survol qui dit POURQUOI (cf. opt_disabled_why)
+                               //     infobulle au survol qui dit POURQUOI (cf. opt_note). Lire
+                               //     par opt_row_dis : une ligne peut l'etre selon le contexte.
 } OptRow;
 static const OptRow g_optrows[] = {
     // --- Nos reglages, reellement branches (a garder) ---
@@ -13383,11 +13394,9 @@ static const OptRow g_optrows[] = {
 
     // --- Affichage des fichiers & chemins ---
     { OPT_SHOW_EXT, STR_OPTL_SHOW_EXT, STR_OPTD_SHOW_EXT, STR_OPTK_SHOW_EXT, 0, 1, 0, 1, 0 },
-    // A FAIRE : cette ligne doit devenir GRISEE (inactive) avec, au survol, une infobulle
-    // expliquant qu'il faut lancer l'application en administrateur pour l'activer -- l'etat
-    // "chemins longs" tient a un interrupteur SYSTEME du registre (droits admin) ET a une
-    // declaration du manifeste, figee a la compilation. Laissee telle quelle en attendant.
-    { OPT_LONGPATHS, STR_OPTL_LONGPATHS, STR_OPTD_LONGPATHS, STR_OPTK_LONGPATHS, 0, 0, 0, 0, 0, 1 },
+    // Interrupteur de WINDOWS (cf. g_longpaths) : inactive tant que l'app n'est pas lancee en
+    // administrateur (cf. opt_row_dis), la note dit alors comment l'activer.
+    { OPT_LONGPATHS, STR_OPTL_LONGPATHS, STR_OPTD_LONGPATHS, STR_OPTK_LONGPATHS, 0, 1, 0, 0, 0 },
     { OPT_COMPACT_PATHS, STR_OPTL_COMPACT_PATHS, STR_OPTD_COMPACT_PATHS, STR_OPTK_COMPACT_PATHS, 0, 1, 0, 0, 0 },
     { OPT_BREADCRUMBS, STR_OPTL_BREADCRUMBS, STR_OPTD_BREADCRUMBS, STR_OPTK_BREADCRUMBS, 0, 1, 0, 1, 0 },
     { OPT_HIDDEN_FILES, STR_OPTL_HIDDEN_FILES, STR_OPTD_HIDDEN_FILES, STR_OPTK_HIDDEN_FILES, 0, 1, 0, 0, 0 },
@@ -13435,6 +13444,12 @@ static const OptRow g_optrows[] = {
 
 };
 #define OPT_N ((int)(sizeof(g_optrows) / sizeof(g_optrows[0])))
+// Ligne INACTIVE (grisee, sans effet au clic ni au clavier) : fixe dans la table, ou selon le
+// contexte -- "chemins longs" ne s'ecrit qu'en administrateur.
+static int opt_row_dis(const OptRow *r) {
+    if (r->id == OPT_LONGPATHS) return !g_elevated;
+    return r->dis;
+}
 static float g_opt_sw_t[OPT_N];   // position animee de chaque interrupteur (cf. toggle_switch)
 static float g_opt_sw_g[OPT_N];   // grossissement de son pouce sous la souris
 static float g_opt_st_a[OPT_N][4];   // pas-a-pas : survol et appui de chaque bouton (cf. stepper_box)
@@ -13450,6 +13465,31 @@ static float  g_opt_tip_a   = 0.0f;
 static int mouse_over_opt(void) {
     return g_opt_open && g_mouse_x >= g_opt_rx && g_mouse_x < g_opt_rx + g_opt_rw &&
            g_mouse_y >= g_opt_ry && g_mouse_y < g_opt_ry + g_opt_rh;
+}
+
+// Interrupteur "chemins longs" de Windows (cf. g_longpaths). Lisible par tout le monde ;
+// l'ecriture echoue sans droits administrateur.
+#define LONGPATHS_KEY L"SYSTEM\\CurrentControlSet\\Control\\FileSystem"
+static int longpaths_read(void) {
+    DWORD v = 0, sz = sizeof(v);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, LONGPATHS_KEY, L"LongPathsEnabled", RRF_RT_REG_DWORD,
+                     NULL, &v, &sz) != ERROR_SUCCESS) return 0;
+    return v != 0;
+}
+static void longpaths_write(int on) {
+    DWORD v = on ? 1 : 0;
+    LSTATUS st = RegSetKeyValueW(HKEY_LOCAL_MACHINE, LONGPATHS_KEY, L"LongPathsEnabled", REG_DWORD,
+                                 &v, sizeof(v));
+    LOG("chemins longs: ecriture %d -> %s (%ld)", on, st == ERROR_SUCCESS ? "ok" : "ECHEC", (long)st);
+}
+static int process_elevated(void) {
+    HANDLE tok;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return 0;
+    TOKEN_ELEVATION e = { 0 };
+    DWORD n = 0;
+    int r = GetTokenInformation(tok, TokenElevation, &e, sizeof(e), &n) && e.TokenIsElevated;
+    CloseHandle(tok);
+    return r;
 }
 
 // Applique l'option `row` (dir : +1 = suivant/incrementer, -1 = precedent/decrementer).
@@ -13488,6 +13528,7 @@ static int opt_toggle_state(int id) {
         case OPT_SBT_FOLLOW:       return g_sb_follow;
         case OPT_CLEARTYPE:        return g_cleartype;
         case OPT_STARTMENU:        return g_startmenu;
+        case OPT_LONGPATHS:        return g_longpaths;
         case OPT_SHELLCOPY:        return g_shell_copy;
         case OPT_COPYVERIFY:       return g_copy_verify;
     }
@@ -13590,6 +13631,10 @@ static void opt_activate_id(int id, int dir) {
         case OPT_STARTMENU:   // raccourci du menu Demarrer : rien a enregistrer, le fichier fait foi
             if (!startmenu_set(!g_startmenu)) toast("%s", tr(STR_STARTMENU_FAIL));
             g_startmenu = startmenu_installed();
+            break;
+        case OPT_LONGPATHS:   // registre de Windows : on relit ce qui a vraiment ete ecrit
+            longpaths_write(!g_longpaths);
+            g_longpaths = longpaths_read();
             break;
         case OPT_ATTACH:   // rattachement a la fenetre existante
             g_attach_existing = !g_attach_existing;
@@ -13739,7 +13784,7 @@ static void opt_activate_id(int id, int dir) {
 // reglage qui occupe cette position dans le cablage.
 static void opt_activate(int row, int dir) {
     if (row < 0 || row >= OPT_N) return;
-    if (!g_optrows[row].wired) return;
+    if (!g_optrows[row].wired || opt_row_dis(&g_optrows[row])) return;
     opt_activate_id(g_optrows[row].id, dir);
 }
 
@@ -13787,7 +13832,8 @@ static void opt_capture_defaults(void) {
 
 static int opt_is_default(int row) {
     const OptRow *r = &g_optrows[row];
-    if (!r->wired || r->dis) return 1;
+    if (!r->wired || opt_row_dis(r)) return 1;
+    if (r->id == OPT_LONGPATHS) return 1;   // reglage de Windows : l'app n'a pas de "defaut" a imposer
     if (r->id == OPT_LANG) return !g_lang_explicit || i18n_get_lang() == i18n_detect_default();
     if (r->id == OPT_FONT) return !g_font_name[0] || _stricmp(g_font_name, "Segoe UI") == 0;
     int v;
@@ -13827,7 +13873,7 @@ static StrId opt_note(int id) {
         case OPT_SCHEME_LIGHT:
         case OPT_SCHEME_DARK:       return STR_OPTN_SCHEME;
         case OPT_INACTIVE_OPACITY:  return STR_OPTN_INACTIVE_OPACITY;
-        case OPT_LONGPATHS:         return STR_OPTN_LONGPATHS;
+        case OPT_LONGPATHS:         return g_elevated ? STR_OPTN_LONGPATHS_ON : STR_OPTN_LONGPATHS;
         case OPT_STARTMENU:         return STR_OPTN_STARTMENU;
         case OPT_COPYVERIFY:        return STR_OPTN_VERIFY;
     }
@@ -14025,6 +14071,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     for (int k = 0; k < g_opt_vn; k++) {
         int i = g_opt_vis[k];                                  // ligne REELLE dans la table
         const OptRow *r = &g_optrows[i];
+        int rdis = opt_row_dis(r);                           // inactive (fixe, ou selon le contexte)
         float y = rows_y0 - g_opt_scroll + (float)k * rowh;    // position dans la liste FILTREE
         if (y + rowh <= rows_y0 || y >= rows_y1) continue;   // ligne hors de la fenetre visible
         float cx = px, cyv = rows_y0, cw = pw, chv = vh;     // clip = fenetre des lignes
@@ -14038,7 +14085,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
 
         // Survol et focus clavier : le MEME contour accent d'un pixel, sans voile -- il apparait
         // d'un coup sous la souris, et la ligne focalisee garde le sien pendant ce temps.
-        if (focused || (hov && !r->dis)) {
+        if (focused || (hov && !rdis)) {
             Color oc = th->accent;
             push_ring4(&g_small_arena, px + 5.0f * dpi, y + 2.0f, pw - 10.0f * dpi - sbw, rowh - 4.0f,
                        oc.r, oc.g, oc.b, ao, 4.0f * dpi, 4.0f * dpi, 4.0f * dpi, 4.0f * dpi, 1.0f,
@@ -14056,7 +14103,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         const char *label = tr(r->title);
         // Ligne INACTIVE : tout le contenu (libelle, description, controle) est attenue par un
         // meme facteur d'alpha -- l'oeil lit "indisponible" sans qu'aucune couleur ne change.
-        float ra = ao * (r->dis ? 0.40f : 1.0f);
+        float ra = ao * (rdis ? 0.40f : 1.0f);
         float tx = px + 16.0f * dpi;
         // En compact, le libelle se centre dans sa ligne resserree ; sinon il coiffe sa
         // description, comme avant.
@@ -14082,7 +14129,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
             // Etat : lignes branchees -> vrai etat ; affichage-seul -> position par defaut figee.
             int on = r->wired ? opt_toggle_state(r->id) : r->def_on;
             float swx = cxr - UI_W_SWITCH * dpi, swy = ccy - UI_H_SWITCH * dpi * 0.5f;
-            int swhot = hov && !r->dis && g_mouse_x >= (int)swx && g_mouse_x < (int)(swx + UI_W_SWITCH * dpi) &&
+            int swhot = hov && !rdis && g_mouse_x >= (int)swx && g_mouse_x < (int)(swx + UI_W_SWITCH * dpi) &&
                         g_mouse_y >= (int)swy && g_mouse_y < (int)(swy + UI_H_SWITCH * dpi);
             toggle_switch(&g_small_arena, th, swx, swy, on, swhot, &g_opt_sw_t[i], &g_opt_sw_g[i],
                           th->menu_bg, ra, cx, cyv, cw, chv, NULL);
@@ -14095,7 +14142,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
             // Le clic appartient a la LIGNE (traite plus bas) : la pilule ne fait que s'allumer, et
             // seulement quand la ligne est survolee (pas sous une liste ouverte, pas hors de la
             // fenetre des lignes).
-            int dfl = (i == g_opt_drop ? DROP_OPEN : 0) | ((!hov || r->dis || !r->wired) ? DROP_INERT : 0);
+            int dfl = (i == g_opt_drop ? DROP_OPEN : 0) | ((!hov || rdis || !r->wired) ? DROP_INERT : 0);
             dropdown_button(&g_small_arena, f, th, DROP_PILL, bx2, by2, bw2, bh2, val, dfl, ra,
                             cx, cyv, cw, chv, NULL);
             if (i == g_opt_drop) { g_opt_dropx = bx2; g_opt_dropy = by2; g_opt_dropw = bw2; g_opt_droph = bh2; }
@@ -14166,7 +14213,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
             tip_key = 2 * i; tip_y = y + 2.0f; tip_str = opt_note(r->id);
         }
         if (hov && g_click) {
-            if (r->dis) { g_opt_sel = k; g_click = 0; }        // inactive : focus seulement
+            if (rdis) { g_opt_sel = k; g_click = 0; }        // inactive : focus seulement
             else if (r->wired && g_opt_drop < 0 && r->kind < 2) {
                 if (r->kind == 0) opt_activate(i, +1);
                 else if (opt_has_dropdown(r->id)) { g_opt_drop = i; droplist_open(&g_opt_dl); }  // calee sur la valeur courante
@@ -17800,6 +17847,7 @@ static void render_frame(HWND hwnd) {
     // Des lots de recherche recursive sont-ils arrivees ? On les agrege.
     consume_search_results();
     grepop_tick();   // recherche dans le contenu : ensemble, passe, fusion (cf. app/grepop.h)
+    sizes_pause(grepop_busy());   // la recherche passe avant le calcul des tailles (meme disque)
     double _t_b = now_ms();
     prof_add(PROF_CONSUME, _t_b - _t_a);
     if (_t_b - _t_a > 30.0) LOG("rf #%d: consumes %.1f ms", g_frame_count, _t_b - _t_a);
@@ -18808,6 +18856,8 @@ int main(int argc, char **argv) {
     // Raccourci du menu Demarrer : exe deplace -> le raccourci le suit ; puis etat de la case.
     startmenu_startup_refresh();
     g_startmenu = startmenu_installed();
+    g_longpaths = longpaths_read();
+    g_elevated  = process_elevated();
     fileops_set_shell_copy(g_shell_copy);
     fileops_set_copy_verify(g_copy_verify);
     fc_popups_register();   // comportement commun des popups (cf. § Popups)

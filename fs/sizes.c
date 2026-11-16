@@ -61,6 +61,21 @@ static void size_went_long(void) {
 }
 static void size_pump(void);   // interne : lance la prochaine requete en attente
 
+// PAUSE (cf. sizes_pause) : rien ne demarre, et les parcours en cours s'arretent a leur
+// prochain lot. g_size_paused n'est ecrit que par le thread UI ; l'evenement (reinitialisation
+// manuelle, signale = en marche) est ce que les parcours attendent.
+static volatile LONG g_size_paused = 0;
+static HANDLE        g_size_run_ev = NULL;
+
+// Le parcours du thread courant attend la reprise. Il sonde l'abandon (fermeture de l'app)
+// pendant l'attente, et le temps passe en pause ne compte pas dans sa duree (cf. SIZE_LONG_MS).
+static void size_wait_resume(void) {
+    ULONGLONG t0 = GetTickCount64();
+    while (g_size_paused && !pool_aborting())
+        WaitForSingleObject(g_size_run_ev, 100);
+    if (t_size_t0) t_size_t0 += GetTickCount64() - t0;
+}
+
 // =============================== § Tailles de dossiers ========================
 // === Calcul recursif des tailles de dossiers (jobs threadpool) ===
 
@@ -98,6 +113,7 @@ static void dir_stats_w(const wchar_t *dir, unsigned long long *size,
         // Sonde d'abandon : ce parcours peut durer des minutes (C:\Windows). A la fermeture,
         // l'attente du pool ne tiendra que si les longues boucles renoncent d'elles-memes.
         // Un lot de 64 Ko a la fois : la granularite est largement assez fine.
+        if (g_size_paused) size_wait_resume();
         if (pool_aborting()) break;
         NTSTATUS st = pNtQueryDirectoryFile(h, NULL, NULL, NULL, &iosb,
                                             buffer, 65536, FileDirectoryInformation,
@@ -192,7 +208,7 @@ static void size_pump(void) {
     for (;;) {
         SizeRequest *req = NULL;
         EnterCriticalSection(&g_size_lock);
-        if (g_size_inflight - g_size_long < SIZE_MAX_INFLIGHT && g_size_inflight < SIZE_MAX_TOTAL &&
+        if (!g_size_paused && g_size_inflight - g_size_long < SIZE_MAX_INFLIGHT && g_size_inflight < SIZE_MAX_TOTAL &&
             g_size_pending_head < g_size_pending_count) {
             req = g_size_pending[g_size_pending_head++];   // dans l'ordre de la liste
             g_size_inflight++;
@@ -497,5 +513,20 @@ unsigned consume_size_results(void) {
 
 
 // Init/teardown de la section critique du module (appeles par main()).
-void sizes_init(void)     { InitializeCriticalSection(&g_size_lock); }
-void sizes_shutdown(void) { DeleteCriticalSection(&g_size_lock); }
+void sizes_init(void) {
+    InitializeCriticalSection(&g_size_lock);
+    g_size_run_ev = CreateEventW(NULL, TRUE, TRUE, NULL);   // manuel, signale : en marche
+}
+void sizes_shutdown(void) {
+    DeleteCriticalSection(&g_size_lock);
+    if (g_size_run_ev) { CloseHandle(g_size_run_ev); g_size_run_ev = NULL; }
+}
+
+void sizes_pause(int on) {
+    on = on ? 1 : 0;
+    if (on == g_size_paused || !g_size_run_ev) return;
+    g_size_paused = on;
+    if (on) ResetEvent(g_size_run_ev);
+    else  { SetEvent(g_size_run_ev); size_pump(); }   // reprise : relancer ce qui attendait
+    LOG("tailles: %s", on ? "en pause (recherche en cours)" : "reprise");
+}

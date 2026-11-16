@@ -23,6 +23,12 @@ void sizes_forget_media(void);  // oublie le type de support sonde par lettre (l
 int  sizes_media_hdd(const char *dir);   // disque a tetes (penalite de deplacement)
 int  sizes_media_net(const char *dir);   // partage reseau (lettre ou UNC)
 
+// PAUSE du calcul (thread UI) : une recherche dans le contenu lit le meme disque, et c'est elle
+// que l'utilisateur attend devant l'ecran. En pause, aucun parcours ne demarre et ceux en cours
+// s'arretent a leur prochain lot (64 Ko de noms) ; a la reprise, tout repart ou il en etait.
+// Les requetes en attente restent en file : la roue de l'en-tete continue de tourner.
+void sizes_pause(int on);
+
 void sizes_init(void);       // init la section critique du module (appele par main au demarrage)
 void sizes_shutdown(void);   // detruit la section critique (appele par main a la fermeture)
 

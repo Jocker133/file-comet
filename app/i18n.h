@@ -291,7 +291,7 @@ typedef enum {
     // Infobulles des Options : la fleche "remettre par defaut", et les NOTES de certaines
     // lignes (une dependance a un autre reglage, une limite), montrees apres un temps de survol.
     STR_OPT_RESET_TIP, STR_OPTN_SIZES_OFF, STR_OPTN_SSD, STR_OPTN_NET, STR_OPTN_SINGLECLICK_DIRS,
-    STR_OPTN_SCHEME, STR_OPTN_INACTIVE_OPACITY, STR_OPTN_LONGPATHS,
+    STR_OPTN_SCHEME, STR_OPTN_INACTIVE_OPACITY, STR_OPTN_LONGPATHS, STR_OPTN_LONGPATHS_ON,
     // Calcul de taille A LA DEMANDE (Alt+R, ou clic sur un "--").
     STR_CMDA_FOLDER_STATS,
     // Noms des langues ajoutees en meme temps que leurs tables (cf. i18n_lang_label).
