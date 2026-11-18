@@ -353,6 +353,10 @@ void settings_load(void) {
         if (g_font_delta >  6) g_font_delta =  6;
         g_vsync_on     = json_get_int(g_sroot, "vsync", 1);         // vsync (defaut: ON)
         g_recents_track = json_get_int(g_sroot, "recents_track", 1); // suivi des recents (defaut: ON)
+        g_recents_show  = json_get_int(g_sroot, "recents_show", 1) ? 1 : 0;
+        g_recents_shown = json_get_int(g_sroot, "recents_shown", 12);
+        if (g_recents_shown < 1)           g_recents_shown = 1;
+        if (g_recents_shown > RECENTS_MAX) g_recents_shown = RECENTS_MAX;
         g_thumbs_on     = json_get_int(g_sroot, "thumbs", 1);        // miniatures (defaut: ON)
         g_fps_cap       = json_get_int(g_sroot, "fps_cap", 0);       // 0 = Auto (suit la dalle)
         // Reglages d'interaction / d'affichage. Les defauts reproduisent le comportement
@@ -718,6 +722,8 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "font_delta", g_font_delta);
     json_w_kv_int(&w, "vsync", g_vsync_on);
     json_w_kv_int(&w, "recents_track", g_recents_track);
+    json_w_kv_int(&w, "recents_show", g_recents_show);
+    json_w_kv_int(&w, "recents_shown", g_recents_shown);
     json_w_kv_int(&w, "thumbs", g_thumbs_on);
     json_w_kv_int(&w, "fps_cap", g_fps_cap);
     json_w_kv_int(&w, "reverse_scroll", g_reverse_scroll);

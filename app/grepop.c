@@ -21,14 +21,20 @@ char      g_grepop_pf_q[GREP_NEEDLE] = "";
 EditField g_grepop_pf_ef;
 
 // L'apercu (focus 2) n'a pas de champ : la frappe y repart dans la phrase (cf. main.c).
+char      g_grepop_root_buf[1024] = "";
+EditField g_grepop_root_ef;
+int       g_grepop_root_bad = 0;
+
 EditField *grepop_focus_ef(void) {
     if (g_grepop_focus == 1) return &g_grepop_mask_ef;
     if (g_grepop_focus == 3) return &g_grepop_pf_ef;
+    if (g_grepop_focus == 4) return &g_grepop_root_ef;
     return &g_grepop_ef;
 }
 char *grepop_focus_buf(int *cap) {
     if (g_grepop_focus == 1) { *cap = (int)sizeof(g_grepop_mask); return g_grepop_mask; }
     if (g_grepop_focus == 3) { *cap = (int)sizeof(g_grepop_pf_q); return g_grepop_pf_q; }
+    if (g_grepop_focus == 4) { *cap = (int)sizeof(g_grepop_root_buf); return g_grepop_root_buf; }
     *cap = (int)sizeof(g_grepop_query); return g_grepop_query;
 }
 
@@ -616,6 +622,7 @@ void grepop_open(const char *root, const char *const *folders, int nfolders,
     }
     g_grepop_open  = 1;
     g_grepop_focus = 0;
+    g_grepop_root_bad = 0;
     ef_select_all(&g_grepop_ef, g_grepop_query);
     ef_clamp(&g_grepop_mask_ef, g_grepop_mask);
     g_grepop_pick_open = -1;
@@ -636,6 +643,30 @@ void grepop_close(void) {
     if (s_build) { set_drop(); s_need_set = 1; }
     else if (s_run) { run_cancel(); s_run_query[0] = 0; }
     preview_drop();
+}
+
+void grepop_root_edit(void) {
+    if (g_grepop_focus != 4) {   // on ENTRE dans le champ : il repart du dossier actuel
+        // Une collection n'a pas de chemin (":...") : le champ s'ouvre vide, sur son invite.
+        snprintf(g_grepop_root_buf, sizeof(g_grepop_root_buf), "%s",
+                 g_grepop_root[0] == ':' ? "" : g_grepop_root);
+        g_grepop_focus = 4;
+        ef_select_all(&g_grepop_root_ef, g_grepop_root_buf);
+    }
+}
+
+void grepop_set_root(const char *dir) {
+    if (!dir || !dir[0]) return;
+    g_grepop_root_bad = 0;
+    if (_stricmp(dir, g_grepop_root) == 0 && s_nfolders == 1 && _stricmp(s_folders[0], dir) == 0) return;
+    snprintf(g_grepop_root, sizeof(g_grepop_root), "%s", dir);
+    const char *one[1] = { dir };
+    strs_copy(&s_folders, &s_nfolders, one, 1);
+    strs_copy(&s_sel, &s_nsel, NULL, 0);   // la selection etait celle du dossier d'ou l'on venait
+    g_grepop_selcount = 0;
+    if (g_grepop_scope == GREPOP_SCOPE_SEL) g_grepop_scope = GREPOP_SCOPE_TREE;
+    g_grepop_sel = -1; g_grepop_scroll = 0.0f;
+    grepop_rerun();
 }
 
 void grepop_rerun(void) {

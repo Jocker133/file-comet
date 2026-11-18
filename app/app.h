@@ -272,6 +272,11 @@ extern int       g_attach_existing;    // ouvrir depuis l'exterieur = un ONGLET,
 extern int       g_font_delta;         // delta de taille de police UI en px (-3..+6 ; persiste dans le JSON)
 extern int       g_vsync_on;           // vsync ON/OFF (defini par le kit, ui/appwin.c ; persiste dans le JSON)
 extern int       g_recents_track;      // suivi des dossiers recents ON/OFF (persiste dans le JSON)
+extern int       g_recents_show;       // section "Recents" de la barre laterale affichee (persiste)
+extern int       g_recents_shown;      // nombre de recents qu'elle montre (persiste), 1..RECENTS_MAX
+// Recents MEMORISES : de quoi servir le reglage le plus genereux. Le nombre AFFICHE se regle a
+// part (g_recents_shown) : le baisser puis le remonter ne perd rien.
+#define RECENTS_MAX 30
 extern int       g_thumbs_on;           // miniatures du contenu ON/OFF (persiste dans le JSON)
 extern int       g_fps_cap;             // plafond d'images/s ; 0 = Auto (suit la dalle) ; defini par le kit
 // Reglages d'interaction / d'affichage du popup Options (tous persistes dans le JSON).

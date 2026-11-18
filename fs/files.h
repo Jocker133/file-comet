@@ -93,6 +93,9 @@ int files_server_children(const char *server, void (*cb)(const char *name, void 
 // absent alors qu'un ANCETRE repond encore = supprime ; plus rien jusqu'en haut = support parti.
 // Un dossier qui existe repond 0. Partage avec la surveillance, qui pose la meme question.
 int files_path_gone(const char *dir_path);
+// Ce chemin designe-t-il un dossier qui repond ? (Interroge le disque : une saisie a valider,
+// pas une question a poser a chaque image.)
+int files_dir_exists(const char *path);
 
 // `sub` est-il `path` lui-meme ou un descendant ? Comparaison sur FRONTIERE de segment : sans
 // elle, "C:\testX" passerait pour un descendant de "C:\test". Casse ignoree. Pur.

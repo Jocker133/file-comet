@@ -39,6 +39,7 @@
 #include "dropdown.h"      // liste deroulante : declencheur (pilule, boite) et liste de valeurs
 #include "field.h"         // champ de saisie dessine : texte, invite, selection, curseur, cadre
 #include "grepop.h"        // recherche dans le CONTENU des fichiers : le popup et son modele
+#include "pickfolder.h"    // fenetre "Choisir un dossier" de Windows (dossier de la recherche)
 #include <share.h>         // _SH_DENYNO : journal lisible pendant que l'application tourne
 #include "undo.h"        // journal d'annulation des operations sur fichiers // couleur de reperage posee sur un element (menu contextuel)
 #include "itemorder.h"  // ordre manuel d'un dossier (Ctrl+fleches)
@@ -277,6 +278,8 @@ static int   g_longpaths = 0;
 static int   g_elevated  = 0;   // processus lance en administrateur (jeton eleve)
 int          g_font_delta   = 0;          // delta de taille de police UI (px), persiste (settings.c)
 int          g_recents_track = 1;         // suivi des dossiers recents (Options ; persiste)
+int          g_recents_show  = 1;         // section "Recents" de la barre laterale affichee (Options)
+int          g_recents_shown = 12;        // combien la barre laterale en montre (Options, 1..RECENTS_MAX)
 int          g_thumbs_on     = 1;         // miniatures du contenu (Options ; persiste)
 
 // Plafond d'images par seconde (g_fps_cap, 0 = AUTO : suivre la dalle qui porte la fenetre) et
@@ -1129,6 +1132,9 @@ static float      g_grepop_split_x0, g_grepop_split_x1, g_grepop_split_y0, g_gre
 static float      g_grepop_histb_x, g_grepop_histb_y, g_grepop_histb_w, g_grepop_histb_h;   // loupe de l'historique
 static DropList   g_grepop_hist_dl;        // la liste de l'historique
 static int        g_grepop_tocol_req;      // Ctrl+Entree : ranger les fichiers trouves dans une collection
+// Bouton "Choisir un dossier" clique : la fenetre de Windows s'ouvre APRES l'image (elle est
+// modale et fait tourner sa propre boucle -- cf. pickfolder.h), dans fc_after_frame.
+static int        g_grepop_browse_req;
 // Selection dans l'apercu (lecture seule) : ancre (l0, c0) et curseur (l1, c1), lignes a partir de
 // 1, colonnes d'AFFICHAGE en octets (cf. grepop_preview_line). Focus 2 = l'apercu a le clavier.
 static int        g_grepop_ps_on, g_grepop_ps_drag;
@@ -1150,6 +1156,7 @@ static int  grepop_split_at(int x, int y);
 static int   g_font_rebuild_pending = 0;   // rebuild de police DIFFERE en debut de frame (jamais
                                            // pendant l'emission : les shapes referencent l'atlas)
 static void  apply_system_scheme(void);        // suivi clair/sombre (WM_SETTINGCHANGE)
+static void  grepop_root_commit(void);        // Entree dans le champ du dossier de la recherche
 static void  typeahead_char(unsigned int cp);  // recherche par frappe (WM_CHAR)
 static void  opt_activate(int row, int dir);   // ligne -> id (adaptateur), pres de draw_options_popup
 
@@ -1209,7 +1216,7 @@ static char g_goto_newtab[1024] = ""; // Go To : Ctrl+Entree -> ouvrir ce chemin
 
 // --- Dossiers RECENTS : ring "plus recent en tete", dedoublonne. Alimente a chaque changement
 //     de dossier du panneau actif (cf. render_frame). Affiche dans la section "Recents" du Go To.
-#define RECENTS_MAX 12
+// RECENTS_MAX (app.h) : ceux qu'on memorise ; g_recents_shown, ceux qu'on montre.
 static char g_recents[RECENTS_MAX][1024];
 static int  g_recents_n = 0;
 static int  g_recents_collapsed = 0;   // section "Recents" repliee dans la sidebar
@@ -3282,6 +3289,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     }
                     grepop_hist_toggle();
                 }
+                // Le champ du DOSSIER a le clavier : Entree le valide (la recherche repart dedans),
+                // Echap l'abandonne -- sans fermer le popup, on revient a la phrase.
+                if (g_grepop_focus == 4 && (wparam == VK_RETURN || wparam == VK_ESCAPE)) {
+                    if (wparam == VK_RETURN) grepop_root_commit();
+                    else { g_grepop_root_bad = 0; g_grepop_focus = 0; ef_select_all(&g_grepop_ef, g_grepop_query); g_grepop_eat_esc = 1; }
+                    g_dirty = 1; if (g_ready) render_frame(hwnd);
+                    return 0;
+                }
                 // La barre de recherche de l'apercu a le clavier : Entree / Bas = occurrence
                 // suivante, Maj+Entree / Haut = precedente ; le reste edite son champ.
                 if (g_grepop_focus == 3 && (wparam == VK_RETURN || wparam == VK_UP || wparam == VK_DOWN)) {
@@ -3298,8 +3313,13 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     case VK_F3:   // occurrence suivante / precedente dans l'apercu
                         if (g_grepop_pf_open) g_grepop_pf_go = gshift ? -1 : 1;
                         break;
-                    case VK_TAB: {   // phrase <-> masque
-                        g_grepop_focus = (g_grepop_focus + 1) % 2;
+                    case VK_TAB: {   // phrase -> masque -> dossier -> phrase (Maj : a l'envers)
+                        int nxt = g_grepop_focus == 0 ? (gshift ? 4 : 1)
+                                : g_grepop_focus == 1 ? (gshift ? 0 : 4)
+                                : g_grepop_focus == 4 ? (gshift ? 1 : 0) : 0;
+                        if (nxt == 4) { grepop_root_edit(); break; }
+                        g_grepop_root_bad = 0;
+                        g_grepop_focus = nxt;
                         int c2 = 0; char *b2 = grepop_focus_buf(&c2);
                         ef_select_all(grepop_focus_ef(), b2);
                         break; }
@@ -4072,6 +4092,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (g_grepop_open) {
                 // On tape (pas Ctrl+C, qui arrive ici en caractere 3) : c'est pour la phrase.
                 if (g_grepop_focus == 2 && (c == '\b' || c >= 32)) g_grepop_focus = 0;
+                // On corrige : le rouge s'en va. Pas sur le '' que Windows tire de la touche
+                // Entree -- c'est elle qui vient de le poser.
+                if (g_grepop_focus == 4 && (c == '\b' || c >= 32)) g_grepop_root_bad = 0;
                 EditField *ge = grepop_focus_ef();
                 int  gcap = 0;
                 char *gb  = grepop_focus_buf(&gcap);
@@ -5416,6 +5439,10 @@ struct PaneView {
 };
 
 #define SBAR_W (14.0f * g_dpi_scale)    // largeur de la barre de scroll
+// Marges des COLONNES de la liste, a l'echelle : en pixels bruts, elles restaient de 6 et 8 px
+// quand le texte triplait (300 %) -- les colonnes se touchaient ("C:\\Projets" colle a "Fichier").
+#define COL_GAP  (6.0f * g_dpi_scale)   // entre le texte d'une cellule et la colonne suivante
+#define COL_RPAD (8.0f * g_dpi_scale)   // marge droite d'une valeur alignee a droite (Taille)
 
 // Respiration entre la barre d'en-tete des colonnes et la 1re ligne de la liste : 5 px, assez
 // pour detacher l'en-tete sans ouvrir un trou dans la grille. Sert AUSSI a
@@ -6203,12 +6230,14 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     // Entonnoir "filtre par type" a droite de l'en-tete Type (mode normal seulement).
     // *** SEUL endroit ou regler la position/taille de l'entonnoir de filtre. ***
     //   Le dessin (dans pane_emit) relit simplement v->fn_x / v->fn_w : rien d'autre a toucher.
-    float fn_w = 16.0f;                                                       // taille de l'icone (= aussi la largeur de la zone de clic)
+    // A L'ECHELLE : en pixels bruts, la place reservee restait de 16 px quand l'icone dessinee en
+    // faisait 40 (300 %) -- elle debordait sur le libelle, et sa zone de clic se ratait.
+    float fn_w = 16.0f * g_dpi_scale;                                         // taille de l'icone (= aussi la largeur de la zone de clic)
     // Position X : bord DROIT de la colonne Type (modele), donc suit son ordre/largeur. Absent
     // si la colonne Type est masquee. (Avec la config par defaut = x_date - fn_w - 20.)
     float type_vx = -1.0f, type_vw = 0.0f;
     for (int j = 0; j < vncol; j++) if (vcol_id[j] == COL_TYPE) { type_vx = vcol_x[j]; type_vw = vcol_w[j]; break; }
-    float fn_x = (type_vx >= 0.0f) ? type_vx + type_vw - fn_w - 20.0f : -10000.0f;
+    float fn_x = (type_vx >= 0.0f) ? type_vx + type_vw - fn_w - 20.0f * g_dpi_scale : -10000.0f;
     v->fn_x = fn_x; v->fn_w = fn_w;                                           // memorise pour le dessin (pane_emit)
     int fn_hit = !pane->search_mode && type_vx >= 0.0f && g_mouse_x >= fn_x - 2.0f && g_mouse_x < fn_x + fn_w + 2.0f &&
                  g_mouse_y >= colhead_y && g_mouse_y < colhead_y + ROW_H;
@@ -7247,6 +7276,33 @@ static int grepop_split_at(int x, int y) {
 //   le fichier de la ligne choisie, en entier, qu'on parcourt a la molette
 //   chemin du fichier ..................... Ouvrir dans une collection
 // Les bandes sont separees par des filets, sans cadres : un seul objet qu'on lit de haut en bas.
+// Entree dans le champ du dossier. On accepte ce qu'on colle d'ordinaire : un chemin entre
+// guillemets ("Copier en tant que chemin" de l'Explorateur en met), des '/' , une barre finale, une
+// variable d'environnement (%USERPROFILE%\Documents). Il faut un chemin ABSOLU qui designe un
+// dossier : un relatif dependrait du dossier courant du processus, que personne ne voit.
+static void grepop_root_commit(void) {
+    char t[1024];
+    const char *a = g_grepop_root_buf;
+    while (*a == ' ' || *a == '\t' || *a == '"') a++;
+    snprintf(t, sizeof(t), "%s", a);
+    size_t n = strlen(t);
+    while (n > 0 && (t[n - 1] == ' ' || t[n - 1] == '\t' || t[n - 1] == '"')) t[--n] = 0;
+    if (strchr(t, '%')) {
+        wchar_t wi[1024], wo[2048];
+        if (MultiByteToWideChar(CP_UTF8, 0, t, -1, wi, 1024)) {
+            DWORD k = ExpandEnvironmentStringsW(wi, wo, 2048);
+            if (k > 0 && k <= 2048) WideCharToMultiByte(CP_UTF8, 0, wo, -1, t, (int)sizeof(t), NULL, NULL);
+        }
+    }
+    char np[1024];
+    files_path_normalize(t, np, (int)sizeof(np));
+    int absolute = (np[0] && np[1] == ':' && np[2] == '\\') || (np[0] == '\\' && np[1] == '\\');
+    if (!absolute || !files_dir_exists(np)) { g_grepop_root_bad = 1; return; }
+    grepop_set_root(np);
+    g_grepop_focus = 0;
+    ef_select_all(&g_grepop_ef, g_grepop_query);
+}
+
 static int draw_grepop(const Theme *th, int w, int h) {
     if (!g_grepop_open) return 0;
     int   count = 0;
@@ -7310,8 +7366,22 @@ static int draw_grepop(const Theme *th, int w, int h) {
     int st_done = 0, st_total = 0;
     int status = grepop_status(&st_done, &st_total);
 
-    // ================= Titre, bilan ; a droite : masque, types, dossiers exclus, relancer =================
+    // ================= Titre, bilan ; a droite : masque, types, dossiers exclus, relancer, fermer =================
     float right = inx + inw;
+    {   // La CROIX, tout a droite comme sur toute fenetre : Echap n'est pas une evidence pour
+        // tout le monde, et un clic a cote du popup ne le ferme pas (il est modal).
+        float bsz = hdrh - 12.0f * dpi, bx = right - bsz, by = hy + 6.0f * dpi;
+        int chov = g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + bsz) && g_mouse_y >= (int)by && g_mouse_y < (int)(by + bsz);
+        if (chov) count += push_rect(&g_frame_arena, bx, by, bsz, bsz, COL(th->hover), 4.0f * dpi, px, py, pw, ph);
+        count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_CLOSE, bx, by, bsz, bsz, 10.0f * dpi,
+                                      COL(chov ? th->text : th->text_dim), px, py, pw, ph);
+        if (chov) {
+            g_hover_link = 1;
+            if (tooltip_hover("grepop.close", bx, by + bsz + 4.0f * dpi, TT_BELOW)) tooltip_row(tr(STR_KEY_ESC), tr(STR_CP_CLOSE));
+            if (g_click || g_dblclick) { g_click = 0; g_dblclick = 0; grepop_close(); g_dirty = 1; return count; }
+        }
+        right = bx - 4.0f * dpi;
+    }
     {   float bsz = hdrh - 12.0f * dpi, bx = right - bsz, by = hy + 6.0f * dpi;
         int bhov = g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + bsz) && g_mouse_y >= (int)by && g_mouse_y < (int)(by + bsz);
         if (bhov) count += push_rect(&g_frame_arena, bx, by, bsz, bsz, COL(th->hover), 4.0f * dpi, px, py, pw, ph);
@@ -7534,26 +7604,79 @@ static int draw_grepop(const Theme *th, int w, int h) {
             sx += bw + 4.0f * dpi;
         }
     }
-    if (g_grepop_root[0] && g_grepop_root[0] != ':') {   // une collection n'a pas de chemin a montrer
-        // Le dossier de depart, a droite, coupe par le DEBUT : c'est la fin d'un chemin qui le
-        // distingue de ses voisins.
-        float rx0 = sx + 24.0f * dpi, rx1 = inx + inw - 4.0f * dpi;
-        const char *root = g_grepop_root;
-        float rw = font_text_width(&g_font, root);
-        char cut[1100];
-        if (rw > rx1 - rx0) {
-            const char *p = root;
-            while (*p) {
-                p += utf8_next(p, 0);
-                snprintf(cut, sizeof(cut), "\xE2\x80\xA6%s", p);
-                rw = font_text_width(&g_font, cut);
-                if (rw <= rx1 - rx0) break;
+    {   // --- Le DOSSIER ou l'on cherche, a droite : un champ (taper ou coller un chemin, Entree)
+        //     et un bouton qui ouvre la fenetre "Choisir un dossier" de Windows. Plus besoin
+        //     d'aller d'abord se placer dans le dossier pour y chercher.
+        float fh = scopeh - 10.0f * dpi, fyy = sy + 5.0f * dpi;
+        float bsz = fh, bx = inx + inw - bsz;                       // le bouton, tout a droite
+        float fx0 = sx + 24.0f * dpi, fx1 = bx - 6.0f * dpi;        // le champ, entre portees et bouton
+        float fwid = fx1 - fx0;
+        int editing = g_grepop_focus == 4;
+        if (fwid > 60.0f * dpi) {
+            int fhov = g_mouse_x >= (int)fx0 && g_mouse_x < (int)fx1 && g_mouse_y >= (int)fyy && g_mouse_y < (int)(fyy + fh);
+            if (fhov && (g_click || g_dblclick)) {
+                // Premier clic : TOUT le chemin selectionne, comme une barre d'adresse -- on le
+                // remplace d'ordinaire en entier (coller, retaper). Les clics suivants placent le
+                // curseur.
+                if (!editing) grepop_root_edit();
+                else {
+                    float relx = (float)g_mouse_x - grepop_field_tx(fx0, 1);
+                    if (g_dblclick) ef_click_word(&g_grepop_root_ef, &g_font, g_grepop_root_buf, relx);
+                    else            ef_click(&g_grepop_root_ef, &g_font, g_grepop_root_buf, relx);
+                }
+                g_click = 0; g_dblclick = 0; g_dirty = 1;
+                editing = 1;
             }
-            root = cut;
+            if (editing) {
+                count += grepop_field(th, &g_grepop_root_ef, g_grepop_root_buf, tr(STR_GREP_ROOT_HINT), 1, 1,
+                                      fx0, fyy, fwid, fh, fx1 - 6.0f * dpi, px, py, pw, ph);
+            } else {
+                // Au repos : le chemin, coupe par le DEBUT -- c'est la fin d'un chemin qui le
+                // distingue de ses voisins. Une collection n'a pas de chemin : l'invite.
+                field_frame(&g_frame_arena, th, fx0, fyy, fwid, fh, 0, 1.0f, px, py, pw, ph, &count);
+                if (fhov) { ui_modal_field(fx0, fyy, fwid, fh); g_hover_text = 1; }
+                float tx0 = grepop_field_tx(fx0, 1), tx1 = fx1 - 6.0f * dpi;
+                const char *root = g_grepop_root[0] == ':' ? "" : g_grepop_root;
+                char cut[1100];
+                float rw = font_text_width(&g_font, root);
+                if (rw > tx1 - tx0) {
+                    const char *p = root;
+                    while (*p) {
+                        p += utf8_next(p, 0);
+                        snprintf(cut, sizeof(cut), "\xE2\x80\xA6%s", p);
+                        rw = font_text_width(&g_font, cut);
+                        if (rw <= tx1 - tx0) break;
+                    }
+                    root = cut;
+                }
+                float ty = fyy + (fh - lh) * 0.5f;
+                if (root[0]) count += font_emit_text(&g_frame_arena, &g_font, root, tx0, ty, COL(th->text_dim), tx0, fyy, tx1 - tx0, fh);
+                else         count += font_emit_text(&g_frame_arena, &g_font, tr(STR_GREP_ROOT_HINT), tx0, ty, COL(th->text_faint), tx0, fyy, tx1 - tx0, fh);
+                if (fhov && tooltip_hover("grepop.root", fx0, fyy + fh + 4.0f * dpi, TT_BELOW))
+                    tooltip_row("", tr(STR_GREP_TIP_ROOT));
+            }
+            // Entree sur un chemin qui n'est pas un dossier : lisere rouge, et l'infobulle le dit.
+            if (g_grepop_root_bad) {
+                Color bad = { 0.94f, 0.40f, 0.40f, 1.0f };
+                float t = 1.0f;
+                count += push_rect(&g_frame_arena, fx0, fyy, fwid, t, COL(bad), 0, px, py, pw, ph);
+                count += push_rect(&g_frame_arena, fx0, fyy + fh - t, fwid, t, COL(bad), 0, px, py, pw, ph);
+                count += push_rect(&g_frame_arena, fx0, fyy, t, fh, COL(bad), 0, px, py, pw, ph);
+                count += push_rect(&g_frame_arena, fx1 - t, fyy, t, fh, COL(bad), 0, px, py, pw, ph);
+                if (fhov && tooltip_hover("grepop.rootbad", fx0, fyy + fh + 4.0f * dpi, TT_BELOW))
+                    tooltip_row("", tr(STR_GREP_ROOT_BAD));
+            }
+            // Le bouton : un dossier, comme le geste qu'il ouvre.
+            int bhov = g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + bsz) && g_mouse_y >= (int)fyy && g_mouse_y < (int)(fyy + bsz);
+            if (bhov) count += push_rect(&g_frame_arena, bx, fyy, bsz, bsz, COL(th->hover), 4.0f * dpi, px, py, pw, ph);
+            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_BFOLDER, bx, fyy, bsz, bsz, 13.0f * dpi,
+                                          COL(bhov ? th->text : th->text_dim), px, py, pw, ph);
+            if (bhov) {
+                g_hover_link = 1;
+                if (tooltip_hover("grepop.browse", bx, fyy + bsz + 4.0f * dpi, TT_BELOW)) tooltip_row("", tr(STR_GREP_TIP_BROWSE));
+                if (g_click || g_dblclick) { g_grepop_browse_req = 1; g_click = 0; g_dblclick = 0; g_dirty = 1; }
+            }
         }
-        if (rx1 - rx0 > 40.0f * dpi)
-            count += font_emit_text(&g_frame_arena, &g_font, root, rx1 - rw, sy + (scopeh - lh) * 0.5f,
-                                    COL(th->text_faint), rx0, sy, rx1 - rx0, scopeh);
     }
 
     // ================= Liste | separateur | apercu =================
@@ -7617,6 +7740,10 @@ static int draw_grepop(const Theme *th, int w, int h) {
     for (int i = first; i < first + nvis && i < n; i++) {
         float ry = listy + lpad + (float)i * rowh - g_grepop_scroll;
         if (ry + rowh < listy || ry > listy + listh) continue;
+        // Le texte se coupe a la ligne ET a la liste : une ligne a moitie visible en bas ne doit
+        // pas deborder sur l'en-tete de l'apercu (le fond, lui, etait deja borne a la liste).
+        float rcy = ry > listy ? ry : listy;
+        float rch = (ry + rowh < listy + listh ? ry + rowh : listy + listh) - rcy;
         int hov = !scroll_is_dragging(&g_grepop_sv) && !g_grepop_split_drag &&
                   g_mouse_x >= (int)lx && g_mouse_x < (int)(lx + lw) &&
                   g_mouse_y >= (int)ry && g_mouse_y < (int)(ry + rowh) &&
@@ -7639,9 +7766,9 @@ static int draw_grepop(const Theme *th, int w, int h) {
             Color ncol = sel ? sel_fg : repeat ? th->text_faint : th->text;
             Color lcol = sel ? sel_fg : repeat ? th->text_faint : th->text_dim;
             float rx1 = lx + lw - 10.0f * dpi, rx0 = lx + lw - right_w;
-            count += font_emit_text(&g_frame_arena, &g_font, lnum, rx1 - lnw, ty, COL(lcol), rx0, ry, rx1 - rx0, rowh);
+            count += font_emit_text(&g_frame_arena, &g_font, lnum, rx1 - lnw, ty, COL(lcol), rx0, rcy, rx1 - rx0, rch);
             float nx1 = rx1 - lnw - 6.0f * dpi, nx = nx1 - nw; if (nx < rx0) nx = rx0;
-            count += font_emit_text(&g_frame_arena, &g_font, nm, nx, ty, COL(ncol), rx0, ry, nx1 - rx0, rowh);
+            count += font_emit_text(&g_frame_arena, &g_font, nm, nx, ty, COL(ncol), rx0, rcy, nx1 - rx0, rch);
         }
         // L'extrait : blancs de tete retires (la plage suit), tabulations rendues par un espace --
         // un octet pour un octet, la plage reste juste.
@@ -7678,7 +7805,7 @@ static int draw_grepop(const Theme *th, int w, int h) {
         if (start > 0 || ht->cut_left) {   // l'extrait lui-meme peut deja commencer en milieu de ligne
             const char *ell = "\xE2\x80\xA6";
             ellw = font_text_width_mono(&g_font, ell) + 2.0f * dpi;
-            count += font_emit_text_mono(&g_frame_arena, &g_font, ell, tx0, ty, COL(sel ? sel_fg : th->text_faint), lx, ry, textw, rowh);
+            count += font_emit_text_mono(&g_frame_arena, &g_font, ell, tx0, ty, COL(sel ? sel_fg : th->text_faint), lx, rcy, textw, rch);
         }
         // Trop long : coupe sur un caractere entier, et "..." le dit -- une ligne ne s'arrete pas
         // net au bord comme si elle finissait la.
@@ -7702,10 +7829,10 @@ static int draw_grepop(const Theme *th, int w, int h) {
         }
         HlRange hr = { lo - start, hi - start };
         count += emit_hl_mono(shown, tx0 + ellw, ty, ry + 3.0f * dpi, rowh - 6.0f * dpi, sel ? sel_fg : th->text,
-                              &hr, 1, lx, ry, textw, rowh);
+                              &hr, 1, lx, rcy, textw, rch);
         if (cut >= 0)
             count += font_emit_text_mono(&g_frame_arena, &g_font, ell, tx0 + ellw + cutw, ty,
-                                         COL(sel ? sel_fg : th->text_faint), lx, ry, textw, rowh);
+                                         COL(sel ? sel_fg : th->text_faint), lx, rcy, textw, rch);
 
         if (hov) g_hover_link = 1;
         if (hov && (g_click || g_dblclick)) {
@@ -10289,17 +10416,17 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             snprintf(lbl, sizeof(lbl), "%s", tr(STR_COL_NAME));
             count += font_emit_text(&g_frame_arena, &g_font, lbl, x_text, hy,
                                     COL(pressed_id == COL_NAME ? hdr_press : th->text_dim),
-                                    x_text, colhead_y, x_nameend - x_text - 6, ROW_H);
-            SORT_ARROW(SORT_NAME, x_text, x_nameend - x_text - 6.0f);
+                                    x_text, colhead_y, x_nameend - x_text - COL_GAP, ROW_H);
+            SORT_ARROW(SORT_NAME, x_text, x_nameend - x_text - COL_GAP);
         }
         if (pane->search_mode) {
             float x_sd2 = x_size - c_date_w;   // "Modifie le" adossee a Taille (C2)
             count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_LOCATION), x_type + tdx, hy, COL(th->text_dim),
-                                    x_type, colhead_y, x_sd2 - x_type - 6, ROW_H);
+                                    x_type, colhead_y, x_sd2 - x_type - COL_GAP, ROW_H);
             snprintf(lbl, sizeof(lbl), "%s", tr(STR_COL_MODIFIED));
             count += font_emit_text(&g_frame_arena, &g_font, lbl, x_sd2 + tdx, hy, COL(th->text_dim),
-                                    x_sd2, colhead_y, c_date_w - 6, ROW_H);
-            SORT_ARROW(SORT_DATE, x_sd2 + tdx, c_date_w - 6.0f);
+                                    x_sd2, colhead_y, c_date_w - COL_GAP, ROW_H);
+            SORT_ARROW(SORT_DATE, x_sd2 + tdx, c_date_w - COL_GAP);
             snprintf(lbl, sizeof(lbl), "%s", tr(STR_COL_SIZE));
             count += font_emit_text(&g_frame_arena, &g_font, lbl, x_size + tdx, hy, COL(th->text_dim),
                                     x_size, colhead_y, c_size_w, ROW_H);
@@ -10326,11 +10453,11 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     // se fait par POIDS, dont la fleche vit sur la colonne Taille.
                     float half = cw * 0.5f;
                     count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_FOLDERS), cx + tdx, hy,
-                                            COL(hlbl), cx, colhead_y, half - 6, ROW_H);
+                                            COL(hlbl), cx, colhead_y, half - COL_GAP, ROW_H);
                     float fsx = header_spinner_x(cx + half + tdx + font_text_width(&g_font, tr(STR_COL_FILES)), cx + cw);
                     count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_FILES), cx + half + tdx, hy,
                                             COL(hlbl), cx + half, colhead_y,
-                                            busy ? header_spinner_clip(fsx, cx + half, half - 6) : half - 6, ROW_H);
+                                            busy ? header_spinner_clip(fsx, cx + half, half - COL_GAP) : half - COL_GAP, ROW_H);
                     if (busy) count += header_spinner(th, fsx, cx, colhead_y, cw);   // calcul en cours
                     continue;   // ni chevron ni entonnoir sur cette colonne
                 }
@@ -10342,15 +10469,22 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     snprintf(lbl, sizeof(lbl), "%s", col_label((ColId)id));
                 int sbusy = (id == COL_SIZE && busy);   // calcul en cours : une roue apres "Taille"
                 float ssx = sbusy ? header_spinner_x(cx + tdx + font_text_width(&g_font, lbl), cx + cw) : 0.0f;
+                float lclip = sbusy ? header_spinner_clip(ssx, cx, cw - COL_GAP) : cw - COL_GAP;
+                // "Type" s'arrete AVANT son entonnoir : dans une colonne etroite, l'icone se posait
+                // sur le mot.
+                if (id == COL_TYPE && !pane->search_mode) {
+                    float fnlim = v->fn_x + v->vcol_dx[j] - 4.0f * g_dpi_scale - cx;
+                    if (fnlim < lclip) lclip = fnlim > 0.0f ? fnlim : 0.0f;
+                }
                 count += font_emit_text(&g_frame_arena, &g_font, lbl, cx + tdx, hy,
-                                        COL(hlbl), cx, colhead_y, sbusy ? header_spinner_clip(ssx, cx, cw - 6) : cw - 6, ROW_H);
+                                        COL(hlbl), cx, colhead_y, lclip, ROW_H);
                 if (sbusy) count += header_spinner(th, ssx, cx, colhead_y, cw);
                 // Chevron pilote par le MODELE (comme le clic de tri, qui passe deja par
                 // col_sortcol) : une nouvelle colonne triable affiche sa fleche sans rien toucher ici.
                 {
                     int csortable = 0;
                     SortCol csc = col_sortcol((ColId)id, &csortable);
-                    if (csortable) SORT_ARROW(csc, cx + tdx, cw - 6.0f);
+                    if (csortable) SORT_ARROW(csc, cx + tdx, cw - COL_GAP);
                 }
                 if (id == COL_TYPE) {   // entonnoir de filtre par type, a droite de la colonne
                     float fn_w = v->fn_w, fn_x = v->fn_x;   // position calculee UNE fois dans pane_build
@@ -10375,24 +10509,24 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 float dx  = v->hdrag_x;
                 float rr = 5.0f;
                 float htop = colhead_y + 3.0f - rr, hhgt = (ROW_H - 6.0f) + 2.0f * rr;
-                count += push_rect(&g_frame_arena, dx, htop, dw - 6.0f, hhgt,
+                count += push_rect(&g_frame_arena, dx, htop, dw - COL_GAP, hhgt,
                                    COL(th->accent), rr, v->list_x, htop, v->row_w, hhgt);
                 if (col_is_split((ColId)did)) {   // combinee : les 2 sous-titres flottent ensemble
                     float half = dw * 0.5f;
                     count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_FOLDERS), dx + tdx, hy,
-                                            COL(hdr_press), dx, colhead_y, half - 6, ROW_H);
+                                            COL(hdr_press), dx, colhead_y, half - COL_GAP, ROW_H);
                     count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_FILES), dx + half + tdx, hy,
-                                            COL(hdr_press), dx + half, colhead_y, half - 6, ROW_H);
+                                            COL(hdr_press), dx + half, colhead_y, half - COL_GAP, ROW_H);
                 } else if (!col_is_spacer((ColId)did)) {   // espaceur : pill accent VIDE (pas de libelle)
                     count += font_emit_text(&g_frame_arena, &g_font, col_label((ColId)did), dx + tdx, hy,
-                                            COL(hdr_press), dx, colhead_y, dw - 6, ROW_H);
+                                            COL(hdr_press), dx, colhead_y, dw - COL_GAP, ROW_H);
                 }
                 if (did == COL_TYPE) {   // l'entonnoir FLOTTE avec son titre (sinon il disparaitrait)
                     float fn_rel = v->fn_x - vcol_x[v->hdrag_j];   // position DANS la colonne
                     float fn_y = colhead_y + (ROW_H - v->fn_w) * 0.5f;
                     count += font_emit_icon(&g_frame_arena, &g_font, ICON_FILTER,
                                             dx + fn_rel, fn_y, v->fn_w, v->fn_w,
-                                            COL(hdr_press), dx, colhead_y, dw - 6, ROW_H);
+                                            COL(hdr_press), dx, colhead_y, dw - COL_GAP, ROW_H);
                 }
             }
         }
@@ -10445,7 +10579,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             count += font_emit_icon_sized(&g_frame_arena, &g_font,
                         hr->expanded ? ICON_CHEVRON_DOWN : ICON_CHEVRON_RIGHT,
                         x_name, row->y, TREE_CHEV_W, row_h, 9.0f * g_dpi_scale, COL(th->text_dim),
-                        x_name, hcy, x_nameend - x_name - 6, hch);
+                        x_name, hcy, x_nameend - x_name - COL_GAP, hch);
             count += font_emit_text(&g_frame_arena, &g_font, hr->path, x_name + TREE_CHEV_W + 4.0f, hys,
                                     COL(theme_accent_text(th)), x_name, hcy, v->inner_w - 20.0f, hch);
             float lw3 = font_text_width(&g_font, hr->path);
@@ -10619,7 +10753,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             count += font_emit_icon_sized(&g_frame_arena, &g_font,
                         r_expanded ? ICON_CHEVRON_DOWN : ICON_CHEVRON_RIGHT,
                         chx, row->y, TREE_CHEV_W, row_h, 9.0f,
-                        COL(cc), x_name, cy, x_nameend - x_name - 6, ch);
+                        COL(cc), x_name, cy, x_nameend - x_name - COL_GAP, ch);
         }
 
         {
@@ -10647,9 +10781,9 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     Color ck = sel_t;
                     count += push_ring4(&g_frame_arena, cbx2 + 0.5f, cby2 + 0.5f, cbsz - 1.0f, cbsz - 1.0f,
                                         ck.r, ck.g, ck.b, 0.95f, 5.0f, 5.0f, 5.0f, 5.0f, 1.2f,
-                                        x_name, cy, x_nameend - x_name - 6, ch);
+                                        x_name, cy, x_nameend - x_name - COL_GAP, ch);
                     count += font_emit_icon(&g_frame_arena, &g_font, ICON_CHECK, cbx2, cby2, cbsz, cbsz,
-                                            ck.r, ck.g, ck.b, 1.0f, x_name, cy, x_nameend - x_name - 6, ch);
+                                            ck.r, ck.g, ck.b, 1.0f, x_name, cy, x_nameend - x_name - COL_GAP, ch);
                 } else {
                     // Case VIDE au survol : contour au TRAIT seulement -> l'interieur laisse
                     // voir le voile de survol de la ligne (la case a donc exactement "la meme
@@ -10666,7 +10800,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     count += push_ring4(&g_frame_arena, cbx2 + 0.5f, cby2 + 0.5f,
                                         cbsz - 1.0f, cbsz - 1.0f,
                                         rk.r, rk.g, rk.b, rk.a, 5.0f, 5.0f, 5.0f, 5.0f, 1.0f,
-                                        x_name, cy, x_nameend - x_name - 6, ch);
+                                        x_name, cy, x_nameend - x_name - COL_GAP, ch);
                 }
             } else {
                 icons_get_file(rowpath, e->name, e->is_dir, big, &u0, &v0, &u1, &v1);
@@ -10676,7 +10810,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 float iy  = big ? (row->y + (row_h - isz) * 0.5f)
                                 : (float)(int)(row->y + (row_h - isz) * 0.5f + 0.5f);
                 count += push_icon(&g_frame_arena, ix, iy, isz, u0, v0, u1, v1,
-                                   x_name, cy, x_nameend - x_name - 6, ch);
+                                   x_name, cy, x_nameend - x_name - COL_GAP, ch);
                 // L'etat cloud : le dossier de la ligne (en arbre, une branche depliee peut sortir
                 // du dossier synchronise -- ou y entrer).
                 if (!pane->search_mode) {
@@ -10688,14 +10822,14 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                         if (bs2) { *bs2 = 0; rdir = rbuf; }
                     }
                     if (cloud_dir_on(rdir))
-                        count += emit_cloud_badge(th, e->cloud, ix, iy, isz, x_name, cy, x_nameend - x_name - 6, ch);
+                        count += emit_cloud_badge(th, e->cloud, ix, iy, isz, x_name, cy, x_nameend - x_name - COL_GAP, ch);
                 }
             }
         }
 
         if (row_rename || row_echo) {
             float fx = x_text_r - 4.0f;
-            float fw = (x_nameend - 6.0f) - fx;
+            float fw = (x_nameend - COL_GAP) - fx;
             float fy = row->y + 1.0f, fh = row_h - 2.0f;
             // Le champ declare sa geometrie pour que le clic de la frame suivante sache s'il
             // tombe dedans, et a quel caractere il correspond.
@@ -10759,7 +10893,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                         x_nameend - x_text_r - 6.0f - gmk_w - tag_w);
             name_hit_w = font_text_width(&g_menu_font, nmbuf);
             font_emit_text(&g_small_arena, &g_menu_font, nmbuf, x_text_r, ty_s, COL(rsel ? sel_t : nc),
-                           x_text_r, cy, x_nameend - x_text_r - 6, ch);
+                           x_text_r, cy, x_nameend - x_text_r - COL_GAP, ch);
             // Reglage "Souligner au survol" : filet sous le nom de la ligne survolee, de la
             // largeur du texte REEL (nom tronque compris), a une paire de pixels sous la
             // ligne de base. Meme arene que le texte -> meme passe de rendu, donc jamais masque.
@@ -10767,20 +10901,20 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 float uw = font_text_width(&g_menu_font, nmbuf);
                 float uy = (float)(int)(ty_s + g_menu_font.line_height - 1.0f);
                 push_rect(&g_small_arena, x_text_r, uy, uw, 1.0f, COL(rsel ? sel_t : nc),
-                          0.0f, x_text_r, cy, x_nameend - x_text_r - 6, ch);
+                          0.0f, x_text_r, cy, x_nameend - x_text_r - COL_GAP, ch);
             }
         }
 
         if (gmk_w > 0.0f && !row_rename && !row_echo)
             emit_git_mark(&gmk, rowpath, x_nameend - 6.0f - gmk_w, gmk_w, row->y, row_h, ty_s,
-                          x_name, cy, x_nameend - x_name - 6, ch);
+                          x_name, cy, x_nameend - x_name - COL_GAP, ch);
         if (tmask && !row_rename && !row_echo) {
             // Collees au nom ; un nom qui deborde les pousse au bout de la place qui leur est gardee.
             float tx = x_text_r + name_hit_w + 6.0f * g_dpi_scale;
             float tmax = x_nameend - 6.0f - gmk_w - tag_w + 6.0f * g_dpi_scale;
             if (tx > tmax) tx = tmax;
             emit_tag_dots(&g_small_arena, &g_menu_font, th, tmask, tx, row->y + row_h * 0.5f, rsel,
-                          x_name, cy, x_nameend - x_name - 6, ch);
+                          x_name, cy, x_nameend - x_name - COL_GAP, ch);
         }
 
         // CARTE de survol de l'element. Attachee au TEXTE du nom, pas a la ligne ni meme a sa
@@ -10843,10 +10977,10 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             if (lochov) g_hover_link = 1;
             Color locc = lochov ? th->accent : (rsel ? sel_d : th->text_dim);
             font_emit_text(&g_small_arena, &g_menu_font, loc, x_type, ty_s, COL(locc),
-                           x_type, cy, x_sd3 - x_type - 6, ch);
+                           x_type, cy, x_sd3 - x_type - COL_GAP, ch);
             if (lochov) {   // soulignement sous le texte (borne a la colonne)
                 float lw4 = font_text_width(&g_menu_font, loc);
-                float mw4 = x_sd3 - x_type - 6.0f;
+                float mw4 = x_sd3 - x_type - COL_GAP;
                 if (lw4 > mw4) lw4 = mw4;
                 Color ul = th->accent; ul.a = 0.8f;
                 count += push_rect(&g_frame_arena, x_type, ty_s + g_menu_font.line_height + 0.5f,
@@ -10854,13 +10988,13 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             }
             char sdt[32]; files_format_time(e->mtime, sdt, sizeof(sdt));
             font_emit_text(&g_small_arena, &g_menu_font, sdt, x_sd3, ty_s, COL(rsel ? sel_d : th->text_dim),
-                           x_sd3, cy, c_date_w - 6, ch);
+                           x_sd3, cy, c_date_w - COL_GAP, ch);
             // Taille (recherche) : alignee a droite dans la derniere colonne.
             char sz[32];
             if (e->is_dir) snprintf(sz, sizeof(sz), "--");          // dossiers : taille non calculee
-            else           size_fit(e->size, sz, (int)sizeof(sz), c_size_w - 8);
+            else           size_fit(e->size, sz, (int)sizeof(sz), c_size_w - COL_RPAD);
             float tw = font_text_width(&g_menu_font, sz);
-            font_emit_text(&g_small_arena, &g_menu_font, sz, x_size + c_size_w - 8 - tw, ty_s,
+            font_emit_text(&g_small_arena, &g_menu_font, sz, x_size + c_size_w - COL_RPAD - tw, ty_s,
                            COL(rsel ? sel_d : th->text_faint), x_size, cy, c_size_w, ch);
         } else {
             // Cellules des colonnes de DROITE, pilotees par le modele (ordre + visibilite reels).
@@ -10872,10 +11006,10 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 if (id == COL_NAME) continue;   // la cellule du nom (icone+texte) est dessinee plus haut
                 if (id == COL_TYPE) {
                     char tp[40]; files_type_label(e, tp, sizeof(tp));
-                    font_emit_text(&g_small_arena, &g_menu_font, tp, cx, ty_s, COL(cdim), cx, cy, cw - 6, ch);
+                    font_emit_text(&g_small_arena, &g_menu_font, tp, cx, ty_s, COL(cdim), cx, cy, cw - COL_GAP, ch);
                 } else if (id == COL_DATEMODIFIED) {
                     char dt[32]; files_format_time(e->mtime, dt, sizeof(dt));
-                    font_emit_text(&g_small_arena, &g_menu_font, dt, cx, ty_s, COL(cdim), cx, cy, cw - 6, ch);
+                    font_emit_text(&g_small_arena, &g_menu_font, dt, cx, ty_s, COL(cdim), cx, cy, cw - COL_GAP, ch);
                 } else if (id == COL_TOTALITEMS) {
                     // Colonne combinee : nb de DOSSIERS a gauche, nb de FICHIERS a droite.
                     if (e->is_dir) {
@@ -10883,27 +11017,27 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                         char cnt[16];
                         // Calcul coupe et pas encore demande : chaque moitie est un bouton qui
                         // lance le calcul de CE dossier (cf. dirstat_ask).
-                        int ahov = dirstat_ask(pane, fl, e, cx, cx + cw - 6, (float)row->y, (float)row_h, rowpath);
+                        int ahov = dirstat_ask(pane, fl, e, cx, cx + cw - COL_GAP, (float)row->y, (float)row_h, rowpath);
                         int aleft = ahov && g_mouse_x < (int)(cx + half);
                         if (!e->size_ready)        snprintf(cnt, sizeof(cnt), "%s", dir_pending_mark(pane, e));
                         else if (e->nfolders == 0) snprintf(cnt, sizeof(cnt), "--");
                         else                       files_format_count(e->nfolders, cnt, sizeof(cnt));
-                        font_emit_text(&g_small_arena, &g_menu_font, cnt, cx + 2, ty_s,
-                                       COL(ahov && aleft ? th->accent : cfaint), cx, cy, half - 6, ch);
+                        font_emit_text(&g_small_arena, &g_menu_font, cnt, cx + 2.0f * g_dpi_scale, ty_s,
+                                       COL(ahov && aleft ? th->accent : cfaint), cx, cy, half - COL_GAP, ch);
                         if (!e->size_ready)      snprintf(cnt, sizeof(cnt), "%s", dir_pending_mark(pane, e));
                         else if (e->nfiles == 0) snprintf(cnt, sizeof(cnt), "--");
                         else                     files_format_count(e->nfiles, cnt, sizeof(cnt));
-                        font_emit_text(&g_small_arena, &g_menu_font, cnt, cx + half + 2, ty_s,
-                                       COL(ahov && !aleft ? th->accent : cfaint), cx + half, cy, half - 6, ch);
+                        font_emit_text(&g_small_arena, &g_menu_font, cnt, cx + half + 2.0f * g_dpi_scale, ty_s,
+                                       COL(ahov && !aleft ? th->accent : cfaint), cx + half, cy, half - COL_GAP, ch);
                     }
                 } else if (id == COL_SIZE) {
                     char sz[32];
                     int shov = dirstat_ask(pane, fl, e, cx, cx + cw, (float)row->y, (float)row_h, rowpath);
                     if (e->is_dir && !e->size_ready) snprintf(sz, sizeof(sz), "%s", dir_pending_mark(pane, e));
                     else if (e->is_dir && e->size == 0) snprintf(sz, sizeof(sz), "--");
-                    else size_fit(e->size, sz, (int)sizeof(sz), cw - 8);
+                    else size_fit(e->size, sz, (int)sizeof(sz), cw - COL_RPAD);
                     float tw = font_text_width(&g_menu_font, sz);
-                    font_emit_text(&g_small_arena, &g_menu_font, sz, cx + cw - 8 - tw, ty_s,
+                    font_emit_text(&g_small_arena, &g_menu_font, sz, cx + cw - COL_RPAD - tw, ty_s,
                                    COL(shov ? th->accent : cfaint), cx, cy, cw, ch);
                 } else if (id == COL_PATH) {
                     // Dossier PARENT de l'element, tire du chemin absolu deja calcule pour la
@@ -10914,14 +11048,14 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     char pdir[1024];
                     snprintf(pdir, sizeof(pdir), "%s", rowpath);
                     files_path_up(pdir);
-                    int phov = g_mouse_x >= (int)cx && g_mouse_x < (int)(cx + cw - 6) &&
+                    int phov = g_mouse_x >= (int)cx && g_mouse_x < (int)(cx + cw - COL_GAP) &&
                                g_mouse_y >= row->y && g_mouse_y < row->y + row_h &&
                                !fc_hover_blocked();
                     if (phov) g_hover_link = 1;
                     Color pc = phov ? th->accent : cdim;
-                    font_emit_text(&g_small_arena, &g_menu_font, pdir, cx, ty_s, COL(pc), cx, cy, cw - 6, ch);
+                    font_emit_text(&g_small_arena, &g_menu_font, pdir, cx, ty_s, COL(pc), cx, cy, cw - COL_GAP, ch);
                     if (phov) {
-                        float lw5 = font_text_width(&g_menu_font, pdir), mw5 = cw - 6.0f;
+                        float lw5 = font_text_width(&g_menu_font, pdir), mw5 = cw - COL_GAP;
                         if (lw5 > mw5) lw5 = mw5;
                         Color ul = th->accent; ul.a = 0.8f;
                         count += push_rect(&g_frame_arena, cx, ty_s + g_menu_font.line_height + 0.5f,
@@ -10933,7 +11067,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     char dt[32];
                     if (tv) files_format_time(tv, dt, sizeof(dt));   // 0 = inconnue (ex. entrees ZIP)
                     else    snprintf(dt, sizeof(dt), "--");
-                    font_emit_text(&g_small_arena, &g_menu_font, dt, cx, ty_s, COL(cdim), cx, cy, cw - 6, ch);
+                    font_emit_text(&g_small_arena, &g_menu_font, dt, cx, ty_s, COL(cdim), cx, cy, cw - COL_GAP, ch);
                 } else if (id == COL_VOLUMEUSAGE || id == COL_FOLDERUSAGE) {
                     // JAUGE d'utilisation : cadre 1px arrondi gris moyen, interieur gris tres
                     // clair, hauteur ~17px, pourcentage centre en gris. Ratio =
@@ -10942,18 +11076,18 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                     double ratio = (tot > 0.0) ? (double)e->size / tot : 0.0;
                     if (e->is_dir && !e->size_ready) ratio = 0.0;   // taille pas encore connue
                     if (ratio > 1.0) ratio = 1.0;
-                    float gx = cx + 2.0f, gw = cw - 14.0f, gh = 17.0f;
+                    float gx = cx + 2.0f * g_dpi_scale, gw = cw - 14.0f * g_dpi_scale, gh = 17.0f * g_dpi_scale;
                     float gy = row->y + (row_h - gh) * 0.5f;
-                    if (gw > 24.0f) {
+                    if (gw > 24.0f * g_dpi_scale) {
                         Color gbd = th->separator;   // etait #C6C6C7 en dur
-                        count += push_rect(&g_frame_arena, gx, gy, gw, gh, COL(gbd), 3.0f, cx, cy, cw, ch);
+                        count += push_rect(&g_frame_arena, gx, gy, gw, gh, COL(gbd), 3.0f * g_dpi_scale, cx, cy, cw, ch);
                         count += push_rect(&g_frame_arena, gx + 1.0f, gy + 1.0f, gw - 2.0f, gh - 2.0f,
-                                           COL(th->menu_bg), 2.0f, cx, cy, cw, ch);
+                                           COL(th->menu_bg), 2.0f * g_dpi_scale, cx, cy, cw, ch);
                         float fw3 = (gw - 2.0f) * (float)ratio;         // remplissage : accent adouci
                         if (fw3 > 0.75f) {
                             Color gfl = th->accent; gfl.a = 0.45f;
                             count += push_rect(&g_frame_arena, gx + 1.0f, gy + 1.0f, fw3, gh - 2.0f,
-                                               COL(gfl), 2.0f, gx + 1.0f, gy, gw - 2.0f, gh);
+                                               COL(gfl), 2.0f * g_dpi_scale, gx + 1.0f, gy, gw - 2.0f, gh);
                         }
                         char pct[16];
                         double p = ratio * 100.0;
@@ -13461,7 +13595,7 @@ enum {
     OPT_SINGLECLICK_DIRS, OPT_HOVER_SELECT, OPT_HOVER_UNDERLINE, OPT_DBLCLICK_PARENT,
     OPT_OVERSCROLL, OPT_REVERSE_SCROLL, OPT_CHARKEY, OPT_INSPECTOR_LAYOUT, OPT_STARTUP,
     OPT_NEWTAB, OPT_VIDEO_AUTOPLAY, OPT_GIT_STATUS, OPT_CLEARTYPE, OPT_GREP_MAXSIZE, OPT_SBT_FOLLOW,
-    OPT_STARTMENU, OPT_SHELLCOPY, OPT_COPYVERIFY
+    OPT_STARTMENU, OPT_SHELLCOPY, OPT_COPYVERIFY, OPT_RECENTS_SHOW, OPT_RECENTS_N
 };
 
 typedef struct {
@@ -13487,6 +13621,8 @@ static const OptRow g_optrows[] = {
     { OPT_VSYNC, STR_OPT_VSYNC, STR_OPTD_VSYNC, STR_OPTK_VSYNC, 0, 1, 0, 0, 0 },
     { OPT_FPSCAP, STR_OPT_FPSCAP, STR_OPTD_FPSCAP, STR_OPTK_FPSCAP, 2, 1, 0, 0, 0 },
     { OPT_RECENTS, STR_OPT_RECENTS, STR_OPTD_RECENTS, STR_OPTK_RECENTS, 0, 1, 0, 0, 0 },
+    { OPT_RECENTS_SHOW, STR_OPT_RECENTS_SHOW, STR_OPTD_RECENTS_SHOW, STR_OPTK_RECENTS_SHOW, 0, 1, 0, 0, 0 },
+    { OPT_RECENTS_N, STR_OPT_RECENTS_N, STR_OPTD_RECENTS_N, STR_OPTK_RECENTS_N, 2, 1, 0, 0, 0 },
     { OPT_THUMBS, STR_OPT_THUMBS, STR_OPTD_THUMBS, STR_OPTK_THUMBS, 0, 1, 0, 0, 0 },
     { OPT_ATTACH, STR_OPT_ATTACH, STR_OPTD_ATTACH, STR_OPTK_ATTACH, 0, 1, 0, 0, 0 },
 
@@ -13615,6 +13751,7 @@ static int opt_toggle_state(int id) {
         case OPT_ANIM:    return g_anim_enabled;
         case OPT_VSYNC:   return g_vsync_on;
         case OPT_RECENTS: return g_recents_track;
+        case OPT_RECENTS_SHOW: return g_recents_show;
         case OPT_THUMBS:  return g_thumbs_on;
         case OPT_ATTACH:  return g_attach_existing;
         case OPT_REVERSE_SCROLL:   return g_reverse_scroll;
@@ -13704,6 +13841,7 @@ static void opt_stepper_value(int id, char *out, int cap) {
         case OPT_SPACING:          snprintf(out, (size_t)cap, "%d", g_row_spacing);               return;
         case OPT_INACTIVE_OPACITY: snprintf(out, (size_t)cap, "%d%%", g_inactive_opacity);        return;
         case OPT_GREP_MAXSIZE:     files_format_size((unsigned long long)g_grepop_max_mb << 20, out, cap); return;
+        case OPT_RECENTS_N:        snprintf(out, (size_t)cap, "%d", g_recents_shown);              return;
         case OPT_FPSCAP:
             // En Auto on montre AUSSI la valeur retenue : sans elle le reglage ne dirait pas ce
             // qu'il fait, et sur un ecran 60 Hz on croirait le plafond debride.
@@ -13796,6 +13934,17 @@ static void opt_activate_id(int id, int dir) {
             if (i < 0) i = 0;
             if (i > g_grepop_max_mb_nsteps - 1) i = g_grepop_max_mb_nsteps - 1;
             if (g_grepop_max_mb_steps[i] != g_grepop_max_mb) { g_grepop_max_mb = g_grepop_max_mb_steps[i]; settings_mark_dirty(); }
+            break;
+        }
+        case OPT_RECENTS_SHOW:   // section "Recents" de la barre laterale
+            g_recents_show = !g_recents_show;
+            settings_mark_dirty();
+            break;
+        case OPT_RECENTS_N: {   // combien de recents la barre laterale montre
+            int v = g_recents_shown + (dir >= 0 ? 1 : -1);
+            if (v < 1) v = 1;
+            if (v > RECENTS_MAX) v = RECENTS_MAX;
+            if (v != g_recents_shown) { g_recents_shown = v; settings_mark_dirty(); }
             break;
         }
         case OPT_RECENTS:   // suivi des recents
@@ -13919,6 +14068,7 @@ static int opt_value(const OptRow *r, int *v) {
         case OPT_INACTIVE_OPACITY: *v = g_inactive_opacity; return 1;
         case OPT_FPSCAP:           *v = g_fps_cap;          return 1;
         case OPT_GREP_MAXSIZE:     *v = g_grepop_max_mb;    return 1;
+        case OPT_RECENTS_N:        *v = g_recents_shown;    return 1;
     }
     return 0;
 }
@@ -15881,8 +16031,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                        scx, scy, scw, sch, sb_fill, sb_edge, white_t };
 
         // === Section "Recents" : dossiers recemment ouverts, tout en HAUT (au-dessus des
-        // marque-pages). Repliable via g_recents_collapsed. ===
-        if (g_recents_n > 0) {
+        // marque-pages). Repliable via g_recents_collapsed. Masquable, et bornee a
+        // g_recents_shown entrees (Options). ===
+        int recents_vis = g_recents_n < g_recents_shown ? g_recents_n : g_recents_shown;
+        if (g_recents_show && recents_vis > 0) {
             float rhrh = g_font.line_height + 4.0f;
             int rchov = g_mouse_x >= sidebar->x && g_mouse_x < sb_r &&
                         g_mouse_y >= sy && g_mouse_y < sy + rhrh &&
@@ -15906,7 +16058,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 g_recents_collapsed = !g_recents_collapsed;
             sy += rhrh;
             if (!g_recents_collapsed) {
-                for (int ri = 0; ri < g_recents_n; ri++) {
+                for (int ri = 0; ri < recents_vis; ri++) {
                     const char *p = g_recents[ri];
                     int rtp = (_stricmp(p, THISPC_PATH) == 0);          // recent "Ce PC" : glyphe dedie
                     char klb[80];
@@ -18652,7 +18804,19 @@ static void fc_tick(HWND hwnd) {
 
 // Question posee APRES la frame : la boite pompe des messages, donc des frames, et l'arene ou
 // vivent les chemins serait recyclee sous nos pieds.
-static void fc_after_frame(HWND hwnd) { delperm_flush(hwnd); }
+static void fc_after_frame(HWND hwnd) {
+    delperm_flush(hwnd);
+    if (g_grepop_browse_req) {   // cf. g_grepop_browse_req
+        g_grepop_browse_req = 0;
+        char picked[1024];
+        if (g_grepop_open && pick_folder(hwnd, g_grepop_root[0] == ':' ? "" : g_grepop_root, picked, (int)sizeof(picked))) {
+            grepop_set_root(picked);
+            g_grepop_focus = 0;
+            ef_select_all(&g_grepop_ef, g_grepop_query);
+        }
+        g_dirty = 1;
+    }
+}
 
 static void fc_idle(HWND hwnd) {
     // AU REPOS : on pre-construit le menu contextuel du FOND du dossier courant, pour

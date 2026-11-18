@@ -26,7 +26,8 @@ extern int       g_grepop_open;
 extern char      g_grepop_query[GREP_NEEDLE];
 extern char      g_grepop_mask[128];
 extern EditField g_grepop_ef, g_grepop_mask_ef;
-extern int       g_grepop_focus;       // 0 = la phrase, 1 = le masque, 2 = l'apercu, 3 = sa recherche
+extern int       g_grepop_focus;       // 0 = la phrase, 1 = le masque, 2 = l'apercu, 3 = sa recherche,
+                                       // 4 = le dossier ou l'on cherche
 
 // --- FILTRES de la portee : deux listes de choix a cocher, pas un masque a rediger -- on
 // reconnait ce qu'on choisit, et les choix coches par defaut se voient.
@@ -71,6 +72,15 @@ extern int       g_grepop_scope;       // GREPOP_SCOPE_*
 extern int       g_grepop_sel;         // correspondance selectionnee (-1 = aucune)
 extern float     g_grepop_scroll;      // defilement de la liste (px)
 extern char      g_grepop_root[1024];  // dossier d'ou l'on cherche (chemins relatifs a lui)
+// Ce DOSSIER se change dans le popup, sans aller d'abord s'y placer : un champ sur la rangee des
+// portees (focus 4), et un bouton qui ouvre la fenetre "Choisir un dossier" de Windows.
+extern char      g_grepop_root_buf[1024];   // ce qu'on tape ; copie de g_grepop_root a l'entree
+extern EditField g_grepop_root_ef;
+extern int       g_grepop_root_bad;         // Entree sur un chemin qui n'est pas un dossier
+void grepop_root_edit(void);                // le champ prend le clavier, chemin actuel selectionne
+// Cherche desormais dans `dir` (chemin absolu d'un dossier) : un seul point de depart, la
+// selection d'origine ne vaut plus (Selection passe a Sous-dossiers), et la recherche repart.
+void grepop_set_root(const char *dir);
 extern int       g_grepop_selcount;    // elements selectionnes a l'ouverture (portee Selection)
 // Rects poses par le dessin, lus par la saisie (clic dehors, molette).
 extern float     g_grepop_x, g_grepop_y, g_grepop_w, g_grepop_h;

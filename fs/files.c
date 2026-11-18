@@ -454,8 +454,8 @@ static int files_is_dotdot(const wchar_t *n) {
     return n[0] == L'.' && (n[1] == 0 || (n[1] == L'.' && n[2] == 0));
 }
 
-// Ce chemin designe-t-il un dossier qui repond ?
-static int files_dir_exists(const char *path) {
+// Ce chemin designe-t-il un dossier qui repond ? (cf. files.h)
+int files_dir_exists(const char *path) {
     wchar_t w[32768];
     if (files_long_wpath(path, w, (int)(sizeof(w) / sizeof(w[0]))) <= 0) return 0;
     DWORD at = GetFileAttributesW(w);
