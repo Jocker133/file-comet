@@ -22,6 +22,12 @@ extern float g_dpi_scale;
 extern int g_mouse_x, g_mouse_y;            // position du curseur (pixels client)
 extern int g_click, g_dblclick, g_rclick;   // clic gauche / double-clic / clic droit cette frame
 extern int g_click_ctrl, g_click_shift;     // modificateurs enfonces lors du clic
+extern int g_release;                       // bouton gauche RELACHE cette frame
+// Bouton arme par un appui et qui attend le relachement (0 : aucun) -- cf. ButtonStyle.on_release.
+// L'application garde la souris capturee tant qu'il est pose (le relachement peut avoir lieu hors
+// de la fenetre), le remet a zero si la capture lui est retiree, et a la fin d'une frame de
+// relachement (qu'un bouton l'ait pris ou non).
+extern unsigned g_btn_armed;
 extern int g_hover_link;                    // survol d'un element cliquable -> curseur "main"
 extern int g_hover_text;                    // survol d'un champ texte -> curseur I-beam
 

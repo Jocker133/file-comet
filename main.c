@@ -1183,7 +1183,7 @@ static int   g_cmd_sel_action = -1;     // commande focalisee -> action a execut
 static int   cmd_run(int action, HWND hwnd);   // execute une action de la palette (defini plus bas)
 // Rects des boutons du champ (poses par draw_cmd_popup, lus dans WM_LBUTTONDOWN pour traiter le
 // clic AVANT le chrome qui sinon le vole). y0/y1 = bande ; densite a gauche, fermer (X) a droite.
-static float g_cmd_btn_y0, g_cmd_btn_y1, g_cmd_densex0, g_cmd_densex1, g_cmd_closex0, g_cmd_closex1;
+static float g_cmd_btn_y0, g_cmd_btn_y1, g_cmd_densex0, g_cmd_densex1;
 static float g_cmd_rx, g_cmd_ry, g_cmd_rw, g_cmd_rh;
 // Categorie SOURIS de la palette. g_mpick >= 0 : on CHOISIT la commande du geste g_mousebinds[g_mpick]
 // -- la palette se reutilise comme liste, un clic attribue au lieu d'executer. g_mcap : la ligne
@@ -2395,7 +2395,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                                 if      (b == 0) g_nav_back = 1;
                                 else if (b == 1) g_nav_forward = 1;
                                 else if (b == 2) g_nav_up = 1;
-                                g_bcpop_open = 0;
+                                if (b < 3) g_bcpop_open = 0;
+                                else g_click = 1;   // la croix s'arme et n'agit qu'au relachement (cf. dessin)
                             } else if (g_bcpop_query[0]) { g_bcpop_query[0] = 0; ef_reset(&g_bcpop_ef); g_bcpop_sel = 0; }
                             else g_bcpop_open = 0;
                         } else {
@@ -2490,13 +2491,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 if (scroll_dragging()) SetCapture(hwnd);   // le clic a saisi une barre
                 return 0;
             }
-            // Clic DANS le popup Commandes : les BOUTONS du champ (densite / fermer) sont traites
-            // ICI, AVANT le chrome (barre d'outils/onglets) qui sinon volerait le clic du haut.
+            // Clic DANS le popup Commandes : le bouton de densite est traite ICI, AVANT le chrome
+            // (barre d'outils/onglets) qui sinon volerait le clic du haut. La croix, elle, passe
+            // par g_click : elle s'arme a l'appui et n'agit qu'au relachement (cf. BTN_CARD_CLOSE).
             if (g_cmd_open && mouse_over_cmd()) {
                 if (g_mouse_y >= (int)g_cmd_btn_y0 && g_mouse_y < (int)g_cmd_btn_y1) {
-                    if (g_mouse_x >= (int)g_cmd_closex0 && g_mouse_x < (int)g_cmd_closex1) {
-                        g_cmd_open = 0; g_dirty = 1; if (g_ready) render_frame(hwnd); return 0;
-                    }
                     if (g_mouse_x >= (int)g_cmd_densex0 && g_mouse_x < (int)g_cmd_densex1) {
                         g_cmd_dense = !g_cmd_dense; g_dirty = 1; if (g_ready) render_frame(hwnd); return 0;
                     }
@@ -2668,6 +2667,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (g_activate_pending == WM_LBUTTONDOWN) { g_activate_pending = 0; SetForegroundWindow(hwnd); }
             fc_popup_title_resolve(hwnd);   // appui dans la bande de titre qui n'a pas pris la fenetre (onglets)
             g_fdrag_arm = 0;   // press sur une ligne relache sans mouvement : simple clic
+            if (g_btn_armed) {   // bouton du kit arme (croix d'une carte) : il n'agit que lache DESSUS
+                g_mouse_x = (int)(short)LOWORD(lparam);   // position exacte du relachement
+                g_mouse_y = (int)(short)HIWORD(lparam);
+                g_release = 1;
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                if (GetCapture() == hwnd) ReleaseCapture();
+                return 0;
+            }
             if (g_cbsweep_on) {   // fin du balayage de selection (la selection est deja posee)
                 cbsweep_end();
                 ReleaseCapture();
@@ -2949,6 +2956,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         // qu'on glisse encore un panneau/separateur/selection).
         case WM_CAPTURECHANGED:
             g_winbtn_armed = -1;     // bouton fenetre arme
+            g_btn_armed    = 0;      // bouton du kit arme (croix d'une carte)
             g_div_drag     = NULL;   // separateur de panneau
             g_sbdrag       = 0;      // frontiere de la barre laterale
             g_insp_drag    = 0;      // separateur de l'inspector
@@ -7370,16 +7378,15 @@ static int draw_grepop(const Theme *th, int w, int h) {
     float right = inx + inw;
     {   // La CROIX, tout a droite comme sur toute fenetre : Echap n'est pas une evidence pour
         // tout le monde, et un clic a cote du popup ne le ferme pas (il est modal).
+        // Le bouton "fermer" des cartes : il s'arme a l'appui et n'agit qu'au relachement dessus.
         float bsz = hdrh - 12.0f * dpi, bx = right - bsz, by = hy + 6.0f * dpi;
-        int chov = g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + bsz) && g_mouse_y >= (int)by && g_mouse_y < (int)(by + bsz);
-        if (chov) count += push_rect(&g_frame_arena, bx, by, bsz, bsz, COL(th->hover), 4.0f * dpi, px, py, pw, ph);
-        count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_CLOSE, bx, by, bsz, bsz, 10.0f * dpi,
-                                      COL(chov ? th->text : th->text_dim), px, py, pw, ph);
-        if (chov) {
+        int bst = button_icon(&g_frame_arena, &g_font, th, &BTN_CARD_CLOSE, bx, by, bsz, bsz, ICON_CLOSE,
+                              10.0f * dpi, 0, 1.0f, px, py, pw, ph, &count, 0);
+        if (bst & BTN_HOVERED) {
             g_hover_link = 1;
             if (tooltip_hover("grepop.close", bx, by + bsz + 4.0f * dpi, TT_BELOW)) tooltip_row(tr(STR_KEY_ESC), tr(STR_CP_CLOSE));
-            if (g_click || g_dblclick) { g_click = 0; g_dblclick = 0; grepop_close(); g_dirty = 1; return count; }
         }
+        if (bst & BTN_CLICKED) { grepop_close(); g_dirty = 1; return count; }
         right = bx - 4.0f * dpi;
     }
     {   float bsz = hdrh - 12.0f * dpi, bx = right - bsz, by = hy + 6.0f * dpi;
@@ -11961,8 +11968,9 @@ static void draw_bcpop(const Theme *th, int w, int h) {
             int ben = (b == 0) ? (P->back_n > 0) : (b == 1) ? (P->fwd_n > 0) :
                       (b == 2) ? (!P->is_thispc && (int)strlen(P->dir) > 3) : 1;
             Color gc;
-            button_frame(&g_small_arena, th, b == 3 ? &BTN_CARD_CLOSE : &BTN_CARD, bx2, fy, btnw, fieldh,
-                         ben ? 0 : BTN_DISABLED, 1.0f, px, py, pw, ph, NULL, &gc, 0);
+            int bst = button_frame(&g_small_arena, th, b == 3 ? &BTN_CARD_CLOSE : &BTN_CARD, bx2, fy, btnw, fieldh,
+                                   ben ? 0 : BTN_DISABLED, 1.0f, px, py, pw, ph, NULL, &gc, 0);
+            if (b == 3 && (bst & BTN_CLICKED)) { g_bcpop_open = 0; g_dirty = 1; }   // fleches : a l'appui (WM_LBUTTONDOWN)
             if (b == 3) draw_cross_icon(&g_small_arena, bx2 + btnw * 0.5f, fy + fieldh * 0.5f, gc, px, py, pw, ph);
             else        draw_nav_arrow (&g_small_arena, bx2 + btnw * 0.5f, fy + fieldh * 0.5f, b, gc, px, py, pw, ph);
         }
@@ -13256,7 +13264,6 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     // Memorise les rects des boutons -> clics traites dans WM_LBUTTONDOWN (avant le chrome).
     g_cmd_btn_y0 = sy; g_cmd_btn_y1 = sy + searchh;
     g_cmd_densex0 = clusterx;         g_cmd_densex1 = clusterx + btnw;
-    g_cmd_closex0 = clusterx + btnw;  g_cmd_closex1 = clusterx + 2.0f * btnw;
     {
         // Densite : compresse/agrandit la hauteur des lignes.
         if (button_icon(&g_small_arena, &g_menu_font, th, &BTN_CARD, clusterx, sy, btnw, searchh,
@@ -15754,19 +15761,18 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // au-dessus). Un clic sur un item l'execute ; un clic ailleurs ferme. Dans tous
     // les cas on consomme le clic pour que la liste ne selectionne rien derriere.
     // (Un clic sur SA barre de defilement est laisse au dessin du menu, qui la fait glisser.)
+    // Croix du champ de recherche : efface la recherche si texte, sinon ferme le menu. Elle
+    // s'arme a l'appui (qu'elle consomme) et n'agit qu'au relachement dessus.
+    if (g_menu_open && button_press_release(0x4D454E58u /* "MENX" */, menu_x_hit())) {
+        if (g_menu_search[0]) { g_menu_search[0] = 0; menu_search_changed(); }
+        else { g_menu_open = 0; shellmenu_free(); }
+    }
     if (g_menu_open && (g_click || g_dblclick) &&   // g_dblclick : le 2e clic d'un double-clic compte comme un clic normal
         !scroll_bar_at(&g_menu_sv, &SCROLL_CARD, (float)g_mouse_x, (float)g_mouse_y)) {
         int it = menu_hit(h);
-        // Croix du champ de recherche : efface la recherche si texte, sinon ferme le menu.
-        int on_x = menu_x_hit();
-        int close;
-        if (on_x) {
-            if (g_menu_search[0]) { g_menu_search[0] = 0; menu_search_changed(); close = 0; }
-            else close = 1;
-        } else
         // Sur un item -> activer. Sinon : on ferme SEULEMENT si le clic est hors du menu ;
         // un clic dans le menu hors-item (champ de recherche, marges) ne ferme pas.
-        close = (it >= 0) ? menu_activate(it, w) : !mouse_over_menu() && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
+        int close = (it >= 0) ? menu_activate(it, w) : !mouse_over_menu() && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
         if (close) {
             g_menu_open = 0;
             shellmenu_free();   // libere l'IContextMenu du menu du fond qui se ferme
@@ -15788,9 +15794,21 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         g_tfpop_rx = a; g_tfpop_ry = b; g_tfpop_rw = c2; g_tfpop_rh = d2;
     }
 
+    // Croix du popup "filtre par type" : armee a l'appui (qu'elle consomme), elle ne ferme
+    // qu'au relachement dessus.
+    if (g_tfpop_open) {
+        int visN; float px, py, pw, ph;
+        tfpop_geom(w, h, &visN, &px, &py, &pw, &ph);
+        TfHdr g = tfpop_hdr(px, py, pw);                            // meme geometrie que le rendu
+        float s1 = g_dpi_scale;
+        int on_x = g_mouse_y >= g.btn_y - 3.0f * s1 && g_mouse_y < g.btn_y + g.bsz + 3.0f * s1 &&
+                   g_mouse_x >= g.closex - 2.0f * s1 && g_mouse_x < g.closex + g.closew + 2.0f * s1;
+        if (button_press_release(0x54465058u /* "TFPX" */, on_x)) g_tfpop_open = 0;
+    }
+
     // Popup "filtre par type" ouvert : clic traite AVANT la liste (popup au-dessus).
-    // Clic DANS le popup -> on agit sur le widget (et le popup RESTE ouvert, sauf le
-    // bouton fermer) ; clic DEHORS -> on ferme. Dans tous les cas le clic est consomme.
+    // Clic DANS le popup -> on agit sur le widget (et le popup RESTE ouvert) ; clic DEHORS ->
+    // on ferme. Dans tous les cas le clic est consomme.
     // On traite AUSSI g_dblclick : sur un double-clic, le 2e clic arrive en WM_LBUTTONDBLCLK
     // (g_dblclick, pas g_click) ; sans ca, cocher/decocher vite ignorait le 2e clic.
     // (Un clic sur SA barre de defilement est laisse au dessin du popup, qui la fait glisser.)
@@ -15804,12 +15822,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         } else {
             Pane *tp = &g_tabs[g_tfpop_pane];
             TfHdr g = tfpop_hdr(px, py, pw);                        // meme geometrie que le rendu
-            float bsz = g.bsz, closew = g.closew, closex = g.closex, desx = g.desx, selx = g.selx;
+            float bsz = g.bsz, desx = g.desx, selx = g.selx;        // (la croix est traitee plus haut)
             float btn_y  = g.btn_y, s1 = g_dpi_scale;
             int on_hdr   = g_mouse_y >= btn_y - 3.0f * s1 && g_mouse_y < btn_y + bsz + 3.0f * s1;
-            if (on_hdr && g_mouse_x >= closex - 2.0f * s1 && g_mouse_x < closex + closew + 2.0f * s1) {
-                g_tfpop_open = 0;                                   // fermer
-            } else if (on_hdr && g_mouse_x >= selx && g_mouse_x < selx + bsz) {
+            if (on_hdr && g_mouse_x >= selx && g_mouse_x < selx + bsz) {
                 if (tp->tfilter_shown_n < g_tfpop_n) {             // actif seulement si pas deja tout coche
                     for (int k = 0; k < g_tfpop_n; k++)            // tout cocher (afficher tous)
                         type_label_set_shown(tp, g_tfpop[k].label, 1);
@@ -18250,6 +18266,11 @@ static void render_frame(HWND hwnd) {
     g_rclick = 0;
     g_rpress = 0;
     g_mclick = 0;   // manquait ici : l'en-tete de colonne, seul preneur, devait l'avaler lui-meme
+    // Relachement : le bouton arme a eu sa chance (lache dessus : il a agi ; ailleurs : rien).
+    if (g_release) { g_release = 0; g_btn_armed = 0; }
+    // Bouton arme par cet appui : la souris reste a nous jusqu'au relachement, meme lache hors
+    // de la fenetre -- sinon WM_LBUTTONUP n'arriverait pas et le bouton resterait arme.
+    if (g_btn_armed && g_lbtn_held && GetCapture() != hwnd) SetCapture(hwnd);
 
     // Go To : Ctrl+Entree/Ctrl+clic -> ouvrir le chemin dans un NOUVEL onglet du panneau focalise.
     if (g_goto_newtab[0]) {

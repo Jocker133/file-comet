@@ -7,6 +7,8 @@ float g_dpi_scale     = 1.0f;
 int   g_mouse_x       = 0, g_mouse_y = 0;
 int   g_click         = 0, g_dblclick = 0, g_rclick = 0;
 int   g_click_ctrl    = 0, g_click_shift = 0;
+int   g_release       = 0;
+unsigned g_btn_armed  = 0;
 int   g_hover_link    = 0;
 int   g_hover_text    = 0;
 

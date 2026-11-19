@@ -54,7 +54,7 @@ const ButtonStyle BTN_TOOLBAR    = { 0.0f, 0.0f, 4.0f, BTN_HOVER_ACCENT,  0 };
 const ButtonStyle BTN_SEGMENT    = { 3.0f, 2.0f, 4.0f, BTN_HOVER_ACCENT,  0 };
 const ButtonStyle BTN_CARD       = { 2.0f, 4.0f, 5.0f, BTN_HOVER_NEUTRAL, 1 };
 // Fermer : le survol prend le rouge franc -- un rouge pale se lisait comme un bouton grise.
-const ButtonStyle BTN_CARD_CLOSE = { 2.0f, 4.0f, 5.0f, BTN_HOVER_DANGER,  1 };
+const ButtonStyle BTN_CARD_CLOSE = { 2.0f, 4.0f, 5.0f, BTN_HOVER_DANGER,  1, BTN_FILL_NONE, 1 };
 // Boutons de DIALOGUE, pleins au repos : l'action principale en accent (texte blanc, assombrie de
 // 8 % au survol), l'autre en fond discret. Valeurs du dialogue "retirer ce marque-page ?".
 const ButtonStyle BTN_PRIMARY    = { 0.0f, 0.0f, 5.0f, BTN_HOVER_ACCENT,  0, BTN_FILL_ACCENT };
@@ -115,6 +115,16 @@ int focus_ring(Arena *a, const Theme *th, float x, float y, float w, float h, fl
                       clx, cly, clw, clh);
 }
 
+int button_press_release(unsigned key, int hov) {
+    if (!key) key = 1;
+    if (hov && (g_click || g_dblclick)) {   // l'appui est au bouton : rien d'autre ne le prend
+        g_btn_armed = key;
+        g_click = 0; g_dblclick = 0;
+        return 0;
+    }
+    return hov && g_release && g_btn_armed == key;
+}
+
 int button_frame(Arena *a, const Theme *th, const ButtonStyle *st,
                  float x, float y, float w, float h, int flags, float opacity,
                  float clx, float cly, float clw, float clh, int *cnt, Color *content,
@@ -163,7 +173,17 @@ int button_frame(Arena *a, const Theme *th, const ButtonStyle *st,
     if (cnt) *cnt += n;
     // Le 2e clic d'un double-clic compte comme un clic : un bouton ne connait pas le double-clic.
     // Entree / Espace sur le bouton qui a le focus valent un clic.
-    int clicked = (hov && (g_click || g_dblclick)) || (focused && focus_activated(id));
+    int clicked;
+    if (st->on_release && !disabled) {
+        // Mode immediat : le bouton n'a pas d'objet ou garder son etat. Il se reconnait d'une
+        // frame a l'autre a sa cellule (et son style) ; une carte ne bouge pas sous un clic tenu.
+        unsigned key = 2166136261u;
+        int k4[4] = { (int)x, (int)y, (int)w, (int)h };
+        for (int i = 0; i < 4; i++) key = (key ^ (unsigned)k4[i]) * 16777619u;
+        key = (key ^ (unsigned)(size_t)st) * 16777619u;
+        clicked = button_press_release(key, hov) || (focused && focus_activated(id));
+    } else
+        clicked = (hov && (g_click || g_dblclick)) || (focused && focus_activated(id));
     return (hov ? BTN_HOVERED : 0) | (clicked ? BTN_CLICKED : 0);
 }
 

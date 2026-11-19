@@ -50,6 +50,10 @@ typedef struct ButtonStyle {
     BtnHover hover;
     int      quiet;              // contenu adouci au repos, fonce au survol (bouton pose dans une carte)
     BtnFill  fill;
+    // Agit au RELACHEMENT, et seulement s'il a lieu sur le bouton : l'appui ne fait qu'armer.
+    // Appuyer, se raviser, glisser ailleurs et lacher n'a rien fait -- comme les boutons de
+    // la fenetre. Pour ce qu'on ne rattrape pas d'un geste : fermer une carte.
+    int      on_release;
 } ButtonStyle;
 
 extern const ButtonStyle BTN_TOOLBAR;      // barre d'outils : la cellule entiere s'allume
@@ -89,6 +93,12 @@ int button_frame(Arena *a, const Theme *th, const ButtonStyle *st,
                  float x, float y, float w, float h, int flags, float opacity,
                  float clx, float cly, float clw, float clh, int *cnt, Color *content,
                  FocusId id);
+
+// Le geste "arme a l'appui, agit au relachement dessus" (cf. ButtonStyle.on_release) pour un
+// bouton dessine ou teste A LA MAIN. `key` : identifiant stable et non nul ; `hov` : la souris est
+// sur le bouton. L'appui sur le bouton est consomme (g_click remis a zero). Renvoie 1 a la frame
+// du relachement, s'il a lieu sur le bouton arme.
+int button_press_release(unsigned key, int hov);
 
 // Bouton a GLYPHE de la police `f`, centre, de `glyph_px` pixels (0 = 65 % de la hauteur).
 int button_icon(Arena *a, Font *f, const Theme *th, const ButtonStyle *st,
