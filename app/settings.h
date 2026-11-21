@@ -20,6 +20,13 @@ void settings_dir(char *out, int cap);
 void restore_window(HWND hwnd);  // positionne/affiche la fenetre depuis le JSON (ou defaut)
 int  settings_get_lang(void);    // langue sauvegardee (avant places_init) ; -1 si aucune
 
+// Fichier de reglages trouve au lancement mais inexploitable. Lu UNE fois (remis a zero) par
+// l'interface, qui previent l'utilisateur. `path` recoit le fichier concerne.
+enum { UD_NOTICE_NONE = 0,
+       UD_NOTICE_SET_ASIDE,   // pas du JSON valide : renomme a cote, intact ; defauts charges
+       UD_NOTICE_LOCKED };    // illisible et pas deplacable : laisse en place, rien ne sera ecrit
+int  settings_take_notice(char *path, int cap);
+
 // Marque "etat modifie" -> sauvegarde differee (debounce) geree par la boucle principale.
 void settings_mark_dirty(void);
 // A appeler regulierement dans la boucle : ecrit si une modif attend depuis > delai d'inactivite.

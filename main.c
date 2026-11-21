@@ -13054,7 +13054,7 @@ static int cmd_run(int action, HWND hwnd) {
             g_rename_batch = (pane_sel_count(P, 2) >= 2);
             int ar = pane_action_row(P);
             if (!P->search_mode && ar >= 0) {
-                if (P->disp_active) { if (ar < P->disp_count && P->disp[ar].depth == 0) g_rename_start = (int)(P->disp[ar].e - P->files.entries); }
+                if (P->disp_active) { if (ar < P->disp_count && P->disp[ar].e && P->disp[ar].depth == 0) g_rename_start = (int)(P->disp[ar].e - P->files.entries); }
                 else if (ar < P->filtered_count) g_rename_start = P->filtered[ar];
             }
             break;
@@ -19214,6 +19214,17 @@ int main(int argc, char **argv) {
       if (P && P->dir[0]) snprintf(pw, sizeof(pw), "%s", P->dir);
       else if (!GetModuleFileNameA(NULL, pw, sizeof(pw))) pw[0] = 0;
       if (pw[0]) shellmenu_startup_warm_async(pw, hwnd); }
+
+    // Fichier de reglages trouve illisible au lancement : on le dit, une fois, fenetre affichee.
+    // Sans ce message, l'utilisateur voyait juste ses reglages "disparus".
+    { char up[1024];
+      int k = settings_take_notice(up, (int)sizeof(up));
+      if (k) {
+          char body[2048]; wchar_t wb[2048];
+          snprintf(body, sizeof(body), tr(k == UD_NOTICE_SET_ASIDE ? STR_UD_SET_ASIDE : STR_UD_LOCKED), up);
+          MultiByteToWideChar(CP_UTF8, 0, body, -1, wb, 2048);
+          MessageBoxW(hwnd, wb, L"File Comet", MB_OK | MB_ICONWARNING);
+      } }
 
     appwin_run(hwnd);   // boucle du kit : rend sur g_dirty, plafonnee a la dalle, dort au repos
 

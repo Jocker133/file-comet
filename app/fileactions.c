@@ -57,12 +57,13 @@ int collect_selected_paths(const char ***out) {
     // absolu (racine OU enfant d'un dossier deplie) -- indispensable pour les enfants.
     if (P->disp_active) {
         int count = 0;
-        for (int i = 0; i < P->disp_count; i++) if (P->disp[i].e->selected) count++;
+        // Les en-tetes de section (regroupement par date) n'ont pas d'entree : e == NULL.
+        for (int i = 0; i < P->disp_count; i++) if (P->disp[i].e && P->disp[i].e->selected) count++;
         if (count == 0) { *out = NULL; return 0; }
         const char **arr = arena_push_array(&g_frame_arena, const char *, count);
         int w = 0;
         for (int i = 0; i < P->disp_count; i++) {
-            if (!P->disp[i].e->selected) continue;
+            if (!P->disp[i].e || !P->disp[i].e->selected) continue;
             char *p = arena_push_array(&g_frame_arena, char, 1024);
             snprintf(p, 1024, "%s", P->disp[i].path);
             arr[w++] = p;

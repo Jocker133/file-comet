@@ -35,6 +35,8 @@
 #pragma comment(lib, "uuid.lib")       // FOLDERID_*
 
 #define UD_FILENAME L"FileComet-UserData.json"
+// Copie du fichier tel qu'il etait au lancement, faite au premier enregistrement de la session.
+#define UD_BAKNAME  L"FileComet-UserData.bak.json"
 
 // =============================== § Etat charge ================================
 static Arena      g_sarena;             // arene du JSON parse (vit tant que l'app tourne)
@@ -43,6 +45,13 @@ static JsonValue *g_sroot   = NULL;     // racine JSON (NULL si absent/corrompu)
 static int        g_sloaded = 0;
 static int        g_migrate = 0;        // pas de JSON -> migrer une fois depuis le registre
 static char       g_spath[1024] = "";   // chemin du fichier (resolu une fois, UTF-8)
+
+// Fichier PRESENT mais inexploitable. Repartir des defauts puis enregistrer l'aurait ecrase sans
+// un mot : une virgule en trop dans une edition a la main suffisait a perdre tous les reglages.
+static int  g_save_blocked = 0;        // 1 = ne rien ecrire de la session (fichier laisse en place)
+static int  g_ud_notice    = UD_NOTICE_NONE;
+static char g_ud_notice_path[1024] = "";
+static int  g_bak_done     = 0;        // copie de securite deja faite cette session
 
 // Debounce de sauvegarde.
 static int    g_dirty_pending = 0;
@@ -152,18 +161,63 @@ static int registry_present(void) {
     return 0;
 }
 
+// Le fichier de reglages existe mais ne se lit pas comme du JSON : on le RENOMME a cote
+// (FileComet-UserData.unreadable-AAAAMMJJ-HHMMSS.json), intact, pour que l'utilisateur puisse
+// le reparer. Le prochain enregistrement cree alors un fichier neuf au lieu de l'ecraser.
+static void set_aside_unreadable(const wchar_t *wp) {
+    SYSTEMTIME t; GetLocalTime(&t);
+    wchar_t aside[1100];
+    const wchar_t *ext = wcsrchr(wp, L'.');
+    int stem = ext ? (int)(ext - wp) : (int)wcslen(wp);
+    _snwprintf_s(aside, 1100, _TRUNCATE, L"%.*ls.unreadable-%04u%02u%02u-%02u%02u%02u.json", stem, wp,
+                 t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    if (MoveFileExW(wp, aside, MOVEFILE_WRITE_THROUGH)) {
+        g_ud_notice = UD_NOTICE_SET_ASIDE;
+        WideCharToMultiByte(CP_UTF8, 0, aside, -1, g_ud_notice_path, sizeof(g_ud_notice_path), NULL, NULL);
+        LOG("reglages : fichier illisible mis de cote -> %s", g_ud_notice_path);
+    } else {
+        // Impossible de le deplacer : on n'y touche pas du tout, et rien ne sera ecrit.
+        g_save_blocked = 1;
+        g_ud_notice = UD_NOTICE_LOCKED;
+        snprintf(g_ud_notice_path, sizeof(g_ud_notice_path), "%s", settings_path());
+        LOG("reglages : fichier illisible, deplacement refuse (err %lu) -> enregistrement suspendu", GetLastError());
+    }
+}
+
 static void settings_ensure_loaded(void) {
     if (g_sloaded) return;
     g_sloaded = 1;
     int len = 0;
-    char *txt = read_all(settings_path(), &len);
+    const char *path = settings_path();
+    wchar_t wp[1024];
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wp, 1024);
+    WIN32_FILE_ATTRIBUTE_DATA fa;
+    int exists = GetFileAttributesExW(wp, GetFileExInfoStandard, &fa) &&
+                 !(fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
+    int nonempty = exists && (fa.nFileSizeHigh || fa.nFileSizeLow);
+    char *txt = read_all(path, &len);
     if (txt) {
         g_sarena = arena_create(8 * 1024 * 1024);
         g_sarena_made = 1;
         g_sroot = json_parse(&g_sarena, txt, len);
         free(txt);
+        if (!g_sroot && nonempty) set_aside_unreadable(wp);
+    } else if (nonempty) {
+        // Present, non vide, mais pas lisible (verrouille par un autre programme, trop gros...) :
+        // les defauts ne doivent pas le remplacer.
+        g_save_blocked = 1;
+        g_ud_notice = UD_NOTICE_LOCKED;
+        snprintf(g_ud_notice_path, sizeof(g_ud_notice_path), "%s", path);
+        LOG("reglages : fichier present mais illisible (err %lu) -> enregistrement suspendu", GetLastError());
     }
     if (!g_sroot) g_migrate = registry_present();   // pas de JSON valide -> migration unique
+}
+
+int settings_take_notice(char *path, int cap) {
+    int k = g_ud_notice;
+    if (k && path && cap > 0) snprintf(path, (size_t)cap, "%s", g_ud_notice_path);
+    g_ud_notice = UD_NOTICE_NONE;
+    return k;
 }
 
 // Dossier a ouvrir au demarrage quand on NE restaure PAS la session precedente.
@@ -709,6 +763,7 @@ void restore_window(HWND hwnd) {
 }
 
 void settings_save(HWND hwnd) {
+    if (g_save_blocked) { size_cache_save(); return; }   // fichier illisible laisse intact (cf. settings_ensure_loaded)
     JsonW w; json_w_init(&w);
     json_w_obj_begin(&w);
 
@@ -951,7 +1006,23 @@ void settings_save(HWND hwnd) {
     // plutot que d'enregistrer des reglages tronques, qui se reliraient comme des valeurs par
     // defaut.
     if (w.failed) LOG("reglages : memoire refusee pendant l'ecriture, fichier precedent conserve");
-    else          write_atomic(settings_path(), json_w_cstr(&w), w.len);
+    else {
+        // Une fois par session, avant d'ecraser : copie du fichier tel qu'il etait au lancement
+        // (FileComet-UserData.bak.json). Un reglage change par erreur se rattrape en la
+        // remettant a la place. Une copie a CHAQUE enregistrement ne servirait a rien : la
+        // sauvegarde suivante (fenetre deplacee, fermeture) recopierait deja l'erreur.
+        if (!g_bak_done) {
+            g_bak_done = 1;
+            wchar_t wud[1024], wb[1100];
+            MultiByteToWideChar(CP_UTF8, 0, settings_path(), -1, wud, 1024);
+            const wchar_t *bs = wcsrchr(wud, L'\\');
+            int dl = bs ? (int)(bs - wud) + 1 : 0;
+            _snwprintf_s(wb, 1100, _TRUNCATE, L"%.*ls%ls", dl, wud, UD_BAKNAME);
+            if (GetFileAttributesW(wud) != INVALID_FILE_ATTRIBUTES && !CopyFileW(wud, wb, FALSE))
+                LOG("reglages : copie de securite impossible (err %lu)", GetLastError());
+        }
+        write_atomic(settings_path(), json_w_cstr(&w), w.len);
+    }
     json_w_free(&w);
 
     size_cache_save();   // tailles de dossiers (fichier separe)

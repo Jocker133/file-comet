@@ -858,7 +858,7 @@ static int tag_on_selection(int id) {
     char path[1024];
     if (P->disp_active) {
         for (int i = 0; i < P->disp_count; i++) {
-            if (!P->disp[i].e->selected) continue;
+            if (!P->disp[i].e || !P->disp[i].e->selected) continue;   // en-tete de section : e == NULL
             any = 1;
             if (!col_contains(id, P->disp[i].path)) return 0;
         }

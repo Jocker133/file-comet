@@ -28,6 +28,7 @@
 #include "prof.h"
 #include "pool.h"
 #include "animframes.h"
+#include "json.h"
 #include <stdint.h>
 #include <stdlib.h>    // atoi
 #include <wchar.h>
@@ -1835,6 +1836,30 @@ static void test_fileops_copy_name(void) {
 }
 
 // --- i18n ---
+
+// --- json : fichier de reglages ---
+// Un BOM UTF-8 en tete (ajoute par certains editeurs a l'enregistrement) ne doit pas rendre le
+// fichier illisible ; un fichier tronque, si -- c'est ce qui declenche sa mise de cote.
+static void test_json_bom(void) {
+    Arena a = arena_create(64 * 1024);
+    const char bom[] = "\xEF\xBB\xBF{\"theme\": 3, \"lang\": 1}";
+    JsonValue *r = json_parse(&a, bom, (int)sizeof(bom) - 1);
+    CHECK(r != NULL);
+    CHECK(r && r->type == JSON_OBJ);
+    CHECK_EQ(json_int(json_obj_get(r, "theme"), -1), 3);
+    CHECK_EQ(json_int(json_obj_get(r, "lang"), -1), 1);
+
+    const char plain[] = "{\"theme\": 3}";
+    CHECK(json_parse(&a, plain, (int)sizeof(plain) - 1) != NULL);
+
+    const char cut[] = "{\"theme\": 3, \"la";                 // ecriture interrompue
+    CHECK(json_parse(&a, cut, (int)sizeof(cut) - 1) == NULL);
+    const char onlybom[] = "\xEF\xBB\xBF";                      // rien apres la marque
+    CHECK(json_parse(&a, onlybom, (int)sizeof(onlybom) - 1) == NULL);
+    const char midbom[] = "{\"a\": \xEF\xBB\xBF" "1}";             // seulement EN TETE
+    CHECK(json_parse(&a, midbom, (int)sizeof(midbom) - 1) == NULL);
+    arena_destroy(&a);
+}
 
 static void test_i18n_basic(void) {
     Lang saved = i18n_get_lang();
@@ -5245,6 +5270,7 @@ int main(void) {
     RUN_TEST(test_fileops_new_name);
     RUN_TEST(test_fileops_copy_name);
 
+    RUN_TEST(test_json_bom);
     RUN_TEST(test_i18n_basic);
     RUN_TEST(test_i18n_completeness_en);
     RUN_TEST(test_i18n_langid);

@@ -172,6 +172,11 @@ static JsonValue *jp_value(JP *j) {
 
 JsonValue *json_parse(Arena *a, const char *text, int len) {
     if (!text || len <= 0) return NULL;
+    // Marque d'ordre des octets UTF-8 (EF BB BF) : des editeurs l'ajoutent en tete en
+    // enregistrant. Elle ne fait pas partie du JSON ; la refuser rendait tout le fichier
+    // illisible pour trois octets invisibles.
+    if (len >= 3 && (unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB &&
+        (unsigned char)text[2] == 0xBF) { text += 3; len -= 3; }
     JP j = { text, text + len, a, 1 };
     JsonValue *root = jp_value(&j);
     if (!j.ok) return NULL;
