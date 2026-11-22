@@ -40,6 +40,7 @@
 #include "utf8.h"         // utf8_next (hit-test du caret dans le texte)
 #include "renderer.h"     // renderer_texture_*, renderer_set_preview
 #include "arena.h"
+#include "tgadec.h"     // TGA : Windows n'a pas de decodeur pour ce format
 #include <math.h>
 
 #pragma comment(lib, "windowscodecs.lib")
@@ -101,7 +102,8 @@ static void pan_reset(void) { g_pan_x = g_pan_y = 0.0f; g_pan_drag = 0; }
 static void tile_drop(void);
 static void tile_pump(void);
 static void tile_request(float fx, float fy, float fw, float fh);
-static int   g_zoom_mode = 0;    // 0 = ajuste (jamais agrandi), 1 = 1:1, 2 = etendre (taille figee),
+static int   g_zoom_mode = 0;    // 0 = ajuste (agrandi par facteur ENTIER seulement), 1 = 1:1,
+                                 // 2 = etendre (taille figee),
                                  // 3 = libre (molette)
 static float g_ext_scale = 0.0f; // mode "etendre" : echelle FIGEE (= "ajuste" au moment du clic)
 static int   g_ext_capture = 0;  // 1 = re-capturer g_ext_scale a la prochaine frame
@@ -359,6 +361,7 @@ static void load_image(const wchar_t *wpath) {
     IWICBitmapSource      *src   = NULL;   // source courante (frame, puis scaler eventuel)
     IWICBitmapScaler      *scal  = NULL;
     IWICBitmapSource      *conv  = NULL;
+    IWICBitmap            *mem   = NULL;   // image decodee par NOS soins (TGA), vue par WIC
 
     // NOTE : ce chemin s'execute pour TOUT fichier, pas seulement les images -- le texte n'est
     // tente qu'apres l'echec de WIC. C'est donc lui qui determine ce que l'apercu retient.
@@ -371,13 +374,28 @@ static void load_image(const wchar_t *wpath) {
     // une reproduction de sauvegarde-par-remplacement). Ce n'est pas la duree de l'ouverture
     // qui genait, c'est la FREQUENCE des relectures -- traitee dans inspector_file_changed.
     // Les 160 lignes de flux maison ont donc ete retirees : de la complexite qui ne payait pas.
-    if (FAILED(IWICImagingFactory_CreateDecoderFromFilename(g_wic, wpath, NULL, GENERIC_READ,
-                                                            WICDecodeMetadataCacheOnDemand, &dec)))
-        return;   // pas un format d'image connu de WIC
-    if (FAILED(IWICBitmapDecoder_GetFrame(dec, 0, &frame))) { IWICBitmapDecoder_Release(dec); return; }
+    if (SUCCEEDED(IWICImagingFactory_CreateDecoderFromFilename(g_wic, wpath, NULL, GENERIC_READ,
+                                                               WICDecodeMetadataCacheOnDemand, &dec))) {
+        if (FAILED(IWICBitmapDecoder_GetFrame(dec, 0, &frame))) { IWICBitmapDecoder_Release(dec); return; }
+        src = (IWICBitmapSource *)frame;
+    } else {
+        // Pas un format connu de WIC. Un TGA (textures, sprites) passe par notre decodeur ; le
+        // resultat devient un bitmap WIC en memoire, et toute la suite -- reduction, rotation,
+        // conversion -- s'applique sans le savoir.
+        const wchar_t *dot = wcsrchr(wpath, L'.');
+        int tw = 0, th = 0;
+        unsigned char *tpx = (dot && _wcsicmp(dot, L".tga") == 0) ? tga_load_file(wpath, &tw, &th) : NULL;
+        if (tpx) {
+            if (FAILED(IWICImagingFactory_CreateBitmapFromMemory(g_wic, (UINT)tw, (UINT)th,
+                           &GUID_WICPixelFormat32bppBGRA, (UINT)tw * 4, (UINT)tw * 4 * (UINT)th, tpx, &mem)))
+                mem = NULL;
+            free(tpx);   // CreateBitmapFromMemory a copie les pixels
+        }
+        if (!mem) return;   // pas une image
+        src = (IWICBitmapSource *)mem;
+    }
 
     UINT w = 0, h = 0;
-    src = (IWICBitmapSource *)frame;
     IWICBitmapSource_GetSize(src, &w, &h);
 
     // --- REDUCTION D'ABORD -----------------------------------------------------------------
@@ -407,7 +425,7 @@ static void load_image(const wchar_t *wpath) {
     // rotateurs plutot que de fusionner les transformations : combiner un quart de tour avec un
     // eventuel miroir demande une table de cas, alors que deux rotateurs successifs disent
     // exactement ce qu'ils font.
-    WICBitmapTransformOptions topt = exif_transform(frame);
+    WICBitmapTransformOptions topt = frame ? exif_transform(frame) : WICBitmapTransformRotate0;
     WICBitmapTransformOptions uopt = (g_view_rot == 1) ? WICBitmapTransformRotate90
                                    : (g_view_rot == 2) ? WICBitmapTransformRotate180
                                    : (g_view_rot == 3) ? WICBitmapTransformRotate270
@@ -457,6 +475,7 @@ static void load_image(const wchar_t *wpath) {
     if (cache) IWICBitmap_Release(cache);
     if (frame) IWICBitmapFrameDecode_Release(frame);
     if (dec)   IWICBitmapDecoder_Release(dec);
+    if (mem)   IWICBitmap_Release(mem);
 }
 
 // Recharge l'image courante depuis le disque. Le moteur ne dessine que des quadrilateres
@@ -2340,7 +2359,8 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         }
 
         // Echelle selon le mode :
-        //   ajuste (0)  : contenir, jamais agrandir -- l'image rapetisse avec la zone ;
+        //   ajuste (0)  : contenir ; une image plus petite que la zone n'est agrandie que d'un
+        //                 facteur ENTIER (x2, x3...) -- l'image rapetisse avec la zone ;
         //   1:1 (1)     : un pixel du FICHIER pour un pixel d'ecran (centre). Sur une image
   //                 qu'on a reduite, cela demande d'agrandir la texture : l'image est donc
   //                 molle a ce zoom-la, mais elle est a la bonne echelle. La rendre nette
@@ -2354,10 +2374,13 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         //                 La minimap voile la partie avalee.
         float fit = aw / (float)g_img_w;
         if (ah / (float)g_img_h < fit) fit = ah / (float)g_img_h;
-        // Plafond exprime en pixels de TEXTURE, volontairement : « ajuster » ne doit jamais
-        // agrandir ce qu'on a sous la main. Sur une image reduite, la borne tombe donc avant
-        // les 100 % du fichier -- le badge le dira, et l'image reste nette.
-        if (fit > 1.0f) fit = 1.0f;
+        // Plus petite que la zone : agrandie du plus grand facteur ENTIER qui tient. Un sprite
+        // de 16 x 16 s'affichait en timbre-poste au milieu d'un grand vide ; un facteur entier
+        // donne a chaque pixel du fichier la meme taille a l'ecran (le shader le rend net), la ou
+        // x2,5 en ferait des colonnes de deux et trois pixels. Entre 1 et 2, cela reste 1:1.
+        // Facteur exprime en pixels de TEXTURE, volontairement : une image reduite (g_img_scale
+        // < 1) n'est jamais plus petite que la zone, et n'est donc pas concernee.
+        if (fit > 1.0f) fit = floorf(fit);
         if (g_zoom_mode == 2 && (g_ext_capture || g_ext_scale <= 0.0f)) {
             g_ext_scale = fit;               // fige la taille "ajuste" courante
             g_ext_capture = 0;
@@ -2392,11 +2415,12 @@ int inspector_build_emit(const Theme *th, int w, int h) {
             iy2 = ay;                        // poussee vers le bas, dechiquetee en bas
         else
             iy2 = ay + (ah - dh2) * 0.5f + g_pan_y;
-        // Un pour un (texture, ou fichier via la tuile) : l'image doit tomber sur des pixels
-        // entiers. A un demi-pixel pres, le filtrage etale chaque pixel sur deux : un trait d'un
-        // pixel sortait en deux pixels gris. Le centrage (zone impaire) et l'ancrage de la molette
-        // sous le curseur donnent tous deux des positions fractionnaires.
-        if (fabsf(scale - 1.0f) < 1e-3f || fabsf(scale * g_img_scale - 1.0f) < 1e-3f) {
+        // Un pour un (texture, ou fichier via la tuile) ou facteur ENTIER : l'image doit tomber
+        // sur des pixels entiers. A un demi-pixel pres, le filtrage etale chaque pixel sur deux :
+        // un trait d'un pixel sortait en deux pixels gris. Le centrage (zone impaire) et l'ancrage
+        // de la molette sous le curseur donnent tous deux des positions fractionnaires.
+        if ((scale >= 1.0f && fabsf(scale - floorf(scale + 0.5f)) < 1e-3f) ||
+            fabsf(scale * g_img_scale - 1.0f) < 1e-3f) {
             ix2 = floorf(ix2 + 0.5f);
             iy2 = floorf(iy2 + 0.5f);
         }
@@ -2954,7 +2978,12 @@ static void zoom_wheel(float mx, float my, int delta) {
     float smax = side / 8.0f;
     if (smax < 1.0f) smax = 1.0f;
     if (s1 > smax) s1 = (s0 > smax) ? s0 : smax;
-    if (s1 <= g_lay_fit * g_img_scale * 1.001f) {
+    if (g_lay_fit > 1.0f) {
+        // Petite image que "ajuster" agrandit deja : la molette peut redescendre jusqu'au 1:1.
+        // Revenir a "ajuster" en passant sous son echelle la ferait au contraire REGROSSIR.
+        if (s1 < 1.0f) s1 = 1.0f;
+        if (fabsf(s1 - s0) < 1e-4f) return;
+    } else if (s1 <= g_lay_fit * g_img_scale * 1.001f) {
         if (g_zoom_mode != 0) { g_zoom_mode = 0; pan_reset(); }
         return;
     }

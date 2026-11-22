@@ -29,6 +29,7 @@
 #include "pool.h"
 #include "animframes.h"
 #include "json.h"
+#include "tgadec.h"
 #include <stdint.h>
 #include <stdlib.h>    // atoi
 #include <wchar.h>
@@ -1836,6 +1837,111 @@ static void test_fileops_copy_name(void) {
 }
 
 // --- i18n ---
+
+// --- tgadec : images TGA (textures de jeu) ---
+// En-tete de 18 octets ; `desc` porte les bits d'alpha et l'origine (0x20 = haut, 0x10 = droite).
+static size_t tga_hdr(unsigned char *b, int type, int w, int h, int bpp, int desc,
+                      int cmtype, int cmlen, int cmbits) {
+    memset(b, 0, 18);
+    b[1] = (unsigned char)cmtype; b[2] = (unsigned char)type;
+    b[5] = (unsigned char)(cmlen & 255); b[6] = (unsigned char)(cmlen >> 8); b[7] = (unsigned char)cmbits;
+    b[12] = (unsigned char)(w & 255); b[13] = (unsigned char)(w >> 8);
+    b[14] = (unsigned char)(h & 255); b[15] = (unsigned char)(h >> 8);
+    b[16] = (unsigned char)bpp; b[17] = (unsigned char)desc;
+    return 18;
+}
+// Pixel (x,y) de la sortie (haut-gauche = 0,0) == B,G,R,A ?
+static int tga_px(const unsigned char *o, int w, int x, int y, int b, int g, int r, int a) {
+    const unsigned char *p = o + ((size_t)y * w + x) * 4;
+    return p[0] == b && p[1] == g && p[2] == r && p[3] == a;
+}
+
+static void test_tga_decode(void) {
+    unsigned char b[256]; size_t n; int w = 0, h = 0; unsigned char *o;
+
+    // 24 bits, origine en BAS a gauche (defaut) : la 1re ligne du fichier est celle du bas.
+    n = tga_hdr(b, 2, 2, 2, 24, 0, 0, 0, 0);
+    { const unsigned char px[] = { 1,2,3, 4,5,6,  7,8,9, 10,11,12 }; memcpy(b + n, px, sizeof(px)); n += sizeof(px); }
+    o = tga_decode(b, n, &w, &h);
+    CHECK(o != NULL);
+    if (o) {
+        CHECK_EQ(w, 2); CHECK_EQ(h, 2);
+        CHECK(tga_px(o, 2, 0, 1, 1, 2, 3, 255));     // 1re ligne du fichier -> en bas
+        CHECK(tga_px(o, 2, 1, 0, 10, 11, 12, 255));  // derniere -> en haut
+        free(o);
+    }
+    // Tronque d'un octet : refuse.
+    CHECK(tga_decode(b, n - 1, &w, &h) == NULL);
+
+    // 32 bits, origine en HAUT a DROITE : alpha garde, colonnes inversees.
+    n = tga_hdr(b, 2, 2, 1, 32, 0x08 | 0x20 | 0x10, 0, 0, 0);
+    { const unsigned char px[] = { 1,2,3,40,  5,6,7,80 }; memcpy(b + n, px, sizeof(px)); n += sizeof(px); }
+    o = tga_decode(b, n, &w, &h);
+    CHECK(o != NULL);
+    if (o) { CHECK(tga_px(o, 2, 1, 0, 1, 2, 3, 40)); CHECK(tga_px(o, 2, 0, 0, 5, 6, 7, 80)); free(o); }
+
+    // Alpha nul partout (ecrivain qui laisse le canal a 0) : l'image ressort OPAQUE.
+    n = tga_hdr(b, 2, 1, 1, 32, 0x20, 0, 0, 0);
+    { const unsigned char px[] = { 9,9,9,0 }; memcpy(b + n, px, sizeof(px)); n += sizeof(px); }
+    o = tga_decode(b, n, &w, &h);
+    CHECK(o != NULL);
+    if (o) { CHECK(tga_px(o, 1, 0, 0, 9, 9, 9, 255)); free(o); }
+
+    // RLE 32 bits, 3x2, haut-gauche : un paquet REPETE qui deborde sur la ligne suivante, puis
+    // un paquet BRUT -- les paquets ne s'arretent pas aux fins de ligne.
+    n = tga_hdr(b, 10, 3, 2, 32, 0x28, 0, 0, 0);
+    { const unsigned char px[] = { 0x80 | 3, 10,20,30,255,
+                                   0x00 | 1, 1,2,3,255, 4,5,6,128 };
+      memcpy(b + n, px, sizeof(px)); n += sizeof(px); }
+    o = tga_decode(b, n, &w, &h);
+    CHECK(o != NULL);
+    if (o) {
+        CHECK(tga_px(o, 3, 0, 0, 10, 20, 30, 255));
+        CHECK(tga_px(o, 3, 0, 1, 10, 20, 30, 255));   // 4e pixel du paquet repete
+        CHECK(tga_px(o, 3, 1, 1, 1, 2, 3, 255));
+        CHECK(tga_px(o, 3, 2, 1, 4, 5, 6, 128));
+        free(o);
+    }
+    CHECK(tga_decode(b, n - 4, &w, &h) == NULL);       // paquet brut coupe
+
+    // Palette : index 8 bits, palette de 2 couleurs 24 bits, premier index = 0.
+    n = tga_hdr(b, 1, 2, 1, 8, 0x20, 1, 2, 24);
+    { const unsigned char px[] = { 50,60,70, 80,90,100,  1, 0 }; memcpy(b + n, px, sizeof(px)); n += sizeof(px); }
+    o = tga_decode(b, n, &w, &h);
+    CHECK(o != NULL);
+    if (o) { CHECK(tga_px(o, 2, 0, 0, 80, 90, 100, 255)); CHECK(tga_px(o, 2, 1, 0, 50, 60, 70, 255)); free(o); }
+
+    // Niveaux de gris 8 bits.
+    n = tga_hdr(b, 3, 1, 1, 8, 0x20, 0, 0, 0);
+    b[n++] = 77;
+    o = tga_decode(b, n, &w, &h);
+    CHECK(o != NULL);
+    if (o) { CHECK(tga_px(o, 1, 0, 0, 77, 77, 77, 255)); free(o); }
+
+    // 16 bits 1-5-5-5 avec 1 bit d'alpha : rouge pur opaque, puis bleu pur transparent.
+    n = tga_hdr(b, 2, 2, 1, 16, 0x21, 0, 0, 0);
+    { const unsigned char px[] = { 0x00, 0xFC,  0x1F, 0x00 }; memcpy(b + n, px, sizeof(px)); n += sizeof(px); }
+    o = tga_decode(b, n, &w, &h);
+    CHECK(o != NULL);
+    if (o) { CHECK(tga_px(o, 2, 0, 0, 0, 0, 255, 255)); CHECK(tga_px(o, 2, 1, 0, 255, 0, 0, 0)); free(o); }
+
+    // Refus : type inconnu, profondeur incoherente, dimensions nulles ou demesurees.
+    n = tga_hdr(b, 4, 1, 1, 24, 0, 0, 0, 0);  b[n++] = 0; b[n++] = 0; b[n++] = 0;
+    CHECK(tga_decode(b, n, &w, &h) == NULL);
+    n = tga_hdr(b, 2, 1, 1, 12, 0, 0, 0, 0);
+    CHECK(tga_decode(b, n + 3, &w, &h) == NULL);
+    n = tga_hdr(b, 2, 0, 1, 24, 0, 0, 0, 0);
+    CHECK(tga_decode(b, n, &w, &h) == NULL);
+    n = tga_hdr(b, 10, 65535, 65535, 32, 0, 0, 0, 0);   // 4 Gpx annonces
+    CHECK(tga_decode(b, n, &w, &h) == NULL);
+    CHECK(tga_decode(b, 17, &w, &h) == NULL);
+
+    CHECK(tga_has_ext("sprite.TGA"));
+    CHECK(tga_has_ext("a.b.tga"));
+    CHECK(!tga_has_ext("tga"));
+    CHECK(!tga_has_ext("x.tgax"));
+    CHECK(!tga_has_ext("x.png"));
+}
 
 // --- json : fichier de reglages ---
 // Un BOM UTF-8 en tete (ajoute par certains editeurs a l'enregistrement) ne doit pas rendre le
@@ -5271,6 +5377,7 @@ int main(void) {
     RUN_TEST(test_fileops_copy_name);
 
     RUN_TEST(test_json_bom);
+    RUN_TEST(test_tga_decode);
     RUN_TEST(test_i18n_basic);
     RUN_TEST(test_i18n_completeness_en);
     RUN_TEST(test_i18n_langid);

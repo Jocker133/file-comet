@@ -26,7 +26,8 @@ typedef struct Shape {
     // 5 = damier de transparence (procedural ; taille de case dans tex_u0, 2 nuances de la couleur) ;
     // 6 = SEGMENT antialise : P0 dans (radius_tl,radius_tr), P1 dans (radius_br,radius_bl) en px
     //     ecran ; demi-epaisseur dans tex_u0 (== tex_u1 -> constante sous interpolation) ; x/y/w/h = bbox ;
-    // 7 = contour de rect arrondi ; 8 = miniature (atlas t3) ;
+    // 7 = contour de rect arrondi ; 8 = miniature (atlas t3) : bornes UV de la vignette dans
+    //     (radius_tl,radius_tr)-(radius_br,radius_bl), cf. push_thumb ;
     // 9 = glyphe COULEUR (emoji) : couleurs prises dans l'atlas de la police (premultipliees,
     //     sRGB), l'alpha de la shape ne module que la transparence ;
     // 10 = glyphe SOUS-PIXEL (ClearType) : une couverture par canal (.rgb de l'atlas), melangee

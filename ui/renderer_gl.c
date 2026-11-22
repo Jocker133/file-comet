@@ -201,7 +201,14 @@ static void renderer_init_pipeline(void) {
         "        return vec4(t.rgb / max(t.a, 1e-4), a);\n"
         "    }\n"
         "    if (v_use_tex > 7.5) {\n"   // MINIATURE (vue grille) : atlas dedie, l'alpha de la shape module
-        "        vec4 t = texture(u_thumbs, v_uv);\n"
+        // Pixels nets a l'agrandissement, bornes a la vignette : meme formule que le backend D3D11.
+        "        vec2 sz = vec2(textureSize(u_thumbs, 0));\n"
+        "        vec2 q  = v_uv * sz - 0.5;\n"
+        "        vec2 w  = max(min(abs(duvx * sz) + abs(duvy * sz), vec2(1.0)), vec2(1e-4));\n"
+        "        vec2 f  = fract(q);\n"
+        "        q = (q - f) + clamp((f - 0.5) / w + 0.5, 0.0, 1.0);\n"
+        "        q = clamp(q, v_radius.xy * sz, max(v_radius.zw * sz - 1.0, v_radius.xy * sz));\n"
+        "        vec4 t = textureGrad(u_thumbs, (q + 0.5) / sz, duvx, duvy);\n"
         "        float a = v_color.a * t.a;\n"
         "        if (a <= 0.0) discard;\n"
         "        return vec4(t.rgb, a);\n"

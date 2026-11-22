@@ -12,7 +12,7 @@
 // cherche -- et `ext:` reste la pour le cas precis.
 typedef struct { unsigned bit; const char *exts; } Cat;
 static const Cat CATS[] = {
-    { QC_IMAGE,   "png jpg jpeg gif bmp webp tif tiff heic avif svg ico" },
+    { QC_IMAGE,   "png jpg jpeg gif bmp webp tif tiff heic avif svg ico tga dds" },
     { QC_VIDEO,   "mp4 mkv avi mov wmv webm flv m4v mpg mpeg" },
     { QC_AUDIO,   "mp3 wav flac aac ogg m4a wma opus" },
     { QC_DOC,     "pdf doc docx xls xlsx ppt pptx odt ods odp txt rtf md csv" },

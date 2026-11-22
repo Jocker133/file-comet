@@ -12,6 +12,7 @@
 #include "renderer.h"
 #include "app.h"        // LOG : un abandon d'extraction doit laisser une trace
 #include "mtp.h"        // fichier d'un telephone : sa vignette vient de l'appareil
+#include "tgadec.h"     // TGA : pas de decodeur dans Windows
 
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "ole32.lib")
@@ -96,7 +97,7 @@ static int th_ext_ok(const char *path) {
     if (!dot || !dot[1]) return 0;
     static const char *ok[] = {
         "jpg", "jpeg", "png", "gif", "bmp", "webp", "avif", "tif", "tiff",
-        "ico", "heic", "heif", "jxr", "dds", "svg",
+        "ico", "heic", "heif", "jxr", "dds", "svg", "tga",
         "mp4", "mkv", "avi", "mov", "webm", "wmv", "m4v", "mpg", "mpeg",
         "pdf",
     };
@@ -107,6 +108,30 @@ static int th_ext_ok(const char *path) {
     for (int k = 0; k < (int)(sizeof(ok) / sizeof(ok[0])); k++)
         if (strcmp(e, ok[k]) == 0) return 1;
     return 0;
+}
+
+static void th_downscale(const unsigned char *src, int sw, int sh,
+                         unsigned char *dst, int dw, int dh);
+
+// Range une image BGRA decodee (`src`, dont on prend possession) dans le resultat : telle
+// quelle si elle tient dans la cellule, reduite sinon (aspect garde).
+static void th_fit(ThRes *r, unsigned char *src, int sw, int sh, int cell) {
+    // Certains handlers rendent un alpha a 0 partout -> forcer opaque.
+    int has_a = 0;
+    for (int i = 0; i < sw * sh && !has_a; i++) if (src[i * 4 + 3]) has_a = 1;
+    if (!has_a) for (int i = 0; i < sw * sh; i++) src[i * 4 + 3] = 255;
+
+    if (sw <= cell && sh <= cell) { r->px = src; r->w = sw; r->h = sh; return; }
+    int dw = (sw >= sh) ? cell : (int)((long long)sw * cell / sh);
+    int dh = (sh >= sw) ? cell : (int)((long long)sh * cell / sw);
+    if (dw < 1) dw = 1;
+    if (dh < 1) dh = 1;
+    unsigned char *dst = (unsigned char *)malloc((size_t)dw * dh * 4);
+    if (dst) {
+        th_downscale(src, sw, sh, dst, dw, dh);
+        r->px = dst; r->w = dw; r->h = dh;
+    }
+    free(src);
 }
 
 // Reduction en boite alpha-correcte (moyenne ponderee par l'alpha), rectangulaire.
@@ -148,18 +173,21 @@ static ThRes *th_extract_one(const ThReq *rq) {
         return mr;
     }
     HBITMAP hbm = NULL;
+    unsigned char *tga = NULL; int tga_w = 0, tga_h = 0;   // TGA decode par nos soins
     wchar_t w[1024];
     if (MultiByteToWideChar(CP_UTF8, 0, rq->path, -1, w, 1024) > 0) {
+        // Fichier EN LIGNE SEULEMENT (cloud) : lire son contenu le telecharge. On ne prend
+        // que ce que le cache de vignettes de Windows a deja -- sinon, l'icone du type.
+        DWORD fa = GetFileAttributesW(w);
+        int online_only = (fa != INVALID_FILE_ATTRIBUTES && (fa & (0x00400000u | 0x00001000u)));
+        // TGA : Windows n'a pas de decodeur pour ce format ; c'est le notre qui le lit.
+        if (!online_only && tga_has_ext(rq->path)) tga = tga_load_file(w, &tga_w, &tga_h);
         IShellItem *si = NULL;
-        if (SUCCEEDED(SHCreateItemFromParsingName(w, NULL, &s_IID_IShellItem, (void **)&si)) && si) {
+        if (!tga && SUCCEEDED(SHCreateItemFromParsingName(w, NULL, &s_IID_IShellItem, (void **)&si)) && si) {
             IShellItemImageFactory *fac = NULL;
             if (SUCCEEDED(IShellItem_QueryInterface(si, &s_IID_IShellItemImageFactory, (void **)&fac)) && fac) {
                 SIZE sz = { rq->cell, rq->cell };
-                // Fichier EN LIGNE SEULEMENT (cloud) : lire son contenu le telecharge. On ne prend
-                // que ce que le cache de vignettes de Windows a deja -- sinon, l'icone du type.
-                DWORD fa = GetFileAttributesW(w);
-                SIIGBF extra = (fa != INVALID_FILE_ATTRIBUTES && (fa & (0x00400000u | 0x00001000u)))
-                             ? SIIGBF_INCACHEONLY : 0;
+                SIIGBF extra = online_only ? SIIGBF_INCACHEONLY : 0;
                 // THUMBNAILONLY : une vignette du CONTENU, sinon echec (on garde l'icone).
                 // BIGGERSIZEOK : le cache peut rendre plus grand, on reduira nous-memes. Le
                 // shell sert alors une taille STANDARD de son cache plutot que d'en fabriquer
@@ -174,11 +202,12 @@ static ThRes *th_extract_one(const ThReq *rq) {
     }
 
     ThRes *r = (ThRes *)calloc(1, sizeof(ThRes));
-    if (!r) { if (hbm) DeleteObject(hbm); return NULL; }
+    if (!r) { if (hbm) DeleteObject(hbm); free(tga); return NULL; }
     r->key = rq->key;
     r->cell = rq->cell;
     const int cell = rq->cell;
 
+    if (tga) th_fit(r, tga, tga_w, tga_h, cell);
     if (hbm) {
         BITMAP bm;
         if (GetObjectW(hbm, sizeof(bm), &bm) && bm.bmWidth > 0 && bm.bmHeight > 0) {
@@ -192,27 +221,8 @@ static ThRes *th_extract_one(const ThReq *rq) {
                 HDC dc = CreateCompatibleDC(NULL);
                 int got = GetDIBits(dc, hbm, 0, (UINT)sh, src, &bi, DIB_RGB_COLORS);
                 DeleteDC(dc);
-                if (got) {
-                    // Certains handlers rendent un alpha a 0 partout -> forcer opaque.
-                    int has_a = 0;
-                    for (int i = 0; i < sw * sh && !has_a; i++) if (src[i * 4 + 3]) has_a = 1;
-                    if (!has_a) for (int i = 0; i < sw * sh; i++) src[i * 4 + 3] = 255;
-
-                    if (sw <= cell && sh <= cell) {
-                        r->px = src; r->w = sw; r->h = sh;
-                    } else {   // plus grand que la cellule : reduction, aspect garde
-                        int dw = (sw >= sh) ? cell : (int)((long long)sw * cell / sh);
-                        int dh = (sh >= sw) ? cell : (int)((long long)sh * cell / sw);
-                        if (dw < 1) dw = 1;
-                        if (dh < 1) dh = 1;
-                        unsigned char *dst = (unsigned char *)malloc((size_t)dw * dh * 4);
-                        if (dst) {
-                            th_downscale(src, sw, sh, dst, dw, dh);
-                            r->px = dst; r->w = dw; r->h = dh;
-                        }
-                        free(src);
-                    }
-                } else free(src);
+                if (got) th_fit(r, src, sw, sh, cell);
+                else free(src);
             }
         }
         DeleteObject(hbm);

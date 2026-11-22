@@ -21,6 +21,7 @@
 #include "pdftext.h"
 #include "officetext.h"
 #include "mailtext.h"
+#include "tgadec.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -451,6 +452,49 @@ static unsigned char *guarded_copy(const unsigned char *src, size_t n) {
     return in;
 }
 
+// TGA : un fichier VALIDE tire au hasard (tous les types geres), puis mute. Le decodeur ne doit
+// jamais lire hors du tampon (page interdite juste apres) et, s'il accepte, rendre une image
+// coherente avec ce qu'il annonce.
+static size_t tga_seed(unsigned char *b, size_t cap) {
+    static const int types[] = { 1, 2, 3, 9, 10, 11 };
+    int type = types[rnd(6)], kind = type & 7, rle = type & 8;
+    int bpp = kind == 2 ? (int)(rnd(2) ? 24 + 8 * rnd(2) : 15 + rnd(2)) : kind == 3 ? 8 << rnd(2) : 8;
+    int w = 1 + (int)rnd(12), h = 1 + (int)rnd(12), cmlen = kind == 1 ? 1 + (int)rnd(8) : 0;
+    memset(b, 0, 18);
+    b[0] = (unsigned char)rnd(3);                         // champ d'identification
+    b[1] = (unsigned char)(kind == 1); b[2] = (unsigned char)type;
+    b[5] = (unsigned char)cmlen; b[7] = 24;
+    b[12] = (unsigned char)w; b[14] = (unsigned char)h;
+    b[16] = (unsigned char)bpp; b[17] = (unsigned char)(rnd(256) & 0x3F);
+    size_t n = 18 + b[0] + (size_t)cmlen * 3, eb = (size_t)(bpp + 7) / 8;
+    for (size_t i = 18; i < n; i++) b[i] = (unsigned char)rnd(256);
+    for (int k = 0; k < w * h && n + 1 + 4 * eb < cap; ) {
+        if (rle) {
+            int cnt = 1 + (int)rnd(4), rep = (int)rnd(2);
+            b[n++] = (unsigned char)((rep ? 0x80 : 0) | (cnt - 1));
+            for (int i = 0; i < (rep ? 1 : cnt); i++) for (size_t j = 0; j < eb; j++) b[n++] = (unsigned char)rnd(256);
+            k += cnt;
+        } else { for (size_t j = 0; j < eb; j++) b[n++] = (unsigned char)rnd(256); k++; }
+    }
+    return n;
+}
+
+static void inv_tga(void) {
+    unsigned char b[1024];
+    size_t n = tga_seed(b, 512);
+    if (rnd(4)) n = mutate(b, n, sizeof(b));
+    const unsigned char *in = guarded_copy(b, n);
+    if (!in) return;
+    int w = -1, h = -1;
+    unsigned char *o = tga_decode(in, n, &w, &h);
+    if (o) {
+        CHECK(w > 0 && h > 0 && (unsigned long long)w * h <= TGA_MAX_PIXELS);
+        volatile unsigned char sink = o[(size_t)w * h * 4 - 1];   // tout le tampon est a nous
+        (void)sink;
+        free(o);
+    }
+}
+
 // Pour retrouver un cas qui ne finit pas : `trace` ecrit l'iteration courante (sans tampon)
 // avant chaque extraction, `dump` pose l'entree de l'iteration demandee dans build\.
 static FILE *g_trace;
@@ -547,7 +591,8 @@ int main(int argc, char **argv) {
         inv_fileops();
         inv_paths();
         inv_filter_relation();
-        if ((it & 3) == 0) inv_doctext(it);                   // documents : un peu moins souvent (cher)
+        if ((it & 3) == 0) inv_doctext(it);
+        inv_tga();                   // documents : un peu moins souvent (cher)
         if ((it & 0x3FF) == 0) inv_sort((it & 0x7FF) == 0);   // tri : moins souvent (cher)
 
         if (g_fail_count) {

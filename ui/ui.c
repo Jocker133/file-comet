@@ -374,6 +374,11 @@ int push_thumb(Arena *a, float x, float y, float w, float h,
     s->radius_tl = s->radius_tr = s->radius_br = s->radius_bl = 0.0f;
     s->clip_x = cx; s->clip_y = cy; s->clip_w = cw; s->clip_h = ch;
     s->tex_u0 = u0; s->tex_v0 = v0; s->tex_u1 = u1; s->tex_v1 = v1;
+    // Les champs de rayon portent les BORNES de la vignette dans l'atlas : agrandie, elle est
+    // rendue en pixels nets, et le shader ne doit pas aller chercher de texels dans la case
+    // voisine. Les UV ci-dessus restent entiers : une miniature n'est jamais rognee par
+    // shape_clip_clamp (le test de clip du shader s'en charge).
+    s->radius_tl = u0; s->radius_tr = v0; s->radius_br = u1; s->radius_bl = v1;
     s->use_texture = 8.0f;
     if (!shape_clip_clamp(s)) { arena_pop_to(a, save); return 0; }
     return 1;

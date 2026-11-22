@@ -156,7 +156,17 @@ static const char *HLSL_SRC =
 "        return float4(to_lin(t.rgb / max(t.a, 1e-4)), a);\n"
 "    }\n"
 "    if (i.use_tex > 7.5) {\n"   // MINIATURE (vue grille) : atlas dedie t3, alpha de la shape module
-"        float4 t = u_thumbs.Sample(samp0, i.uv);\n"
+// Agrandie (petite image, sprite de jeu), elle passe aux pixels nets comme la PREVIEW plus bas ;
+// reduite ou a sa taille, le filtrage ne change pas. q est borne aux texels de la vignette
+// (radius = u0,v0,u1,v1) : le fondu du bord ne prend rien dans la case voisine de l'atlas.
+"        uint tw, tht; u_thumbs.GetDimensions(tw, tht);\n"
+"        float2 sz = float2(tw, tht);\n"
+"        float2 q  = i.uv * sz - 0.5;\n"
+"        float2 w  = max(min(abs(duvx * sz) + abs(duvy * sz), 1.0), 1e-4);\n"
+"        float2 f  = frac(q);\n"
+"        q = (q - f) + saturate((f - 0.5) / w + 0.5);\n"
+"        q = clamp(q, i.radius.xy * sz, max(i.radius.zw * sz - 1.0, i.radius.xy * sz));\n"
+"        float4 t = u_thumbs.SampleGrad(samp0, (q + 0.5) / sz, duvx, duvy);\n"
 "        float a = i.color.a * t.a;\n"
 "        if (a <= 0.0) discard;\n"
 "        return float4(t.rgb, a);\n"

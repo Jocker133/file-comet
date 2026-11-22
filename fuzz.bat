@@ -18,7 +18,7 @@ REM   automatiquement sans sanitizer (les invariants restent verifies).
 set "SAN=/fsanitize=address"
 set "COMMON=/nologo /W4 /std:c11 /utf-8 /Zi /DARENA_POISON /I core /I ui /I render /I fs /I app /I tests /Fo:build\ /Fd:build\"
 REM Meme liste que test.bat : tests.c est commun aux deux, tout module qu'il appelle doit y etre.
-set "MODS=ui\arena.c core\prof.c core\pool.c ui\ui.c ui\popup.c ui\scroll.c ui\ui_frame.c fs\files.c fs\filter.c fs\search_match.c fs\grep.c fs\pdftext.c fs\officetext.c fs\mailtext.c fs\grepset.c fs\sigindex.c fs\query.c ui\utf8.c fs\fileops.c fs\copyeng.c fs\mtp.c fs\binview.c app\i18n.c fs\zipfmt.c fs\pullstream.c fs\lzma.c fs\tarfmt.c fs\sevenz.c fs\tarwrite.c fs\dircmp.c fs\deflate.c fs\zipwrite.c fs\gitfmt.c core\sha1.c core\fuzzy.c fs\unc.c app\netloc.c app\renamebatch.c app\labelcolor.c app\collections.c app\startmenu.c app\prunegate.c app\itemorder.c app\undo.c app\animframes.c"
+set "MODS=ui\arena.c core\prof.c core\pool.c ui\ui.c ui\popup.c ui\scroll.c ui\ui_frame.c fs\files.c fs\filter.c fs\search_match.c fs\grep.c fs\pdftext.c fs\officetext.c fs\mailtext.c fs\grepset.c fs\sigindex.c fs\query.c ui\utf8.c fs\fileops.c fs\copyeng.c fs\mtp.c fs\binview.c app\i18n.c fs\tgadec.c fs\zipfmt.c fs\pullstream.c fs\lzma.c fs\tarfmt.c fs\sevenz.c fs\tarwrite.c fs\dircmp.c fs\deflate.c fs\zipwrite.c fs\gitfmt.c core\json.c core\sha1.c core\fuzzy.c fs\unc.c app\netloc.c app\renamebatch.c app\labelcolor.c app\collections.c app\startmenu.c app\prunegate.c app\itemorder.c app\undo.c app\animframes.c"
 
 echo === Compilation des tests unitaires (ASan) ===
 cl %COMMON% %SAN% /Fe:build\fc_tests_asan.exe tests\tests.c %MODS%
