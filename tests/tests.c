@@ -1838,6 +1838,89 @@ static void test_fileops_copy_name(void) {
 
 // --- i18n ---
 
+// --- viewsite : la vue transmise a l'application qui ouvre un fichier ---
+// Ce que le lanceur de Windows lit (mesure par sonde) : la vue via SID_SFolderView, l'element
+// selectionne, le dossier (IPersistIDList), le tri et les colonnes. Un mauvais tri ici, et la
+// visionneuse passerait aux voisins dans un autre ordre que celui de l'ecran.
+#include "viewsite.h"
+#include <shlobj.h>
+#include <shobjidl.h>
+static void test_viewsite(void) {
+    static const GUID SID_FV = { 0xcde725b0, 0xccc9, 0x4519, { 0x91, 0x7e, 0x32, 0x5d, 0x72, 0xfa, 0xb4, 0xce } };
+    static const IID IID_FV2 = { 0x1af3a467, 0x214f, 0x4298, { 0x90, 0x8e, 0x06, 0xb0, 0x3e, 0x0b, 0x39, 0xf9 } };
+    static const IID IID_PIDL = { 0x1079acfc, 0x29bd, 0x11d3, { 0x8e, 0x0d, 0x00, 0xc0, 0x4f, 0x68, 0x37, 0xd5 } };
+    static const IID IID_CM = { 0xd8ec27bb, 0x3f3b, 0x4042, { 0xb1, 0x0a, 0x4a, 0xcf, 0xd9, 0x24, 0xd4, 0x53 } };
+    HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+
+    CHECK(viewsite_create(L"", 0, 0) == NULL);
+    CHECK(viewsite_create(NULL, 0, 0) == NULL);
+
+    wchar_t exe[MAX_PATH], dir[MAX_PATH];
+    CHECK(GetModuleFileNameW(NULL, exe, MAX_PATH) > 0);
+    wcscpy_s(dir, MAX_PATH, exe);
+    *wcsrchr(dir, L'\\') = 0;
+
+    IServiceProvider *sp = (IServiceProvider *)viewsite_create(exe, 2 /* SORT_DATE */, 1);
+    CHECK(sp != NULL);
+    if (!sp) { if (SUCCEEDED(co)) CoUninitialize(); return; }
+
+    IFolderView2 *fv = NULL;
+    CHECK(sp->lpVtbl->QueryService(sp, &SID_FV, &IID_FV2, (void **)&fv) == S_OK && fv);
+    void *none = (void *)1;
+    CHECK(sp->lpVtbl->QueryService(sp, &IID_IUnknown, &IID_FV2, &none) == E_NOINTERFACE && none == NULL);
+    if (fv) {
+        int n = 0, sel = -1;
+        SORTCOLUMN sc;
+        CHECK(fv->lpVtbl->GetSortColumnCount(fv, &n) == S_OK && n == 1);
+        CHECK(fv->lpVtbl->GetSortColumns(fv, &sc, 1) == S_OK);
+        CHECK(sc.propkey.pid == 14 && sc.direction == SORT_DESCENDING);   // date de modification
+        CHECK(fv->lpVtbl->GetSelectedItem(fv, 0, &sel) == S_OK && sel == 0);
+        CHECK(fv->lpVtbl->GetSelectedItem(fv, 1, &sel) == S_FALSE);
+
+        IPersistIDList *pl = NULL;
+        CHECK(fv->lpVtbl->QueryInterface(fv, &IID_PIDL, (void **)&pl) == S_OK && pl);
+        if (pl) {
+            PIDLIST_ABSOLUTE p = NULL;
+            wchar_t got[MAX_PATH] = L"";
+            CHECK(pl->lpVtbl->GetIDList(pl, &p) == S_OK && p);
+            if (p) { SHGetPathFromIDListW(p, got); CoTaskMemFree(p); }
+            CHECK(_wcsicmp(got, dir) == 0);                                   // le dossier du fichier
+            pl->lpVtbl->Release(pl);
+        }
+        IColumnManager *cm = NULL;
+        CHECK(fv->lpVtbl->QueryInterface(fv, &IID_CM, (void **)&cm) == S_OK && cm);
+        if (cm) {
+            UINT c = 0;
+            PROPERTYKEY k[2];
+            CHECK(cm->lpVtbl->GetColumnCount(cm, CM_ENUM_VISIBLE, &c) == S_OK && c == 2);   // nom + tri
+            CHECK(cm->lpVtbl->GetColumns(cm, CM_ENUM_VISIBLE, k, 2) == S_OK && k[0].pid == 10 && k[1].pid == 14);
+            cm->lpVtbl->Release(cm);
+        }
+        IUnknown *u1 = NULL, *u2 = NULL;                                      // une seule identite COM
+        fv->lpVtbl->QueryInterface(fv, &IID_IUnknown, (void **)&u1);
+        sp->lpVtbl->QueryInterface(sp, &IID_IUnknown, (void **)&u2);
+        CHECK(u1 && u1 == u2);
+        if (u1) u1->lpVtbl->Release(u1);
+        if (u2) u2->lpVtbl->Release(u2);
+        fv->lpVtbl->Release(fv);
+    }
+    viewsite_release(sp);
+
+    // Tri par nom : une seule colonne visible.
+    sp = (IServiceProvider *)viewsite_create(exe, 0, 0);
+    CHECK(sp != NULL);
+    if (sp) {
+        IColumnManager *cm = NULL;
+        UINT c = 0;
+        if (sp->lpVtbl->QueryService(sp, &SID_FV, &IID_CM, (void **)&cm) == S_OK && cm) {
+            CHECK(cm->lpVtbl->GetColumnCount(cm, CM_ENUM_VISIBLE, &c) == S_OK && c == 1);
+            cm->lpVtbl->Release(cm);
+        } else CHECK(0);
+        viewsite_release(sp);
+    }
+    if (SUCCEEDED(co)) CoUninitialize();
+}
+
 // --- tgadec : images TGA (textures de jeu) ---
 // En-tete de 18 octets ; `desc` porte les bits d'alpha et l'origine (0x20 = haut, 0x10 = droite).
 static size_t tga_hdr(unsigned char *b, int type, int w, int h, int bpp, int desc,
@@ -5378,6 +5461,7 @@ int main(void) {
 
     RUN_TEST(test_json_bom);
     RUN_TEST(test_tga_decode);
+    RUN_TEST(test_viewsite);
     RUN_TEST(test_i18n_basic);
     RUN_TEST(test_i18n_completeness_en);
     RUN_TEST(test_i18n_langid);

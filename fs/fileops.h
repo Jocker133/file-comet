@@ -224,11 +224,15 @@ DWORD fileops_rename_last_error(void);
 int fileops_rename_set(const struct FopMove *pairs, int n, unsigned char *ok, HWND owner);
 
 // Ouvre `path` (UTF-8) avec l'application par defaut (comme un double-clic dans
-// l'Explorateur) via ShellExecuteW. 1 si succes.
+// l'Explorateur). 1 si succes.
 // Sans association connue, bascule sur la boite "Ouvrir avec" de Windows plutot que d'echouer.
-int fileops_open(const char *path);
+// L'application recoit aussi la VUE d'ou vient le fichier (dossier, tri `sort` = SortCol, sens
+// `desc`), comme depuis l'Explorateur : une visionneuse en tire les fichiers voisins et passe au
+// suivant avec les fleches, dans l'ordre de la vue (cf. viewsite.h).
+int fileops_open_view(const char *path, int sort, int desc);
+int fileops_open(const char *path);   // idem, vue triee par nom
 
-// Cause du dernier echec de fileops_open : code SE_ERR_* / ERROR_* rendu par ShellExecuteW,
+// Cause du dernier echec de fileops_open : code SE_ERR_* / ERROR_* (meme sens que ShellExecute),
 // -1 si le chemin n'a pas pu etre converti, 0 si le dernier appel a reussi. A lire
 // IMMEDIATEMENT apres un fileops_open qui a renvoye 0.
 int fileops_open_last_error(void);

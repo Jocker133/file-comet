@@ -1338,7 +1338,8 @@ static void mclick_open_bg(Pane *pane, const char *path, int is_dir) {
 // permet pas de distinguer un fichier abime d'une application qui ne demarre pas -- c'est le
 // defaut rapporte. Tous les sites d'ouverture passent par ici.
 static void open_file_reported(const char *path) {
-    if (fileops_open(path)) return;
+    // Le tri de la vue active part avec le fichier : la visionneuse passe aux voisins dans cet ordre.
+    if (fileops_open_view(path, P ? (int)P->sort_col : 0, P ? P->sort_desc : 0)) return;
     int e = fileops_open_last_error();
     const char *why =
         (e == SE_ERR_FNF || e == ERROR_FILE_NOT_FOUND ||

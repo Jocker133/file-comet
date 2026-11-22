@@ -8,6 +8,7 @@
 #include "mtp.h"      // appareils portables : LECTURE SEULE, refuse ici pour toutes les operations
 #include "i18n.h"     // tr(STR_MTP_READONLY)
 #include "copyeng.h"  // notre moteur de copie et de deplacement
+#include "viewsite.h" // la vue d'ou vient un fichier ouvert (voisins pour la visionneuse)
 
 // Un appareil portable est en LECTURE SEULE : toute operation qui y ecrirait (supprimer,
 // renommer, deplacer, coller, creer) est refusee ICI, au point de passage commun, avec un
@@ -572,17 +573,36 @@ static int fileops_open_zip_entry(const char *path) {
 static int g_open_err = 0;
 int fileops_open_last_error(void) { return g_open_err; }
 
-int fileops_open(const char *path) {
+int fileops_open(const char *path) { return fileops_open_view(path, 0, 0); }
+
+int fileops_open_view(const char *path, int sort, int desc) {
     g_open_err = 0;
     if (mtp_open(path)) return 1;   // fichier d'un telephone : copie temporaire, puis ouverture
     if (fileops_open_zip_entry(path)) return 1;   // fichier DANS une archive : extrait + ouvre
     wchar_t w[1024];
     if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) <= 0) { g_open_err = -1; return 0; }
-    // ShellExecuteW renvoie une "pseudo-HINSTANCE" > 32 en cas de succes ; en dessous, la
-    // valeur EST le code d'erreur (SE_ERR_*, qui recouvre ERROR_FILE_NOT_FOUND et consorts).
-    HINSTANCE r = ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL);
-    if ((INT_PTR)r > 32) return 1;
-    g_open_err = (int)(INT_PTR)r;
+    // Le "site" decrit la vue d'ou vient le fichier. Sans lui, l'application ne recoit que le
+    // fichier : Photos l'ouvrait seul, sans pouvoir passer au suivant. Il ne coute rien aux
+    // applications qui l'ignorent ; s'il ne peut etre cree, on ouvre sans.
+    void *site = viewsite_create(w, sort, desc);
+    SHELLEXECUTEINFOW sei;
+    memset(&sei, 0, sizeof(sei));
+    sei.cbSize = sizeof(sei);
+    sei.fMask  = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC | (site ? SEE_MASK_FLAG_HINST_IS_SITE : 0);
+    sei.hInstApp = (HINSTANCE)site;
+    sei.lpVerb = L"open";
+    sei.lpFile = w;
+    sei.nShow  = SW_SHOWNORMAL;
+    BOOL ok = ShellExecuteExW(&sei);
+    DWORD le = ok ? 0 : GetLastError();
+    if (site) viewsite_release(site);
+    if (ok) return 1;
+    // Codes ShellExecuteEx (GetLastError) ramenes aux SE_ERR_* que lisent les appelants : les
+    // valeurs communes (fichier, chemin, acces) sont deja egales, deux seulement different.
+    g_open_err = (le == ERROR_NO_ASSOCIATION)     ? SE_ERR_NOASSOC
+               : (le == ERROR_SHARING_VIOLATION)  ? SE_ERR_SHARE
+               : (le == 0)                        ? ERROR_GEN_FAILURE
+                                                  : (int)le;
 
     // Aucune application associee : Windows sait quoi faire, il ouvre "Ouvrir avec". C'est
     // ce que fait l'Explorateur, et c'est plus utile qu'un message d'erreur -- l'utilisateur
