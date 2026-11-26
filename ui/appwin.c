@@ -346,6 +346,15 @@ void appwin_draw_passes(const Shape *shapes, int count, int overlay_start,
     renderer_set_atlas(g_font.atlas_tex);                     // 1) bande principale
     if (overlay_start > 0) renderer_draw(shapes, overlay_start, w, h);
 
+    // 1b) titres (grande police) : au-dessus des cartes qui les portent, et SOUS tout ce qui est
+    //     en petite police -- des popups y vivent (recherche globale, cartes d'infos), et un titre
+    //     dessine apres eux passait par-dessus.
+    int tlist_n = g_title_arena.base ? (int)(g_title_arena.pos / sizeof(Shape)) : 0;
+    if (tlist_n > 0 && g_title_font.atlas_tex) {
+        renderer_set_atlas(g_title_font.atlas_tex);
+        renderer_draw((const Shape *)g_title_arena.base, tlist_n, w, h);
+    }
+
     renderer_set_atlas(g_menu_font.atlas_tex);                // 2) petite police : texte + menu
     if (slist_n > 0) renderer_draw(slist, slist_n, w, h);
     if (has_menu)    renderer_draw(shapes + menu_start, menu_n, w, h);

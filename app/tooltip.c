@@ -59,8 +59,19 @@ void tooltip_cmd(const char *label, const char *action, const char *sc1, const c
     memset(r, 0, sizeof(*r));
     snprintf(r->label, sizeof(r->label), "%s", label ? label : "");
     snprintf(r->value, sizeof(r->value), "%s", action ? action : "");
-    if (sc1 && sc1[0]) snprintf(r->chip[r->nchip++], TOOLTIP_CHIP_MAX, "%s", sc1);
-    if (sc2 && sc2[0]) snprintf(r->chip[r->nchip++], TOOLTIP_CHIP_MAX, "%s", sc2);
+    // Un raccourci peut en porter plusieurs, separes par '\t' ("Ctrl + C\tCtrl + Inser", comme
+    // dans les menus) : une pastille chacun, jamais colles dans la meme.
+    const char *src[2] = { sc1, sc2 };
+    for (int k = 0; k < 2; k++) {
+        const char *s = src[k];
+        while (s && *s && r->nchip < (int)(sizeof(r->chip) / sizeof(r->chip[0]))) {
+            const char *t = strchr(s, '\t');
+            int len = t ? (int)(t - s) : (int)strlen(s);
+            if (len > TOOLTIP_CHIP_MAX - 1) len = TOOLTIP_CHIP_MAX - 1;
+            if (len > 0) { memcpy(r->chip[r->nchip], s, (size_t)len); r->chip[r->nchip][len] = 0; r->nchip++; }
+            s = t ? t + 1 : NULL;
+        }
+    }
 }
 
 void tooltip_warn(const char *text) {

@@ -34,6 +34,12 @@ int  command_dispatch(int mods, int vk);                      // declenche (mods
 // une touche figee dans le code mentirait des le premier remappage.
 int  command_is(const char *id, int mods, int vk);
 int  command_bound(int mods, int vk);                         // 1 si (mods,vk) declenche quelque chose
+// PENDANT UNE SAISIE (champ de filtre) : un raccourci ne vole jamais la frappe, sauf ceux qui ne
+// touchent a aucun fichier -- ouvrir un panneau (ui.), chercher (search.), changer de vue (view.)
+// -- et seulement avec Ctrl ou Alt, la frappe nue restant au champ. Ctrl+Z, Ctrl+Maj+C... restent
+// au champ ou a rien : annuler une COPIE en croyant effacer une lettre serait une surprise.
+int  command_field_safe(const char *id, int mods);            // pur (teste)
+int  command_dispatch_in_field(int mods, int vk);             // 1 si une commande sure est partie
 void command_shortcut(const Command *c, char *out, int cap);  // formate "Ctrl + Maj + 1" dans out
 void command_combo(int mods, int vk, char *out, int cap);     // idem pour un (mods,vk) quelconque
 // Raccourci EFFECTIF d'une commande par son id stable, alternatives historiques comprises,
@@ -65,6 +71,8 @@ enum {
     // Video / son de l'apercu. Sans rien a lire, la touche n'est PAS prise (cf. command_dispatch).
     CMDA_MEDIA_PLAY, CMDA_MEDIA_BACK, CMDA_MEDIA_FORWARD, CMDA_MEDIA_VOLUP, CMDA_MEDIA_VOLDOWN,
     CMDA_MEDIA_MUTE,
+    CMDA_SEARCH_SUBFOLDERS,             // recherche par nom dans les sous-dossiers (bascule du panneau)
+    CMDA_WEBUI,                         // version web <-> explorateur de fichiers (app/webui.h)
 };
 void command_app_action(int what);   // definie dans main.c
 

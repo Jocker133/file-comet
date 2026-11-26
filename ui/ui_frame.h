@@ -36,6 +36,10 @@ extern Arena g_frame_arena;    // bande principale (police g_font), reconstruite
 extern Arena g_small_arena;    // bande de la petite police (g_menu_font)
 extern Font  g_font;           // police principale
 extern Font  g_menu_font;      // petite police, nette : menus, listes
+// Police de TITRES (grande, semi-grasse) et sa bande. Creee seulement quand une vue en a besoin
+// (atlas_tex == 0 sinon) : sans elle, la bande reste vide et sa passe ne coute rien.
+extern Arena g_title_arena;
+extern Font  g_title_font;
 extern int   g_overlay_start;  // 1er index des formes d'overlay (menu + popups) dans la bande principale
 
 extern int   g_dirty;          // 1 = il faut redessiner (invalidation de frame)

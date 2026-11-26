@@ -16,6 +16,8 @@ Arena g_frame_arena;
 Arena g_small_arena;
 Font  g_font;
 Font  g_menu_font;
+Arena g_title_arena;
+Font  g_title_font;
 int   g_overlay_start = 0;
 
 int   g_dirty         = 1;
@@ -61,6 +63,7 @@ static int   s_modal_n;
 void ui_frame_begin(void) {
     arena_reset(&g_frame_arena);
     arena_reset(&g_small_arena);
+    if (g_title_arena.base) arena_reset(&g_title_arena);
     g_hover_link = 0;
     g_hover_text = 0;
     s_modal_n    = 0;

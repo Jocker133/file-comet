@@ -37,6 +37,8 @@
 #include "i18n.h"         // tr(STR_SEL_*) : libelles du recapitulatif de selection
 #include "settings.h"     // settings_mark_dirty (critere de tri du recapitulatif)
 #include "fileops.h"      // fileops_copy_text (copie de la selection texte)
+#include "webui.h"        // g_web_ui : en version web, le panneau est une carte
+#include "tooltip.h"      // infobulles des boutons-icones de la fiche web
 #include "utf8.h"         // utf8_next (hit-test du caret dans le texte)
 #include "renderer.h"     // renderer_texture_*, renderer_set_preview
 #include "arena.h"
@@ -188,6 +190,10 @@ static int   g_props_loaded = 0;   // les proprietes shell sont chargees PARESSE
 
 // Rects de la frame courante (poses par inspector_split, lus par build/emit/divider).
 static float g_ix, g_iy, g_iw, g_ih;       // zone de l'inspector
+static float g_ox, g_oy, g_ow, g_oh;       // sa tranche entiere (version web : la carte y est posee)
+// Coin bas-droit ou s'ancrent les controles FLOTTANTS (badge de zoom, pastilles de lecture) :
+// celui de la zone d'apercu -- le bas de l'inspecteur, sauf quand la fiche web est dessous.
+static float s_float_r, s_float_b;
 static float g_dx, g_dy, g_dw, g_dh;       // separateur
 static float g_ccx, g_ccy, g_ccw, g_cch;   // zone de contenu COMPLETE (pour le drag du separateur)
 
@@ -1524,6 +1530,12 @@ void inspector_split(float *cx, float *cy, float *cw, float *ch, float top_reser
         g_dx = *cx; g_dy = g_iy - divw;    g_dw = *cw; g_dh = divw;
         *ch -= ih + divw;
     }
+    g_ox = g_ix; g_oy = g_iy; g_ow = g_iw; g_oh = g_ih;
+    if (g_web_ui) {   // version web : une CARTE dans sa tranche, alignee sur celles des panneaux
+        float m = 10.0f * g_dpi_scale, t = 4.0f * g_dpi_scale;
+        if (g_side_right) { g_iy += t; g_iw -= m; g_ih -= t + m; }
+        else              { g_ix += m; g_iw -= 2.0f * m; g_ih -= m; }
+    }
 }
 
 int inspector_divider_at(int mx, int my) {
@@ -2108,7 +2120,7 @@ static int media_pill(const Theme *th, float zw, float clx, float cly, float clw
     float barw = pw2 - fixed;
     if (barw < 24.0f * dpi) { barw = 24.0f * dpi; pw2 = fixed + barw; }
     float pxp = (float)(int)(g_img_ax + (g_img_aw - pw2) * 0.5f + 0.5f);
-    float pyp = (float)(int)(g_iy + g_ih - ph2 - 6.0f + 0.5f);
+    float pyp = (float)(int)(s_float_b - ph2 + 0.5f);
     float bcx = pxp + pw2 * 0.5f, bcy = pyp + ph2 * 0.5f;
     int   over_img = (g_shown_w > 0.0f &&
                       bcx >= g_shown_x && bcx < g_shown_x + g_shown_w &&
@@ -2199,6 +2211,160 @@ static int media_pill(const Theme *th, float zw, float clx, float cly, float clw
     return cnt;
 }
 
+
+// ============================== Fiche web ==============================
+// Version web : sous l'apercu, la FICHE de l'element -- son nom en grand, son type, trois
+// attributs, et les actions courantes en boutons. La carte d'infos complete reste a un clic
+// (bouton "i" en haut a droite).
+static int s_web_req = 0;
+int inspector_take_request(void) { int r = s_web_req; s_web_req = 0; return r; }
+
+#define SHEET_PAD   (16.0f * g_dpi_scale)
+#define SHEET_BTN1  (38.0f * g_dpi_scale)   // "Ouvrir"
+#define SHEET_BTN2  (34.0f * g_dpi_scale)   // "Copier le chemin" | "Renommer"
+#define SHEET_GAP   (8.0f  * g_dpi_scale)
+#define SHEET_W     (300.0f * g_dpi_scale)  // largeur quand la fiche est a cote (inspecteur en bas)
+
+static Font *sheet_title_font(void) { return g_title_font.dw_factory ? &g_title_font : &g_font; }
+static float sheet_row_h(void) { return g_menu_font.line_height + 9.0f * g_dpi_scale; }
+// compact = les trois actions sur UNE ligne ("Ouvrir" + deux boutons-icones) : la fiche posee a
+// cote d'un inspecteur en bas n'a pas la hauteur de deux rangees de boutons.
+static float web_sheet_h(int compact) {
+    return SHEET_PAD + sheet_title_font()->line_height + 2.0f * g_dpi_scale + g_menu_font.line_height
+         + 12.0f * g_dpi_scale + 3.0f * sheet_row_h()
+         + 12.0f * g_dpi_scale + SHEET_BTN1 + (compact ? 0.0f : SHEET_GAP + SHEET_BTN2) + 6.0f * g_dpi_scale;
+}
+
+// Texte raccourci avec "..." a la largeur voulue, dans une police donnee.
+static void sheet_ellide(Font *f, char *out, int cap, const char *src, float maxw) {
+    if (font_text_width(f, src) <= maxw || cap < 8) { snprintf(out, (size_t)cap, "%s", src); return; }
+    float ew = font_text_width(f, "...");
+    char tmp[768]; int len = 0;
+    for (int i = 0; src[i] && len < (int)sizeof(tmp) - 6 && len < cap - 6; ) {
+        int j = utf8_next(src, i);
+        if (j <= i) break;
+        memcpy(tmp + len, src + i, (size_t)(j - i));
+        tmp[len + (j - i)] = 0;
+        if (font_text_width(f, tmp) > maxw - ew) { tmp[len] = 0; break; }
+        len += j - i; i = j;
+    }
+    snprintf(out, (size_t)cap, "%s...", tmp);
+}
+
+// Bouton de la fiche : plein (accent) ou au trait. Renvoie 1 au clic (consomme).
+static int sheet_button(const Theme *th, float x, float y, float w, float h, const char *lbl, int primary,
+                        float clx, float cly, float clw, float clh, int *cnt) {
+    const float k = g_dpi_scale;
+    int hov = g_mouse_x >= x && g_mouse_x < x + w && g_mouse_y >= y && g_mouse_y < y + h;
+    float r = 10.0f * k;
+    if (primary) {
+        Color f = th->accent;
+        if (hov) { f.r *= 0.88f; f.g *= 0.88f; f.b *= 0.88f; }
+        *cnt += push_rect(&g_frame_arena, x, y, w, h, COL(f), r, clx, cly, clw, clh);
+    } else {
+        *cnt += push_rect(&g_frame_arena, x, y, w, h, COL(th->separator), r, clx, cly, clw, clh);
+        *cnt += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f,
+                          COL(hov ? th->base : th->panel), r - 1.0f, clx, cly, clw, clh);
+    }
+    char t[160];
+    sheet_ellide(&g_menu_font, t, (int)sizeof(t), lbl, w - 16.0f * k);
+    float tw = font_text_width(&g_menu_font, t);
+    Color tc = primary ? (Color){ 1, 1, 1, 1 } : th->text;
+    font_emit_text(&g_small_arena, &g_menu_font, t, x + (w - tw) * 0.5f,
+                   y + (h - g_menu_font.line_height) * 0.5f, COL(tc), clx, cly, clw, clh);
+    if (hov) g_hover_link = 1;
+    if (hov && g_click) { g_click = 0; return 1; }
+    return 0;
+}
+
+// Bouton-icone au trait de la fiche compacte, avec son infobulle. Renvoie 1 au clic (consomme).
+static int sheet_icon_button(const Theme *th, float x, float y, float sz, unsigned int cp, const char *tip,
+                             const char *key, float clx, float cly, float clw, float clh, int *cnt) {
+    const float k = g_dpi_scale;
+    int hov = g_mouse_x >= x && g_mouse_x < x + sz && g_mouse_y >= y && g_mouse_y < y + sz;
+    float r = 10.0f * k;
+    *cnt += push_rect(&g_frame_arena, x, y, sz, sz, COL(th->separator), r, clx, cly, clw, clh);
+    *cnt += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, sz - 2.0f, sz - 2.0f,
+                      COL(hov ? th->base : th->panel), r - 1.0f, clx, cly, clw, clh);
+    *cnt += font_emit_icon_sized(&g_frame_arena, &g_font, cp, x, y, sz, sz, 15.0f * k,
+                                 COL(th->text), clx, cly, clw, clh);
+    if (hov) {
+        g_hover_link = 1;
+        if (tooltip_hover(key, x, y + sz + 4.0f * k, TT_BELOW)) tooltip_cmd("", tip, "", NULL);
+        if (g_click) { g_click = 0; return 1; }
+    }
+    return 0;
+}
+
+static int draw_web_sheet(const Theme *th, float x, float y, float w, float h, int compact,
+                          float clx, float cly, float clw, float clh) {
+    int cnt = 0;
+    const float k = g_dpi_scale;
+    float cx = x + 4.0f * k, cw = w - 8.0f * k;
+    float sy = y + SHEET_PAD;
+    // clip : la fiche, dans la carte
+    float fx = x, fy = y, fw = w, fh = h;
+    if (fy < cly) { fh -= cly - fy; fy = cly; }
+    if (fy + fh > cly + clh) fh = cly + clh - fy;
+    (void)clx; (void)clw;
+
+    // Nom + type
+    Font *tf = sheet_title_font();
+    Arena *ta = tf == &g_title_font ? &g_title_arena : &g_frame_arena;
+    char nm[768];
+    sheet_ellide(tf, nm, (int)sizeof(nm), g_name, cw);
+    int n = font_emit_text(ta, tf, nm, cx, sy, COL(th->text), fx, fy, fw, fh);
+    if (ta == &g_frame_arena) cnt += n;
+    sy += tf->line_height + 2.0f * k;
+    font_emit_text(&g_small_arena, &g_menu_font, g_type, cx, sy, COL(th->text_dim), fx, fy, fw, fh);
+    sy += g_menu_font.line_height + 12.0f * k;
+
+    // Attributs : libelles alignes, valeurs a la suite
+    char szbuf[32], where[1024];
+    if (g_is_dir) snprintf(szbuf, sizeof(szbuf), "\xE2\x80\x94");
+    else          files_format_size(g_size, szbuf, sizeof(szbuf));
+    snprintf(where, sizeof(where), "%s", g_path);
+    { char *bs = strrchr(where, '\\');
+      if (bs && bs > where && bs[-1] != ':') *bs = 0; else if (bs) bs[1] = 0; }
+    const char *lab[3] = { tr(STR_COLH_SIZE), tr(STR_COL_MODIFIED), tr(STR_COL_LOCATION) };
+    const char *val[3] = { szbuf, g_modified, where };
+    float lw = 0.0f;
+    for (int i = 0; i < 3; i++) { float t = font_text_width(&g_menu_font, lab[i]); if (t > lw) lw = t; }
+    float vx = cx + lw + 16.0f * k, rh = sheet_row_h();
+    for (int i = 0; i < 3; i++) {
+        float ty = sy + (rh - g_menu_font.line_height) * 0.5f;
+        font_emit_text(&g_small_arena, &g_menu_font, lab[i], cx, ty, COL(th->text_dim), fx, fy, fw, fh);
+        char v[1024];
+        sheet_ellide(&g_menu_font, v, (int)sizeof(v), val[i], cx + cw - vx);
+        font_emit_text(&g_small_arena, &g_menu_font, v, vx, ty, COL(th->text), fx, fy, fw, fh);
+        sy += rh;
+    }
+    sy += 12.0f * k;
+
+    // Actions
+    if (compact) {
+        float isz = SHEET_BTN1, ow = cw - 2.0f * (isz + SHEET_GAP);
+        if (sheet_button(th, cx, sy, ow, SHEET_BTN1, tr(STR_MENU_OPEN), 1, fx, fy, fw, fh, &cnt))
+            { s_web_req = INSP_REQ_OPEN; g_dirty = 1; }
+        if (sheet_icon_button(th, cx + ow + SHEET_GAP, sy, isz, 0xE71Bu, tr(STR_MENU_COPYPATH), "insp.copypath",
+                              fx, fy, fw, fh, &cnt))
+            { s_web_req = INSP_REQ_COPYPATH; g_dirty = 1; }
+        if (sheet_icon_button(th, cx + ow + isz + 2.0f * SHEET_GAP, sy, isz, 0xE8ACu, tr(STR_MENU_RENAME), "insp.rename",
+                              fx, fy, fw, fh, &cnt))
+            { s_web_req = INSP_REQ_RENAME; g_dirty = 1; }
+        return cnt;
+    }
+    if (sheet_button(th, cx, sy, cw, SHEET_BTN1, tr(STR_MENU_OPEN), 1, fx, fy, fw, fh, &cnt))
+        { s_web_req = INSP_REQ_OPEN; g_dirty = 1; }
+    sy += SHEET_BTN1 + SHEET_GAP;
+    float hw = (cw - SHEET_GAP) * 0.5f;
+    if (sheet_button(th, cx, sy, hw, SHEET_BTN2, tr(STR_MENU_COPYPATH), 0, fx, fy, fw, fh, &cnt))
+        { s_web_req = INSP_REQ_COPYPATH; g_dirty = 1; }
+    if (sheet_button(th, cx + hw + SHEET_GAP, sy, hw, SHEET_BTN2, tr(STR_MENU_RENAME), 0, fx, fy, fw, fh, &cnt))
+        { s_web_req = INSP_REQ_RENAME; g_dirty = 1; }
+    return cnt;
+}
+
 int inspector_build_emit(const Theme *th, int w, int h) {
     props_pump();   // des proprietes sont peut-etre arrivees depuis la frame precedente
     if (!g_open) return 0;
@@ -2215,6 +2381,15 @@ int inspector_build_emit(const Theme *th, int w, int h) {
     float clx = g_ix, cly = g_iy, clw = g_iw, clh = g_ih;   // tout clippe a l'inspector
 
     // Fond + le separateur (fin trait au survol/drag, sinon discret).
+    if (g_web_ui) {
+        // Fond de la tranche (separateur compris), puis la carte : filet + panneau arrondis.
+        float ux = g_dx < g_ox ? g_dx : g_ox, uy = g_dy < g_oy ? g_dy : g_oy;
+        float ux2 = g_ox + g_ow, uy2 = g_oy + g_oh;
+        cnt += push_rect(&g_frame_arena, ux, uy, ux2 - ux, uy2 - uy, COL(th->base), 0, 0, 0, fw, fh);
+        float cr = 14.0f * dpi;
+        cnt += push_rect(&g_frame_arena, g_ix, g_iy, g_iw, g_ih, COL(th->separator), cr, 0, 0, fw, fh);
+        cnt += push_rect(&g_frame_arena, g_ix + 1.0f, g_iy + 1.0f, g_iw - 2.0f, g_ih - 2.0f, COL(th->panel), cr - 1.0f, 0, 0, fw, fh);
+    } else
     cnt += push_rect(&g_frame_arena, g_ix, g_iy, g_iw, g_ih, COL(th->panel), 8.0f, 0, 0, fw, fh);
     {
         int dh_hov = inspector_divider_at(g_mouse_x, g_mouse_y) != 0;
@@ -2330,6 +2505,23 @@ int inspector_build_emit(const Theme *th, int w, int h) {
     float ay = bar_y + bsz + 8.0f * dpi;
     float aw = g_iw - 16.0f * dpi;
     float ah = g_iy + g_ih - 8.0f * dpi - ay;
+    // Version web : la FICHE de l'element sous l'apercu (inspecteur a droite) ou a sa droite
+    // (inspecteur en bas). L'apercu garde le reste, dans une boite arrondie teintee. Pas la
+    // place : pas de fiche -- l'apercu d'abord, la carte d'infos reste a un clic.
+    int sheet = g_web_ui && g_sel_n <= 1 && g_path[0], sheet_compact = !g_side_right;
+    float shx = 0.0f, shy = 0.0f, shw = 0.0f, shh = 0.0f;
+    if (sheet) {
+        float need = web_sheet_h(sheet_compact);
+        if (g_side_right && ah - need >= 140.0f * dpi) {
+            shx = ax; shw = aw; shh = need; ah -= need; shy = ay + ah;
+        } else if (!g_side_right && ah >= need && aw - SHEET_W - 8.0f * dpi >= 220.0f * dpi) {
+            shw = SHEET_W; aw -= shw + 8.0f * dpi; shx = ax + aw + 8.0f * dpi; shy = ay; shh = ah;
+        } else sheet = 0;
+    }
+    s_float_r = sheet ? ax + aw - 6.0f * dpi : g_ix + g_iw - 6.0f;
+    s_float_b = sheet ? ay + ah - 6.0f * dpi : g_iy + g_ih - 6.0f;
+    if (g_web_ui && g_sel_n <= 1 && aw > 4 && ah > 4)
+        cnt += push_rect(&g_frame_arena, ax, ay, aw, ah, COL(th->base), 13.0f * dpi, clx, cly, clw, clh);
     float zoom_pct = 0.0f;
     g_tx_w = 0.0f;   // zone texte invalide par defaut (re-posee si on affiche du texte)
     g_img_aw = 0.0f; // idem pour la zone image
@@ -2354,8 +2546,9 @@ int inspector_build_emit(const Theme *th, int w, int h) {
             s->use_texture = 5.0f;
             if (shape_clip_clamp(s)) cnt++; else arena_pop_to(&g_frame_arena, save);
         } else {
-            Color bgc = g_dark_bg ? (Color){ 0.13f, 0.13f, 0.15f, 1.0f } : th->panel;
-            cnt += push_rect(&g_frame_arena, ax, ay, aw, ah, COL(bgc), 4.0f, clx, cly, clw, clh);
+            Color bgc = g_dark_bg ? (Color){ 0.13f, 0.13f, 0.15f, 1.0f } : g_web_ui ? th->base : th->panel;
+            cnt += push_rect(&g_frame_arena, ax, ay, aw, ah, COL(bgc), g_web_ui ? 13.0f * dpi : 4.0f,
+                             clx, cly, clw, clh);
         }
 
         // Echelle selon le mode :
@@ -2683,7 +2876,7 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         snprintf(z, sizeof(z), "%d%%", (int)(zoom_pct + 0.5f));
         float zw = font_text_width(&g_menu_font, z) + 14.0f;
         float zh = g_menu_font.line_height + 8.0f;
-        float zx = g_ix + g_iw - zw - 6.0f, zy = g_iy + g_ih - zh - 6.0f;
+        float zx = s_float_r - zw, zy = s_float_b - zh;
         Color zb = th->accent; zb.a = 0.90f;
         cnt += push_rect(&g_frame_arena, zx, zy, zw, zh, COL(zb), 4.0f, clx, cly, clw, clh);
         font_emit_text(&g_small_arena, &g_menu_font, z, zx + 7.0f, zy + 4.0f,
@@ -2732,7 +2925,7 @@ int inspector_build_emit(const Theme *th, int w, int h) {
             float pw2 = pd * 2.0f + (g_anim ? playw + (show_num ? numw : 0.0f) : 0.0f)
                       + (show_rot ? (g_anim ? sepw : 0.0f) + rotw : 0.0f);
             float pxp = (float)(int)(g_img_ax + (g_img_aw - pw2) * 0.5f + 0.5f);
-            float pyp = (float)(int)(g_iy + g_ih - ph2 - 6.0f + 0.5f);   // meme ligne que le badge
+            float pyp = (float)(int)(s_float_b - ph2 + 0.5f);   // meme ligne que le badge
 
             float bcx = pxp + pw2 * 0.5f, bcy = pyp + ph2 * 0.5f;
             int   over_img = (g_shown_w > 0.0f &&
@@ -2808,6 +3001,8 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         }
     }
 
+    if (sheet) cnt += draw_web_sheet(th, shx, shy, shw, shh, sheet_compact, clx, cly, clw, clh);
+
     // --- En-tete droit : nom + chevron (carte fermee), ou la carte d'infos ---
     // ⚠️ TOUT (fonds compris) est dessine dans la bande SMALL : le texte d'apercu .txt vit
     // dans cette bande, emis AVANT -- c'est le seul moyen de passer dessus avec un fond
@@ -2815,6 +3010,12 @@ int inspector_build_emit(const Theme *th, int w, int h) {
     if (g_sel_n > 1) {
         // Ni nom ni carte d'infos : les deux parlent d'UN fichier, et il n'y en a pas un.
         // Le compte est deja en tete du recapitulatif, inutile de le repeter ici.
+    } else if (g_info == 0 && sheet) {
+        // Version web : le nom est dans la fiche ; reste le bouton qui ouvre la carte d'infos.
+        char nm[768]; float chx, nw;
+        name_pill(bsz, nm, (int)sizeof(nm), &chx, &nw);
+        if (sm_icon_button(th, &BTN_TOOLBAR, chx, bar_y, bsz, ICON_I_INFO, 0, clx, cly, clw, clh))
+            { g_info = 1; g_dirty = 1; }
     } else if (g_info == 0) {
         char nm[768]; float chx, nw;
         name_pill(bsz, nm, (int)sizeof(nm), &chx, &nw);

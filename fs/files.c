@@ -126,6 +126,11 @@ static int             g_sort_dirorder;   // 0=dossiers d'abord (defaut), 1=en d
 
 void files_set_dir_order(int order) { g_sort_dirorder = order; }
 
+int files_dir_order_for(SortCol col, int desc) {
+    if (col == SORT_DATE || col == SORT_DATECREATED || col == SORT_DATEACCESSED) return 2;
+    return desc ? 1 : 0;
+}
+
 // Regroupement dossiers/fichiers : renvoie l'ordre relatif (-1/+1), ou 0 si aucune
 // separation (meme nature, ou mode "melanges") -> on enchaine alors sur la colonne.
 static inline int dir_group(int adir, int bdir) {

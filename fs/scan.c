@@ -49,7 +49,7 @@ void crumb_note_dead(Pane *pane, const char *dead) {
 }
 
 void sort_listing(Pane *pane) {
-    files_set_dir_order(pane->dir_order);
+    files_set_dir_order(files_dir_order_for(pane->sort_col, pane->sort_desc));
     if (itemorder_has(pane->dir))
         itemorder_sort(pane->dir, &pane->files, pane->filtered, pane->filtered_count,
                        pane->sort_col, pane->sort_desc);
@@ -59,7 +59,7 @@ void sort_listing(Pane *pane) {
 }
 
 void sort_current_view(Pane *pane) {
-    files_set_dir_order(pane->dir_order);
+    files_set_dir_order(files_dir_order_for(pane->sort_col, pane->sort_desc));
     if (pane->search_mode) {
         // La recherche rassemble des fichiers de dossiers differents : un ordre range dans l'un
         // d'eux n'a rien a y dire. Elle garde son tri par colonne.
@@ -74,6 +74,7 @@ void sort_current_view(Pane *pane) {
 }
 
 void pane_sort_by(Pane *pane, SortCol col, int toggle) {
+    pane->sort_shown = 1;   // tri choisi : l'en-tete le montre desormais (cf. le chevron)
     if (toggle && pane->sort_col == col) pane->sort_desc = !pane->sort_desc;
     else { pane->sort_col = col; pane->sort_desc = 0; }
     itemorder_clear(pane->dir);   // trier, c'est renoncer a l'arrangement

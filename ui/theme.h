@@ -56,4 +56,10 @@ Color theme_hover_fill(const Theme *th);
 // pas par le nom du theme.
 Color theme_accent_text(const Theme *th);
 
+// Le zebrage des lignes alternees, RENFORCE de `pct` % (100 = celui du theme). Un ecran en pleine
+// lumiere ecrase les faibles ecarts : le voile du theme est multiplie, il garde donc son sens
+// (assombrir en clair, eclaircir en sombre). Un theme a zebrage OPAQUE voit sa teinte s'eloigner
+// d'autant du fond du panneau.
+Color theme_stripe(const Theme *th, int pct);
+
 #endif // THEME_H

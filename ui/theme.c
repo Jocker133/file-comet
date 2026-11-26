@@ -134,6 +134,22 @@ const Theme g_themes[] = {
 
 const int g_theme_count = (int)(sizeof(g_themes) / sizeof(g_themes[0]));
 
+Color theme_stripe(const Theme *th, int pct) {
+    Color s = th->stripe;
+    if (pct <= 100) return s;
+    float f = (float)pct / 100.0f;
+    if (s.a >= 0.999f) {
+        const Color p = th->panel;
+        float c[3] = { p.r + (s.r - p.r) * f, p.g + (s.g - p.g) * f, p.b + (s.b - p.b) * f };
+        for (int i = 0; i < 3; i++) c[i] = c[i] < 0.0f ? 0.0f : (c[i] > 1.0f ? 1.0f : c[i]);
+        s.r = c[0]; s.g = c[1]; s.b = c[2];
+        return s;
+    }
+    s.a *= f;
+    if (s.a > 1.0f) s.a = 1.0f;
+    return s;
+}
+
 Color theme_accent_text(const Theme *th) {
     float lum = 0.299f * th->panel.r + 0.587f * th->panel.g + 0.114f * th->panel.b;
     if (lum >= 0.5f) return th->accent;

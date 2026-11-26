@@ -125,7 +125,8 @@ typedef struct Pane {
     int      anchor;              // ancre de selection (Maj)
     SortCol  sort_col;            // colonne de tri
     int      sort_desc;           // ordre descendant ?
-    int      dir_order;           // 0=dossiers d'abord, 1=en dernier, 2=melanges
+    int      sort_shown;          // l'utilisateur a trie ce panneau : chevron de tri affiche
+    int      dir_order;           // INERTE (lu/ecrit pour compatibilite) : le regroupement suit le tri, cf. files_dir_order_for
     int      view_mode;           // taille d'affichage de la liste (0 = Details)
     int      view_zoom;           // zoom des elements 0..100
     int      group_date;          // REGROUPEMENT de la liste (mode Details) : GROUP_* -- 1 = la
@@ -282,6 +283,7 @@ extern int       g_fps_cap;             // plafond d'images/s ; 0 = Auto (suit l
 // Reglages d'interaction / d'affichage du popup Options (tous persistes dans le JSON).
 extern int       g_reverse_scroll;      // sens de la molette inverse
 extern int       g_alt_rows;            // fond alterne une ligne sur deux
+extern int       g_alt_strength;        // intensite de ce zebrage (%, 100 = theme ; cf. theme_stripe)
 extern int       g_hover_underline;     // souligne le nom de la ligne survolee
 extern int       g_overscroll;          // defilement au-dela du dernier element
 extern int       g_miller_col_w;        // largeur d'une colonne de la cascade (px a 100 %)

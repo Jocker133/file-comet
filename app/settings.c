@@ -28,6 +28,8 @@
 #include "places.h"    // THISPC_PATH (dossier de demarrage)
 #include "grepop.h"    // exclusions de la recherche dans le contenu (choix coches)
 #include "json.h"
+#include "ctxlayout.h"
+#include "webui.h"     // g_web_ui (design choisi)  // disposition du menu d'un element (barre d'icones, "Plus", masquees)
 
 #pragma comment(lib, "advapi32.lib")   // registre (migration uniquement)
 #pragma comment(lib, "shell32.lib")
@@ -381,6 +383,9 @@ int settings_get_lang(void) {
 
 void settings_load(void) {
     settings_ensure_loaded();
+    // Le menu d'un element part TOUJOURS de sa disposition par defaut : un fichier absent, ou
+    // ecrit par une version d'avant la personnalisation, donne le menu complet.
+    ctxl_default(&g_ctxl);
 
     // --- Source JSON ---
     if (g_sroot) {
@@ -417,6 +422,10 @@ void settings_load(void) {
         // d'avant leur existence : rien ne change pour un utilisateur qui n'y touche pas.
         g_reverse_scroll   = json_get_int(g_sroot, "reverse_scroll", 0);
         g_alt_rows         = json_get_int(g_sroot, "alt_rows", 0);
+        g_web_ui           = json_get_int(g_sroot, "ui_web", 0) ? 1 : 0;   // version web
+        g_alt_strength     = json_get_int(g_sroot, "alt_strength", 100);
+        if (g_alt_strength < 100) g_alt_strength = 100;
+        if (g_alt_strength > 800) g_alt_strength = 800;
         g_hover_underline  = json_get_int(g_sroot, "hover_underline", 0);
         g_overscroll       = json_get_int(g_sroot, "overscroll", 0);
         g_miller_col_w     = json_get_int(g_sroot, "miller_col_w", 220);
@@ -521,6 +530,33 @@ void settings_load(void) {
                     m++;
                 }
                 if (m > 0) cols_apply_saved(ids, vis, m);
+            }
+        }
+
+        // Menu d'un element : trois zones (barre d'icones, menu, "Plus") de cles stables, les
+        // entrees masquees, et les libelles d'entrees de Windows masques. Une cle inconnue est
+        // ignoree ; une entree absente (ajoutee depuis) reprend sa place par defaut.
+        {
+            JsonValue *cm = json_obj_get(g_sroot, "ctxmenu");
+            if (cm && cm->type == JSON_OBJ) {
+                static const char *const zk[CZ_COUNT] = { "strip", "menu", "more" };
+                CtxLayout L;
+                memset(&L, 0, sizeof(L));
+                for (int z = 0; z < CZ_COUNT; z++) {
+                    JsonValue *a = json_obj_get(cm, zk[z]);
+                    for (int i = 0, c = json_arr_count(a); i < c && L.n[z] < CTXL_SLOTS; i++) {
+                        int e = ctxl_from_key(json_str(json_arr_at(a, i), NULL));
+                        if (e >= CE_SEP) L.slot[z][L.n[z]++] = (signed char)e;
+                    }
+                }
+                JsonValue *hd = json_obj_get(cm, "hidden");
+                for (int i = 0, c = json_arr_count(hd); i < c; i++)
+                    ctxl_set_hidden(&L, ctxl_from_key(json_str(json_arr_at(hd, i), NULL)), 1);
+                JsonValue *sh = json_obj_get(cm, "shell_hidden");
+                for (int i = 0, c = json_arr_count(sh); i < c; i++)
+                    ctxl_shell_set_hidden(&L, json_str(json_arr_at(sh, i), NULL), 1);
+                ctxl_normalize(&L);
+                g_ctxl = L;
             }
         }
 
@@ -783,6 +819,8 @@ void settings_save(HWND hwnd) {
     json_w_kv_int(&w, "fps_cap", g_fps_cap);
     json_w_kv_int(&w, "reverse_scroll", g_reverse_scroll);
     json_w_kv_int(&w, "alt_rows", g_alt_rows);
+    json_w_kv_int(&w, "ui_web", g_web_ui);
+    json_w_kv_int(&w, "alt_strength", g_alt_strength);
     json_w_kv_int(&w, "hover_underline", g_hover_underline);
     json_w_kv_int(&w, "overscroll", g_overscroll);
     json_w_kv_int(&w, "miller_col_w", g_miller_col_w);
@@ -842,6 +880,28 @@ void settings_save(HWND hwnd) {
         json_w_obj_end(&w);
     }
     json_w_arr_end(&w);
+
+    // Menu d'un element (cf. le chargement).
+    {
+        static const char *const zk[CZ_COUNT] = { "strip", "menu", "more" };
+        json_w_key(&w, "ctxmenu");
+        json_w_obj_begin(&w);
+        for (int z = 0; z < CZ_COUNT; z++) {
+            json_w_key(&w, zk[z]);
+            json_w_arr_begin(&w);
+            for (int i = 0; i < g_ctxl.n[z]; i++) json_w_str(&w, ctxl_key(g_ctxl.slot[z][i]));
+            json_w_arr_end(&w);
+        }
+        json_w_key(&w, "hidden");
+        json_w_arr_begin(&w);
+        for (int e = 0; e < CE_COUNT; e++) if (ctxl_hidden(&g_ctxl, e)) json_w_str(&w, ctxl_key(e));
+        json_w_arr_end(&w);
+        json_w_key(&w, "shell_hidden");
+        json_w_arr_begin(&w);
+        for (int i = 0; i < g_ctxl.nshell; i++) json_w_str(&w, g_ctxl.shell_hidden[i]);
+        json_w_arr_end(&w);
+        json_w_obj_end(&w);
+    }
 
     // Dossiers VERROUILLES : leurs reglages de vue figes. Un par dossier, en entier -- la
     // demande est que l'etat d'un dossier verrouille soit parfaitement retrouve au redemarrage.

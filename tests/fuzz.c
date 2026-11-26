@@ -22,6 +22,7 @@
 #include "officetext.h"
 #include "mailtext.h"
 #include "tgadec.h"
+#include "ctxlayout.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -495,6 +496,39 @@ static void inv_tga(void) {
     }
 }
 
+// Disposition du menu : n'importe quelle suite de deplacements, d'ajouts de separateurs et de
+// reparations garde chaque entree une fois et une seule, et une barre sans separateur ni sous-menu ;
+// l'affichage n'a jamais de separateur en tete, en queue ou double.
+static void inv_ctxlayout(void) {
+    CtxLayout L;
+    ctxl_default(&L);
+    for (int k = 0; k < 24; k++) {
+        int z = (int)rnd(CZ_COUNT), tz = (int)rnd(CZ_COUNT);
+        switch (rnd(5)) {
+            case 0: if (L.n[z]) ctxl_move(&L, z, (int)rnd((uint32_t)L.n[z]), tz, (int)rnd((uint32_t)L.n[tz] + 2)); break;
+            case 1: ctxl_insert_sep(&L, z, (int)rnd((uint32_t)L.n[z] + 1)); break;
+            case 2: if (L.n[z]) ctxl_remove_at(&L, z, (int)rnd((uint32_t)L.n[z])); break;
+            case 3: ctxl_set_hidden(&L, (int)rnd(CE_COUNT), (int)rnd(2)); break;
+            case 4: if (L.n[z]) L.slot[z][rnd((uint32_t)L.n[z])] = (signed char)((int)rnd(CE_COUNT + 3) - 2);
+                    ctxl_normalize(&L); break;
+        }
+        for (int e = 0; e < CE_COUNT; e++) {
+            int c = 0;
+            for (int zz = 0; zz < CZ_COUNT; zz++) for (int i = 0; i < L.n[zz]; i++) c += (L.slot[zz][i] == e);
+            CHECK(c == 1);
+        }
+        for (int i = 0; i < L.n[CZ_STRIP]; i++) CHECK(ctxl_strip_ok(L.slot[CZ_STRIP][i]));
+        unsigned char pr[CE_COUNT];
+        for (int e = 0; e < CE_COUNT; e++) pr[e] = (unsigned char)rnd(2);
+        signed char out[CTXL_SLOTS];
+        int n = ctxl_resolve(&L, (int)rnd(CZ_COUNT), pr, out, CTXL_SLOTS);
+        for (int i = 0; i < n; i++) {
+            if (out[i] != CE_SEP) { CHECK(pr[out[i]] && !ctxl_hidden(&L, out[i])); continue; }
+            CHECK(i > 0 && i < n - 1 && out[i - 1] != CE_SEP);
+        }
+    }
+}
+
 // Pour retrouver un cas qui ne finit pas : `trace` ecrit l'iteration courante (sans tampon)
 // avant chaque extraction, `dump` pose l'entree de l'iteration demandee dans build\.
 static FILE *g_trace;
@@ -593,6 +627,7 @@ int main(int argc, char **argv) {
         inv_filter_relation();
         if ((it & 3) == 0) inv_doctext(it);
         inv_tga();                   // documents : un peu moins souvent (cher)
+        inv_ctxlayout();
         if ((it & 0x3FF) == 0) inv_sort((it & 0x7FF) == 0);   // tri : moins souvent (cher)
 
         if (g_fail_count) {

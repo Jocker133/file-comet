@@ -13,6 +13,7 @@
 #include "i18n.h"     // libelles des sections de la chronologie (tr)
 #include "zipfmt.h"   // une archive se parcourt comme un dossier (cascade)
 #include "pool.h"     // listes de l'arbre de la barre laterale, lues en arriere-plan
+#include "unc.h"      // unc_is_server : un serveur seul se deplie sur ses partages
 
 // =============================== § Tree view ==================================
 // ============================ Vue arborescente (tree view) ============================
@@ -49,7 +50,7 @@ TreeDir *miller_dir(Pane *p, const char *path) {
     int n = 0;
     for (int i = 0; i < t->files.count; i++)
         if (!entry_attr_hidden(p, &t->files.entries[i])) t->sorted[n++] = i;
-    files_set_dir_order(p->dir_order);
+    files_set_dir_order(files_dir_order_for(p->sort_col, p->sort_desc));
     files_sort_indices(&t->files, t->sorted, n, p->sort_col, p->sort_desc);
     t->count = n;
     t->next = p->miller_head;
@@ -107,7 +108,7 @@ static void tree_expand(Pane *p, const char *path) {
     t->count = t->files.count;
     t->sorted = arena_push_array(&t->arena, int, t->count > 0 ? t->count : 1);
     for (int i = 0; i < t->count; i++) t->sorted[i] = i;
-    files_set_dir_order(p->dir_order);
+    files_set_dir_order(files_dir_order_for(p->sort_col, p->sort_desc));
     files_sort_indices(&t->files, t->sorted, t->count, p->sort_col, p->sort_desc);
     t->next = p->tree_head;
     p->tree_head = t;
@@ -129,7 +130,7 @@ void tree_rescan_path(Pane *p, const char *path) {
     t->count  = t->files.count;
     t->sorted = arena_push_array(&t->arena, int, t->count > 0 ? t->count : 1);
     for (int i = 0; i < t->count; i++) t->sorted[i] = i;
-    files_set_dir_order(p->dir_order);
+    files_set_dir_order(files_dir_order_for(p->sort_col, p->sort_desc));
     files_sort_indices(&t->files, t->sorted, t->count, p->sort_col, p->sort_desc);
     // IMPERATIF : p->disp porte des FileEntry* vers l'arene qu'on vient de reinitialiser.
     // Le laisser tel quel serait un usage apres liberation des la frame suivante.
@@ -319,7 +320,7 @@ void tree_flatten(Pane *p) {
         rootn = 0;
         for (int i = 0; i < p->files.count; i++)
             if (!entry_attr_hidden(p, &p->files.entries[i])) root[rootn++] = i;
-        files_set_dir_order(p->dir_order);
+        files_set_dir_order(files_dir_order_for(p->sort_col, p->sort_desc));
         files_sort_indices(&p->files, root, rootn, p->sort_col, p->sort_desc);
     }
 
@@ -812,8 +813,20 @@ static int sbt_wglob(const char *dir, wchar_t *out, int cap) {
     return 1;
 }
 
+// Un partage d'un serveur, pour sbt_scan. Marque "en ligne seulement" : on ne le sonde pas --
+// interroger chaque partage sur le reseau pour savoir s'il a des sous-dossiers couterait plus
+// que de les lire quand on le deplie. Il garde donc son chevron jusque-la.
+static void sbt_share_cb(const char *name, void *ctx) {
+    wchar_t w[520];
+    if (MultiByteToWideChar(CP_UTF8, 0, name, -1, w, 520)) sbt_raw_push((SbtRaws *)ctx, w, 0, 0, 0, 1);
+}
+
 static void sbt_scan(const char *path, SbtRaws *a, int *noprobe) {
     char zp[1024], zin[1024];
+    if (unc_is_server(path)) {   // "\serveur" seul : ses partages (ou les distributions WSL)
+        files_server_children(path, sbt_share_cb, a);
+        return;
+    }
     if (zip_split_path(path, zp, sizeof(zp), zin, sizeof(zin))) {   // une archive : son contenu
         *noprobe = 1;
         Arena ea = arena_create(64 * 1024 * 1024), sa = arena_create(64 * 1024 * 1024);

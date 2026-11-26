@@ -1,4 +1,5 @@
 #include "tabsw.h"
+#include "webui.h"   // top_band_h : sous la bande du haut, quel que soit le design
 #include "ime.h"        // curseur du champ -> fenetres de l'IME
 #include "ui_state.h"   // g_mouse_x/y, g_dirty, g_small_arena, g_menu_font, g_dpi_scale, g_hover_link/text
 #include "tabs.h"       // leaf_with_tab, focus_leaf_set, tab_label, g_root
@@ -79,7 +80,7 @@ void tabsw_draw(const Theme *th, int w, int h, float right_x) {
     float listh = (n == 0) ? rowh : (float)shown * rowh;
     float ph = padv + fieldh + 1.0f + 4.0f * dpi + listh + padv;
     // Bord droit aligne sur la pastille de survol du chevron (right_x, calcule par main.c).
-    float px = right_x - pw, py = (float)LEAF_TAB_H + 2.0f * dpi;
+    float px = right_x - pw, py = top_band_h() + 2.0f * dpi;   // sous la bande du haut
     popup_place(&px, &py, pw, ph, (float)w, (float)h, -1.0f);
     g_tabsw_x0 = px; g_tabsw_y0 = py; g_tabsw_x1 = px + pw; g_tabsw_y1 = py + ph; g_tabsw_rowh = rowh;
 

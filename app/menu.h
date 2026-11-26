@@ -55,6 +55,13 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
        ACT_BIN_RESTORE = 800, ACT_BIN_PURGE, ACT_BIN_EMPTY,
        // COMPARAISON de dossiers (app/foldercmp.c) : retenir un dossier, ou en comparer deux pris ensemble.
        ACT_CMP_PICK = 820, ACT_CMP_BOTH,
+       // Clic droit sur une entree du menu d'un element : ce qu'on peut faire de CETTE entree
+       // (cf. menu_row_rclick). Traitees dans menu_activate.
+       ACT_CME_HIDE = 850, ACT_CME_SHOW, ACT_CME_TO_STRIP, ACT_CME_TO_MENU, ACT_CME_TO_MORE,
+       ACT_CME_CUSTOMIZE,
+       // Menu d'une entree de la BARRE LATERALE (lecteur, dossier de l'arbre, emplacement, cloud,
+       // reseau) : ce qui touche a l'arbre et aux onglets appartient a main.c (cf. g_path_req).
+       ACT_SB_EXPAND = 870, ACT_SB_NEWTAB, ACT_SB_OTHER, ACT_SB_COPYPATH,
        // Ligne d'INFORMATION (toujours grisee, ne fait rien) : ex. "Introuvable" en tete du menu
        // d'un element disparu depuis son affichage.
        ACT_INFO = 900 };
@@ -90,6 +97,17 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
 #define MENU_RIGHT_PAD (40.0f * g_dpi_scale)
 #define MENU_SC_MINGAP (56.0f * g_dpi_scale)
 #define MENU_MAX      160
+// BARRE D'ICONES du menu d'un element (Couper, Copier, Coller...), sous le champ de recherche :
+// les actions de tous les jours a portee d'un clic, sans allonger la liste.
+// Chaque bouton : icone en couleur, libelle dessous ; tous de la meme largeur (celle du plus long
+// libelle), elargis pour occuper la ligne jusqu'a une borne.
+#define MENU_STRIP_GAP    ( 2.0f * g_dpi_scale)
+#define MENU_STRIP_PADX   ( 6.0f * g_dpi_scale)
+#define MENU_STRIP_PADY   ( 4.0f * g_dpi_scale)
+#define MENU_STRIP_ICON   (20.0f * g_dpi_scale)
+#define MENU_STRIP_MINW   (56.0f * g_dpi_scale)
+#define MENU_STRIP_MAXW   (96.0f * g_dpi_scale)   // libelle plus long : coupe avec "..."
+#define MENU_STRIP_SPREAD (84.0f * g_dpi_scale)   // largeur maximale atteinte en s'etalant
 #define ICON_M_SEARCH   0xE721
 #define ICON_M_OPEN     0xE8E5
 #define ICON_M_CUT      0xE8C6
@@ -155,6 +173,13 @@ typedef struct MNode {
     int           dis;       // cf. MenuItem.dis
     unsigned      tint;      // cf. MenuItem.tint
     int           check;     // cf. MenuItem.check
+    // Menu d'un element (disposition choisie, cf. ctxlayout.h). `strip` : bouton de la barre
+    // d'icones du haut, pas une ligne. `hidden` : masquee -- absente du menu, mais la recherche la
+    // trouve. Les deux restent des noeuds de l'arbre pour cette raison.
+    int           strip;
+    int           hidden;
+    int           kcap;      // capacite de `kids` (sous-menu statique)
+    int           ce1;       // entree de la disposition + 1 (0 : aucune) -- cible du clic droit
 } MNode;
 
 // --- Etat du menu (DEFINI dans main.c ; lu/ecrit par la boucle d'entree/rendu et menu.c). ---
@@ -202,7 +227,11 @@ extern char  g_menu_paths [MENU_MAX][1024];
 // --- API (appelee par main.c) ---
 void menu_open_for_item(int ei, int w, int h);
 void menu_open_for_bg(int w, int h);
+void menu_open_for_sort(float mx, float my, int w, int h);   // bouton de tri (version web)
 void menu_open_for_drive(const char *path, int with_open, int w, int h);
+// Clic droit sur une entree de la barre laterale. `tree` : -1 sans arbre, 0 branche repliee,
+// 1 depliee ("Developper" / "Reduire" en tete, comme dans l'Explorateur).
+void menu_open_for_place(const char *path, int tree, int w, int h);
 void menu_open_for_recent(Pane *pane, float mx, float my, int w, int h);
 void menu_open_for_lang(float mx, float my, int w, int h);
 // Popup d'options du CHEMIN (bouton "..." a droite du fil d'Ariane).
@@ -214,6 +243,22 @@ int  mouse_over_menu(void);
 void menu_search_changed(void);
 void menu_move_cur(int dir);   // navigation clavier : deplace l'item courant (dir = +1/-1)
 int  menu_x_hit(void);         // 1 si la souris est sur la croix de fermeture du champ
+// Barre d'icones : bouton sous la souris (-1 aucun), et son action (1 = le menu doit se fermer).
+int  menu_strip_hit(void);
+int  menu_strip_activate(int k);
+// Geometrie et dessin d'un bouton de la barre, partages avec l'apercu de l'editeur.
+float menu_strip_btn_h(void);
+// Largeur commune des `n` boutons pour une ligne de `avail` px (bords compris) ; 0 si n <= 0.
+float menu_strip_btn_w(const char *const *labels, int n, float avail);
+// Largeur minimale de la ligne (bords compris) pour ces libelles.
+float menu_strip_need_w(const char *const *labels, int n);
+Color menu_strip_tint(const Theme *th, int ce);   // couleur de l'icone d'une entree (CtxEntry)
+void  menu_strip_button(Arena *a, const Theme *th, int ce, unsigned icon, const char *label,
+                        float bx, float by, float bw, int dis,
+                        float clx, float cly, float clw, float clh, int *cnt);
+// Clic droit dans le menu ouvert : sur une entree du menu d'un element, le remplace par ce qu'on
+// peut faire de cette entree (masquer, ranger ailleurs, personnaliser). 1 = le clic est pris.
+int  menu_row_rclick(int w, int h);
 void entry_abs_path(Pane *pane, int ei, char *out, int cap);  // chemin absolu d'une entree
 void menu_place(float mx, float my, int w, int h);            // (re)positionne le menu ouvert
 // A chaque image : les verbes du shell du menu d'element, construits en fond pour toute la

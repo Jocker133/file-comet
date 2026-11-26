@@ -485,7 +485,7 @@ int foldercmp_draw(const Theme *th, int w, int h) {
             Color hf = theme_hover_fill(th);
             cnt += push_rect(&g_frame_arena, lx, ry, uw, rh, COL(hf), 5.0f * s, lx, ly, uw, lhh);
         } else if (v & 1) {
-            cnt += push_rect(&g_frame_arena, lx, ry, uw, rh, COL(th->stripe), 0, lx, ly, uw, lhh);
+            cnt += push_rect(&g_frame_arena, lx, ry, uw, rh, COL(theme_stripe(th, g_alt_strength)), 0, lx, ly, uw, lhh);
         }
         int pl, pr;
         fc_present(i, &pl, &pr);

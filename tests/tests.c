@@ -540,6 +540,45 @@ static void test_files_sort_by_dates(void) {
     arena_destroy(&a);
 }
 
+// Regroupement dossiers/fichiers qui VA avec le tri (comme l'Explorateur) : bloc de dossiers en
+// tete par nom/type/taille, en queue en ordre inverse ; melange par date.
+static void test_files_dir_order_for(void) {
+    CHECK_EQ(files_dir_order_for(SORT_NAME, 0), 0);
+    CHECK_EQ(files_dir_order_for(SORT_NAME, 1), 1);
+    CHECK_EQ(files_dir_order_for(SORT_SIZE, 0), 0);
+    CHECK_EQ(files_dir_order_for(SORT_TYPE, 1), 1);
+    CHECK_EQ(files_dir_order_for(SORT_DATE, 0), 2);
+    CHECK_EQ(files_dir_order_for(SORT_DATE, 1), 2);
+    CHECK_EQ(files_dir_order_for(SORT_DATECREATED, 0), 2);
+    CHECK_EQ(files_dir_order_for(SORT_DATEACCESSED, 1), 2);
+
+    Arena a = arena_create(1 << 16);
+    FileList list;
+    list.count = 4;
+    list.entries = arena_push_array(&a, FileEntry, 4);
+    set_entry(&list.entries[0], "old.txt",  0); list.entries[0].mtime = 100;
+    set_entry(&list.entries[1], "newdir",   1); list.entries[1].mtime = 400;
+    set_entry(&list.entries[2], "new.txt",  0); list.entries[2].mtime = 300;
+    set_entry(&list.entries[3], "olddir",   1); list.entries[3].mtime = 200;
+    int idx[4] = {0, 1, 2, 3};
+    // Par date, du plus recent au plus ancien : dossiers et fichiers entrelaces.
+    files_set_dir_order(files_dir_order_for(SORT_DATE, 1));
+    files_sort_indices(&list, idx, 4, SORT_DATE, 1);
+    CHECK_STR(list.entries[idx[0]].name, "newdir");
+    CHECK_STR(list.entries[idx[1]].name, "new.txt");
+    CHECK_STR(list.entries[idx[2]].name, "olddir");
+    CHECK_STR(list.entries[idx[3]].name, "old.txt");
+    // Par nom, Z -> A : les fichiers d'abord, le bloc des dossiers a la fin, inverse lui aussi.
+    files_set_dir_order(files_dir_order_for(SORT_NAME, 1));
+    files_sort_indices(&list, idx, 4, SORT_NAME, 1);
+    CHECK_STR(list.entries[idx[0]].name, "old.txt");
+    CHECK_STR(list.entries[idx[1]].name, "new.txt");
+    CHECK_STR(list.entries[idx[2]].name, "olddir");
+    CHECK_STR(list.entries[idx[3]].name, "newdir");
+    files_set_dir_order(0);   // etat global : on rend le defaut aux autres tests
+    arena_destroy(&a);
+}
+
 static void test_extension(void) {
     CHECK_STR(files_extension("readme.txt"), "txt");
     CHECK_STR(files_extension("archive.tar.gz"), "gz");
@@ -1837,6 +1876,113 @@ static void test_fileops_copy_name(void) {
 }
 
 // --- i18n ---
+
+// --- ctxlayout : disposition du menu d'un element (barre d'icones, menu, "Plus") ---
+// Ce qui ne doit jamais arriver : une entree en double ou perdue, un separateur ou un sous-menu
+// dans la barre, un separateur en tete, en queue ou double a l'affichage.
+#include "ctxlayout.h"
+static int ctxl_count(const CtxLayout *L, int e) {
+    int c = 0;
+    for (int z = 0; z < CZ_COUNT; z++) for (int i = 0; i < L->n[z]; i++) c += (L->slot[z][i] == e);
+    return c;
+}
+static void test_ctxlayout(void) {
+    CtxLayout L, D;
+    ctxl_default(&D);
+    // Defaut : les actions de tous les jours en icones, chaque entree une fois.
+    CHECK(D.n[CZ_STRIP] == 5 && D.slot[CZ_STRIP][0] == CE_CUT && D.slot[CZ_STRIP][4] == CE_DELETE);
+    CHECK(D.n[CZ_MORE] == 0 && D.hidden == 0 && D.nshell == 0);
+    for (int e = 0; e < CE_COUNT; e++) CHECK(ctxl_count(&D, e) == 1);
+    // Cles stables, aller-retour.
+    for (int e = 0; e < CE_COUNT; e++) CHECK(ctxl_from_key(ctxl_key(e)) == e);
+    CHECK(ctxl_from_key("-") == CE_SEP && ctxl_from_key("nope") < CE_SEP && ctxl_from_key(NULL) < CE_SEP);
+    CHECK(!ctxl_strip_ok(CE_COLOR) && !ctxl_strip_ok(CE_TAGS) && !ctxl_strip_ok(CE_SHELL) && ctxl_strip_ok(CE_OPEN));
+    CHECK(!ctxl_strip_ok(CE_OPENWITH));
+    // "Ouvrir avec" suit "Ouvrir", comme dans l'Explorateur ; une disposition enregistree avant
+    // qu'il existe le recoit au meme endroit, meme apres des changements de l'utilisateur.
+    CHECK(D.slot[CZ_MENU][0] == CE_OPEN && D.slot[CZ_MENU][1] == CE_OPENWITH);
+    {
+        CtxLayout O = D;
+        int oz, oi;
+        CHECK(ctxl_find(&O, CE_OPENWITH, &oz, &oi));
+        memmove(&O.slot[oz][oi], &O.slot[oz][oi + 1], (size_t)(O.n[oz] - oi - 1));
+        O.n[oz]--;
+        CHECK(ctxl_move(&O, CZ_MENU, 0, CZ_MORE, 0));      // Ouvrir range dans "Plus"
+        ctxl_normalize(&O);
+        CHECK(O.n[CZ_MORE] == 2 && O.slot[CZ_MORE][0] == CE_OPEN && O.slot[CZ_MORE][1] == CE_OPENWITH);
+    }
+    CHECK(ctxl_label_eq("Ouvrir &avec", "ouvrir avec") && !ctxl_label_eq("Ouvrir avec", "Ouvrir avec..."));
+
+    // Reparation : doublons, valeurs hors bornes, separateur et sous-menu dans la barre,
+    // entrees manquantes (une version plus recente en aurait ajoute).
+    memset(&L, 0, sizeof(L));
+    L.slot[CZ_STRIP][L.n[CZ_STRIP]++] = CE_SEP;
+    L.slot[CZ_STRIP][L.n[CZ_STRIP]++] = CE_COPY;
+    L.slot[CZ_STRIP][L.n[CZ_STRIP]++] = CE_COLOR;
+    L.slot[CZ_MENU][L.n[CZ_MENU]++] = CE_COPY;
+    L.slot[CZ_MENU][L.n[CZ_MENU]++] = 99;
+    L.slot[CZ_MENU][L.n[CZ_MENU]++] = CE_ZIP;
+    L.slot[CZ_MENU][L.n[CZ_MENU]++] = CE_SEP;
+    L.slot[CZ_MORE][L.n[CZ_MORE]++] = CE_PROPERTIES;
+    ctxl_normalize(&L);
+    for (int e = 0; e < CE_COUNT; e++) CHECK(ctxl_count(&L, e) == 1);
+    for (int i = 0; i < L.n[CZ_STRIP]; i++) CHECK(ctxl_strip_ok(L.slot[CZ_STRIP][i]));
+    int z, i, z2, i2;
+    CHECK(ctxl_find(&L, CE_COPY, &z, &i) && z == CZ_STRIP);   // la copie gardee est la premiere rencontree
+    CHECK(ctxl_find(&L, CE_CUT, &z2, &i2) && z2 == CZ_STRIP && i2 == i - 1);   // Couper revient juste avant
+    CHECK(ctxl_find(&L, CE_COLOR, &z, &i) && z == CZ_MENU);
+    CHECK(ctxl_find(&L, CE_PROPERTIES, &z, &i) && z == CZ_MORE);   // un choix de l'utilisateur reste
+    // TGZ manquait : il revient juste apres ZIP, comme dans la disposition par defaut.
+    CHECK(ctxl_find(&L, CE_ZIP, &z, &i) && ctxl_find(&L, CE_TGZ, &z2, &i2) && z2 == z && i2 == i + 1);
+
+    // Deplacements : la barre refuse separateurs et sous-menus ; le rang vise compte avant retrait.
+    L = D;
+    CHECK(ctxl_find(&L, CE_COLOR, &z, &i) && !ctxl_move(&L, z, i, CZ_STRIP, 0));
+    CHECK(ctxl_find(&L, CE_SHELL, &z, &i) && !ctxl_move(&L, z, i, CZ_STRIP, 0));
+    CHECK(L.slot[CZ_MENU][3] == CE_SEP && !ctxl_move(&L, CZ_MENU, 3, CZ_STRIP, 0));
+    CHECK(!ctxl_insert_sep(&L, CZ_STRIP, 0) && ctxl_insert_sep(&L, CZ_MORE, 0) && L.n[CZ_MORE] == 1);
+    ctxl_remove_at(&L, CZ_MORE, 0);
+    CHECK(L.n[CZ_MORE] == 0);
+    ctxl_remove_at(&L, CZ_STRIP, 0);                       // une entree ne se supprime pas
+    CHECK(L.n[CZ_STRIP] == 5);
+    CHECK(ctxl_move(&L, CZ_STRIP, 0, CZ_STRIP, 3));        // Couper glisse avant Renommer
+    CHECK(L.slot[CZ_STRIP][0] == CE_COPY && L.slot[CZ_STRIP][2] == CE_CUT && L.slot[CZ_STRIP][3] == CE_RENAME);
+    CHECK(ctxl_move(&L, CZ_STRIP, 2, CZ_MORE, 0) && L.n[CZ_MORE] == 1 && L.slot[CZ_MORE][0] == CE_CUT);
+    // Revenir dans une zone : apres l'entree qui la precede dans l'ordre naturel.
+    L = D;
+    CHECK(ctxl_insert_pos(&L, CE_CUT, CZ_MENU) == 2);      // juste apres Ouvrir avec
+    CHECK(ctxl_insert_pos(&L, CE_OPEN, CZ_STRIP) == 0);    // rien avant Ouvrir : en tete
+    CHECK(ctxl_insert_pos(&L, CE_PROPERTIES, CZ_STRIP) == 5);
+
+    // Affichage : entrees absentes ou masquees sautent, separateurs jamais en tete/queue/double.
+    unsigned char pr[CE_COUNT];
+    signed char out[CTXL_SLOTS];
+    memset(pr, 0, sizeof(pr));
+    pr[CE_OPEN] = pr[CE_COPYPATH] = pr[CE_PROPERTIES] = 1;
+    L = D;
+    int n = ctxl_resolve(&L, CZ_MENU, pr, out, CTXL_SLOTS);
+    CHECK(n == 5 && out[0] == CE_OPEN && out[1] == CE_SEP && out[2] == CE_COPYPATH && out[3] == CE_SEP &&
+          out[4] == CE_PROPERTIES);
+    ctxl_set_hidden(&L, CE_OPEN, 1);
+    n = ctxl_resolve(&L, CZ_MENU, pr, out, CTXL_SLOTS);
+    CHECK(n == 3 && out[0] == CE_COPYPATH && out[2] == CE_PROPERTIES);
+    ctxl_set_hidden(&L, CE_PROPERTIES, 1);
+    n = ctxl_resolve(&L, CZ_MENU, pr, out, CTXL_SLOTS);
+    CHECK(n == 1 && out[0] == CE_COPYPATH);
+    CHECK(ctxl_hidden(&L, CE_OPEN) && !ctxl_hidden(&L, CE_CUT));
+    ctxl_set_hidden(&L, CE_OPEN, 0);
+    CHECK(!ctxl_hidden(&L, CE_OPEN) && !ctxl_equal(&L, &D));
+    ctxl_set_hidden(&L, CE_PROPERTIES, 0);
+    CHECK(ctxl_equal(&L, &D));
+    CHECK(ctxl_resolve(&L, CZ_MORE, pr, out, CTXL_SLOTS) == 0);
+
+    // Entrees de Windows : par libelle, sans casse ni '&', une seule fois.
+    ctxl_shell_set_hidden(&L, "Ouvrir avec &Code", 1);
+    ctxl_shell_set_hidden(&L, "ouvrir avec code", 1);
+    CHECK(L.nshell == 1 && ctxl_shell_hidden(&L, "OUVRIR AVEC CODE") && !ctxl_shell_hidden(&L, "Partager"));
+    ctxl_shell_set_hidden(&L, "Ouvrir avec Code", 0);
+    CHECK(L.nshell == 0 && !ctxl_shell_hidden(&L, "Ouvrir avec Code") && !ctxl_shell_hidden(&L, ""));
+}
 
 // --- viewsite : la vue transmise a l'application qui ouvre un fichier ---
 // Ce que le lanceur de Windows lit (mesure par sonde) : la vue via SID_SFolderView, l'element
@@ -5411,6 +5557,7 @@ int main(void) {
     RUN_TEST(test_files_sort_natural);
     RUN_TEST(test_files_sort_by_size);
     RUN_TEST(test_files_sort_by_dates);
+    RUN_TEST(test_files_dir_order_for);
     RUN_TEST(test_extension);
 
     RUN_TEST(test_clamp_scroll);
@@ -5462,6 +5609,7 @@ int main(void) {
     RUN_TEST(test_json_bom);
     RUN_TEST(test_tga_decode);
     RUN_TEST(test_viewsite);
+    RUN_TEST(test_ctxlayout);
     RUN_TEST(test_i18n_basic);
     RUN_TEST(test_i18n_completeness_en);
     RUN_TEST(test_i18n_langid);

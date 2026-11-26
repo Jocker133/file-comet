@@ -60,6 +60,8 @@ Command g_commands[] = {
     { "ui.goto",      STR_HAM_GOTO,      MODK_CTRL, 'P',                 cmd_app, CMDA_OPEN_GOTO },
     // Chercher dans le CONTENU des fichiers : le raccourci que tout le monde connait deja.
     { "search.content", STR_CMD_GREP,    MODK_CTRL | MODK_SHIFT, 'F',    cmd_app, CMDA_GREP_OPEN },
+    { "search.subfolders", STR_PATH_SUBFOLDERS, MODK_CTRL, 'E',      cmd_app, CMDA_SEARCH_SUBFOLDERS },
+    { "ui.web",       STR_CMD_WEBUI,     0,         0,              cmd_app, CMDA_WEBUI },   // sans raccourci : a attribuer
     // Parcourir les resultats sans rouvrir le popup : la touche des editeurs de code.
     { "search.content.next", STR_CMD_GREP_NEXT, 0,         VK_F8,        cmd_app, CMDA_GREP_NEXT },
     { "search.content.prev", STR_CMD_GREP_PREV, MODK_SHIFT, VK_F8,       cmd_app, CMDA_GREP_PREV },
@@ -150,6 +152,19 @@ int command_bound(int mods, int vk) {
         if (g_commands[i].vk == vk && g_commands[i].mods == mods) return 1;
     for (int i = 0; i < N_ALIASES; i++)
         if (g_aliases[i].vk == vk && g_aliases[i].mods == mods) return 1;
+    return 0;
+}
+int command_field_safe(const char *id, int mods) {
+    if (!id || !(mods & (MODK_CTRL | MODK_ALT))) return 0;
+    return strncmp(id, "ui.", 3) == 0 || strncmp(id, "search.", 7) == 0 || strncmp(id, "view.", 5) == 0;
+}
+int command_dispatch_in_field(int mods, int vk) {
+    for (int i = 0; i < N_COMMANDS; i++)
+        if (g_commands[i].vk == vk && g_commands[i].mods == mods && !media_idle(&g_commands[i])) {
+            if (!command_field_safe(g_commands[i].id, mods)) return 0;   // la combinaison reste au champ
+            g_commands[i].run(g_commands[i].arg);
+            return 1;
+        }
     return 0;
 }
 int command_count(void) { return N_COMMANDS; }

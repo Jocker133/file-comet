@@ -129,6 +129,11 @@ void files_sort_prekeyed(const FileList *list, int *indices, int count, int desc
 // Regroupement dossiers/fichiers applique aux tris SUIVANTS (etat global, thread UI) :
 //   0 = dossiers en premier (defaut)  1 = dossiers en dernier  2 = melanges (pas de separation)
 void files_set_dir_order(int order);
+// Le regroupement qui VA avec un tri, comme dans l'Explorateur : par nom, type ou taille, les
+// dossiers forment un bloc -- en tete, et en queue quand l'ordre est inverse (le bloc s'inverse
+// avec le reste). Par date, ils se melangent aux fichiers : on cherche ce qui a bouge, quelle
+// que soit sa nature. Il n'y a plus de reglage a part : la colonne cliquee suffit.
+int  files_dir_order_for(SortCol col, int desc);
 
 // Extension d'un nom (pointeur apres le dernier '.'), ou "" si aucune.
 const char *files_extension(const char *name);

@@ -105,6 +105,12 @@ int  inspector_image_at(int mx, int my);   // souris sur l'image affichee (clic 
 // chose a lire -- sinon la touche doit poursuivre son chemin (la liste, le lecteur de musique).
 enum { INSP_MEDIA_PLAYPAUSE = 0, INSP_MEDIA_PLAY, INSP_MEDIA_PAUSE, INSP_MEDIA_BACK,
        INSP_MEDIA_FORWARD, INSP_MEDIA_VOLUP, INSP_MEDIA_VOLDOWN, INSP_MEDIA_MUTE };
+
+// Version web : boutons de la FICHE de l'element (sous l'apercu). Le clic ne fait que deposer
+// la demande ; l'application la reprend hors du dessin, par les memes chemins que le clavier
+// (Entree, F2, copier le chemin). 0 = rien demande ; la lecture remet a zero.
+enum { INSP_REQ_OPEN = 1, INSP_REQ_COPYPATH, INSP_REQ_RENAME };
+int inspector_take_request(void);
 int  inspector_media_active(void);
 void inspector_media_command(int what);
 

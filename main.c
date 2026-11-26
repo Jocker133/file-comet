@@ -73,6 +73,8 @@
 #include "netloc.h"    // emplacements reseau saisis a la main (app/netloc.c)     // enumeration des partages des serveurs reseau connus (fs/shares.c)
 #include "quicklook.h"  // apercu par l'application tierce QuickLook (Maj+Espace)
 #include "saferename.h" // renommage multiple securise (carte au centre)
+#include "ctxedit.h"    // editeur du menu d'un element (burger -> Personnaliser le menu contextuel)
+#include "webui.h"      // version web de l'interface (barre d'application, palette, bascule)
 #include "unc.h"        // unc_split (decoupage "\\serveur\partage")
 #include "settings.h"   // persistance registre (theme/langue/fenetre/layout) (app/settings.c)
 #include "mtp.h"        // telephones et appareils photo (WPD), en lecture seule (fs/mtp.c)
@@ -243,7 +245,10 @@ static int       g_insp_txt_drag = 0;    // selection de texte dans l'inspector 
 // etroite ("+" sur l'horloge).
 #define HISTBTN_W      (34.0f * g_dpi_scale)
 #define HISTBTN_GAP    (6.0f * g_dpi_scale)
-#define TOPRIGHT_RESERVE (WINBTN_CLUSTER + HISTBTN_W + HISTBTN_GAP)
+static void web_ui_set(int on);   // bascule de design (defini pres de row_h_recompute)
+static float sbbtn_tog_x(void);   // x de la bascule de barre laterale (pres d emit_sidebar_buttons)
+// + le bouton "Version web" de l'explorateur, pose juste a gauche de l'historique.
+#define TOPRIGHT_RESERVE (WINBTN_CLUSTER + HISTBTN_W + HISTBTN_GAP + (g_web_ui ? 0.0f : webui_switch_w() + HISTBTN_GAP))
 
 // Boutons SIDEBAR dans la bande titre, a gauche : hamburger (options, a
 // gauche) + bascule d'affichage de la sidebar (juste a gauche du 1er onglet).
@@ -290,6 +295,7 @@ static const int g_fps_steps[] = { 0, 30, 60, 75, 90, 120, 144, 165, 240 };   //
 // --- Reglages d'interaction et d'affichage (popup Options ; tous persistes dans le JSON) ---
 int          g_reverse_scroll = 0;        // inverse le sens de la molette
 int          g_alt_rows       = 0;        // fond alterne une ligne sur deux (lisibilite)
+int          g_alt_strength   = 100;      // intensite de ce zebrage, en % du theme (100..800)
 int          g_hover_underline = 0;       // souligne le nom de la ligne survolee
 int          g_overscroll     = 0;        // autorise a defiler au-dela du dernier element
 int          g_dblclick_parent = 0;       // double-clic dans le vide = remonter au parent
@@ -895,10 +901,6 @@ static int goto_dir_hint(const GotoRow *r) {
 // Le popup centrait son nom dans la ligne, ce qui ne laisse rien sous lui ; sur un lecteur le nom
 // se pose donc AU-DESSUS DE LA JAUGE, et c'est cet ecart-la qui decide de sa hauteur.
 #define DRIVE_GAUGE_GAP (4.0f * g_dpi_scale)
-// Et de combien l'icone et le nom descendent sur une ligne de lecteur. Les caler au plus haut
-// pour loger la jauge les collait au plafond de la ligne -- sans marge au-dessus, la ou il en
-// reste sous la jauge. Ce qu'on rend ici en hauteur, l'ecart ci-dessus l'a rendu en respiration.
-#define DRIVE_LINE_DROP (2.0f * g_dpi_scale)
 static GotoRow g_bcpop_grows[BOOKMARK_MAX + 128];   // lignes Go To du popup chemin (posees au draw)
 static int   g_bcpop_gn = 0;                        // nb de lignes Go To
 static int   g_bcpop_gmode = 0;                     // 1 = le popup chemin montre le contenu Go To
@@ -952,52 +954,43 @@ static int scope_out(const Pane *p, const FileEntry *e) {
 static void scope_tally(Pane *p) {
     static char  last_dir[MAX_TABS][1024];
     static char  last_flt[MAX_TABS][128];
-    static int   last_n[MAX_TABS], last_gen[MAX_TABS];
+    static int   last_n[MAX_TABS], last_gen[MAX_TABS], last_sm[MAX_TABS];
     int ti = (int)(p - g_tabs);
     if (ti < 0 || ti >= MAX_TABS) return;
     int n = pane_disp_count(p);
     int gen = p->scan_gen + p->search_gen;
-    if (n == last_n[ti] && gen == last_gen[ti] &&
+    if (n == last_n[ti] && gen == last_gen[ti] && p->search_mode == last_sm[ti] &&
         strcmp(last_dir[ti], p->dir) == 0 && strcmp(last_flt[ti], p->filter) == 0) return;
-    last_n[ti] = n; last_gen[ti] = gen;
+    last_n[ti] = n; last_gen[ti] = gen; last_sm[ti] = p->search_mode;
     snprintf(last_dir[ti], sizeof(last_dir[ti]), "%s", p->dir);
     snprintf(last_flt[ti], sizeof(last_flt[ti]), "%s", p->filter);
 
     for (int i = 0; i < SPILLS_N; i++) p->cat_count[i] = 0;
-    // On compte AVANT l'effet des pastilles, jamais apres. En mode masquer, compter le listing
-    // affiche ferait disparaitre toutes les autres pastilles des qu'on en active une -- et il n'y
-    // aurait plus aucun moyen de revenir. Le listing normal se recompte donc depuis la source,
-    // avec le filtre texte et la visibilite mais SANS le test de categorie.
-    if (!p->search_mode) {
-        for (int i = 0; i < p->files.count; i++) {
-            FileEntry *e = &p->files.entries[i];
-            if (!entry_filter_ok(&p->files, i, p->dir, p->filter)) continue;
-            if (entry_hidden(p, e)) continue;
-            unsigned c = entry_cats(e);
-            for (int k = 0; k < SPILLS_N; k++) if (c & SPILLS[k].bit) p->cat_count[k]++;
-        }
-    } else {
-        // En recherche, le masquage ne s'applique pas (la liste filtree y est batie ailleurs) :
-        // le listing affiche EST le jeu d'avant les pastilles.
-        for (int i = 0; i < n; i++) {
-            unsigned c = entry_cats(pane_disp_entry(p, i));
-            for (int k = 0; k < SPILLS_N; k++) if (c & SPILLS[k].bit) p->cat_count[k]++;
-        }
+    // En RECHERCHE, aucune : les resultats ont leurs propres pastilles de type (dans la requete),
+    // et leur liste filtree est batie par la recherche, qui ignore celles du dossier -- une
+    // pastille cliquee n'y retirerait rien.
+    if (p->search_mode) return;
+    // On compte AVANT l'effet des pastilles, jamais apres : compter le listing affiche ferait
+    // disparaitre toutes les autres pastilles des qu'on en active une -- et il n'y aurait plus
+    // aucun moyen de revenir. Le listing se recompte donc depuis la source, avec le filtre
+    // texte et la visibilite mais SANS le test de categorie.
+    for (int i = 0; i < p->files.count; i++) {
+        FileEntry *e = &p->files.entries[i];
+        if (!entry_filter_ok(&p->files, i, p->dir, p->filter)) continue;
+        if (entry_hidden(p, e)) continue;
+        unsigned c = entry_cats(e);
+        for (int k = 0; k < SPILLS_N; k++) if (c & SPILLS[k].bit) p->cat_count[k]++;
     }
 }
 
-// Estomper ou masquer : preference GLOBALE, pas par onglet. C'est une facon de travailler,
-// pas une propriete d'un dossier.
-static int   g_scope_hide = 0;
 // Reconstruction de la liste filtree demandee par les pastilles. DIFFEREE comme tout ce qui
 // change l'etat : elle re-trie et peut invalider la selection, ce qu'on ne peut pas faire au
 // milieu de l'emission des formes de l'image en cours.
-static int   g_scope_rebuild = 0;
+static int   g_scope_rebuild = 0;   // indice du panneau + 1
 
-// Masquage par les pastilles. En mode ESTOMPER cette fonction ne retire RIEN : le voile suffit,
-// et la ligne doit garder sa place pour qu'on garde ses reperes dans le dossier.
+// Masquage par les pastilles : une ligne ecartee sort de la liste filtree.
 static int scope_hidden(const Pane *p, const FileEntry *e) {
-    return g_scope_hide && scope_out(p, e);
+    return scope_out(p, e);
 }
 
 static int   goto_build(GotoRow *out, int cap);
@@ -1176,6 +1169,9 @@ static float g_cmd_scroll = 0.0f;
 static float g_cmd_h = 0.0f, g_cmd_open_t = 0.0f;
 static int   g_cmd_fresh = 0;
 static int   g_cmd_dense = 0;           // 0 = lignes hautes (defaut), 1 = compact (bouton de densite)
+// Lignes visibles d'une page de liste (palette, Aller a, Options) : posees au dessin, lues par
+// Page precedente / Page suivante, qui sautent d'autant.
+static int   g_cmd_page = 8, g_goto_page = 8, g_opt_page = 8;
 static int   g_cmd_cat = -1;            // (obsolete, conserve neutre)
 static unsigned char g_cmd_expanded[16] = {0};  // accordeon : 1 = categorie depliee (defaut : repliees)
 static int   g_cmd_sel_cat = -1;        // en-tete focalise -> categorie a plier/deplier (pose par draw)
@@ -1508,6 +1504,10 @@ static int g_scroll_to_sel = 0;  // demande d'amener la selection a l'ecran
 static int g_page_rows = 0;      // nb de lignes visibles (mis a jour a chaque frame)
 static int g_grid_cols = 0;      // nb de colonnes de la grille du panneau ACTIF (0 = mode liste) ; pour le clavier
 static float g_content_left = 0; // x du bord gauche de la zone des panneaux (= bord droit sidebar)
+// y du bord BAS des panneaux. Le bas de la fenetre (moins sa marge), sauf quand l'inspecteur
+// est en bas : la barre d'etat se pose alors au-dessus de lui, et c'est ICI que les panneaux
+// doivent lui laisser sa place.
+static float g_panes_bottom = 1e9f;
 static float g_content_right = 0; // x du bord DROIT des panneaux : au-dela commence la tranche de
                                   // l'inspecteur (= largeur fenetre s'il est ferme, ou place en bas)
 // Sections repliees de la barre laterale (par index d'en-tete). La section RESEAU part
@@ -2185,6 +2185,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 if (foldercmp_over()) { foldercmp_wheel(delta); if (g_ready) render_frame(hwnd); }
                 return 0;
             }
+            if (g_cme_open) {           // editeur du menu d'un element : modal, sa liste et rien derriere
+                if (ctxedit_over()) { ctxedit_wheel(delta); if (g_ready) render_frame(hwnd); }
+                return 0;
+            }
             if (g_sr_open) {            // renommage multiple securise : modal, sa liste et rien derriere
                 if (saferename_over()) { saferename_wheel(delta); if (g_ready) render_frame(hwnd); }
                 return 0;
@@ -2342,14 +2346,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             int pop;
             {
                 RECT rw; GetWindowRect(hwnd, &rw);
-                pop = popup_button_down(0, g_mouse_y < (int)LEAF_TAB_H, rw.left, rw.top);
+                pop = popup_button_down(0, g_mouse_y < (int)top_band_h(), rw.left, rw.top);
                 if (pop == POPUP_CLOSED) { g_dirty = 1; if (g_ready) render_frame(hwnd); return 0; }
             }
             // 0--) Boutons fenetre (frame custom) : reduire / agrandir-restaurer / fermer / chevron.
             //      Clic gere par NOUS (fiable, contrairement aux codes HT* natifs sur Win11).
             //      Le press ne fait qu'ARMER le bouton : l'action part au RELACHEMENT (WM_LBUTTONUP)
             //      et seulement s'il a lieu sur le MEME bouton (boutons standard).
-            if (g_mouse_y < (int)LEAF_TAB_H && g_mouse_x >= (int)((float)g_surf_w - WINBTN_CLUSTER)) {
+            if (g_mouse_y < (int)top_band_h() && g_mouse_x >= (int)((float)g_surf_w - WINBTN_CLUSTER)) {
                 int fri = (int)(((float)g_surf_w - (float)g_mouse_x) / WINBTN_W);
                 if (fri > 3) fri = 3;
                 g_winbtn_armed = 3 - fri;   // fr: 0=fermer..3=chevron -> index de dessin 0=chevron..3=fermer
@@ -2436,11 +2440,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             // 0=) Boutons SIDEBAR (bande titre, a gauche) : hamburger (options) + bascule.
             //     A traiter AVANT le deplacement de fenetre (ils sont dans la zone titre).
-            if (g_mouse_y < (int)LEAF_TAB_H) {
-                float tabs0 = fmaxf(g_content_left + TABS_LGAP, SB_BTNZONE);  // ou commence le 1er onglet (suit la largeur animee)
-                float by = 4.0f * g_dpi_scale, bh = LEAF_TAB_H - 8.0f * g_dpi_scale;
+            if (g_mouse_y < (int)top_band_h()) {
+                float bh = LEAF_TAB_H - 8.0f * g_dpi_scale, by = (top_band_h() - bh) * 0.5f;
                 float hamx = SBBTN_MARG;                          // hamburger (gauche)
-                float togx = tabs0 - SBBTN_W - SBBTN_MARG;        // bascule (juste a gauche des onglets)
+                float togx = sbbtn_tog_x();                       // bascule (juste a gauche des onglets)
                 int zoomed = IsZoomed(hwnd);   // maximise : zone du hamburger ETENDUE jusqu'au coin (Fitts)
                 int onham = g_mouse_x >= (zoomed ? 0 : (int)hamx) && g_mouse_x < (int)(hamx + SBBTN_W);
                 int hamy  = g_mouse_y >= (zoomed ? 0 : (int)by)   && g_mouse_y < (int)(by + bh);
@@ -2530,6 +2533,33 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 if (g_tfpop_ef.drag || scroll_dragging()) SetCapture(hwnd);   // champ du filtre, barre
+                return 0;
+            }
+            // 0--=) Bascule de design ("Version web" dans l'explorateur) et barre d'application
+            //       de la version web. Le vide de la barre deplace la fenetre, comme un titre.
+            if (webui_switch_hit((float)g_mouse_x, (float)g_mouse_y)) {
+                web_ui_set(1);
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
+                return 0;
+            }
+            if (g_web_ui && g_mouse_y < (int)webui_bar_h()) {
+                int wh = webui_bar_hit((float)g_mouse_x, (float)g_mouse_y);
+                if (wh != WEBHIT_NONE) {
+                    switch (wh) {
+                        case WEBHIT_SEARCH:  command_app_action(CMDA_OPEN_GOTO); break;
+                        case WEBHIT_SPLIT:   command_app_action(CMDA_SPLIT_V); break;
+                        case WEBHIT_OPTIONS: command_app_action(CMDA_OPEN_OPTIONS); break;
+                        case WEBHIT_SWITCH:  web_ui_set(0); break;
+                        case WEBHIT_NEW:     g_webnew_open = !g_webnew_open; break;
+                    }
+                    g_dirty = 1; if (g_ready) render_frame(hwnd);
+                    return 0;
+                }
+                if (is_dbl) { ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE); return 0; }
+                ReleaseCapture();
+                SendMessageA(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, lparam);   // BLOQUE jusqu'au relache
+                fc_popup_title_resolve(hwnd);
+                g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
             // 0-) Bande TITRE (frame custom) : zone vide a gauche des onglets -> on DEPLACE la
@@ -2732,7 +2762,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_mouse_x = (int)(short)LOWORD(lparam);   // position exacte du relachement
                 g_mouse_y = (int)(short)HIWORD(lparam);
                 int fri = (int)(((float)g_surf_w - (float)g_mouse_x) / WINBTN_W);
-                int inside = g_mouse_y >= 0 && g_mouse_y < (int)LEAF_TAB_H &&
+                int inside = g_mouse_y >= 0 && g_mouse_y < (int)top_band_h() &&
                              g_mouse_x < g_surf_w && g_mouse_x >= (int)((float)g_surf_w - WINBTN_CLUSTER) &&
                              (3 - (fri > 3 ? 3 : fri)) == armed;
                 if (inside) {
@@ -2884,6 +2914,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     // Dedans : le menu du drag droit s'annule ; ailleurs, pas de menu par-dessus.
                     if (g_rdrop_pending) dnd_rdrop_finish(0);
                     if (g_fcp_open) foldercmp_rclick();   // la popup de comparaison a son menu a elle
+                    // Menu d'un element : clic droit SUR une entree -> ce qu'on peut faire d'elle.
+                    if (g_menu_open) {
+                        RECT rc; GetClientRect(hwnd, &rc);
+                        menu_row_rclick(rc.right - rc.left, rc.bottom - rc.top);
+                    }
                     g_rdown_consumed = 1;
                     g_dirty = 1; if (g_ready) render_frame(hwnd);
                     return 0;
@@ -3181,6 +3216,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             // Comparaison de dossiers : popup modale, elle prend TOUT le clavier.
             if (foldercmp_key((unsigned)wparam)) { if (g_ready) render_frame(hwnd); return 0; }
+            // Editeur du menu d'un element : carte modale, elle prend TOUT le clavier.
+            if (ctxedit_key((unsigned)wparam)) { if (g_ready) render_frame(hwnd); return 0; }
             // Renommage multiple securise : carte modale, elle prend TOUT le clavier.
             if (saferename_key((unsigned)wparam, (GetKeyState(VK_CONTROL) & 0x8000) != 0,
                                (GetKeyState(VK_SHIFT) & 0x8000) != 0, hwnd)) {
@@ -3567,6 +3604,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                         break;
                     case VK_UP:     if (g_opt_sel > 0) g_opt_sel--; g_opt_scroll_to_sel = 1; break;
                     case VK_DOWN:   g_opt_sel++; g_opt_scroll_to_sel = 1; break;   // borne par le draw (OPT_N pas visible ici)
+                    case VK_PRIOR:  g_opt_sel = g_opt_sel - g_opt_page < 0 ? 0 : g_opt_sel - g_opt_page; g_opt_scroll_to_sel = 1; break;
+                    case VK_NEXT:   g_opt_sel += g_opt_page; g_opt_scroll_to_sel = 1; break;   // borne par le draw
                     // g_opt_sel indexe la liste FILTREE : on repasse par g_opt_vis pour
                     // retrouver la ligne reelle.
                     case VK_LEFT:   if (g_opt_sel < g_opt_vn) opt_activate(g_opt_vis[g_opt_sel], -1); break;
@@ -3606,6 +3645,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                         break;
                     case VK_UP:     if (g_cmd_sel > 0) g_cmd_sel--; break;
                     case VK_DOWN:   if (g_cmd_sel < g_cmd_count - 1) g_cmd_sel++; break;
+                    case VK_PRIOR:  g_cmd_sel = g_cmd_sel - g_cmd_page < 0 ? 0 : g_cmd_sel - g_cmd_page; break;
+                    case VK_NEXT:   g_cmd_sel = g_cmd_sel + g_cmd_page > g_cmd_count - 1 ? g_cmd_count - 1 : g_cmd_sel + g_cmd_page;
+                                    if (g_cmd_sel < 0) g_cmd_sel = 0;
+                                    break;
                     case VK_LEFT:   if (g_cmd_sel_cat >= 0 && g_cmd_sel_cat < 16) g_cmd_expanded[g_cmd_sel_cat] = 0; break;  // replier l'en-tete focalise
                     case VK_RIGHT:  if (g_cmd_sel_cat >= 0 && g_cmd_sel_cat < 16) g_cmd_expanded[g_cmd_sel_cat] = 1; break;  // deplier
                     case VK_RETURN:
@@ -3636,6 +3679,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                         } else if (g_goto_sel > 0) g_goto_sel--;
                         break;
                     case VK_DOWN:   if (g_goto_sel < g_goto_count - 1) g_goto_sel++; break;
+                    case VK_PRIOR:  g_goto_sel = g_goto_sel - g_goto_page < 0 ? 0 : g_goto_sel - g_goto_page; break;
+                    case VK_NEXT:   g_goto_sel = g_goto_sel + g_goto_page > g_goto_count - 1 ? g_goto_count - 1 : g_goto_sel + g_goto_page;
+                                    if (g_goto_sel < 0) g_goto_sel = 0;
+                                    break;
                     case VK_TAB:    if (sec >= 0 && sec < GS_COUNT) g_goto_collapsed[sec] = !g_goto_collapsed[sec]; break;
                     case VK_RETURN:
                         if (on_hdr) {                       // en-tete focalise : Entree = plier/deplier
@@ -3841,7 +3888,17 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                         if (ef_clipboard_key(&g_filter_ef, P->filter_input, (int)sizeof(P->filter_input),
                                              (unsigned)wparam, fctrl, 0, hwnd)) { /* le filtre s'applique a la frame suivante */ }
                         break;
-                    default: break;   // le reste (lettres, Echap, Retour arriere) -> WM_CHAR
+                    default: {
+                        // Le reste (lettres, Echap, Retour arriere) -> WM_CHAR. Sauf un raccourci SUR
+                        // (ouvrir la palette, chercher dans les sous-dossiers, changer de vue) : on
+                        // ne quitte pas le champ pour le taper (cf. command_field_safe).
+                        int fmods = (fctrl ? MODK_CTRL : 0) | (fshift ? MODK_SHIFT : 0) | (kalt ? MODK_ALT : 0);
+                        if (command_dispatch_in_field(fmods, (int)wparam)) {
+                            g_dirty = 1; if (g_ready) render_frame(hwnd);
+                            return 0;
+                        }
+                        break;
+                    }
                 }
                 g_dirty = 1;
                 return 0;
@@ -4065,6 +4122,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             s_hi = 0;   // toujours oublier un haut en attente (bas isole / caractere normal)
             if (g_fcp_open) return 0;   // popup de comparaison : ses touches sont prises en WM_KEYDOWN
+            if (ctxedit_char(c)) return 0;   // editeur du menu d'un element : rien ne passe derriere
             if (saferename_char(c)) { g_dirty = 1; if (g_ready) render_frame(hwnd); return 0; }
             if (g_zc_open || g_cq_open) return 0;   // cartes de conflit : leurs touches sont prises en WM_KEYDOWN
 
@@ -4927,7 +4985,10 @@ static double refresh_due_in_ms(void) {
 // Construction + dessin du menu contextuel : extrait dans app/menu.c (voir menu.h).
 // menu_action (ci-dessus) reste ici : il dispatche les actions vers les operations fichiers.
 
-static const Theme *theme(void) { return &g_themes[g_theme_idx]; }
+// La version web a sa palette, claire ou sombre selon le theme choisi (cf. webui_theme).
+static const Theme *theme(void) {
+    return g_web_ui ? webui_theme(&g_themes[g_theme_idx]) : &g_themes[g_theme_idx];
+}
 
 // Applique une couleur de theme a une Box.
 static void box_color(Box *b, Color c) { b->r = c.r; b->g = c.g; b->b = c.b; b->a = c.a; }
@@ -5049,7 +5110,38 @@ static float ROW_H = 22.0f;
 // Recalcule ROW_H sans toucher aux polices (changement d'espacement seul : inutile de
 // rasteriser a nouveau les atlas, contrairement a un changement de taille de police).
 static void row_h_recompute(void) {
-    ROW_H = (float)(int)(g_font.line_height + 0.5f) + ROW_PADDING;
+    ROW_H = (float)(int)(g_font.line_height + 0.5f) + ROW_PADDING
+          + (g_web_ui ? 16.0f * g_dpi_scale : 0.0f);   // version web : des lignes qui respirent
+}
+
+// Police des TITRES : seule la version web en dessine (le nom du dossier en tete de liste). Elle
+// n'existe donc que la : en design explorateur, ni atlas ni objets DirectWrite de plus.
+// Appelee aussi au moment de dessiner -- le reglage peut etre lu avant que les polices existent.
+#define FONT_TITLE_PX 22
+static void title_font_sync(void) {
+    if (g_web_ui && !g_title_font.dw_factory && g_font.dw_factory) {
+        const char *fam = g_font_name[0] ? g_font_name : "Segoe UI";
+        int px = (int)((float)(FONT_TITLE_PX + g_font_delta) * g_dpi_scale + 0.5f);
+        font_init_ex(&g_title_font, fam, px, 0, 600, px > 32 ? 1024 : 512);   // semi-gras, petit atlas
+        g_title_font.band = &g_title_arena;
+    } else if (!g_web_ui && g_title_font.dw_factory) {
+        font_shutdown(&g_title_font);
+    }
+}
+
+// Passe d'un design a l'autre. Les menus ancres sous la bande du haut se referment : la bande
+// change de hauteur, ils resteraient poses en l'air.
+static void web_ui_set(int on) {
+    on = on ? 1 : 0;
+    if (on == g_web_ui) return;
+    g_web_ui = on;
+    row_h_recompute();
+    title_font_sync();
+    g_hampop_open = 0;
+    g_tabsw_open  = 0;
+    g_webnew_open = 0;
+    settings_mark_dirty();
+    g_dirty = 1;
 }
 
 // Tailles "de design" des deux polices (en px a 96 DPI) ; rasterisees a (design * g_dpi_scale).
@@ -5075,6 +5167,7 @@ static void font_band_log(const Font *f, const Arena *got, const void *caller) {
 static void dpi_rebuild_fonts(void) {
     if (g_font.dw_factory)      font_shutdown(&g_font);
     if (g_menu_font.dw_factory) font_shutdown(&g_menu_font);
+    if (g_title_font.dw_factory) font_shutdown(&g_title_font);
     const char *fam = g_font_name[0] ? g_font_name : "Segoe UI";
     font_set_cleartype(g_cleartype);
     font_init(&g_font,      fam, (int)((float)(FONT_MAIN_PX + g_font_delta) * g_dpi_scale + 0.5f), 0);
@@ -5083,6 +5176,7 @@ static void dpi_rebuild_fonts(void) {
     g_font.band      = &g_frame_arena;
     g_menu_font.band = &g_small_arena;
     font_band_report = font_band_log;
+    title_font_sync();
     // ROW_H = hauteur du texte + marge (entiere pour l'alignement pixel).
     row_h_recompute();
     renderer_set_atlas(g_font.atlas_tex);
@@ -5269,6 +5363,7 @@ void command_app_action(int what) {
             g_theme_idx = (g_theme_idx + 1) % g_theme_count;
             settings_mark_dirty();
             break;
+        case CMDA_WEBUI: web_ui_set(!g_web_ui); break;
         case CMDA_OPEN_OPTIONS:
             g_hampop_open = 0;
             g_opt_open = 1; g_opt_sel = 0; g_opt_open_t = 0.0f; g_opt_drop = -1; g_opt_scroll = 0.0f;
@@ -5291,6 +5386,11 @@ void command_app_action(int what) {
             // le popup s'ouvre, c'est qu'on voulait chercher.
             if (grepop_step(what == CMDA_GREP_NEXT ? +1 : -1)) break;
             /* fall through */
+        case CMDA_SEARCH_SUBFOLDERS:
+            // Meme bascule que le bouton du champ de filtre et l'entree "Sous-dossiers" du menu :
+            // un seul etat, trois portes. La frappe qui suit va dans le filtre.
+            if (!P->is_thispc) { g_search_toggle = g_active; g_dirty = 1; }
+            break;
         case CMDA_GREP_OPEN: {
             // Le popup de recherche dans le contenu. Il part du dossier courant -- ou des membres
             // de la collection ouverte -- et emporte la selection du moment comme portee possible.
@@ -5401,9 +5501,22 @@ static float grid_name_measure(void *ud, const char *s, int n) {
     return font_text_width(&g_font, tmp);
 }
 #define PAD       (8.0f * g_dpi_scale)   // marge interieure du panneau de contenu
+// Version web : la carte du contenu d'un panneau (cf. web_card_rect).
+#define WEB_CARD_M   (10.0f * g_dpi_scale)   // marge laterale et basse
+#define WEB_CARD_TOP ( 4.0f * g_dpi_scale)   // ecart sous la barre d'onglets
+#define WEB_CARD_R   14.0f                   // arrondi
+#define WEB_FOOT_H   (44.0f * g_dpi_scale)   // barre d'etat du bas (compteurs, pastilles) en version web
+// Rangee du TITRE (nom du dossier + ce qu'il contient), version web seulement, entre la barre
+// d'outils et la liste. PANE_TOP_H = ou commence la liste dans la carte, pour TOUTES les vues.
+#define WEB_TITLE_H  (g_web_ui ? 60.0f * g_dpi_scale : 0.0f)
+#define WEB_HDR_DY   (g_web_ui ? 6.0f * g_dpi_scale : 0.0f)   // air au-dessus de la barre d'outils (carte)
+#define PANE_TOP_H   (44.0f * g_dpi_scale + WEB_HDR_DY + WEB_TITLE_H)
 #define PANE_FOOTER (40.0f * g_dpi_scale) // hauteur reservee en bas du panneau du fond (cluster compteurs/affichage)
 #define LIST_BOTTOM_PAD (60.0f * g_dpi_scale)   // zone morte en bas (clic-droit dans le vide, liste pleine)
-#define ICON_GAP  (6.0f * g_dpi_scale)   // espace entre l'icone et le nom
+// Version web : chaque icone de ligne est posee sur une TUILE teintee, qui deborde de l'icone
+// de WEB_TILE_PAD de chaque cote. L'icone et le nom se decalent d'autant (rien ne se chevauche).
+#define WEB_TILE_PAD (g_web_ui ? 6.0f * g_dpi_scale : 0.0f)
+#define ICON_GAP  (6.0f * g_dpi_scale + 2.0f * WEB_TILE_PAD)   // espace entre l'icone et le nom
 
 // Geometrie + virtualisation calculees par pane_build, reutilisees par pane_emit.
 // (PaneView/PaneNode sont forward-declares plus haut, pres du modele d'arbre.)
@@ -5586,7 +5699,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
 
     Box *content = ui_push_at(ui, cx, cy, cw, ch);
     box_color(content, th->panel);
-    content->radius = 8;
+    content->radius = g_web_ui ? WEB_CARD_R : 8;   // version web : une carte
     float inner_w = content->w - 2 * PAD;
     float list_x  = content->x + PAD;
 
@@ -5599,7 +5712,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     float c_fold_w = inner_w * 0.085f;
     float c_file_w = inner_w * 0.085f;
     float c_size_w = inner_w * 0.11f;
-    float x_name = list_x + 6.0f;               // ou commence l'icone
+    float x_name = list_x + 6.0f + WEB_TILE_PAD;   // ou commence l'icone
     float x_text = x_name + ICON_W + ICON_GAP;  // ou commence le TEXTE du nom
     // Le bloc de colonnes de droite s'arrete AVANT la barre de scroll (+ un gap), pour que
     // la valeur Taille (alignee a droite) ne colle pas la barre. La colonne Nom (flexible)
@@ -5830,7 +5943,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     if (!pane->search_mode) {
         for (int k = 0; k < vncol; k++)
             if (vcol_id[k] == COL_NAME) {
-                x_name = vcol_x[k] + 6.0f;
+                x_name = vcol_x[k] + 6.0f + WEB_TILE_PAD;
                 x_text = x_name + ICON_W + ICON_GAP;
                 x_cols = vcol_x[k] + vcol_w[k];
                 break;
@@ -5859,7 +5972,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
 
     // Barre d'outils (navigation + fil d'Ariane), tout en haut du panneau.
     // COMPACTE (~20 px de contenu, collee sous la bande d'onglets).
-    Box *header = ui_push_at(ui, list_x, content->y + 2.0f * g_dpi_scale, inner_w, 24.0f * g_dpi_scale);
+    Box *header = ui_push_at(ui, list_x, content->y + 2.0f * g_dpi_scale + WEB_HDR_DY, inner_w, 24.0f * g_dpi_scale);
     ui_pop(ui);
 
     // ===== VUE VIRTUELLE "Ce PC" : on garde la barre d'outils, le reste = liste des lecteurs =====
@@ -5867,7 +5980,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         v->content = content; v->header = header;
         v->list_x = list_x; v->inner_w = inner_w; v->row_w = inner_w;
         v->is_thispc = 1; v->is_grid = 0; v->active = active; v->rows = NULL; v->vis = 0;
-        v->has_bar = 0; v->list_y = content->y + 44.0f * g_dpi_scale;
+        v->has_bar = 0; v->list_y = content->y + PANE_TOP_H;
         v->list_h = (content->y + content->h) - v->list_y;
 
         // Cette vue sort AVANT le bornage commun (plus bas), mais son emission applique quand
@@ -5896,8 +6009,8 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     // La geometrie ici ; le dessin et les clics dans emit_miller (comme le treemap). La colonne
     // courante defile avec scroll_y, que les fleches, Page et l'auto-revelation font suivre.
     if (pane->miller && miller_supported(pane)) {
-        float list_y = content->y + 44.0f * g_dpi_scale;
-        float bottom_reserve = ((content->y + content->h) >= (float)h - 11.0f) ? PANE_FOOTER : PAD;
+        float list_y = content->y + PANE_TOP_H;
+        float bottom_reserve = ((content->y + content->h) >= g_panes_bottom - 1.0f) ? PANE_FOOTER : PAD;
         float list_h = (content->y + content->h - bottom_reserve) - list_y;
         if (list_h < 0.0f) list_h = 0.0f;
         float mrow_h = ROW_H, rows_h = list_h - mrow_h;
@@ -5937,7 +6050,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         v->content = content; v->header = header;
         v->list_x = list_x; v->inner_w = inner_w; v->row_w = inner_w;
         v->is_treemap = 1; v->is_grid = 0; v->active = active; v->rows = NULL; v->vis = 0;
-        v->has_bar = 0; v->list_y = content->y + 44.0f * g_dpi_scale;
+        v->has_bar = 0; v->list_y = content->y + PANE_TOP_H;
         v->list_h = (content->y + content->h - PAD) - v->list_y;
         if (v->list_h < 0.0f) v->list_h = 0.0f;
         if (active) { g_page_rows = 0; g_grid_cols = 0; }
@@ -5972,8 +6085,8 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
             cell_w = inner_w / (float)cols;
         }
 
-        float list_y = content->y + 44.0f * g_dpi_scale;             // demarre la ou serait l'en-tete (qu'on n'a pas)
-        float bottom_reserve = ((content->y + content->h) >= (float)h - 11.0f) ? PANE_FOOTER : PAD;
+        float list_y = content->y + PANE_TOP_H;             // demarre la ou serait l'en-tete (qu'on n'a pas)
+        float bottom_reserve = ((content->y + content->h) >= g_panes_bottom - 1.0f) ? PANE_FOOTER : PAD;
         float list_h = (content->y + content->h - bottom_reserve) - list_y;
         if (list_h < 0.0f) list_h = 0.0f;
         dnd_reg_view(pane, list_x, list_y, inner_w, list_h);   // auto-scroll pendant un drag
@@ -6145,7 +6258,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     }
 
     // Barre d'en-tete des colonnes (cliquable pour trier CE panneau).
-    float colhead_y = content->y + 44.0f * g_dpi_scale;
+    float colhead_y = content->y + PANE_TOP_H;
     if (active) g_colhead_y_active = colhead_y;   // pour l'exemption du clic-en-tete pendant la creation
     // Un overlay ouvert PAR-DESSUS la bande des titres doit avaler le clic. Sans ce test, le
     // champ de saisie de « Aller a » -- qui commence a 80 px du haut, donc pile sur cette bande --
@@ -6356,7 +6469,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     // Viewport de la liste : sous les deux en-tetes. Le panneau qui touche le BAS de la fenetre
     // reserve un pied (PANE_FOOTER) pour le cluster compteurs/affichage ; les autres non.
     float list_y = colhead_y + ROW_H + COLHEAD_GAP;
-    float bottom_reserve = ((content->y + content->h) >= (float)h - 11.0f) ? PANE_FOOTER : PAD;
+    float bottom_reserve = ((content->y + content->h) >= g_panes_bottom - 1.0f) ? PANE_FOOTER : PAD;
     float list_h = (content->y + content->h - bottom_reserve) - list_y;
     if (list_h < 0.0f) list_h = 0.0f;
     dnd_reg_view(pane, list_x, list_y, inner_w, list_h);   // auto-scroll pendant un drag
@@ -6515,7 +6628,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         float indent = (float)depth * TREE_INDENT;
         int on_chevron = 0;
         if (pane->disp_active && !pane->group_date && r_is_dir && strcmp(pane->dir, BIN_PATH) != 0) {
-            float chx = x_name + indent;
+            float chx = x_name + indent - WEB_TILE_PAD;   // (version web : devant la tuile de l'icone)
             on_chevron = (g_mouse_x >= chx - 2.0f && g_mouse_x < chx + TREE_CHEV_W);
         }
 
@@ -9070,9 +9183,10 @@ static int emit_treemap(const Theme *th, Pane *pane, const PaneView *v, int w, i
 // Troncature "..." pour la colonne Nom en vue Details : comme name_ellide (widgets.c) mais
 // mesuree avec la police des LIGNES (g_menu_font) -- name_ellide mesure avec g_font (grille).
 // Voie rapide : si le nom tient, une seule mesure et copie telle quelle.
-static void ellide_menu(char *out, int cap, const char *src, float maxw) {
-    if (font_text_width(&g_menu_font, src) <= maxw || cap < 8) { snprintf(out, (size_t)cap, "%s", src); return; }
-    float ew = font_text_width(&g_menu_font, "...");
+// La meme pour une police quelconque (le titre de la version web a la sienne).
+static void ellide_font(Font *f, char *out, int cap, const char *src, float maxw) {
+    if (font_text_width(f, src) <= maxw || cap < 8) { snprintf(out, (size_t)cap, "%s", src); return; }
+    float ew = font_text_width(f, "...");
     char tmp[512]; int len = 0;
     for (int i = 0; src[i] && len < (int)sizeof(tmp) - 6 && len < cap - 6; ) {
         int j = utf8_next(src, i);
@@ -9080,10 +9194,13 @@ static void ellide_menu(char *out, int cap, const char *src, float maxw) {
         int adv = j - i;
         memcpy(tmp + len, src + i, (size_t)adv);
         tmp[len + adv] = 0;
-        if (font_text_width(&g_menu_font, tmp) > maxw - ew) { tmp[len] = 0; break; }
+        if (font_text_width(f, tmp) > maxw - ew) { tmp[len] = 0; break; }
         len += adv; i = j;
     }
     snprintf(out, (size_t)cap, "%s...", tmp);
+}
+static void ellide_menu(char *out, int cap, const char *src, float maxw) {
+    ellide_font(&g_menu_font, out, cap, src, maxw);
 }
 
 // Libelle d'une ligne de BARRE LATERALE, tronque avec "..." s'il deborde. Le clip seul coupait
@@ -9439,6 +9556,18 @@ static int git_counts_color(const GitCounts *g) {
 
 // Largeur reservee a la marque, la MEME pour toutes les lignes : les lettres s'alignent en
 // colonne quel que soit le nom qui les precede.
+// Chevron de TRI d'un en-tete de colonne, trace en deux segments epais (le glyphe de la police,
+// trait fin antialiase sur deux pixels, sortait pale -- presque invisible en theme clair). Centre
+// en (cx, cy) ; pointe en haut (croissant) ou en bas (decroissant). Couleur opaque : la jonction
+// des deux segments a la pointe ne fait pas de tache.
+static int push_sort_chevron(float cx, float cy, int down, Color c, float clx, float cly, float clw, float clh) {
+    float s = g_dpi_scale, hw = 4.5f * s, hh = 2.4f * s, t = 1.8f * s;
+    float tip = down ? cy + hh : cy - hh, base = down ? cy - hh : cy + hh;
+    int n = push_line(&g_frame_arena, cx - hw, base, cx, tip, t, COL(c), clx, cly, clw, clh);
+    n += push_line(&g_frame_arena, cx, tip, cx + hw, base, t, COL(c), clx, cly, clw, clh);
+    return n;
+}
+
 static float git_mark_w(void) { return font_text_width(&g_menu_font, "M") + 10.0f * g_dpi_scale; }
 
 static StrId git_file_tip(const GitMark *m) {
@@ -9549,6 +9678,232 @@ static int dirstat_ask(Pane *pane, const FileList *fl, FileEntry *e, float x0, f
     return 1;
 }
 
+// Pastilles de categories (cf. SPILLS) d'UN panneau, de gauche a droite depuis x, sans depasser
+// lim. Barre du bas en design explorateur ; rangee du titre en version web (web = 1 : plus
+// grandes). draw = 0 : mesure seulement, rien dessine ni clique -- pour les caler a droite.
+// Renvoie le nb de formes de l'arene de frame ; *x_end = bord droit de la derniere posee.
+static int emit_scope_pills(const Theme *th, Pane *pn, float x, float y, float bh, float lim, int web, int draw,
+                            float clx, float cly, float clw, float clh, float *x_end) {
+    int count = 0;
+    const float k = g_dpi_scale;
+    float ppad = (web ? 13.0f : 10.0f) * k, gap = (web ? 6.0f : 5.0f) * k;
+    float bx2 = x, last = x;
+    float ty2 = y + (bh - g_menu_font.line_height) * 0.5f;
+    // Tout ne tient pas : les pastilles ALLUMEES passent d'abord -- celle qui filtre la liste ne
+    // doit jamais disparaitre, sinon on ne sait plus pourquoi des lignes manquent. L'ordre
+    // d'affichage, lui, reste celui des categories.
+    float pwv[SPILLS_N]; int shown[SPILLS_N];
+    {
+        float budget = lim - x;
+        for (int pass = 0; pass < 2; pass++)
+            for (int i = 0; i < SPILLS_N; i++) {
+                if (pass == 0) { shown[i] = 0; pwv[i] = 0.0f; }
+                if (pn->cat_count[i] <= 0) continue;     // absente du dossier : absente de la barre
+                int on = (pn->scope_cats & SPILLS[i].bit) != 0;
+                if (on != (pass == 0)) continue;
+                char c0[16]; snprintf(c0, sizeof(c0), "%d", pn->cat_count[i]);
+                pwv[i] = font_text_width(&g_menu_font, tr(SPILLS[i].lbl)) + font_text_width(&g_menu_font, c0)
+                       + 2.0f * ppad + 2.0f * k;
+                if (pwv[i] <= budget) { shown[i] = 1; budget -= pwv[i] + gap; }
+            }
+    }
+    for (int i = 0; i < SPILLS_N; i++) {
+        if (!shown[i]) continue;
+        const char *lbl = tr(SPILLS[i].lbl);
+        char cnt[16]; snprintf(cnt, sizeof(cnt), "%d", pn->cat_count[i]);
+        float cw2 = font_text_width(&g_menu_font, cnt);
+        float pw2 = pwv[i];
+        last = bx2 + pw2;
+        if (draw) {
+            int on = (pn->scope_cats & SPILLS[i].bit) != 0;
+            int hov2 = !fc_hover_blocked() && g_mouse_x >= (int)bx2 && g_mouse_x < (int)(bx2 + pw2) &&
+                       g_mouse_y >= (int)y && g_mouse_y < (int)(y + bh);
+            Color fillc = on ? th->accent : (hov2 ? theme_hover_fill(th) : th->panel);
+            Color bordc = on ? th->accent : (Color){ th->text_faint.r, th->text_faint.g,
+                                                     th->text_faint.b, hov2 ? 0.70f : 0.40f };
+            count += push_rect(&g_frame_arena, bx2, y, pw2, bh, COL(bordc), bh * 0.5f, clx, cly, clw, clh);
+            count += push_rect(&g_frame_arena, bx2 + 1.0f, y + 1.0f, pw2 - 2.0f, bh - 2.0f,
+                               COL(fillc), bh * 0.5f - 1.0f, clx, cly, clw, clh);
+            Color lc2 = on ? (Color){ 1, 1, 1, 1 } : (hov2 ? th->text : th->text_dim);
+            Color cc2 = on ? (Color){ 1, 1, 1, 0.75f } : th->text_faint;
+            // (petite police -> petite arene, rendue dans une autre passe : ces textes ne
+            //  comptent PAS dans count, qui denombre l'arene de frame.)
+            font_emit_text(&g_small_arena, &g_menu_font, lbl, bx2 + ppad, ty2, COL(lc2), clx, cly, clw, clh);
+            font_emit_text(&g_small_arena, &g_menu_font, cnt, bx2 + pw2 - cw2 - ppad + 1.0f * k, ty2,
+                           COL(cc2), clx, cly, clw, clh);
+            if (hov2) g_hover_link = 1;
+            if (hov2 && g_click) {
+                // Clic = EXCLUSIF, Ctrl+clic = cumul -- meme geste que les pastilles des
+                // panneaux de recherche. Recliquer la seule allumee eteint tout.
+                if (g_click_ctrl) pn->scope_cats ^= SPILLS[i].bit;
+                else pn->scope_cats = (pn->scope_cats == SPILLS[i].bit) ? 0u : SPILLS[i].bit;
+                g_scope_rebuild = (int)(pn - g_tabs) + 1;
+                g_click = 0; g_dirty = 1;
+            }
+        }
+        bx2 += pw2 + gap;
+    }
+    if (x_end) *x_end = last;
+    return count;
+}
+
+// Version web : le NOM du dossier en tete de la carte, en grand, et ce qu'il contient juste
+// dessous ; a droite, la bascule Liste / Grille. La rangee est reservee par pane_build
+// (WEB_TITLE_H) entre la barre d'outils et la liste.
+static int emit_web_title(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
+    int count = 0;
+    const float k = g_dpi_scale;
+    title_font_sync();
+    if (!g_title_font.dw_factory) return 0;
+    const Box *hd = v->header;
+    float rx = v->list_x, rw = v->inner_w;                     // la rangee : largeur de la liste
+    float ry = hd->y + hd->h + 6.0f * k, rh = WEB_TITLE_H - 4.0f * k;
+    float x = hd->x + 8.0f * k;
+
+    // --- Le nom : celui que montre le fil d'Ariane pour ce dossier ---
+    char name[300];
+    int colid = col_path_id(pane->dir);
+    if (pane->is_thispc)                        snprintf(name, sizeof(name), "%s", tr(STR_SIDEBAR_DRIVES));
+    else if (strcmp(pane->dir, BIN_PATH) == 0)  snprintf(name, sizeof(name), "%s", tr(STR_FOLDER_RECYCLEBIN));
+    else if (colid >= 0)                        snprintf(name, sizeof(name), "%s", col_name(colid));
+    else if (!places_drive_label(pane->dir, name, sizeof(name)) &&
+             !places_known_label(pane->dir, name, sizeof(name)) &&
+             !mtp_label(pane->dir, name, sizeof(name))) {
+        char d[1024];
+        snprintf(d, sizeof(d), "%s", pane->dir);
+        size_t dl = strlen(d);
+        while (dl > 1 && d[dl - 1] == '\\') d[--dl] = 0;
+        const char *b = strrchr(d, '\\');
+        snprintf(name, sizeof(name), "%s", b && b[1] ? b + 1 : d);
+    }
+
+    // --- Ce qu'il contient : "12 dossiers · 30 fichiers" (ou le nombre d'elements) ---
+    char sub2[160];
+    int nd = 0, nf = 0, all = 0;
+    if (pane->is_thispc) {
+        int np; const Place *pl = places_list(&np);
+        for (int i = 0; i < np; i++) if (pl[i].is_drive) all++;
+    } else {
+        const FileList *fl = pane_list(pane);
+        const int *flt = pane_filt(pane);
+        all = pane_fcount(pane);
+        for (int i = 0; i < all; i++) { if (fl->entries[flt[i]].is_dir) nd++; else nf++; }
+    }
+    if (pane->is_thispc || pane->search_mode || colid >= 0) {
+        snprintf(sub2, sizeof(sub2), tr(all == 1 ? STR_STATUS_ITEM_ONE : STR_STATUS_ITEM_MANY), all);
+    } else {
+        char a[64], b[64];
+        snprintf(a, sizeof(a), trn(STR_SEL_FOLDERS, nd), nd);
+        snprintf(b, sizeof(b), trn(STR_SEL_FILES, nf), nf);
+        snprintf(sub2, sizeof(sub2), "%s \xC2\xB7 %s", a, b);
+    }
+
+    // --- Bascule Liste / Grille (a droite) ---
+    float bw = 34.0f * k, bh = 28.0f * k, gp = 3.0f * k;
+    float gw = 2.0f * bw + 3.0f * gp, gh = bh + 2.0f * gp;
+    float gx = rx + rw - gw - 10.0f * k, gy = ry + (rh - gh) * 0.5f;
+    // Panneau etroit : la bascule laisse sa place au nom (elle reste dans le menu de vue).
+    int can_grid = !pane->is_thispc && rw >= 320.0f * k;
+    if (can_grid) {
+        Color brd = th->separator;
+        count += push_rect(&g_frame_arena, gx, gy, gw, gh, COL(brd), 10.0f * k, rx, ry, rw, rh);
+        count += push_rect(&g_frame_arena, gx + 1.0f, gy + 1.0f, gw - 2.0f, gh - 2.0f, COL(th->base), 10.0f * k - 1.0f, rx, ry, rw, rh);
+        for (int b = 0; b < 2; b++) {
+            float bx = gx + gp + (float)b * (bw + gp), by = gy + gp;
+            int on  = b == 0 ? (!v->is_grid && !v->is_miller && !v->is_treemap) : v->is_grid;
+            int hov = !fc_hover_blocked() && g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + bw) &&
+                      g_mouse_y >= (int)by && g_mouse_y < (int)(by + bh);
+            if (on || hov) {
+                Color f = on ? th->panel : th->text;
+                if (!on) f.a = 0.06f;
+                count += push_rect(&g_frame_arena, bx, by, bw, bh, COL(f), 8.0f * k, rx, ry, rw, rh);
+            }
+            count += font_emit_icon_sized(&g_frame_arena, &g_font, b == 0 ? 0xE8FDu : 0xF0E2u, bx, by, bw, bh, 15.0f * k,
+                                          COL(on ? th->accent : th->text_dim), bx, by, bw, bh);
+            if (hov) {
+                g_hover_link = 1;
+                const char *cid = b == 0 ? "view.details" : "view.medium";
+                if (tooltip_hover(cid, bx, by + bh + 4.0f * k, TT_BELOW)) {
+                    char sc[40];
+                    command_shortcut_id(cid, sc, (int)sizeof(sc));
+                    tooltip_cmd("", tr(b == 0 ? STR_VIEW_DETAILS : STR_VIEW_M), sc, NULL);
+                }
+                if (g_click) {
+                    g_click = 0;
+                    if (b == 0) { pane->view_zoom = 0; pane->miller = 0; pane->treemap = 0; }
+                    else if (!v->is_grid) { pane->view_zoom = 30; pane->miller = 0; pane->treemap = 0; }
+                    g_dirty = 1;
+                }
+            }
+        }
+    }
+
+    // Bord droit libre pour ce qui suit (de droite a gauche : tri, puis pastilles).
+    float ra = can_grid ? gx - 8.0f * k : rx + rw - 10.0f * k;
+    float cbh = 30.0f * k, cby = ry + (rh - cbh) * 0.5f;   // hauteur commune : tri et pastilles
+
+    // --- Bouton de tri : la colonne courante et son sens ; clic = menu des colonnes ---
+    if (!pane->is_thispc) {
+        static const StrId sl[6] = { STR_COL_NAME, STR_COL_TYPE, STR_COL_MODIFIED, STR_COL_SIZE,
+                                     STR_COLH_DATECREATED, STR_COLH_DATEACCESSED };
+        int sc = (int)pane->sort_col;
+        if (sc < 0 || sc > 5) sc = 0;
+        const char *slb = tr(sl[sc]);
+        float slw = font_text_width(&g_menu_font, slb);
+        float sbw = 10.0f * k + 16.0f * k + 6.0f * k + slw + 8.0f * k + 9.0f * k + 10.0f * k;
+        float sbx = ra - sbw;
+        if (sbx > x + 150.0f * k) {   // pas la place : il cede au nom (le menu du fond trie aussi)
+            int shov = !fc_hover_blocked() && g_mouse_x >= (int)sbx && g_mouse_x < (int)(sbx + sbw) &&
+                       g_mouse_y >= (int)cby && g_mouse_y < (int)(cby + cbh);
+            count += push_rect(&g_frame_arena, sbx, cby, sbw, cbh, COL(th->separator), 10.0f * k, rx, ry, rw, rh);
+            count += push_rect(&g_frame_arena, sbx + 1.0f, cby + 1.0f, sbw - 2.0f, cbh - 2.0f,
+                               COL(shov ? th->base : th->panel), 10.0f * k - 1.0f, rx, ry, rw, rh);
+            count += font_emit_icon_sized(&g_frame_arena, &g_font, 0xE8CBu, sbx + 10.0f * k, cby, 16.0f * k, cbh, 14.0f * k,
+                                          COL(th->text_dim), rx, ry, rw, rh);
+            font_emit_text(&g_small_arena, &g_menu_font, slb, sbx + 32.0f * k,
+                           cby + (cbh - g_menu_font.line_height) * 0.5f, COL(th->text), rx, ry, rw, rh);
+            count += push_sort_chevron(sbx + 32.0f * k + slw + 8.0f * k + 4.5f * k, cby + cbh * 0.5f,
+                                       pane->sort_desc, th->text_dim, rx, ry, rw, rh);
+            if (shov) {
+                g_hover_link = 1;
+                if (!g_menu_open && tooltip_hover("web.sort", sbx, cby + cbh + 4.0f * k, TT_BELOW))   // (pas sur son menu)
+                    tooltip_cmd("", tr(STR_MENU_SORTBY), "", NULL);
+                if (g_click) { g_click = 0; menu_open_for_sort(sbx, cby + cbh + 4.0f * k, w, h); }
+            }
+            ra = sbx - 8.0f * k;
+        }
+    }
+
+    // --- Pastilles de categories, calees a droite ; le nom garde de quoi se lire ---
+    float px0 = ra;
+    if (!pane->is_thispc) {
+        scope_tally(pane);
+        float pw_all = 0.0f;
+        emit_scope_pills(th, pane, 0.0f, cby, cbh, 1e9f, 1, 0, rx, ry, rw, rh, &pw_all);
+        if (pw_all > 0.0f) {
+            float namew = font_text_width(&g_title_font, name), subw = font_text_width(&g_menu_font, sub2);
+            float keep = fminf(fmaxf(namew, subw), 200.0f * k);
+            float start = ra - pw_all, lo = x + keep + 20.0f * k;
+            if (start < lo) start = lo;
+            float xe = start;
+            count += emit_scope_pills(th, pane, start, cby, cbh, ra, 1, 1, rx, ry, rw, rh, &xe);
+            if (xe > start) px0 = start;
+        }
+    }
+
+    // --- Textes : le nom (grande police, sa propre bande), le compte dessous ---
+    float tmax = px0 - 16.0f * k - x;
+    float tlh = g_title_font.line_height, slh = g_menu_font.line_height;
+    float ty = ry + (rh - tlh - slh - 1.0f * k) * 0.5f;
+    char nshort[300], sshort[160];
+    ellide_font(&g_title_font, nshort, sizeof(nshort), name, tmax);
+    ellide_menu(sshort, sizeof(sshort), sub2, tmax);
+    font_emit_text(&g_title_arena, &g_title_font, nshort, x, ty, COL(th->text), x, ry, tmax, rh);
+    font_emit_text(&g_small_arena, &g_menu_font, sshort, x + 1.0f * k, ty + tlh + 1.0f * k,
+                   COL(th->text_dim), x, ry, tmax, rh);
+    return count;
+}
+
 static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
     // Champs du renommage multiple : seuls ceux dessines CETTE frame recevront un clic -- une ligne
     // sortie de la vue garderait sinon un rectangle perime, par-dessus une autre.
@@ -9655,14 +10010,19 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         float bcx = bx;
         const char *p = pane->dir;
         int rendered_any = 0;
-        float seg_pad = 6.0f * ds;                              // padding interne d'un segment (pastille)
-        float pill_h  = field_h + 1.0f * ds;                    // pastille de survol d'un segment (~24px)
+        float seg_pad = (g_web_ui ? 10.0f : 6.0f) * ds;         // padding interne d'un segment (pastille)
+        float pill_h  = field_h + (g_web_ui ? 5.0f : 1.0f) * ds; // pastille de survol d'un segment (~24px)
         float pill_y  = tb_y + (tb_h - pill_h) * 0.5f + 1.5f * ds;   // 1px sous l'axe
         // Fil d'Ariane NU : pas de boite/conteneur, PETITE police, segments
         // gris clair et element COURANT plus fonce.
         Color seg_dim  = th->text_faint;                   // segments non courants (~#909293)
         Color seg_cur  = { th->text.r * 0.6f + th->text_dim.r * 0.4f, th->text.g * 0.6f + th->text_dim.g * 0.4f,
                            th->text.b * 0.6f + th->text_dim.b * 0.4f, 1.0f };   // courant (~#3E3F40)
+        // Version web : chaque segment est une PASTILLE visible au repos (fond doux), le courant
+        // en accent -- le chemin se lit comme une suite de boutons, pas comme du texte.
+        if (g_web_ui) { seg_dim = th->text_dim; seg_cur = th->accent; }
+        const float bc_r = g_web_ui ? pill_h * 0.5f : 8.0f * ds;   // arrondi des pastilles
+        #define BC_WEB_PILL(X, W, CUR) do { if (g_web_ui)                                                      count += push_rect(&g_frame_arena, (X) + 2.0f * ds, pill_y, (W) - 2.0f * ds, pill_h,                                      COL((CUR) ? th->accent_dim : th->base), pill_h * 0.5f,                                             bx, tb_y, bc_right - bx, tb_h + 2.0f); } while (0)
 
         // UNE COLLECTION PREND LA PLACE DU FIL D'ARIANE. Elle n'a pas de chemin -- ce n'est pas un
         // endroit du disque -- et en fabriquer un mentirait sur ce qu'on regarde. La pastille dit
@@ -9712,15 +10072,16 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             int hovA = in_y && g_mouse_x >= bcx && g_mouse_x < bcx + pw;
             int hovB = in_y && has_next && g_mouse_x >= bcx + pw && g_mouse_x < bcx + pw + chevw;
             int is_open = g_bcpop_open && _stricmp(g_bcpop_dir, THISPC_PATH) == 0;
+            if (!is_open && !hovA && !hovB) BC_WEB_PILL(bcx, pw, pane->is_thispc);
             if (is_open) {   // pastille chevron decalee de +2px a droite
                 count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw + chevw, pill_h,
-                                   COL(th->accent), 8.0f * ds, bx, tb_y, bc_right - bx, tb_h + 2.0f);
+                                   COL(th->accent), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);
             } else if (hovA) {   // memes bords que la pastille chevron : gauche a texte-5, pas de saut
                 count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw - 2.0f * ds, pill_h,
-                                   COL(theme_hover_fill(th)), 8.0f * ds, bx, tb_y, bc_right - bx, tb_h + 2.0f);  // fond #99DEF8, sans contour
+                                   COL(theme_hover_fill(th)), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);  // fond #99DEF8, sans contour
             } else if (hovB) {
                 count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw + chevw, pill_h,
-                                   COL(theme_hover_fill(th)), 8.0f * ds, bx, tb_y, bc_right - bx, tb_h + 2.0f);
+                                   COL(theme_hover_fill(th)), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);
             }
             Color rc2 = is_open ? (Color){ 1, 1, 1, 1 } : (pane->is_thispc ? seg_cur : seg_dim);
             font_emit_text(&g_small_arena, &g_menu_font, root, bcx + seg_pad, ty_tb,
@@ -9819,16 +10180,17 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 int hovB  = in_y && has_next && g_mouse_x >= bcx + pw && g_mouse_x < bcx + pw + chevw;
                 // Dropdown OUVERT pour CE segment : pastille ACCENT pleine (texte + chevron blancs).
                 int is_open = g_bcpop_open && !g_bcpop_path_mode && has_next && _stricmp(g_bcpop_dir, target) == 0;
+                if (!is_open && !hovA && !hovB) BC_WEB_PILL(bcx, pw, is_active);
                 if (is_open) {   // pastille chevron decalee de +2px a droite
                     count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw + chevw, pill_h,
-                                       COL(th->accent), 8.0f * ds, bx, tb_y, bc_right - bx, tb_h + 2.0f);
+                                       COL(th->accent), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);
                 } else if (hovA) {   // memes bords que la pastille chevron : gauche a texte-5, pas de saut
                     count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw - 2.0f * ds, pill_h,
-                                       COL(theme_hover_fill(th)), 8.0f * ds, bx, tb_y, bc_right - bx, tb_h + 2.0f);  // fond #99DEF8, sans contour
+                                       COL(theme_hover_fill(th)), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);  // fond #99DEF8, sans contour
                 } else if (hovB) {
                     // pastille elargie : segment + chevron (curseur STANDARD)
                     count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw + chevw, pill_h,
-                                       COL(theme_hover_fill(th)), 8.0f * ds, bx, tb_y, bc_right - bx, tb_h + 2.0f);
+                                       COL(theme_hover_fill(th)), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);
                 }
                 dnd_reg_rect(bcx + 2.0f * ds, pill_y, pw, pill_h, 3, target);   // segment = cible du drag
                 Color c = is_open ? (Color){ 1, 1, 1, 1 } : (is_active ? seg_cur : seg_dim);
@@ -9853,6 +10215,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         }
         }
 
+        #undef BC_WEB_PILL
         // --- Zone "continuite" : l'espace libre a DROITE du fil d'Ariane est
         //     cliquable. Survol = longue pastille arrondie ; clic = popup CHEMIN du dossier
         //     courant (le meme que le clic sur le segment actif). Puis le bouton "...", qui
@@ -10015,6 +10378,11 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             count += push_tree_icon(&g_frame_arena, tbx + (tbtn - tisz * 0.7f) * 0.5f,
                                     tby + (tbtn - tisz) * 0.5f, tisz, tic, clx, cly, clw, clh);
         }
+        if (thov && tooltip_hover("filter.subfolders", tbx, tby + tbtn + 4.0f * ds, TT_BELOW)) {
+            char sc[40];   // le raccourci vivant (remappable), comme partout
+            command_shortcut_id("search.subfolders", sc, (int)sizeof(sc));
+            tooltip_cmd("", tr(STR_PATH_SUBFOLDERS), sc, NULL);
+        }
 
         if (g_click && thov) {                       // bascule du mode : NE focalise PAS le champ
             g_search_toggle = (int)(pane - g_tabs);  // (placeholder visible = on voit le mode).
@@ -10031,6 +10399,8 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             ef_drag_to(&g_filter_ef, &g_menu_font, pane->filter_input, g_mouse_x - ftx);
         }
     }
+
+    if (g_web_ui) count += emit_web_title(th, pane, v, w, h);
 
     // ===== VUE EN CASCADE : colonnes successives a la place de la liste =====
     if (v->is_miller) {
@@ -10180,7 +10550,18 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             float cvm = (v->cell_style == 1) ? 2.0f : 4.0f;
             float cardx = cx + cm, cardy = cyc + cvm, cardw = cw - 2.0f * cm, cardh = chh - 2.0f * cvm,
                   cardr = (v->cell_style == 1) ? 7.0f : 8.0f;
-            if (is_sel) {
+            const int webcard = g_web_ui && v->cell_style != 1;
+            if (webcard) {
+                // Version web : chaque tuile est une CARTE, visible au repos (fond doux, filet) ;
+                // selection = accent doux borde d'accent, survol/focus = filet d'accent.
+                float m2 = 3.0f * g_dpi_scale;
+                cardx += m2; cardy += m2; cardw -= 2.0f * m2; cardh -= 2.0f * m2; cardr = 14.0f * g_dpi_scale;
+                Color bd = is_sel ? th->accent : th->separator;
+                if (!is_sel && (hov || is_focus)) { bd = th->accent; bd.a = hov ? 0.55f : 0.80f; }
+                Color cf = is_sel ? th->accent_dim : hov ? th->panel : th->base;
+                count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh, COL(bd), cardr, clx, cly, clw, clh);
+                count += push_rect(&g_frame_arena, cardx + 1, cardy + 1, cardw - 2, cardh - 2, COL(cf), cardr - 1, clx, cly, clw, clh);
+            } else if (is_sel) {
                 Color fill = { th->accent.r + (1.0f - th->accent.r) * 0.18f,
                                th->accent.g + (1.0f - th->accent.g) * 0.18f,
                                th->accent.b + (1.0f - th->accent.b) * 0.18f, 1.0f };
@@ -10275,7 +10656,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 int nx2 = 0, cut = utf8_wrap2(full, maxw, grid_name_measure, NULL, &nx2);
                 if (cut > (int)sizeof(l1) - 1) cut = (int)sizeof(l1) - 1;
                 memcpy(l1, full, (size_t)cut); l1[cut] = 0;
-                Color nc = is_sel ? white : glcol ? labelcolor_to_color(glcol) : th->text;
+                Color nc = is_sel ? (webcard ? th->accent : white) : glcol ? labelcolor_to_color(glcol) : th->text;
                 float nw = font_text_width(&g_font, l1);
                 count += font_emit_text(&g_frame_arena, &g_font, l1, cx + (cw - nw) * 0.5f, ny,
                                         COL(nc), clx, cly, clw, clh);
@@ -10293,17 +10674,20 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         float hy = colhead_y + (ROW_H - g_font.line_height) * 0.5f;
         float tdx = 10.0f * g_dpi_scale;   // titres (SAUF "Nom") decales a droite
         char lbl[40];
-        // Chevron de tri visible SEULEMENT quand la souris est sur l'en-tete (pas affiche au repos).
-        int hdr_hov = g_mouse_y >= (int)colhead_y && g_mouse_y < (int)(colhead_y + ROW_H) &&
-                      g_mouse_x >= (int)v->list_x && g_mouse_x < (int)(v->list_x + v->inner_w) &&
-                      !fc_hover_blocked();
-        // Dessine le chevron de tri juste apres le libelle `lbl` de la colonne (SC) en (X), largeur (W).
-        #define SORT_ARROW(SC, X, W) do {                                                              \
-            if (pane->sort_col == (SC) && hdr_hov)                                                     \
-                count += font_emit_icon_sized(&g_frame_arena, &g_font,                                 \
-                    pane->sort_desc ? ICON_CHEVRON_DOWN : ICON_CHEVRON_UP,                             \
-                    (X) + font_text_width(&g_font, lbl) + 3.0f, colhead_y, 12.0f, ROW_H, 9.0f,         \
-                    COL(th->text_dim), (X), colhead_y, (W), ROW_H);                                    \
+        // Chevron de tri : TOUJOURS visible sur la colonne triee, en couleur d'accent. Il n'etait
+        // montre qu'au survol de l'en-tete, petit et gris : on ne savait pas, en regardant la liste,
+        // par quoi elle etait rangee. Blanc sur une colonne ENFONCEE (fond accent, PRESSED).
+        // Dessine juste apres le libelle `lbl` de la colonne (SC) en (X), largeur (W).
+        #define SORT_ARROW_W ((4.0f + 14.0f) * g_dpi_scale)   // place prise apres le libelle
+        // Comme dans l'Explorateur, rien tant que la liste est dans l'ordre attendu (nom croissant)
+        // et qu'on n'a pas trie ce panneau. Un ordre different (session, dossier fige,
+        // Telechargements par date) se montre d'emblee : on doit savoir que ce n'est pas l'ordre par defaut.
+        int sort_vis = pane->sort_shown || pane->sort_col != SORT_NAME || pane->sort_desc;
+        #define SORT_ARROW(SC, X, W, PRESSED) do {                                                                         \
+            if (sort_vis && pane->sort_col == (SC))                                                                                  \
+                count += push_sort_chevron((X) + font_text_width(&g_font, lbl) + 4.0f * g_dpi_scale + 7.0f * g_dpi_scale,  \
+                    colhead_y + ROW_H * 0.5f, pane->sort_desc,                                                             \
+                    (PRESSED) ? hdr_press : theme_accent_text(th), (X), colhead_y, (W), ROW_H);                            \
         } while (0)
 
         // Etat "ENFONCE" : tant que le popup d'options de colonne est ouvert, l'en-tete sur
@@ -10425,7 +10809,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             count += font_emit_text(&g_frame_arena, &g_font, lbl, x_text, hy,
                                     COL(pressed_id == COL_NAME ? hdr_press : th->text_dim),
                                     x_text, colhead_y, x_nameend - x_text - COL_GAP, ROW_H);
-            SORT_ARROW(SORT_NAME, x_text, x_nameend - x_text - COL_GAP);
+            SORT_ARROW(SORT_NAME, x_text, x_nameend - x_text - COL_GAP, pressed_id == COL_NAME);
         }
         if (pane->search_mode) {
             float x_sd2 = x_size - c_date_w;   // "Modifie le" adossee a Taille (C2)
@@ -10434,11 +10818,11 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             snprintf(lbl, sizeof(lbl), "%s", tr(STR_COL_MODIFIED));
             count += font_emit_text(&g_frame_arena, &g_font, lbl, x_sd2 + tdx, hy, COL(th->text_dim),
                                     x_sd2, colhead_y, c_date_w - COL_GAP, ROW_H);
-            SORT_ARROW(SORT_DATE, x_sd2 + tdx, c_date_w - COL_GAP);
+            SORT_ARROW(SORT_DATE, x_sd2 + tdx, c_date_w - COL_GAP, 0);
             snprintf(lbl, sizeof(lbl), "%s", tr(STR_COL_SIZE));
             count += font_emit_text(&g_frame_arena, &g_font, lbl, x_size + tdx, hy, COL(th->text_dim),
                                     x_size, colhead_y, c_size_w, ROW_H);
-            SORT_ARROW(SORT_SIZE, x_size + tdx, c_size_w);
+            SORT_ARROW(SORT_SIZE, x_size + tdx, c_size_w, 0);
         } else {
             // Libelles des colonnes de droite, PILOTES PAR LE MODELE (ordre + visibilite reels).
             // Chaque colonne dessine son libelle (via col_label), un chevron de tri si elle est la
@@ -10476,7 +10860,12 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 else
                     snprintf(lbl, sizeof(lbl), "%s", col_label((ColId)id));
                 int sbusy = (id == COL_SIZE && busy);   // calcul en cours : une roue apres "Taille"
-                float ssx = sbusy ? header_spinner_x(cx + tdx + font_text_width(&g_font, lbl), cx + cw) : 0.0f;
+                // Chevron pilote par le MODELE (comme le clic de tri, qui passe deja par
+                // col_sortcol) : une nouvelle colonne triable affiche sa fleche sans rien toucher ici.
+                int csortable = 0;
+                SortCol csc = col_sortcol((ColId)id, &csortable);
+                float arw = (sort_vis && csortable && pane->sort_col == csc) ? SORT_ARROW_W : 0.0f;   // la roue vient APRES lui
+                float ssx = sbusy ? header_spinner_x(cx + tdx + font_text_width(&g_font, lbl) + arw, cx + cw) : 0.0f;
                 float lclip = sbusy ? header_spinner_clip(ssx, cx, cw - COL_GAP) : cw - COL_GAP;
                 // "Type" s'arrete AVANT son entonnoir : dans une colonne etroite, l'icone se posait
                 // sur le mot.
@@ -10487,13 +10876,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 count += font_emit_text(&g_frame_arena, &g_font, lbl, cx + tdx, hy,
                                         COL(hlbl), cx, colhead_y, lclip, ROW_H);
                 if (sbusy) count += header_spinner(th, ssx, cx, colhead_y, cw);
-                // Chevron pilote par le MODELE (comme le clic de tri, qui passe deja par
-                // col_sortcol) : une nouvelle colonne triable affiche sa fleche sans rien toucher ici.
-                {
-                    int csortable = 0;
-                    SortCol csc = col_sortcol((ColId)id, &csortable);
-                    if (csortable) SORT_ARROW(csc, cx + tdx, cw - COL_GAP);
-                }
+                if (csortable) SORT_ARROW(csc, cx + tdx, lclip, pressed_id == id);
                 if (id == COL_TYPE) {   // entonnoir de filtre par type, a droite de la colonne
                     float fn_w = v->fn_w, fn_x = v->fn_x;   // position calculee UNE fois dans pane_build
                     float fn_y = colhead_y + (ROW_H - fn_w) * 0.5f;
@@ -10539,6 +10922,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             }
         }
         #undef SORT_ARROW
+        #undef SORT_ARROW_W
     }
 
     // (Les barres verticales entre colonnes sont desormais dessinees plus HAUT, juste avant le
@@ -10633,7 +11017,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
             // blanche en theme sombre (elle eclaircit) -- le zebrage part donc dans le bon sens
             // sans test de theme. L'alpha etait impose ICI, le meme pour tous : il rendait le
             // zebrage sept fois plus marque en sombre qu'en clair (cf. theme.h).
-            Color zb = th->stripe;
+            Color zb = theme_stripe(th, g_alt_strength);   // renforce au besoin (Options)
             count += push_rect(&g_frame_arena, v->list_x, row->y,
                                v->inner_w - (v->has_bar ? SBAR_W : 0.0f), row_h - 1.0f,
                                COL(zb), 0.0f, row->clip_x, row->clip_y, row->clip_w, row->clip_h);
@@ -10756,12 +11140,12 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // Chevron de pliage (dossiers seulement, mode arbre -- pas en chronologie, ni dans la
         // corbeille ou un dossier supprime n'a plus rien a montrer).
         if (pane->disp_active && !pane->group_date && e->is_dir && strcmp(pane->dir, BIN_PATH) != 0) {
-            float chx = x_name + indent;
+            float chx = x_name + indent - WEB_TILE_PAD;   // (version web : devant la tuile de l'icone)
             Color cc = rsel ? sel_t : th->text_dim;
             count += font_emit_icon_sized(&g_frame_arena, &g_font,
                         r_expanded ? ICON_CHEVRON_DOWN : ICON_CHEVRON_RIGHT,
                         chx, row->y, TREE_CHEV_W, row_h, 9.0f,
-                        COL(cc), x_name, cy, x_nameend - x_name - COL_GAP, ch);
+                        COL(cc), x_name - WEB_TILE_PAD, cy, x_nameend - x_name + WEB_TILE_PAD - COL_GAP, ch);
         }
 
         {
@@ -10779,6 +11163,15 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                           !fc_hover_blocked();
             // Reglage "Cases de selection" : desactive -> la case ne remplace jamais l'icone
             // (l'icone du fichier reste visible en toute circonstance).
+            if (g_web_ui && !big) {   // version web : la tuile sous l'icone (ou sous la case)
+                float tsz = (float)icons_size(), tp = WEB_TILE_PAD;
+                float tx2 = (float)(int)(x_name_r + 0.5f) - tp;
+                float ty2 = (float)(int)(row->y + (row_h - tsz) * 0.5f + 0.5f) - tp;
+                Color tc = e->is_dir ? (Color){ 0.90f, 0.64f, 0.10f, 0.17f } : th->text;
+                if (!e->is_dir) tc.a = 0.055f;
+                count += push_rect(&g_frame_arena, tx2, ty2, tsz + 2.0f * tp, tsz + 2.0f * tp, COL(tc),
+                                   8.0f * g_dpi_scale, x_name - tp, cy, x_nameend - x_name + tp - COL_GAP, ch);
+            }
             if (g_show_checkboxes && (cb_over || (rsel && sel_multi))) {
                 float cbsz = 16.0f * g_dpi_scale;
                 float cbx2 = (float)(int)(x_name_r + 0.5f);
@@ -11113,13 +11506,11 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
         // Voile de CREATION : grise cette ligne (toutes sauf celle en cours de creation). Pousse
         // dans g_small_arena APRES le texte de la ligne -> il recouvre nom+colonnes (passe 2, au
         // dessus de g_frame_arena). Le fichier neuf reste net, les autres s'effacent en gris.
-        // VOILE : la ligne est ecartee par les pastilles du bas, ou une autre est en renommage.
-        // Meme moyen dans les deux cas -- un rectangle dans la PETITE arene, rendue en dernier.
-        // C'est le seul endroit d'ou l'on couvre a la fois les formes et les textes de la ligne,
-        // qui vivent dans deux arenes differentes et donc dans deux passes de rendu.
-        int scope_veil = pane->scope_cats && !g_scope_hide && scope_out(pane, e);
-        if (dim_row || scope_veil) {
-            Color veil = th->panel; veil.a = dim_row ? 0.55f : 0.68f;
+        // VOILE : une autre ligne est en renommage. Un rectangle dans la PETITE arene, rendue en
+        // dernier : c'est le seul endroit d'ou l'on couvre a la fois les formes et les textes de
+        // la ligne, qui vivent dans deux arenes differentes et donc dans deux passes de rendu.
+        if (dim_row) {
+            Color veil = th->panel; veil.a = 0.55f;
             float vw = v->inner_w - (v->has_bar ? SBAR_W : 0.0f);
             push_rect(&g_small_arena, v->list_x, row->y, vw, row_h - 1.0f,
                       COL(veil), 0.0f, row->clip_x, row->clip_y, row->clip_w, row->clip_h);
@@ -11179,6 +11570,20 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
 // barre d'onglets en haut (LEAF_TAB_H) et construit son contenu (via pane_build) dans
 // le reste. tabw est calcule ici pour que le hit-test souris (drag) y corresponde.
 // =============================== § Layout arbre ===============================
+// VERSION WEB : le contenu d'un panneau est une CARTE posee sur le fond de la fenetre, en
+// retrait sous la barre d'onglets. Meme calcul pour la mise en page et pour son contour.
+// Un panneau qui touche le BAS de la fenetre laisse la place a la barre d'etat : la carte
+// s'arrete au-dessus, la barre se pose sur le fond (elle passait sur les dernieres lignes).
+static void web_card_rect(float x, float cy, float w, float chh,
+                          float *ox, float *oy, float *ow, float *oh) {
+    int at_bottom = (cy + chh) >= g_panes_bottom - 1.0f;
+    *ox = x + WEB_CARD_M; *oy = cy + WEB_CARD_TOP;
+    *ow = w - 2.0f * WEB_CARD_M;
+    *oh = chh - WEB_CARD_TOP - (at_bottom ? WEB_FOOT_H + 2.0f * g_dpi_scale : WEB_CARD_M);
+    if (*ow < 1.0f) *ow = 1.0f;
+    if (*oh < 1.0f) *oh = 1.0f;
+}
+
 static void layout_node(UiContext *ui, const Theme *th, PaneNode *n,
                         float x, float y, float w, float h, int wnd_w, int wnd_h) {
     n->x = x; n->y = y; n->w = w; n->h = h;
@@ -11216,6 +11621,15 @@ static void layout_node(UiContext *ui, const Theme *th, PaneNode *n,
         float cy = y + LEAF_TAB_H, chh = h - LEAF_TAB_H;
         if (chh < 1.0f) chh = 1.0f;
         n->view = arena_push_struct(&g_frame_arena, PaneView);
+        if (g_web_ui) {   // le fond de la fenetre autour de la carte, puis la carte en retrait
+            Box *bg = ui_push_at(ui, x, cy, w, chh);
+            box_color(bg, th->base);
+            ui_pop(ui);
+            float kx, ky, kw, kh;
+            web_card_rect(x, cy, w, chh, &kx, &ky, &kw, &kh);
+            pane_build(ui, th, &g_tabs[n->tabs[n->active]], n, n == g_focus_leaf,
+                       kx, ky, kw, kh, wnd_w, wnd_h, n->view);
+        } else
         pane_build(ui, th, &g_tabs[n->tabs[n->active]], n, n == g_focus_leaf,
                    x, cy, w, chh, wnd_w, wnd_h, n->view);
         return;
@@ -11261,11 +11675,13 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
     // Fond de la barre d'onglets = gris CLAIR : l'onglet actif BLANC
     // ressort dessus naturellement (sinon, barre blanche + onglet blanc = il faut un gros
     // contour, et l'onglet ressemble a une boite/champ au lieu d'un onglet).
-    count += push_rect(&g_frame_arena, bgx, sy, bgw, LEAF_TAB_H, COL(titlebar_fill(th)), 0, 0, 0, (float)w, (float)h);
+    // Version web : les onglets sont des PASTILLES posees sur le fond, au-dessus de la carte du
+    // contenu -- ni barre de titre ni ligne de jonction (rien a fusionner avec la carte).
+    count += push_rect(&g_frame_arena, bgx, sy, bgw, LEAF_TAB_H, COL(g_web_ui ? th->base : titlebar_fill(th)), 0, 0, 0, (float)w, (float)h);
     // Ligne horizontale en bas de la barre (separateur barre/contenu) : court sur TOUTE la
     // largeur. L'onglet actif (dessine apres) la couvre sous lui -> le contour "se poursuit"
     // de chaque cote de l'onglet.
-    { Color bl = { th->text_faint.r * 0.36f + th->panel.r * 0.64f,       // MEME hairline opaque que
+    if (!g_web_ui) { Color bl = { th->text_faint.r * 0.36f + th->panel.r * 0.64f,       // MEME hairline opaque que
                    th->text_faint.g * 0.36f + th->panel.g * 0.64f,       // le contour de l'onglet :
                    th->text_faint.b * 0.36f + th->panel.b * 0.64f, 1.0f };   // epaisseur/teinte UNIFORMES
       count += push_rect(&g_frame_arena, bgx, sy + LEAF_TAB_H - 1.0f, bgw, 1.0f, COL(bl), 0, 0, 0, (float)w, (float)h); }
@@ -11289,7 +11705,17 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
         // Onglet = carte arrondie sur TOUS les coins (haut ET bas) avec un
         // CONTOUR clair. Petite marge en bas, invisible sur la barre claire. (active = carte
         // bordee ; survol = voile ; inactif = plat.)
-        if (active) {
+        if (g_web_ui) {
+            // Pastille : la meme forme que le segment courant du fil d'Ariane (accent doux) ; au
+            // survol, un voile. La GEOMETRIE de l'onglet ne change pas : le hit-test reste le meme.
+            if (active || (thov && !chov)) {
+                float ph = LEAF_TAB_H - 6.0f * k, py2 = sy + (LEAF_TAB_H - ph) * 0.5f;
+                Color pf = active ? th->accent_dim : th->text;
+                if (!active) pf.a = 0.06f;
+                count += push_rect(&g_frame_arena, tx + 2.0f * k, py2, tw - 6.0f * k, ph,
+                                   COL(pf), ph * 0.5f, sx, sy, sw, LEAF_TAB_H);
+            }
+        } else if (active) {
             // Onglet : coins HAUT arrondis (rayon par coin), coins BAS droits, bord bas absent,
             // blanc jusqu'au contenu -> FUSION. Puis flares concaves (composition) qui evasent
             // les coins du bas vers l'exterieur pour rejoindre le contenu.
@@ -11351,7 +11777,7 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
         }
         // Fin separateur vertical au bord DROIT de chaque onglet INACTIF,
         // sauf si l'onglet suivant est l'actif (son propre contour fait la separation).
-        if (!active && (i + 1 >= n->ntabs || i + 1 != n->active)) {
+        if (!g_web_ui && !active && (i + 1 >= n->ntabs || i + 1 != n->active)) {
             Color vsep = th->text_faint; vsep.a = 0.35f;
             count += push_rect(&g_frame_arena, tx + tw - 1.0f, sy + (LEAF_TAB_H - 14.0f * k) * 0.5f, 1.0f, 14.0f * k,
                                COL(vsep), 0, sx, sy, sw, LEAF_TAB_H);
@@ -11381,6 +11807,7 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
                       tcol.g = th->text.g * 0.6f + th->text_dim.g * 0.4f;
                       tcol.b = th->text.b * 0.6f + th->text_dim.b * 0.4f; tcol.a = 1.0f; }
         else tcol = th->text_dim;
+        if (g_web_ui && active) tcol = th->accent;   // pastille active : texte accent
         // Onglet homonyme d'un autre : "output · disney", la precision plus discrete. C'est elle
         // qui distingue -- si tout ne tient pas, c'est le NOM qui se raccourcit, pas elle.
         char hint[80], hpart[96];
@@ -11423,7 +11850,8 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
             // la ligne du bas), pas sur la bande entiere -- mesure : pastille 30x23 r8, croix
             // au centre, ~2px d'air au-dessus/en-dessous (colle a la ligne du haut sinon).
             float tg2 = IsZoomed(g_hwnd) ? 1.0f : 4.0f * k;
-            float tabmid = sy + (tg2 + (LEAF_TAB_H - 1.0f)) * 0.5f;
+            float tabmid = g_web_ui ? sy + LEAF_TAB_H * 0.5f              // pastille centree dans la bande
+                                    : sy + (tg2 + (LEAF_TAB_H - 1.0f)) * 0.5f;
             if (chov)   // pastille 29x23 r8 (mesure validee par le user), centree sur la croix
                 count += push_rect(&g_frame_arena, cxx + 9.0f * k - 14.5f * k, tabmid - 11.5f * k, 29.0f * k, 23.0f * k,
                                    COL(theme_hover_fill(th)), 8 * k, sx, sy, sw, LEAF_TAB_H);
@@ -11496,8 +11924,16 @@ static int emit_node(const Theme *th, PaneNode *n, int w, int h) {
     if (n->kind == NODE_LEAF) {
         count += emit_leaf_tabs(th, n, w, h);
         count += pane_emit(th, &g_tabs[n->tabs[n->active]], n->view, w, h);
+        if (g_web_ui) {   // contour de la carte (version web)
+            float kx, ky, kw, kh, r = WEB_CARD_R;
+            web_card_rect(n->x, n->y + LEAF_TAB_H, n->w, n->h - LEAF_TAB_H, &kx, &ky, &kw, &kh);
+            // Panneaux divises : le contour de la carte FOCUS prend l'accent (au lieu du cadre).
+            int foc = (g_root->kind == NODE_SPLIT && n == g_focus_leaf);
+            count += push_ring4(&g_frame_arena, kx, ky, kw, kh, COL(foc ? th->accent : th->separator), r, r, r, r,
+                                (foc ? 2.0f : 1.0f) * g_dpi_scale, 0, 0, (float)w, (float)h);
+        }
 
-        if (g_root->kind == NODE_SPLIT && n == g_focus_leaf) {   // cadre d'accent du focus
+        if (!g_web_ui && g_root->kind == NODE_SPLIT && n == g_focus_leaf) {   // cadre d'accent du focus
             Color ac = th->accent; float t = 2.0f;
             count += push_rect(&g_frame_arena, n->x, n->y, n->w, t, COL(ac), 0, 0, 0, (float)w, (float)h);
             count += push_rect(&g_frame_arena, n->x, n->y + n->h - t, n->w, t, COL(ac), 0, 0, 0, (float)w, (float)h);
@@ -11525,7 +11961,7 @@ static int emit_node(const Theme *th, PaneNode *n, int w, int h) {
 // Snap Layouts) ; ici on ne fait que DESSINER les glyphes + le fond de survol (g_nc_hover).
 static int emit_window_buttons(const Theme *th, int w, int h) {
     int count = 0;
-    float bw = WINBTN_W, bh = LEAF_TAB_H;
+    float bw = WINBTN_W, bh = top_band_h();
     float x0 = (float)w - 4.0f * bw;   // 4 boutons : chevron (selecteur d'onglet) + reduire + agrandir + fermer
     int   zoomed = IsZoomed(g_hwnd);
     unsigned cps[4] = { ICON_CHEVRON_DOWN, ICON_WIN_MIN, zoomed ? ICON_WIN_RESTORE : ICON_WIN_MAX, ICON_WIN_CLOSE };
@@ -11570,12 +12006,19 @@ static int emit_window_buttons(const Theme *th, int w, int h) {
 // d'affichage de la sidebar (juste a gauche du 1er onglet). Glyphes dessines a la main (3
 // barres / icone de panneau) pour ne pas dependre d'un glyphe d'icone. Clics geres dans
 // WM_LBUTTONDOWN ; ici dessin + survol (g_mouse).
+// x de la bascule de barre laterale : juste a gauche du 1er onglet (suit la largeur ANIMEE de la
+// barre) ; dans la version web, a cote du burger, dans la barre d'application.
+static float sbbtn_tog_x(void) {
+    if (g_web_ui) return SBBTN_MARG + SBBTN_W + 4.0f * g_dpi_scale;
+    float tabs0 = fmaxf(g_content_left + TABS_LGAP, SB_BTNZONE);
+    return tabs0 - SBBTN_W - SBBTN_MARG;
+}
+
 static int emit_sidebar_buttons(const Theme *th, int w, int h) {
     int count = 0;
     float dpi = g_dpi_scale;
-    float by = 4.0f * dpi, bh = LEAF_TAB_H - 8.0f * dpi, bw = SBBTN_W;
-    float tabs0 = fmaxf(g_content_left + TABS_LGAP, SB_BTNZONE);   // debut du 1er onglet (suit la largeur ANIMEE de la sidebar)
-    float hamx = SBBTN_MARG, togx = tabs0 - bw - SBBTN_MARG;
+    float bh = LEAF_TAB_H - 8.0f * dpi, by = (top_band_h() - bh) * 0.5f, bw = SBBTN_W;
+    float hamx = SBBTN_MARG, togx = sbbtn_tog_x();
     // Survol : pave bleu CLAIR (accent mixe 50% blanc), qui S'ADAPTE a l'etat
     // fenetre -- maximise = grand CARRE colle au coin ; normal = pave centre, plus grand, arrondi.
     Color hov_fill = { th->accent.r * 0.5f + 0.5f, th->accent.g * 0.5f + 0.5f, th->accent.b * 0.5f + 0.5f, 1.0f };
@@ -11604,7 +12047,7 @@ static int emit_sidebar_buttons(const Theme *th, int w, int h) {
         }
         // Fond derriere l'icone (pour evider proprement le cadre arrondi) : la carte de survol
         // si survole, sinon le fond de la bande titre (th->base).
-        Color iconbg = hov ? hov_fill : titlebar_fill(th);
+        Color iconbg = hov ? hov_fill : (g_web_ui ? th->panel : titlebar_fill(th));   // fond de la bande
         if (k == 0) {   // hamburger : 3 barres horizontales (plus petites, un poil plus basses)
             float ww = 13.0f * dpi, tt = 2.0f * dpi, gap = 4.0f * dpi, bcy = cy + 1.0f * dpi;
             for (int b = -1; b <= 1; b++)
@@ -11630,7 +12073,7 @@ static int emit_sidebar_buttons(const Theme *th, int w, int h) {
 
 // --- Popup du HAMBURGER (menu d'application) ---
 // Actions :
-enum { HACT_GOTO = 1, HACT_GREP, HACT_COMMANDS, HACT_LOADLAYOUT, HACT_SAVELAYOUT, HACT_OPTIONS, HACT_SETUP };
+enum { HACT_GOTO = 1, HACT_GREP, HACT_COMMANDS, HACT_LOADLAYOUT, HACT_SAVELAYOUT, HACT_OPTIONS, HACT_CTXMENU, HACT_SETUP };
 // `icon` = codepoint de glyphe Segoe a gauche du libelle ; 0 = dessiner notre logo COMETE.
 // cmd : COMMANDE dont le raccourci s'affiche (keycap de droite) -- lu dans la table des
 // commandes, donc traduit et a jour si l'utilisateur le remappe. Ecrit en dur ("Ctrl+Maj+F"),
@@ -11643,6 +12086,7 @@ static const HamItem g_hamitems[] = {
     { STR_HAM_LOADLAYOUT, "",               "",   HACT_LOADLAYOUT, 0, 1, 0xE896 },  // fleche bas (charger)
     { STR_HAM_SAVELAYOUT, "",               "",   HACT_SAVELAYOUT, 1, 0, 0xE898 },  // fleche haut (enregistrer)
     { STR_HAM_OPTIONS,    "ui.options",     "",   HACT_OPTIONS,    1, 1, 0xE713 },  // engrenage (options)
+    { STR_HAM_CTXMENU,    "",               "",   HACT_CTXMENU,    1, 0, 0xE8FD },  // liste (menu d'un element)
     { STR_HAM_SETUP,      "",               "",   HACT_SETUP,      1, 0, 0      },  // 0 -> logo comete (notre identite)
 };
 // Raccourci affiche pour une ligne du menu ("" si aucun).
@@ -11727,6 +12171,14 @@ static float draw_keycap(Font *f, const char *s, float right, float cy, int on_a
 
 // Dropdown du fil d'Ariane : champ de filtre + contenu du dossier. Bande PETITE police
 // (g_small_arena), meme regle de comptage que les autres popups small (pas de count +=).
+// Couleur des LETTRES TAPEES dans une liste de resultats (palette, Aller a). Ligne normale :
+// l'accent lisible comme texte (eclairci sur un theme sombre -- l'accent pur y disparaissait,
+// "Marquer le d ssier"). Ligne choisie, sur la bande accent : un cyan clair, distinct du blanc
+// du reste du libelle sans se fondre dans le bleu.
+static Color hl_letters(const Theme *th, int focused) {
+    return focused ? (Color){ 0.56f, 0.89f, 1.0f, 1.0f } : theme_accent_text(th);
+}
+
 // Texte avec SURLIGNAGE : la premiere occurrence de `needle` (casse ET accents ignores,
 // memes regles que le moteur de recherche) dans `s` est dessinee en `hl`, le reste en
 // `base` (3 passes clippees sur le meme rendu du texte).
@@ -11847,7 +12299,11 @@ static int draw_filter_pills(const Theme *th, char *query, int qcap, float bx, f
         }
         x += pw + FPILLS[i].gap * dpi;
     }
-    if (click) g_click = 0;   // consomme : le clic ne doit pas retomber sur la liste en dessous
+    // Consomme le clic tombe SUR le bandeau : il ne doit pas retomber sur la liste en dessous.
+    // Seulement celui-la : consommer tout clic avait rendu muets les clics sur la liste du
+    // dessous (en-tetes de section qu'on repliait, lignes qu'on ouvrait a la souris).
+    if (click && g_mouse_y >= (int)by && g_mouse_y < (int)(by + bh) &&
+        g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + bw)) g_click = 0;
     return cnt;
 }
 
@@ -12190,7 +12646,7 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
     float seps = 0.0f;
     for (int i = 0; i < HAM_N; i++) if (g_hamitems[i].sep_before) seps += UI_H_MENU_SEP * dpi;
     float ph = padv + (float)HAM_N * rowh + seps + footh;
-    float px = SBBTN_MARG, py = LEAF_TAB_H + 2.0f * dpi;
+    float px = SBBTN_MARG, py = top_band_h() + 2.0f * dpi;
     popup_place(&px, &py, pw, ph, (float)w, (float)h, -1.0f);
     g_hampop_rx = px; g_hampop_ry = py; g_hampop_rw = pw; g_hampop_rh = ph;
 
@@ -12273,6 +12729,9 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
                 g_opt_open = 1; g_opt_sel = 0; g_opt_open_t = 0.0f; g_opt_drop = -1; g_opt_scroll = 0.0f;
         g_opt_search[0] = 0;   // chaque ouverture repart d'une liste complete
                 break;
+            case HACT_CTXMENU:                                    // editeur du menu d'un element
+                ctxedit_open();
+                break;
             // Setup : a cabler plus tard (le clic ferme le popup).
             default: break;
         }
@@ -12350,10 +12809,12 @@ static int goto_build(GotoRow *out, int cap) {
     {
         int hdr = -1, coll = g_goto_collapsed[GS_RECENTS];
         if (!filtering && n < cap) { hdr = n; out[n++] = (GotoRow){ tr(STR_SIDEBAR_RECENTS), "", 0,0,0,0, 0, 1, GS_RECENTS, ICON_CLOCK }; }
-        if (filtering || !coll)
         // Libelles des recents (les lignes n'en gardent qu'un pointeur) : nom localise d'un dossier
         // connu, et precision d'un homonyme -- "output · disney", comme dans la barre laterale.
+        // (Declare AVANT le test : place entre lui et la boucle, il etait seul gouverne par le if --
+        // la boucle tournait toujours et "Recents" ne se repliait jamais.)
         static char rec_lbl[RECENTS_MAX][200];
+        if (filtering || !coll)
         for (int i = 0; i < g_recents_n && n < cap; i++) {
             const char *p = g_recents[i];
             int tp = (_stricmp(p, THISPC_PATH) == 0);           // recent "Ce PC" : libelle traduit + glyphe
@@ -12552,6 +13013,15 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
     float pw = 960.0f * dpi; if (pw > (float)w - 80.0f) pw = (float)w - 80.0f;
     float py = 80.0f * dpi;
     float px = ((float)w - pw) * 0.5f;
+    // VERSION WEB : la recherche a la maniere d'un site -- fenetre centree sur un fond assombri,
+    // grand champ, lignes hautes (icone dans une pastille, nom puis chemin), selection douce.
+    const int web = g_web_ui;
+    if (web) {
+        searchh = 60.0f * dpi; rowh = 54.0f * dpi;
+        pw = 720.0f * dpi; if (pw > (float)w - 48.0f * dpi) pw = (float)w - 48.0f * dpi;
+        py = (float)h * 0.12f;
+        px = ((float)w - pw) * 0.5f;
+    }
 
     // --- Lignes construites AVANT de dimensionner : la hauteur s'ajuste EXACTEMENT au contenu
     //     (pas de zone vide en bas). ---
@@ -12610,17 +13080,20 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
 
     g_goto_rx = px; g_goto_ry = py; g_goto_rw = pw; g_goto_rh = ph;
 
+    if (web)   // le reste de la fenetre passe au second plan
+        cnt += push_rect(&g_small_arena, 0, 0, (float)w, (float)h, 0.0f, 0.0f, 0.0f, 0.50f * ao, 0, 0, 0, (float)w, (float)h);
     cnt += push_card(&g_small_arena, th, &CARD_PALETTE, px, py, pw, ph, th->menu_bg, ao, 0, 0, (float)w, (float)h);
 
     float sx = px + pad, sy = py, sw = pw - 2.0f * pad;   // le champ COLLE au haut du popup (centre a 18 px)
 
     // --- Barre du haut : loupe + champ + (a droite) precedent / suivant / parent / fermer. ---
+    // Version web : la croix seule (la navigation reste au clavier et dans la barre du panneau).
     float btnw = UI_W_BTN_CARD * dpi;
-    float clusterx = sx + sw - 4.0f * btnw;     // debut des 4 boutons, colles a droite
+    float clusterx = sx + sw - (web ? 1.0f : 4.0f) * btnw;     // debut des boutons, colles a droite
     {
         // Fleches et croix DESSINEES (draw_nav_arrow / draw_cross_icon), pas des glyphes.
-        for (int b = 0; b < 4; b++) {
-            float bx = clusterx + (float)b * btnw;
+        for (int b = web ? 3 : 0; b < 4; b++) {
+            float bx = clusterx + (float)(web ? 0 : b) * btnw;
             // Un bouton INDISPONIBLE ne repond a rien. L'etat se calcule donc AVANT le survol,
             // et le survol en depend : sinon la fleche grisee prenait un fond, son trait
             // foncait comme s'il etait cliquable, et le clic partait quand meme. Une commande
@@ -12640,7 +13113,7 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
             }
         }
         // Fin separateur vertical entre la fleche "parent" et la croix.
-        { Color vs = th->text_faint; vs.a = 0.40f;
+        if (!web) { Color vs = th->text_faint; vs.a = 0.40f;
           cnt += push_rect(&g_small_arena, clusterx + 3.0f * btnw - 1.0f, sy + searchh * 0.24f, 1.0f, searchh * 0.52f,
                            COL(goa(vs, ao)), 0, sx, sy, sw, searchh); }
     }
@@ -12648,12 +13121,17 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
     // texte est clippe a gauche du cluster de boutons.
     float fldw = clusterx - sx - 6.0f * dpi;    // largeur utile du champ (avant les boutons)
     ui_modal_field(sx, sy, fldw, searchh);      // -> I-beam au survol
-    cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, ICON_M_SEARCH, sx + 4.0f * dpi, sy, 24.0f * dpi, searchh,
-                                13.0f * dpi, COL(goa(th->text_faint, ao)), sx, sy, fldw, searchh);
-    float tx = sx + 32.0f * dpi, tcy = sy + (searchh - lh) * 0.5f;
+    if (web) {   // le champ en vrai champ : cadre arrondi a l'accent
+        float fr = 12.0f * dpi;
+        cnt += push_ring4(&g_small_arena, sx, sy + 10.0f * dpi, fldw, searchh - 20.0f * dpi, COL(goa(th->accent, ao)),
+                          fr, fr, fr, fr, 1.5f * dpi, px, py, pw, ph);
+    }
+    cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, ICON_M_SEARCH, sx + (web ? 10.0f : 4.0f) * dpi, sy, 24.0f * dpi, searchh,
+                                (web ? 17.0f : 13.0f) * dpi, COL(goa(web ? th->accent : th->text_faint, ao)), sx, sy, fldw, searchh);
+    float tx = sx + (web ? 44.0f : 32.0f) * dpi, tcy = sy + (searchh - lh) * 0.5f;
     field_text(&g_small_arena, &g_menu_font, th, palette_field(&g_goto_fld, g_goto_query), g_goto_query,
-               "Ouvrir ou d\xC3\xA9plier un dossier...", tx, sy, sx + fldw - tx, searchh, FIELD_FOCUS, ao,
-               sx, sy, fldw, searchh, &cnt);
+               web ? tr(STR_WEB_SEARCH) : "Ouvrir ou d\xC3\xA9plier un dossier...", tx, sy, sx + fldw - tx - 8.0f * dpi, searchh,
+               FIELD_FOCUS, ao, sx, sy, fldw, searchh, &cnt);
     if (!g_goto_query[0]) {
         // Le rappel ne s'annonce que quand il a quelque chose a rendre, et la ou on le cherchera :
         // au bout du champ vide. Un raccourci qui ne se decouvre pas n'existe pas.
@@ -12681,6 +13159,7 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
     float listy = sy + searchh + pillsh + listgap;
     float listh = py + ph - footh - listy;
     int   nvis  = (int)(listh / rowh) + 1;
+    g_goto_page = (int)(listh / rowh) - 1; if (g_goto_page < 1) g_goto_page = 1;
     // Defilement : garde la selection visible quand ELLE bouge (clavier) -- pas a chaque
     // frame, sinon la molette serait annulee par ce recadrage.
     // Au pixel : une ligne a moitie cachee en bas remonte entiere.
@@ -12711,6 +13190,9 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
         // : le SURVOL ne deplace PAS la selection (la bande bleue reste ou le
         // clavier l'a mise) ; il dessine sa propre bande CLAIRE (hover_fill + fin contour accent).
         int focused = (k == g_goto_sel);
+        if (hov && !focused && web) {   // version web : un simple voile
+            cnt += push_rect(&g_small_arena, bx0, ry + 2.0f, bw0, rowh - 4.0f, COL(goa(th->base, ao)), 10.0f * dpi, px, listy, pw, listh);
+        } else
         if (hov && !focused) {   // clip = le POPUP entier (px/pw), pas la zone interne, sinon les coins arrondis sont coupes
             Color hf = theme_hover_fill(th);
             cnt += push_rect(&g_small_arena, bx0, ry + 1.0f, bw0, rowh - 2.0f, COL(goa(th->accent, ao)), brnd, px, listy, pw, listh);
@@ -12720,16 +13202,19 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
         // === En-tete de section : AUCUNE bande au repos, bande BLEUE pleine si focalise
         // (clavier) ; icone + libelle a gauche, chevron de pli a droite ; clic = plier/deplier. ===
         if (r->is_header) {
+            float hcy = ry > listy ? ry : listy, hch = ry + rowclip - hcy;   // rien au-dessus de la liste
+            if (hch <= 0.0f) continue;
             if (focused)
-                cnt += push_rect(&g_small_arena, bx0, ry + 1.0f, bw0, rowh - 2.0f, COL(goa(th->accent, ao)), brnd, px, listy, pw, listh);
+                cnt += push_rect(&g_small_arena, bx0, ry + 1.0f, bw0, rowh - 2.0f, COL(goa(web ? th->accent_dim : th->accent, ao)),
+                                 web ? 10.0f * dpi : brnd, px, listy, pw, listh);
             int coll = (r->sec >= 0 && r->sec < GS_COUNT) ? g_goto_collapsed[r->sec] : 0;
-            Color hc = focused ? goa((Color){ 1, 1, 1, 1 }, ao)
+            Color hc = (focused && !web) ? goa((Color){ 1, 1, 1, 1 }, ao)
                      : goa(r->dim ? th->text_faint : (hov ? th->text : th->text_dim), ao);
-            cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, r->glyph, hicx, ry, ic, rowh, ic, COL(hc), px, ry, pw, rowclip);
+            cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, r->glyph, hicx, ry, ic, rowh, ic, COL(hc), px, hcy, pw, hch);
             cnt += font_emit_text(&g_small_arena, &g_menu_font, r->label, hicx + ic + 8.0f * dpi, ry + (rowh - lh) * 0.5f,
-                                  COL(hc), px, ry, pw, rowclip);
+                                  COL(hc), px, hcy, pw, hch);
             cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, coll ? ICON_CHEVRON_RIGHT : ICON_CHEVRON_DOWN,
-                                        bx0 + bw0 - 24.0f * dpi, ry, 16.0f * dpi, rowh, 11.0f * dpi, COL(hc), px, ry, pw, rowclip);
+                                        bx0 + bw0 - 24.0f * dpi, ry, 16.0f * dpi, rowh, 11.0f * dpi, COL(hc), px, hcy, pw, hch);
             // Pli/depli au clic. On traite AUSSI g_dblclick (2e clic d'un double-clic = sa propre
             // action, comme dans la sidebar).
             if (hov && (g_click || g_dblclick) && r->sec >= 0 && r->sec < GS_COUNT) {
@@ -12738,6 +13223,41 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
             continue;
         }
 
+        if (web) {   // === Item, version web : pastille d'icone, nom, chemin dessous ===
+            // Decoupe au haut de la LISTE : une ligne a moitie defilee ne passe pas sur les pastilles.
+            float wcy = ry > listy ? ry : listy, wch = ry + rowclip - wcy;
+            if (wch <= 0.0f) continue;
+            if (focused)
+                cnt += push_rect(&g_small_arena, bx0, ry + 2.0f, bw0, rowh - 4.0f, COL(goa(th->accent_dim, ao)),
+                                 10.0f * dpi, px, listy, pw, listh);
+            float tile = 38.0f * dpi, tlx = px + 18.0f * dpi, tly = ry + (rowh - tile) * 0.5f;
+            Color tc = focused ? th->panel : th->base;
+            cnt += push_rect(&g_small_arena, tlx, tly, tile, tile, COL(goa(tc, ao)), 10.0f * dpi, px, wcy, pw, wch);
+            float wix = tlx + (tile - ic) * 0.5f, wiy = tly + (tile - ic) * 0.5f;
+            if (r->is_thispc) {
+                float tu0, tv0, tu1, tv1; icons_get_thispc(&tu0, &tv0, &tu1, &tv1);
+                if (tu1 > tu0) cnt += push_icon(&g_small_arena, wix, wiy, ic, tu0, tv0, tu1, tv1, px, wcy, pw, wch);
+            } else {
+                float iu0 = r->u0, iv0 = r->v0, iu1 = r->u1, iv1 = r->v1;
+                if (iu1 <= iu0 && r->path[0]) icons_get_path_lazy(r->path, goto_dir_hint(r), &iu0, &iv0, &iu1, &iv1);
+                if (iu1 > iu0) cnt += push_icon(&g_small_arena, wix, wiy, ic, iu0, iv0, iu1, iv1, px, wcy, pw, wch);
+            }
+            float wnx = tlx + tile + 14.0f * dpi, wmid = ry + rowh * 0.5f;
+            Color whl = goa(hl_letters(th, 0), ao);
+            int one = (strcmp(r->path, THISPC_PATH) == 0);   // pas de chemin a montrer
+            emit_text_hl(&g_menu_font, r->label, wnx, one ? wmid - lh * 0.5f : wmid - lh - 1.0f * dpi,
+                         goa(th->text, ao), whl, g_goto_hl, px, wcy, bx0 + bw0 - 10.0f * dpi - px, wch);
+            if (!one)
+                emit_text_hl(&g_menu_font, r->path, wnx, wmid + 2.0f * dpi, goa(th->text_dim, ao), whl, g_goto_hl,
+                             wnx, wcy, bx0 + bw0 - 10.0f * dpi - wnx, wch);
+            if (hov && g_click) {
+                if (goto_is_file(r->is_file, r->path)) open_file_reported(r->path);
+                else if (g_click_ctrl) snprintf(g_goto_newtab, sizeof(g_goto_newtab), "%s", r->path);
+                else                   snprintf(g_nav_path,    sizeof(g_nav_path),    "%s", r->path);
+                g_goto_open = 0; g_dirty = 1;
+            }
+            continue;
+        }
         // === Item : bande BLEUE pleine si focalise, sinon fond transparent. ===
         if (focused)   // (le chemin de la cible est resolu plus haut, hors du dessin)
             cnt += push_rect(&g_small_arena, bx0, ry + 1.0f, bw0, rowh - 2.0f, COL(goa(th->accent, ao)), brnd, px, listy, pw, listh);
@@ -12772,7 +13292,7 @@ static int draw_goto_popup(const Theme *th, int w, int h) {
         }
         float nx = ix + ic + 8.0f * dpi;
         float nw = font_text_width(&g_menu_font, r->label);
-        Color hlc = goa(focused ? theme_hover_fill(th) : th->accent, ao);   // lettres tapees en bleu
+        Color hlc = goa(hl_letters(th, focused), ao);   // lettres tapees en couleur
         emit_text_hl(&g_menu_font, r->label, nx, ny, nc, hlc, g_goto_hl, px, ry, pw, rowclip);
         // Chevron + chemin (a droite du nom) -- SAUF pour les vues virtuelles (Ce PC).
         if (strcmp(r->path, THISPC_PATH) != 0) {
@@ -12892,7 +13412,7 @@ enum {
     CA_BACK, CA_FORWARD, CA_UP, CA_GOTO, CA_THEME, CA_COPYTEXT, CA_TIMELINE, CA_TREEMAP,
     CA_COPYOTHER, CA_MOVEOTHER, CA_QUICKLOOK, CA_SAFERENAME, CA_COMPARE,
     CA_MEDIA_PLAY, CA_MEDIA_BACK, CA_MEDIA_FORWARD, CA_MEDIA_VOLUP, CA_MEDIA_VOLDOWN, CA_MEDIA_MUTE,
-    CA_VIEW_MILLER
+    CA_VIEW_MILLER, CA_SUBFOLDERS, CA_GREP, CA_WEBUI
 };
 
 // Action de palette -> ID STABLE de commande remappable (cle de g_commands). NULL = non
@@ -12926,6 +13446,9 @@ static const char *cmd_bind_id(int action) {
         case CA_MOVEOTHER: return "file.moveother";
         case CA_QUICKLOOK: return "file.quicklook";
         case CA_SAFERENAME: return "file.saferename";
+        case CA_SUBFOLDERS: return "search.subfolders";
+        case CA_GREP:       return "search.content";
+        case CA_WEBUI:      return "ui.web";
         case CA_MEDIA_PLAY:    return "media.playpause";
         case CA_MEDIA_BACK:    return "media.back";
         case CA_MEDIA_FORWARD: return "media.forward";
@@ -12951,6 +13474,8 @@ typedef struct { int cat; int label_id; StrId desc; const char *sc; int action; 
 static const CmdEntry g_cmdlist[] = {
     { CC_QUICK, STR_CMDA_BOOKMARK, STR_CMDD_BOOKMARK, "", CA_BOOKMARK },
     { CC_QUICK, STR_CMDA_SELECTALL, STR_CMDD_SELECTALL, "Ctrl+A", CA_SELECTALL },
+    { CC_QUICK, STR_PATH_SUBFOLDERS, STR_CMDD_SUBFOLDERS, "Ctrl+E", CA_SUBFOLDERS },
+    { CC_FOLDER, STR_CMD_GREP, STR_CMDD_GREP, "Ctrl+Maj+F", CA_GREP },
     { CC_FOLDER, STR_MENU_COPY, STR_CMDD_COPY, "Ctrl+C", CA_COPY },
     { CC_FOLDER, STR_MENU_CUT, STR_CMDD_CUT, "Ctrl+X", CA_CUT },
     { CC_FOLDER, STR_MENU_PASTE, STR_CMDD_PASTE, "Ctrl+V", CA_PASTE },
@@ -12976,7 +13501,6 @@ static const CmdEntry g_cmdlist[] = {
     { CC_SORT, STR_COL_MODIFIED, STR_CMDD_SORT_DATE, "", CA_SORT_DATE },
     { CC_SORT, STR_COL_SIZE, STR_CMDD_SORT_SIZE, "", CA_SORT_SIZE },
     { CC_SORT, STR_CMDA_SORTREV, STR_CMDD_SORT_REV, "", CA_SORT_REV },
-    { CC_SORT, STR_CMDA_DIRORDER, STR_CMDD_DIRORDER, "", CA_DIRORDER },
     { CC_INSPECTOR, STR_CMDA_INSPECTOR, STR_CMDD_INSPECTOR, "Espace", CA_INSPECTOR },
     { CC_INSPECTOR, STR_CMD_QUICKLOOK, STR_CMDD_QUICKLOOK, "Maj+Espace", CA_QUICKLOOK },
     { CC_INSPECTOR, STR_CMD_MEDIA_PLAY,  STR_CMDD_MEDIA_PLAY,  "Ctrl+Maj+Espace", CA_MEDIA_PLAY },
@@ -12998,6 +13522,7 @@ static const CmdEntry g_cmdlist[] = {
     { CC_GOTO, STR_CMDA_UP, STR_CMDD_UP, "", CA_UP },
     { CC_GOTO, STR_HAM_GOTO, STR_CMDD_GOTO, "Ctrl+P", CA_GOTO },
     { CC_OPTIONS, STR_CMDA_THEME, STR_CMDD_THEME, "Ctrl+T", CA_THEME },
+    { CC_OPTIONS, STR_CMD_WEBUI, STR_CMDD_WEBUI, "", CA_WEBUI },
     { CC_RENAME, STR_MENU_RENAME, STR_CMDD_RENAME, "F2", CA_RENAME },
     { CC_RENAME, STR_SR_TITLE, STR_CMDD_SAFERENAME, "Ctrl+F2", CA_SAFERENAME },
     { CC_TEXT, STR_CMDA_COPYTEXT, STR_CMDD_COPYTEXT, "", CA_COPYTEXT },
@@ -13030,7 +13555,6 @@ static int cmd_run(int action, HWND hwnd) {
         case CA_SORT_DATE: pane_sort_by(P, SORT_DATE, 0); break;
         case CA_SORT_SIZE: pane_sort_by(P, SORT_SIZE, 0); break;
         case CA_SORT_REV:  pane_sort_by(P, P->sort_col, 1); break;
-        case CA_DIRORDER:  P->dir_order = (P->dir_order + 1) % 3; sort_current_view(P); break;
         case CA_COPY:    g_op_request = ACT_COPY;   break;
         case CA_CUT:     g_op_request = ACT_CUT;    break;
         case CA_PASTE:   g_op_request = ACT_PASTE;  break;
@@ -13080,6 +13604,9 @@ static int cmd_run(int action, HWND hwnd) {
             break;
         case CA_THEME: g_theme_idx = (g_theme_idx + 1) % g_theme_count; settings_mark_dirty(); break;
         case CA_COPYTEXT: if (inspector_has_selection()) inspector_copy_selection(hwnd); break;
+        case CA_SUBFOLDERS: command_app_action(CMDA_SEARCH_SUBFOLDERS); break;
+        case CA_GREP:       command_app_action(CMDA_GREP_OPEN); break;
+        case CA_WEBUI:      command_app_action(CMDA_WEBUI); break;
         default: break;
     }
     g_dirty = 1;
@@ -13210,9 +13737,14 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     int filtering = g_cmd_query[0] != 0, picking = g_mpick >= 0;
     if (picking) rows_[n++] = (struct CmdRow){ 0, -1, CMDROW_NONE };   // en tete : retirer la commande
     if (filtering) {
-        for (int i = 0; i < CMDLIST_N; i++)
-            if (goto_ci_contains(tr(g_cmdlist[i].label_id), g_cmd_query) || goto_ci_contains(cmd_desc(&g_cmdlist[i]), g_cmd_query))
+        // Memes regles que la recherche de fichiers (casse ET accents) : "regler" trouve
+        // "Regler" accentue, comme les lettres surlignees plus bas le montrent.
+        for (int i = 0; i < CMDLIST_N; i++) {
+            int lo, hi;
+            if (smatch_find_range(tr(g_cmdlist[i].label_id), g_cmd_query, &lo, &hi) ||
+                smatch_find_range(cmd_desc(&g_cmdlist[i]), g_cmd_query, &lo, &hi))
                 rows_[n++] = (struct CmdRow){ 0, g_cmdlist[i].cat, i };
+        }
         for (int i = 0; !picking && i < g_mousebind_n; i++) {
             char gl[64];
             mousebind_label(g_mousebinds[i].gesture, g_mousebinds[i].mods, gl, sizeof(gl));
@@ -13296,6 +13828,7 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
 
     // Liste (accordeon, hauteurs variables -> defilement en PIXELS).
     float listy = sy + searchh + listgap, listh = py + ph - footh - listy;
+    g_cmd_page = (int)(listh / chh) - 1; if (g_cmd_page < 1) g_cmd_page = 1;
     float seltop = 0.0f; for (int k = 0; k < g_cmd_sel && k < n; k++) seltop += rows_[k].is_header ? hh : chh;
     float selh = (g_cmd_sel < n) ? (rows_[g_cmd_sel].is_header ? hh : chh) : 0.0f;
     // Garde la selection visible quand ELLE bouge (clavier) -- pas a chaque frame, sinon
@@ -13443,12 +13976,16 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
                 }
                 Color tt = goa(focused ? (Color){ 1, 1, 1, 1 } : th->text, ao);
                 Color dd = goa(focused ? (Color){ 1, 1, 1, 0.80f } : th->text_faint, ao);
+                // Lettres tapees en couleur (titre et description), comme dans "Aller a" : on voit
+                // pourquoi une commande est sortie, surtout quand c'est sa description qui repond.
+                Color hlc = goa(hl_letters(th, focused), ao);
+                const char *q = filtering ? g_cmd_query : NULL;
                 float ix = px + 30.0f * dpi;
                 if (g_cmd_dense) {
-                    cnt += font_emit_text(&g_small_arena, &g_menu_font, tr(e->label_id), ix, y + (rh - lh) * 0.5f, COL(tt), px, cly, pw, clh);
+                    emit_text_hl(&g_menu_font, tr(e->label_id), ix, y + (rh - lh) * 0.5f, tt, hlc, q, px, cly, pw, clh);
                 } else {
-                    cnt += font_emit_text(&g_small_arena, &g_menu_font, tr(e->label_id), ix, y + 6.0f * dpi, COL(tt), px, cly, pw, clh);
-                    cnt += font_emit_text(&g_small_arena, &g_menu_font, cmd_desc(e), ix, y + 6.0f * dpi + lh + 1.0f * dpi, COL(dd), px, cly, pw, clh);
+                    emit_text_hl(&g_menu_font, tr(e->label_id), ix, y + 6.0f * dpi, tt, hlc, q, px, cly, pw, clh);
+                    emit_text_hl(&g_menu_font, cmd_desc(e), ix, y + 6.0f * dpi + lh + 1.0f * dpi, dd, hlc, q, px, cly, pw, clh);
                 }
                 // Keycap du raccourci (a droite). Etats : CAPTURE (pilule accent "Appuyez
                 // sur une touche" + croix rouge d'annulation), CONFLIT (pilule ROUGE +
@@ -13603,7 +14140,7 @@ enum {
     OPT_SINGLECLICK_DIRS, OPT_HOVER_SELECT, OPT_HOVER_UNDERLINE, OPT_DBLCLICK_PARENT,
     OPT_OVERSCROLL, OPT_REVERSE_SCROLL, OPT_CHARKEY, OPT_INSPECTOR_LAYOUT, OPT_STARTUP,
     OPT_NEWTAB, OPT_VIDEO_AUTOPLAY, OPT_GIT_STATUS, OPT_CLEARTYPE, OPT_GREP_MAXSIZE, OPT_SBT_FOLLOW,
-    OPT_STARTMENU, OPT_SHELLCOPY, OPT_COPYVERIFY, OPT_RECENTS_SHOW, OPT_RECENTS_N
+    OPT_STARTMENU, OPT_SHELLCOPY, OPT_COPYVERIFY, OPT_RECENTS_SHOW, OPT_RECENTS_N, OPT_ALT_STRENGTH
 };
 
 typedef struct {
@@ -13649,6 +14186,7 @@ static const OptRow g_optrows[] = {
     { OPT_SCHEME_LIGHT, STR_OPTL_SCHEME_LIGHT, STR_OPTD_SCHEME_LIGHT, STR_OPTK_SCHEME_LIGHT, 1, 1, "Clair", 0, 0 },
     { OPT_SCHEME_DARK, STR_OPTL_SCHEME_DARK, STR_OPTD_SCHEME_DARK, STR_OPTK_SCHEME_DARK, 1, 1, "Umbra", 0, 0 },
     { OPT_ALTROWS, STR_OPTL_ALTROWS, STR_OPTD_ALTROWS, STR_OPTK_ALTROWS, 0, 1, 0, 0, 0 },
+    { OPT_ALT_STRENGTH, STR_OPTL_ALT_STRENGTH, STR_OPTD_ALT_STRENGTH, STR_OPTK_ALT_STRENGTH, 3, 1, 0, 0, "100%" },
     { OPT_INACTIVE_OPACITY, STR_OPTL_INACTIVE_OPACITY, STR_OPTD_INACTIVE_OPACITY, STR_OPTK_INACTIVE_OPACITY, 3, 1, 0, 0, "60%" },
 
     // --- Affichage des fichiers & chemins ---
@@ -13707,6 +14245,7 @@ static const OptRow g_optrows[] = {
 // contexte -- "chemins longs" ne s'ecrit qu'en administrateur.
 static int opt_row_dis(const OptRow *r) {
     if (r->id == OPT_LONGPATHS) return !g_elevated;
+    if (r->id == OPT_ALT_STRENGTH) return !g_alt_rows;   // sans zebrage, rien a renforcer
     return r->dis;
 }
 static float g_opt_sw_t[OPT_N];   // position animee de chaque interrupteur (cf. toggle_switch)
@@ -13848,6 +14387,7 @@ static void opt_stepper_value(int id, char *out, int cap) {
         case OPT_FONTSIZE:         snprintf(out, (size_t)cap, "%d", FONT_MAIN_PX + g_font_delta); return;
         case OPT_SPACING:          snprintf(out, (size_t)cap, "%d", g_row_spacing);               return;
         case OPT_INACTIVE_OPACITY: snprintf(out, (size_t)cap, "%d%%", g_inactive_opacity);        return;
+        case OPT_ALT_STRENGTH:     snprintf(out, (size_t)cap, "%d%%", g_alt_strength);            return;
         case OPT_GREP_MAXSIZE:     files_format_size((unsigned long long)g_grepop_max_mb << 20, out, cap); return;
         case OPT_RECENTS_N:        snprintf(out, (size_t)cap, "%d", g_recents_shown);              return;
         case OPT_FPSCAP:
@@ -14039,6 +14579,13 @@ static void opt_activate_id(int id, int dir) {
             settings_mark_dirty();
             break;
         }
+        case OPT_ALT_STRENGTH: {       // zebrage renforce : plus visible en pleine lumiere
+            int no = g_alt_strength + (dir >= 0 ? 50 : -50);
+            if (no < 100) no = 100;
+            if (no > 800) no = 800;
+            if (no != g_alt_strength) { g_alt_strength = no; settings_mark_dirty(); }
+            break;
+        }
         case OPT_INACTIVE_OPACITY: {   // opacite du contenu des panneaux non focalises
             int no = g_inactive_opacity + (dir >= 0 ? 5 : -5);
             if (no < 20)  no = 20;     // en dessous, un panneau inactif devient illisible
@@ -14074,6 +14621,7 @@ static int opt_value(const OptRow *r, int *v) {
         case OPT_FONTSIZE:         *v = g_font_delta;       return 1;
         case OPT_SPACING:          *v = g_row_spacing;      return 1;
         case OPT_INACTIVE_OPACITY: *v = g_inactive_opacity; return 1;
+        case OPT_ALT_STRENGTH:     *v = g_alt_strength;     return 1;
         case OPT_FPSCAP:           *v = g_fps_cap;          return 1;
         case OPT_GREP_MAXSIZE:     *v = g_grepop_max_mb;    return 1;
         case OPT_RECENTS_N:        *v = g_recents_shown;    return 1;
@@ -14132,6 +14680,7 @@ static void opt_reset(int row) {
 // Bornes et pas d'un curseur, par id.
 static void opt_slider_range(int id, int *mn, int *mx, int *st) {
     if (id == OPT_INACTIVE_OPACITY) { *mn = 20; *mx = 100; *st = 5; }
+    else if (id == OPT_ALT_STRENGTH) { *mn = 100; *mx = 800; *st = 50; }
     else                            { *mn = 0;  *mx = 20;  *st = 1; }   // OPT_SPACING
 }
 
@@ -14146,6 +14695,7 @@ static StrId opt_note(int id) {
         case OPT_SCHEME_LIGHT:
         case OPT_SCHEME_DARK:       return STR_OPTN_SCHEME;
         case OPT_INACTIVE_OPACITY:  return STR_OPTN_INACTIVE_OPACITY;
+        case OPT_ALT_STRENGTH:      return STR_OPTN_ALT_STRENGTH;
         case OPT_LONGPATHS:         return g_elevated ? STR_OPTN_LONGPATHS_ON : STR_OPTN_LONGPATHS;
         case OPT_STARTMENU:         return STR_OPTN_STARTMENU;
         case OPT_COPYVERIFY:        return STR_OPTN_VERIFY;
@@ -14322,6 +14872,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     // le contenu sans qu'il y ait rien a faire defiler -- une barre n'y ferait que clignoter.
     float vh_t = vh + (ph_t - ph);
     g_opt_rows_y0 = rows_y0; g_opt_rows_vh = vh_t;
+    g_opt_page = (int)(vh_t / rowh) - 1; if (g_opt_page < 1) g_opt_page = 1;
     if (g_opt_center) {   // la liste vient de changer : la selection au milieu (bornee par la suite)
         g_opt_scroll = (float)g_opt_sel * rowh - (vh_t - rowh) * 0.5f;
         g_opt_center = 0;
@@ -15333,6 +15884,15 @@ static PaneNode *other_leaf(void) {
 
 // --- Arbre de la barre laterale : les dossiers sous les lecteurs (etat et listes : app/tree.c) ---
 static char g_sb_other_path[1024];   // Ctrl+clic : a ouvrir dans l'AUTRE panneau (differe, cf. render_frame)
+// Clic droit sur une entree de la barre : son menu s'ouvre APRES le dessin de la barre (il faut
+// la taille de la fenetre pour le placer). `tree` : -1 sans arbre, 0 replie, 1 deplie.
+static char g_sb_rc_path[1024];
+static int  g_sb_rc_tree = -1;
+static void sb_menu_request(const char *path, int tree) {
+    snprintf(g_sb_rc_path, sizeof(g_sb_rc_path), "%s", path);
+    g_sb_rc_tree = tree;
+    g_rclick = 0;
+}
 static int  g_sbt_reveal;            // on vient d'arriver dans un dossier : amener sa ligne a l'ecran
 static ULONGLONG g_sb_nav_quiet;     // navigation lancee D'UN CLIC dans la barre : elle ne defile pas
 #define SBT_CHEV_GAP (5.0f * g_dpi_scale)   // ecart chevron | icone
@@ -15376,6 +15936,31 @@ static int sbt_visible_kids(const char *path, int *slow) {
     return v;
 }
 // Chevron d'une branche ; rouet si sa premiere lecture traine.
+// Poubelle d'une ligne de la barre laterale (marque-page, etiquette, emplacement saisi), montree
+// au survol de la ligne. Design explorateur : la ligne survolee est un aplat d'accent, donc
+// blanc estompe puis blanc plein. Version web : le survol de ligne n'est qu'un voile -- un blanc
+// de plus ne s'y verrait pas (et disparait sur fond clair) ; gris au repos, puis ACCENT sur une
+// pastille d'accent doux quand c'est elle qu'on vise.
+static int sb_trash(const Theme *th, float x, float y, float rh, int on, Color white_t,
+                    float clx, float cly, float clw, float clh) {
+    int n = 0;
+    float bw = 18.0f * g_dpi_scale;
+    Color c;
+    if (g_web_ui) {
+        c = on ? th->accent : th->text_faint;
+        if (on) {
+            float ph = 22.0f * g_dpi_scale;
+            n += push_rect(&g_frame_arena, x - 2.0f * g_dpi_scale, y + (rh - ph) * 0.5f, bw + 4.0f * g_dpi_scale, ph,
+                           COL(th->accent_dim), 6.0f * g_dpi_scale, clx, cly, clw, clh);
+        }
+    } else {
+        c = on ? white_t : (Color){ 1.0f, 1.0f, 1.0f, 0.65f };   // sur fond bleu : blanc
+    }
+    n += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_TRASH, x, y, bw, rh, 13.0f * g_dpi_scale,
+                              COL(c), clx, cly, clw, clh);
+    return n;
+}
+
 static int sbt_chevron(const SbtCtx *k, float x, float y, float w, float h, int open, int slow, Color c) {
     if (slow) {
         g_dirty = 1;   // le rouet tourne
@@ -15386,13 +15971,18 @@ static int sbt_chevron(const SbtCtx *k, float x, float y, float w, float h, int 
                                 x, y, w, h, 10.0f * g_dpi_scale, COL(c), k->cx, k->cy, k->cw, k->ch);
 }
 // Clic sur une branche (ou un lecteur) : y aller ; Ctrl = dans l'autre panneau ; milieu = nouvel onglet.
-static void sbt_click(const char *path, int on_chev) {
+// Double-clic, comme dans l'Explorateur : le premier clic ouvre le dossier, le second deplie ou
+// replie sa branche (`can_toggle` : elle a des sous-dossiers). Le suivi du dossier ouvert ne
+// deplie que les PARENTS : il ne defait pas ce geste.
+static void sbt_click(const char *path, int on_chev, int can_toggle) {
+    if (g_rclick) { sb_menu_request(path, can_toggle ? (sbt_is_open(path) ? 1 : 0) : -1); return; }
     if (on_chev && (g_click || g_dblclick)) { sbt_toggle(path); settings_mark_dirty(); g_dirty = 1; }
     else if (g_click) {
         if (g_click_ctrl) snprintf(g_sb_other_path, sizeof(g_sb_other_path), "%s", path);
         else {
             snprintf(g_nav_path,    sizeof(g_nav_path),    "%s", path);
             snprintf(g_sb_sel_path, sizeof(g_sb_sel_path), "%s", path);
+            if (g_dblclick && can_toggle) { sbt_toggle(path); settings_mark_dirty(); g_dirty = 1; }
         }
     }
     if (g_mclick) { mclick_open_bg(P, path, 1); g_mclick = 0; }
@@ -15441,7 +16031,7 @@ static int sbt_row(const SbtCtx *k, const SbtKid *kd, const char *kp, int depth,
     if (hov && strcmp(shown, kd->name) != 0 && tooltip_hover(kp, k->sx + k->sw + 8.0f, sy, TT_BELOW))
         tooltip_row("", kp);   // nom abrege : en entier dans l'infobulle
     dnd_reg_rect(k->sx, sy, k->sw, rh, 1, kp);   // une branche = cible du glisser-deposer
-    if (hov) sbt_click(kp, has && g_mouse_x >= chx && g_mouse_x < chx + k->ind);
+    if (hov) sbt_click(kp, has && g_mouse_x >= chx && g_mouse_x < chx + k->ind, has);
     return cnt;
 }
 
@@ -15517,11 +16107,23 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // On ne neutralise donc le survol que si le curseur est REELLEMENT sur le menu -- sinon la
     // ligne cachee dessous s'allumerait a travers.
     int save_mx = g_mouse_x, save_my = g_mouse_y;
-    if (g_bcpop_open || g_cmd_open || g_opt_open || g_dnd_active || g_grepop_open ||
+    // "Aller a" aussi : modal, son clic ne doit pas etre pris au passage par le panneau dessous
+    // (un en-tete de section qu'on repliait restait ouvert).
+    if (g_bcpop_open || g_goto_open || g_cmd_open || g_opt_open || g_dnd_active || g_grepop_open ||
         (g_colpop_open && mouse_over_colmenu()) ||
         (g_lockpop_open && mouse_over_lockpop()) ||
         (g_histpop_open && mouse_over_histpop()) ||
-        (g_colrm_open && mouse_over_colrm())) { g_mouse_x = -10000; g_mouse_y = -10000; }
+        (g_colrm_open && mouse_over_colrm()) ||
+        (g_webnew_open && webui_new_over())) { g_mouse_x = -10000; g_mouse_y = -10000; }   // menu Nouveau (version web)
+    // Popup de taille d'affichage (bas-droite) : il deborde sur la colonne de la barre de
+    // defilement de la liste, qui prenait le clic destine a la boule du curseur ; et pendant qu'on
+    // la fait glisser, la liste dessous n'a pas a s'allumer au passage. Mais SEULS les panneaux
+    // sont dessous : la souris leur est cachee le temps de leur emission, puis rendue (cf. apres
+    // emit_node) -- le bloc du bas qui garde ce popup ouvert, et le popup lui-meme, doivent la voir.
+    int vp_hide = 0;
+    if (g_mouse_x != -10000 && (mouse_over_viewpop() || g_vslider_drag)) {
+        vp_hide = 1; g_mouse_x = -10000; g_mouse_y = -10000;
+    }
 
     // Creation d'entree demandee au clavier (Ctrl+Maj+N).
     if (g_new_request) { int d = g_new_request; g_new_request = 0; create_new_entry(d == 1); }
@@ -15578,12 +16180,35 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         g_col_nav_req = -1;
         navigate_to(cp);
     }
-    if (g_scope_rebuild) { g_scope_rebuild = 0; tfilter_rebuild(P); }
+    if (g_scope_rebuild) {   // le panneau dont une pastille a change (indice + 1)
+        int r = g_scope_rebuild - 1; g_scope_rebuild = 0;
+        if (r < MAX_TABS && g_tab_used[r]) tfilter_rebuild(&g_tabs[r]);
+    }
     if (g_hist_dismiss_req) { int d = g_hist_dismiss_req - 1; g_hist_dismiss_req = 0; undo_history_dismiss(d); }
     if (g_hist_clear_req) { g_hist_clear_req = 0; undo_history_clear(); }
 
     // Operation demandee au clavier (Ctrl+C/X/V, Suppr, F5) : meme chemin que le menu.
     if (g_op_request >= 0) { int op = g_op_request; g_op_request = -1; menu_action(op); }
+
+    // Boutons de la fiche de l'inspecteur (version web) : memes chemins que le clavier.
+    switch (inspector_take_request()) {
+        case INSP_REQ_OPEN: {   // = Entree sur l'element courant
+            int n = pane_disp_count(P);
+            if (P->selected < 0 || P->selected >= n) break;
+            if (P->disp_active) {
+                DispRow *dr = &P->disp[P->selected];
+                if (dr->is_header) break;
+                snprintf(g_tree_open_path, sizeof(g_tree_open_path), "%s", dr->path);
+                g_tree_open_is_dir = dr->is_dir;
+            } else {
+                g_nav_into = pane_filt(P)[P->selected];
+            }
+            break;
+        }
+        case INSP_REQ_COPYPATH: menu_action(ACT_COPYPATH); break;
+        case INSP_REQ_RENAME:   command_app_action(CMDA_RENAME); break;
+        default: break;
+    }
 
     // Copier/Deplacer vers l'AUTRE panneau (facon commander). Cible : le dernier autre
     // panneau focalise, sinon n'importe quelle autre feuille. Traite ICI (zone sure de
@@ -15771,9 +16396,12 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     if (g_menu_open && (g_click || g_dblclick) &&   // g_dblclick : le 2e clic d'un double-clic compte comme un clic normal
         !scroll_bar_at(&g_menu_sv, &SCROLL_CARD, (float)g_mouse_x, (float)g_mouse_y)) {
         int it = menu_hit(h);
+        int sb = (it < 0) ? menu_strip_hit() : -1;   // bouton de la barre d'icones
         // Sur un item -> activer. Sinon : on ferme SEULEMENT si le clic est hors du menu ;
         // un clic dans le menu hors-item (champ de recherche, marges) ne ferme pas.
-        int close = (it >= 0) ? menu_activate(it, w) : !mouse_over_menu() && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
+        int close = (it >= 0) ? menu_activate(it, w)
+                  : (sb >= 0) ? menu_strip_activate(sb)
+                  : !mouse_over_menu() && !mouse_over_hampop() && !g_bcpop_open && !g_goto_open;
         if (close) {
             g_menu_open = 0;
             shellmenu_free();   // libere l'IContextMenu du menu du fond qui se ferme
@@ -15877,12 +16505,12 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // (la boucle re-rend la frame suivante) ; animations OFF -> saut instantane.
     if (anim_approach(&g_sidebar_w_anim, g_sidebar_shown ? g_sidebar_w : 0.0f, 26.0f)) g_dirty = 1;
     float sbw = g_sidebar_w_anim * g_dpi_scale;
-    Box *sidebar = ui_push(&ui, sbw, (float)h - 10 - LEAF_TAB_H);
+    Box *sidebar = ui_push(&ui, sbw, (float)h - 10 - top_band_h());
     if (sbw > 0.5f) { box_color(sidebar, th->sidebar); sidebar->radius = 0; }   // dessine tant qu'il reste de la largeur (anim)
     ui_pop(&ui);
     sidebar->x       = 0;
     sidebar->w       = sbw;               // COLLEE A GAUCHE (0 si masquee)
-    sidebar->y       = LEAF_TAB_H;        // sous la barre d'onglets, qui touche le HAUT (frame custom)
+    sidebar->y       = top_band_h();      // sous la bande du haut (onglets, ou barre de la version web)
     sidebar->clip_x  = 0;
     sidebar->clip_w  = sidebar->w;
     sidebar->clip_y  = sidebar->y;        // le clip suit (sinon le bas du fond sidebar est coupe)
@@ -15891,11 +16519,12 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // --- Zone de contenu : COLLEE a la sidebar (plus de gap). La barre d'onglets du panneau
     // demarre AU-DESSUS de la sidebar (content_y = sidebar->y - LEAF_TAB_H). ---
     float content_x = sidebar->x + sidebar->w;        // colle (gap 0)
-    float content_y = sidebar->y - LEAF_TAB_H;        // barre d'onglets au-dessus de la sidebar
+    // Version web : les panneaux commencent SOUS la barre d'application, leurs onglets compris.
+    float content_y = g_web_ui ? webui_bar_h() : sidebar->y - LEAF_TAB_H;   // barre d'onglets au-dessus de la sidebar
     float content_w = (float)w - content_x;            // COLLEE A DROITE (bord droit au ras de la fenetre)
     // La zone de contenu descend jusqu'au bord bas (plus de bande sous les panneaux) ; le pied du
     // cluster est reserve a l'interieur via PANE_FOOTER.
-    float content_h = (float)h - 10.0f;
+    float content_h = (float)h - 10.0f - content_y;   // (version web : sous la barre d'application)
     g_content_left  = content_x;                       // pour autoriser le flare gauche du 1er onglet
 
     // L'INSPECTOR (s'il est ouvert) reserve sa tranche a droite ou en bas ; les panneaux
@@ -15903,6 +16532,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     if (inspector_is_open())
         inspector_split(&content_x, &content_y, &content_w, &content_h, LEAF_TAB_H);
     g_content_right = content_x + content_w;   // apres le split : les panneaux s'arretent la
+    g_panes_bottom  = content_y + content_h;
 
     layout_node(&ui, th, g_root, content_x, content_y, content_w, content_h, w, h);
 
@@ -15918,8 +16548,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // d'onglets (la barre garde sa propre ligne horizontale) et court jusqu'en bas.
     if (sidebar->w > 1.0f) {
         Color vsep = th->text_faint; vsep.a = 0.30f;
-        count += push_rect(&g_frame_arena, sidebar->x + sidebar->w - 1.0f, LEAF_TAB_H, 1.0f,
-                           (float)h - LEAF_TAB_H, COL(vsep), 0, 0, 0, (float)w, (float)h);
+        count += push_rect(&g_frame_arena, sidebar->x + sidebar->w - 1.0f, top_band_h(), 1.0f,
+                           (float)h - top_band_h(), COL(vsep), 0, 0, 0, (float)w, (float)h);
     }
 
     // Surlignage de la CIBLE du drag-and-drop : anneau accent autour du panneau vise, ou
@@ -16044,6 +16674,15 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         // applique par site selon l'etat de survol). Les icones en couleur restent colorees.
         Color sb_fill = th->accent;
         Color sb_edge = th->accent;
+        // VERSION WEB : lignes plus hautes, survol DISCRET (un voile, le texte garde sa couleur)
+        // au lieu du bleu plein -- la selection, elle, reste la teinte d'accent douce.
+        if (g_web_ui) {
+            row_h = g_font.line_height + 20.0f * g_dpi_scale;
+            Color hv = { th->sidebar.r + (th->text.r - th->sidebar.r) * 0.07f,
+                         th->sidebar.g + (th->text.g - th->sidebar.g) * 0.07f,
+                         th->sidebar.b + (th->text.b - th->sidebar.b) * 0.07f, 1.0f };
+            sb_fill = hv; sb_edge = hv; white_t = th->text;
+        }
         SbtCtx sbk = { th, sx, sw, sb_r, sx + 6.0f + sb_indent, 16.0f * g_dpi_scale, row_h, ic,
                        scx, scy, scw, sch, sb_fill, sb_edge, white_t };
 
@@ -16184,10 +16823,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                     font_emit_text(&g_small_arena, &g_menu_font,
                                    sb_label(blb, sizeof(blb), b->label, btx + ic + 6, sx + sw, SB_RES_WIDGET),
                                    btx + ic + 6, bly, COL(blc), scx, scy, scw, sch);
-                    if (rhov) {   // poubelle visible au survol de la ligne
-                        Color tcol = on_trash ? white_t : (Color){ 1.0f, 1.0f, 1.0f, 0.65f };   // sur fond bleu : blanc
-                        count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_TRASH, trx, sy, 18.0f * g_dpi_scale, row_h, 13.0f * g_dpi_scale, COL(tcol), scx, scy, scw, sch);
-                    }
+                    if (rhov)   // poubelle visible au survol de la ligne
+                        count += sb_trash(th, trx, sy, row_h, on_trash, white_t, scx, scy, scw, sch);
                     if (rhov && !b->is_thispc && !on_trash &&
                         tooltip_hover(b->path, sx + sw + 8.0f, sy, TT_BELOW)) {
                         tooltip_row("", b->path);
@@ -16318,11 +16955,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                         if (!last && !rhov)   // le compte cede la place a la corbeille au survol
                             font_emit_text(&g_small_arena, &g_menu_font, cnt, sx + sw - cw + 2.0f * g_dpi_scale, ly,
                                            COL(cntc), scx, scy, scw, sch);
-                        if (rhov && !last) {
-                            Color tcol = on_trash ? white_t : (Color){ 1.0f, 1.0f, 1.0f, 0.65f };
-                            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_TRASH, trx, sy, 18.0f * g_dpi_scale,
-                                        row_h, 13.0f * g_dpi_scale, COL(tcol), scx, scy, scw, sch);
-                        }
+                        if (rhov && !last)
+                            count += sb_trash(th, trx, sy, row_h, on_trash, white_t, scx, scy, scw, sch);
                         if (rhov && !on_trash && strcmp(shown, cfull) != 0 &&
                             tooltip_hover(cpath, sx + sw + 8.0f, sy, TT_BELOW))
                             tooltip_row("", cfull);   // nom abrege : en entier
@@ -16415,9 +17049,9 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 if (hdr_idx >= 0 && hdr_idx < 8 && g_sb_collapsed[hdr_idx]) continue;  // section repliee
                 if ((e->is_drive || e->is_device) && g_thispc_collapsed) continue;   // "Ce PC" replie -> lecteurs masques
 
-                // Les lecteurs sont un peu plus hauts : ils logent une fine barre de remplissage
-                // sous leur nom. L'icone et le nom restent dans le haut (row_h).
-                float rh = e->is_drive ? row_h + 10.0f : row_h;
+                // Un lecteur a la hauteur des autres lignes : sa jauge de remplissage a quitte la
+                // barre (elle l'encombrait ; "Ce PC" donne tailles et espace libre en detail).
+                float rh = row_h;
                 int hov = g_mouse_x >= sidebar->x && g_mouse_x < sb_r &&
                           g_mouse_y >= sy && g_mouse_y < sy + rh && !fc_hover_blocked();
                 if (hov) g_hover_link = 1;   // toute la barre est cliquable : curseur main
@@ -16449,15 +17083,19 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                                 sx + sw - 22.0f * g_dpi_scale, sy, 18.0f * g_dpi_scale, rh, 11.0f * g_dpi_scale, COL((hov && !selected) ? white_t : th->text_faint), scx, scy, scw, sch);
                 if (on_chevron && (g_click || g_dblclick))   // double-clic = 2 bascules (2 clics separes)
                     g_thispc_collapsed = !g_thispc_collapsed;
-                // LECTEUR : chevron a GAUCHE, dans le retrait sous "Ce PC" -- c'est la racine de
-                // son arbre de dossiers, comme dans le volet de l'Explorateur.
-                int dopen = e->is_drive ? sbt_is_open(e->path) : SBT_CLOSED;
+                // RACINE D'ARBRE : chevron a GAUCHE, dans le retrait -- comme dans le volet de
+                // l'Explorateur. Les lecteurs sous "Ce PC", et de meme les entrees du Reseau
+                // (partage, serveur, emplacement saisi) et du Cloud : chacune se deplie sur ses
+                // dossiers. Pas les appareils (adresse ::mtp:) ni la ligne d'ajout.
+                int troot = (e->is_drive || (e->is_share && !e->is_netadd) || hdr_idx == PLACES_SECT_CLOUD) &&
+                            !e->is_header && !e->is_thispc && e->path[0] && e->path[0] != ':';
+                int dopen = troot ? sbt_is_open(e->path) : SBT_CLOSED;
                 int dslow = 0, dvis = dopen ? sbt_visible_kids(e->path, &dslow) : -1;
-                int dhas  = e->is_drive && dvis != 0;
+                int dhas  = troot && dvis != 0;
                 float dchx = sx + 6.0f + sb_indent - sbk.ind - SBT_CHEV_GAP;
                 int on_dchev = dhas && hov && g_mouse_x >= dchx && g_mouse_x < dchx + sbk.ind;
                 if (dhas)
-                    count += sbt_chevron(&sbk, dchx, sy + (row_h - ic) * 0.5f + DRIVE_LINE_DROP, sbk.ind, ic,
+                    count += sbt_chevron(&sbk, dchx, sy + (row_h - ic) * 0.5f, sbk.ind, ic,
                                          dopen, dopen && dslow, (hov && !selected) ? white_t : sbt_chev_color(th));
                 // Poubelle sur les emplacements SAISIS : ils sont a nous, donc retirables.
                 // Les partages decouverts n'en ont pas -- les retirer n'aurait aucun sens,
@@ -16465,17 +17103,17 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 float nl_trx = sx + sw - 22.0f * g_dpi_scale;
                 int on_nltrash = hov && e->is_netloc &&
                                  g_mouse_x >= nl_trx && g_mouse_x < nl_trx + 18.0f * g_dpi_scale;
-                if (hov && e->is_netloc) {
-                    Color tcol = on_nltrash ? white_t : (Color){ 1.0f, 1.0f, 1.0f, 0.65f };
-                    count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_TRASH,
-                                nl_trx, sy, 18.0f * g_dpi_scale, row_h, 13.0f * g_dpi_scale, COL(tcol), scx, scy, scw, sch);
-                }
+                if (hov && e->is_netloc)
+                    count += sb_trash(th, nl_trx, sy, row_h, on_nltrash, white_t, scx, scy, scw, sch);
                 if (on_chevron && (g_click || g_dblclick)) { /* deja traite */ }
-                else if (hov && e->is_drive) sbt_click(e->path, on_dchev);
+                else if (hov && troot && !on_nltrash) sbt_click(e->path, on_dchev, dhas);
                 else if (hov && g_click && on_nltrash) {
                     netloc_remove(e->netloc_idx);
                     places_network_refresh(); settings_mark_dirty();
                     break;   // la liste vient de bouger : `pl` est perime, on refait une frame
+                }
+                else if (hov && g_rclick && !e->is_netadd && e->path[0]) {   // menu de l'entree
+                    sb_menu_request(e->path, -1);
                 }
                 else if (hov && g_click) {
                     snprintf(g_nav_path,    sizeof(g_nav_path),    "%s", e->path);
@@ -16483,11 +17121,11 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 }
                 {
                     int pexp = e->is_thispc ? (g_thispc_collapsed ? 0 : 1)
-                             : (e->is_drive && dhas) ? (dopen ? 1 : 0) : -1;
+                             : (troot && dhas) ? (dopen ? 1 : 0) : -1;
                     int pkf = sbk_row(sbk_key('P', e->path), sy, rh, e->is_drive ? 2 : 1, pexp);
                     if (pkf & SBK_TOGGLE) {
                         if (e->is_thispc)              g_thispc_collapsed = !g_thispc_collapsed;
-                        else if (e->is_drive && dhas) { sbt_toggle(e->path); settings_mark_dirty(); }
+                        else if (troot && dhas) { sbt_toggle(e->path); settings_mark_dirty(); }
                     }
                     if (pkf & SBK_OPEN) sbk_open_path(e->path);
                 }
@@ -16503,14 +17141,13 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 float tx = sx + 6.0f;
                 if (!e->is_thispc) tx += sb_indent;
                 float res_p = (e->is_thispc || e->is_share) ? SB_RES_WIDGET : SB_RES_NONE;
-                float iy = sy + (row_h - ic) * 0.5f + (e->is_drive ? DRIVE_LINE_DROP : 0.0f);
+                float iy = sy + (row_h - ic) * 0.5f;
                 if (e->is_thispc) {   // icone shell NATIVE de "Ce PC" (celle de l'Explorateur)
                     float tu0, tv0, tu1, tv1; icons_get_thispc(&tu0, &tv0, &tu1, &tv1);
                     if (tu1 > tu0) count += push_icon(&g_frame_arena, tx, iy, ic, tu0, tv0, tu1, tv1, scx, scy, scw, sch);
                 } else
                     count += push_icon(&g_frame_arena, tx, iy, ic, e->u0, e->v0, e->u1, e->v1, scx, scy, scw, sch);
-                float ly = sy + (row_h - g_menu_font.line_height) * 0.5f
-                              + (e->is_drive ? DRIVE_LINE_DROP : 0.0f);
+                float ly = sy + (row_h - g_menu_font.line_height) * 0.5f;
                 char plb[256];
                 const char *pshown = sb_label(plb, sizeof(plb), e->label, tx + ic + 6, sx + sw, res_p);
                 font_emit_text(&g_small_arena, &g_menu_font, pshown, tx + ic + 6, ly,
@@ -16521,39 +17158,19 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 if (hov && strcmp(pshown, e->label) != 0 &&
                     tooltip_hover(e->label, sx + sw + 8.0f, sy, TT_BELOW))
                     tooltip_row("", e->label);
-                // Lecteur : fine barre de remplissage sous le nom (bleue ; rouge si presque plein).
-                if (e->is_drive && e->fill >= 0.0f) {
-                    float dbx = tx + ic + 6.0f, dbh = 4.0f;
-                    float dby = (float)(int)(ly + g_menu_font.line_height + DRIVE_GAUGE_GAP + 0.5f);
-                    float dbw = (sx + sw - 10.0f) - dbx; if (dbw < 8.0f) dbw = 8.0f;
-                    float fw = dbw * e->fill; if (fw < 4.0f && e->fill > 0.0f) fw = 4.0f;
-                    // SURVOL : le fond passe au bleu FRANC. La barre remplie etant justement de
-                    // la couleur d'accent, elle s'y fond -- au point que seule la portion VIDE
-                    // restait visible, ce qui inversait la lecture. On glisse donc une capsule
-                    // BLANCHE dessous, debordant d'un pixel : la jauge garde ses couleurs et sa
-                    // geometrie, elle est simplement ceinturee de blanc. Un contour seul n'aurait
-                    // rien resolu -- le probleme n'est pas la limite, c'est le fond.
-                    // Debord d'UN pixel : la ceinture doit se lire sans peser. A 2 px elle
-                    // devenait un cadre, et c'est le cadre qu'on voyait au lieu de la jauge.
-                    if (hov)
-                        count += push_rect(&g_frame_arena, dbx - 1.0f, dby - 1.0f,
-                                           dbw + 2.0f, dbh + 2.0f, 1.0f, 1.0f, 1.0f, 0.95f,
-                                           (dbh + 2.0f) * 0.5f, scx, scy, scw, sch);
-
-                    // La jauge garde TOUJOURS ses couleurs : piste claire, barre d'accent -- et
-                    // rouge quand le disque est presque plein. C'est une information a part
-                    // entiere, qu'un passage au blanc effacerait.
-                    Color trk = th->text_faint; trk.a = 0.22f;
-                    count += push_rect(&g_frame_arena, dbx, dby, dbw, dbh, COL(trk), dbh * 0.5f, scx, scy, scw, sch);
-                    Color barc = (e->fill > 0.9f) ? (Color){ 0.85f, 0.30f, 0.25f, 1.0f } : th->accent;
-                    count += push_rect(&g_frame_arena, dbx, dby, fw, dbh, COL(barc), dbh * 0.5f, scx, scy, scw, sch);
-
-                }
                 sy += rh;
                 if (dopen) count += emit_sbtree(&sbk, e->path, 1, &sy);
             }
         }
         sb_sy_end = sy;   // bas atteint par le contenu (encore decale du defilement)
+        if (g_sb_rc_path[0]) {   // clic droit sur une entree : son menu, comme dans l'Explorateur
+            if (strcmp(g_sb_rc_path, THISPC_PATH) == 0)
+                menu_open_for_drive("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", 1, w, h);
+            else
+                menu_open_for_place(g_sb_rc_path, g_sb_rc_tree, w, h);
+            g_sb_rc_path[0] = 0;
+            g_dirty = 1;
+        }
         g_sbk_act = 0;    // geste vers une ligne qui n'existe plus : oublie
         // Cadre du focus clavier, PAR-DESSUS les lignes (leurs fonds le couvriraient).
         if (g_sb_kbd && g_sbk_fy > -0.5f) {
@@ -16588,7 +17205,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // Barre d'onglets AU-DESSUS de la sidebar : fond gris + ligne du bas, sur la zone a gauche
     // du panneau (au-dessus de la sidebar). Dessinee AVANT les panneaux pour que le flare gauche
     // du 1er onglet (qui deborde ici) passe par-dessus, et que la ligne se poursuive a gauche.
-    {
+    if (!g_web_ui) {   // version web : la barre laterale commence sous la barre d'application
         count += push_rect(&g_frame_arena, sidebar->x, content_y, content_x - sidebar->x, LEAF_TAB_H,
                            COL(titlebar_fill(th)), 0, 0, 0, (float)w, (float)h);
         Color bl = th->text_faint; bl.a = 0.30f;
@@ -16601,16 +17218,19 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // du header, et le filet qui souligne celui-ci s'arretait net au bord de l'inspecteur.
     if (inspector_is_open() && g_content_right < (float)w - 1.0f) {
         float bx2 = g_content_right, bw2 = (float)w - g_content_right;
-        count += push_rect(&g_frame_arena, bx2, 0.0f, bw2, LEAF_TAB_H,
-                           COL(titlebar_fill(th)), 0, 0, 0, (float)w, (float)h);
+        float t0 = webui_bar_h();   // sous la barre de la version web
+        count += push_rect(&g_frame_arena, bx2, t0, bw2, LEAF_TAB_H,   // (version web : le fond, sans filet)
+                           COL(g_web_ui ? th->base : titlebar_fill(th)), 0, 0, 0, (float)w, (float)h);
         Color bl2 = th->text_faint; bl2.a = 0.30f;
-        count += push_rect(&g_frame_arena, bx2, LEAF_TAB_H - 1.0f, bw2, 1.0f,
-                           COL(bl2), 0, 0, 0, (float)w, (float)h);
+        if (!g_web_ui)
+            count += push_rect(&g_frame_arena, bx2, t0 + LEAF_TAB_H - 1.0f, bw2, 1.0f,
+                               COL(bl2), 0, 0, 0, (float)w, (float)h);
     }
 
     // Contenu de l'arbre : panneaux (barre d'outils/lignes), separateurs, cadre focus,
     // boutons fermer.
     count += emit_node(th, g_root, w, h);
+    if (vp_hide) { g_mouse_x = save_mx; g_mouse_y = save_my; }   // panneaux finis : cf. vp_hide
 
     // Boutons fenetre du frame custom (reduire/agrandir/fermer), coin haut-droit, par-dessus
     // la barre d'onglets.
@@ -16623,10 +17243,16 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     //
     // Il est pose ICI plutot que dans la barre du fil d'Ariane parce que le journal est unique :
     // dans la barre d'un panneau, il apparaitrait en double des qu'on ouvre un second panneau.
+    if (g_web_ui) {   // barre d'application : entre la bascule de la barre laterale et l'historique
+        float x0 = sbbtn_tog_x() + SBBTN_W + 14.0f * g_dpi_scale;
+        float x1 = (float)w - WINBTN_CLUSTER - HISTBTN_W - HISTBTN_GAP - 10.0f * g_dpi_scale;
+        count += webui_draw_bar(th, w, h, x0, x1);
+        if (webui_bar_hit((float)g_mouse_x, (float)g_mouse_y)) g_hover_link = 1;
+    }
     {
         float bw = HISTBTN_W, bh = 26.0f * g_dpi_scale;
         float bx2 = (float)w - WINBTN_CLUSTER - bw - HISTBTN_GAP;
-        float by2 = (LEAF_TAB_H - bh) * 0.5f;
+        float by2 = (top_band_h() - bh) * 0.5f;
         int has = undo_history_count() > 0;
         int bhov = g_mouse_x >= (int)bx2 && g_mouse_x < (int)(bx2 + bw) &&
                    g_mouse_y >= (int)by2 && g_mouse_y < (int)(by2 + bh);
@@ -16655,6 +17281,14 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         if (bhov) g_hover_link = 1;
     }
 
+    // Bascule de design : "Version web" dans la rangee d'onglets de l'explorateur, juste a gauche
+    // de l'historique (la place est reservee par TOPRIGHT_RESERVE).
+    {
+        float sbh = 26.0f * g_dpi_scale;
+        float sx2 = (float)w - WINBTN_CLUSTER - HISTBTN_W - HISTBTN_GAP - HISTBTN_GAP - webui_switch_w();
+        count += webui_draw_switch(th, sx2, (LEAF_TAB_H - sbh) * 0.5f, sbh, w, h);
+        if (webui_switch_hit((float)g_mouse_x, (float)g_mouse_y)) g_hover_link = 1;
+    }
     count += emit_window_buttons(th, w, h);
     count += emit_sidebar_buttons(th, w, h);
 
@@ -16663,7 +17297,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     //      contenu (blanc) descend derriere ; la liste reserve PANE_FOOTER pour ne pas passer dessous.
     {
         const float sk = g_dpi_scale;                    // echelle de l'ecran : toute la barre la suit
-        const float CLH = 32.0f * sk;                          // hauteur de la barre (plus haute, moins ecrasee)
+        const float CLH = g_web_ui ? WEB_FOOT_H : 32.0f * sk;  // hauteur de la barre (plus haute, moins ecrasee)
         float cby = (float)h - CLH;                        // COLLEE au bord bas de l'ecran
         // Inspector ouvert : le cluster reste dans la zone des PANNEAUX (il ne passe pas
         // sous l'inspector) -- bord droit des panneaux si l'inspector est a droite, bord
@@ -16754,11 +17388,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         }
         float wf = ICN + GN + font_text_width(&g_font, nfs);
         float wl = ICN + GN + font_text_width(&g_font, nls);
-        float wo = ICN;
         float wv = ICN + GN + font_text_width(&g_font, vlbl);
         float wlk = ICN;                                                // cadenas (colle au mode de vue)
         float wp = font_text_width(&g_font, zs) + 2.0f * BPAD;          // bouton gris "0%" (plus large)
-        float group_w = wf + GG + wl + GG + wo + GG + wv + GG + wlk + GG + wp;   // TOUT dans un seul encadre
+        float group_w = wf + GG + wl + GG + wv + GG + wlk + GG + wp;   // TOUT dans un seul encadre
         // Panneau ETROIT (grande echelle, apercu ouvert) : des elements cedent leur place plutot
         // que de pousser le bloc hors du panneau, sur la barre laterale -- d'abord le groupe de
         // selection, puis le bouton du zoom. Les compteurs et les reglages de vue restent : ils
@@ -16850,19 +17483,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         count += font_emit_text(&g_frame_arena, &g_font, nls, cx + ICN + GN, sty,
                                 COL(th->text_dim), 0, cby, (float)w, CLH);
         cx += wl + GG;
-        // ordre dossiers/fichiers (clic -> cycle)
-        {
-            int ohov = g_mouse_x >= cx - 5 * sk && g_mouse_x < cx + ICN + 5 * sk &&
-                       g_mouse_y >= cby && g_mouse_y < cby + CLH;
-            if (ohov) {
-                count += push_rect(&g_frame_arena, cx - 5 * sk, cby + 4 * sk, ICN + 10 * sk, CLH - 8 * sk,
-                                   COL(th->hover), 6 * sk, 0, 0, (float)w, (float)h);
-                if (g_click || g_dblclick) { P->dir_order = (P->dir_order + 1) % 3; sort_current_view(P); }
-            }
-            count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_ORDER, cx, cby, ICN, CLH, 16.0f * sk,
-                                          COL(ohov ? th->text : th->text_dim), 0, cby, (float)w, CLH);
-            cx += wo + GG;
-        }
+        // (L'ordre dossiers/fichiers n'a plus de bouton : il suit la colonne triee, comme dans
+        // l'Explorateur -- cf. files_dir_order_for.)
         // Separateur vertical avant le mode d'affichage.
         { Color sp = th->text_faint; sp.a = 0.32f;
           count += push_rect(&g_frame_arena, cx - GG * 0.55f, cby + 8.0f * sk, 1.0f, CLH - 16.0f * sk, COL(sp), 0, 0, cby, (float)w, CLH); }
@@ -16941,77 +17563,19 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
         // BANDEAU DE PASTILLES : le portrait du dossier, la ou il n'y avait rien.
         //
-        // Il ESTOMPE au lieu de retirer. Masquer fait perdre les reperes : on sait qu'un dossier
-        // contient trente elements, le filtre en laisse quatre, et on ne reconnait plus l'endroit.
-        // Estomper garde la carte intacte et repond en plus a "il y a autre chose ici". Le
-        // masquage reste disponible d'un clic, pour les dossiers trop gros pour qu'estomper ait
-        // encore un sens.
+        // Une pastille allumee MASQUE ce qui n'est pas de sa categorie ; les comptes, eux,
+        // restent ceux du dossier entier (cf. scope_tally), pour qu'on sache ce qu'on a ecarte.
         if (!stat[0]) {
-            scope_tally(P);
-            float bx2 = content_x + 12.0f * sk, bh2 = 20.0f * g_dpi_scale;
-            float by2 = cby + (CLH - bh2) * 0.5f;
-            // Jamais sur le bloc de droite : a 62 % de la largeur au plus, et avant son bord gauche
-            // (un panneau etroit -- apercu ouvert -- le ramene bien en deca).
-            float lim = content_x + content_w * 0.62f;
-            if (lim > box_x - 8.0f * sk) lim = box_x - 8.0f * sk;
-            for (int i = 0; i < SPILLS_N; i++) {
-                if (P->cat_count[i] <= 0) continue;         // absente du dossier : absente de la barre
-                const char *lbl = tr(SPILLS[i].lbl);
-                char cnt[16]; snprintf(cnt, sizeof(cnt), "%d", P->cat_count[i]);
-                float lw2 = font_text_width(&g_menu_font, lbl);
-                float cw2 = font_text_width(&g_menu_font, cnt);
-                float pw2 = lw2 + cw2 + 22.0f * g_dpi_scale;
-                if (bx2 + pw2 > lim) break;
-                int on = (P->scope_cats & SPILLS[i].bit) != 0;
-                int hov2 = g_mouse_x >= (int)bx2 && g_mouse_x < (int)(bx2 + pw2) &&
-                           g_mouse_y >= (int)by2 && g_mouse_y < (int)(by2 + bh2);
-                Color fillc = on ? th->accent : (hov2 ? theme_hover_fill(th) : th->panel);
-                Color bordc = on ? th->accent : (Color){ th->text_faint.r, th->text_faint.g,
-                                                         th->text_faint.b, hov2 ? 0.70f : 0.40f };
-                count += push_rect(&g_frame_arena, bx2, by2, pw2, bh2, COL(bordc), bh2 * 0.5f,
-                                   content_x, cby, content_w, CLH);
-                count += push_rect(&g_frame_arena, bx2 + 1.0f, by2 + 1.0f, pw2 - 2.0f, bh2 - 2.0f,
-                                   COL(fillc), bh2 * 0.5f - 1.0f, content_x, cby, content_w, CLH);
-                Color lc2 = on ? (Color){ 1, 1, 1, 1 } : (hov2 ? th->text : th->text_dim);
-                Color cc2 = on ? (Color){ 1, 1, 1, 0.75f } : th->text_faint;
-                float ty2 = by2 + (bh2 - g_menu_font.line_height) * 0.5f;
-                // (petite police -> petite arene, rendue dans une autre passe : ces textes ne
-                //  comptent PAS dans count, qui denombre l'arene de frame.)
-                font_emit_text(&g_small_arena, &g_menu_font, lbl, bx2 + 10.0f * g_dpi_scale, ty2,
-                               COL(lc2), content_x, cby, content_w, CLH);
-                font_emit_text(&g_small_arena, &g_menu_font, cnt,
-                               bx2 + pw2 - cw2 - 9.0f * g_dpi_scale, ty2,
-                               COL(cc2), content_x, cby, content_w, CLH);
-                if (hov2) g_hover_link = 1;
-                if (hov2 && g_click) {
-                    // Clic = EXCLUSIF, Ctrl+clic = cumul -- meme geste que les pastilles des
-                    // panneaux de recherche. Recliquer la seule allumee eteint tout.
-                    if (g_click_ctrl) P->scope_cats ^= SPILLS[i].bit;
-                    else P->scope_cats = (P->scope_cats == SPILLS[i].bit) ? 0u : SPILLS[i].bit;
-                    if (g_scope_hide) g_scope_rebuild = 1;
-                    g_click = 0; g_dirty = 1;
-                }
-                bx2 += pw2 + 5.0f * g_dpi_scale;
-            }
-            // Le selecteur estomper/masquer n'apparait QUE quand une pastille est active : sans
-            // elle il n'aurait rien a modifier, et un reglage qui ne sert a rien encombre.
-            if (P->scope_cats) {
-                const char *ml = tr(g_scope_hide ? STR_SCOPE_HIDE : STR_SCOPE_DIM);
-                float mw = font_text_width(&g_menu_font, ml) + 16.0f * g_dpi_scale;
-                if (bx2 + mw <= lim) {
-                    int mh2 = g_mouse_x >= (int)bx2 && g_mouse_x < (int)(bx2 + mw) &&
-                              g_mouse_y >= (int)by2 && g_mouse_y < (int)(by2 + bh2);
-                    if (mh2) {
-                        count += push_rect(&g_frame_arena, bx2, by2, mw, bh2, COL(theme_hover_fill(th)),
-                                           4.0f * g_dpi_scale, content_x, cby, content_w, CLH);
-                        g_hover_link = 1;
-                    }
-                    font_emit_text(&g_small_arena, &g_menu_font, ml, bx2 + 8.0f * g_dpi_scale,
-                                   by2 + (bh2 - g_menu_font.line_height) * 0.5f,
-                                   COL(mh2 ? th->text : th->text_faint), content_x, cby, content_w, CLH);
-                    if (mh2 && g_click) { g_scope_hide = !g_scope_hide; g_scope_rebuild = 1;
-                                          g_click = 0; g_dirty = 1; settings_mark_dirty(); }
-                }
+            // (Version web : les pastilles vivent dans la rangee du titre de CHAQUE panneau.)
+            if (!g_web_ui) {
+                scope_tally(P);
+                float bx2 = content_x + 12.0f * sk, bh2 = 20.0f * g_dpi_scale;
+                float by2 = cby + (CLH - bh2) * 0.5f;
+                // Jamais sur le bloc de droite : a 62 % de la largeur au plus, et avant son bord
+                // gauche (un panneau etroit -- apercu ouvert -- le ramene bien en deca).
+                float lim = content_x + content_w * 0.62f;
+                if (lim > box_x - 8.0f * sk) lim = box_x - 8.0f * sk;
+                count += emit_scope_pills(th, P, bx2, by2, bh2, lim, 0, 1, content_x, cby, content_w, CLH, NULL);
             }
         }
         // Popup : COLLE TOUT A DROITE (bord droit aligne sur l'encadre) ; ouvre via Details OU "%".
@@ -17430,8 +17994,16 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // Popup "Aller a..." (Go To) : dessine dans g_small_arena/g_menu_font (meme taille que la
     // liste fichiers/dossiers) -> bande auto-comptee, on N'AJOUTE PAS a count. Apres la liste.
     draw_goto_popup(th, w, h);
+    {   // menu du bouton "Nouveau" de la version web
+        int pick;
+        webui_draw_new(th, w, h, &pick);
+        if (pick == 1) command_app_action(CMDA_NEW_FOLDER);
+        else if (pick == 2 && !P->search_mode && !(P->dir[0] == ':' && P->dir[1] == ':')) g_new_request = 2;
+        if (pick) g_dirty = 1;
+    }
     draw_cmd_popup(th, w, h);   // palette de commandes (meme bande/police)
     draw_options_popup(th, w, h);   // reglages persistants (hamburger -> Options, Ctrl+,)
+    ctxedit_draw(th, w, h);         // editeur du menu d'un element (meme bande que les Options)
     draw_tabmenu(th, w, h);         // menu contextuel des onglets (clic droit sur la bande)
     draw_colrm(th, w, h);           // menu du clic droit sur une collection de la barre
     draw_rdropmenu(th, w, h);       // menu du drag droit (Copier ici / Deplacer ici / Annuler)
@@ -18359,6 +18931,16 @@ static void render_frame(HWND hwnd) {
         const char *pd = g_path_req_dir;
         switch (pa) {
             case ACT_PATH_SUBFOLDERS:   g_search_toggle = g_active; break;
+            // Menu d'une entree de la barre laterale (pd = son chemin).
+            case ACT_SB_EXPAND:         sbt_toggle(pd); settings_mark_dirty(); break;
+            case ACT_SB_NEWTAB:         snprintf(g_goto_newtab, sizeof(g_goto_newtab), "%s", pd); g_dirty = 1; break;   // traite a la frame suivante
+            case ACT_SB_OTHER:          snprintf(g_sb_other_path, sizeof(g_sb_other_path), "%s", pd); g_dirty = 1; break;
+            case ACT_SB_COPYPATH: {     // entre guillemets, comme "Copier le chemin d'acces"
+                char q[1100];
+                snprintf(q, sizeof(q), "\"%s\"", pd);
+                fileops_copy_text(q, g_hwnd);
+                break;
+            }
             case ACT_PATH_INSPECTOR:    inspector_toggle(); break;
             // Les volets clonent le dossier du panneau FOCUS, soit la cible du popup.
             case ACT_PATH_SPLIT_RIGHT:  g_split_req = SPLIT_V; break;
@@ -18734,9 +19316,11 @@ static Popup g_popups[] = {
     { &g_grepop_open,     mouse_over_grepop,   grepop_close,        POPUP_MODAL },
     { &g_bm_confirm,      fc_over_bm_confirm,  fc_bm_confirm_close, POPUP_MODAL },
     { &g_sr_open,         saferename_over,     saferename_close_request, POPUP_MODAL },
+    { &g_cme_open,        ctxedit_over,        ctxedit_close_request,    POPUP_MODAL },
     { &g_fcp_open,        foldercmp_over,      foldercmp_click_outside,  POPUP_MODAL },
     { &g_zc_open,         zipops_card_over,    zipops_card_close,   POPUP_MODAL },
     { &g_cq_open,         copyui_conflict_over, copyui_conflict_close, POPUP_MODAL },
+    { &g_webnew_open,     webui_new_over,      NULL,                POPUP_SIMPLE },
 };
 
 static void fc_popups_register(void) {
@@ -18767,7 +19351,7 @@ static void fc_dpi_changed(void) { if (g_ready) dpi_rebuild_fonts(); }
 // redimensionnement du haut.
 static int fc_keep_client(HWND hwnd, int x, int y) {
     RECT rc; GetClientRect(hwnd, &rc);
-    return y < (int)LEAF_TAB_H && x >= rc.right - (int)WINBTN_CLUSTER;
+    return y < (int)top_band_h() && x >= rc.right - (int)WINBTN_CLUSTER;
 }
 
 // A chaque tour de boucle : sauvegarde differee, signes de vie du journal, perte de GPU simulee.
@@ -19135,6 +19719,7 @@ int main(int argc, char **argv) {
     BOOT_STEP("lecteurs (places)");
     g_frame_arena = arena_create(64 * 1024 * 1024);  // shapes de la frame (reserve, peu commite)
     g_small_arena = arena_create(32 * 1024 * 1024);  // shapes texte petite police (liste)
+    g_title_arena = arena_create(4 * 1024 * 1024);   // shapes des titres (version web)
     BOOT_STEP("arenes");
 
     InitializeCriticalSection(&g_mailbox_lock);

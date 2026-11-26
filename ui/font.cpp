@@ -98,6 +98,10 @@ int font_list_families(char out[][FONT_FAMILY_MAX], int cap) {
 }
 
 void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
+    font_init_ex(f, face_name, pixel_height, crisp, 0, 0);
+}
+
+void font_init_ex(Font *f, const char *face_name, int pixel_height, int crisp, int weight, int atlas) {
     memset(f, 0, sizeof(*f));
     for (int i = 0; i < 0x10000; i++) f->lookup[i] = -1;
     f->em_size = (float)pixel_height;
@@ -146,11 +150,12 @@ void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
     IDWriteFontFamily *family = NULL;
     coll->GetFontFamily(famIndex, &family);
     IDWriteFont *font = NULL;
-    // SEMILIGHT et non NORMAL : a taille egale, nos lettres portaient un trait de 2,8 px, trop
-    // epais : 2,1 suffit. Le gamma etant deja a son plancher (1.0), c'est la GRAISSE de la
-    // fonte qui restait a corriger -- pas sa taille, deja juste.
-    family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_SEMI_LIGHT, DWRITE_FONT_STRETCH_NORMAL,
-                                 DWRITE_FONT_STYLE_NORMAL, &font);
+    // SEMILIGHT et non NORMAL : en NORMAL, le trait des lettres mesurait 2,8 px pour 2,1 vises.
+    // Le gamma etant deja a son plancher (1.0), c'est la GRAISSE de la fonte qui restait a
+    // corriger -- pas sa taille, deja juste au pixel pres.
+    // (Une police de titres demande sa propre graisse : cf. font_init_ex.)
+    family->GetFirstMatchingFont(weight > 0 ? (DWRITE_FONT_WEIGHT)weight : DWRITE_FONT_WEIGHT_SEMI_LIGHT,
+                                 DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &font);
     IDWriteFontFace *face = NULL;
     font->CreateFontFace(&face);
     font->Release();
@@ -263,7 +268,7 @@ void font_init(Font *f, const char *face_name, int pixel_height, int crisp) {
     // Atlas GPU (texture BGRA remplie a la demande). Quatre canaux et non un : les emoji y
     // rangent leurs couleurs. Taille selon la police : a fort DPI les glyphes sont plus gros, on
     // double l'atlas pour garder la meme capacite (16 Mo en 2048x2048, 4 Mo en 1024x1024).
-    f->atlas_w = (pixel_height > 20) ? 2048 : 1024;
+    f->atlas_w = atlas > 0 ? atlas : (pixel_height > 20) ? 2048 : 1024;
     f->atlas_h = f->atlas_w;
     f->atlas_tex = renderer_texture_create(f->atlas_w, f->atlas_h, RTEX_BGRA);
 }

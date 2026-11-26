@@ -122,6 +122,10 @@ void font_set_cleartype(int on);
 // -> rendu accroche a la grille de pixels (GDI_CLASSIC), recommande pour le PETIT texte UI
 // (hampes nettes, pas "effacees") ; 0 -> rendu naturel/lisse (ideal a 14 px et plus).
 void font_init(Font *f, const char *face_name, int pixel_height, int crisp);
+// La meme, en choisissant la GRAISSE (poids DirectWrite : 600 = semi-gras ; 0 = celle du texte)
+// et le cote de l'ATLAS en pixels (0 = selon la taille). Pour une police de TITRES : peu de
+// glyphes a l'ecran, un petit atlas suffit -- s'il deborde, il se vide et se remplit a la demande.
+void font_init_ex(Font *f, const char *face_name, int pixel_height, int crisp, int weight, int atlas);
 
 // Libere tout ce que font_init a cree (objets DirectWrite + texture GL de l'atlas).
 // Permet de RE-CREER la police a une autre taille (changement de DPI) sans fuite.
