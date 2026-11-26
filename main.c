@@ -12176,7 +12176,8 @@ static float draw_keycap(Font *f, const char *s, float right, float cy, int on_a
 // "Marquer le d ssier"). Ligne choisie, sur la bande accent : un cyan clair, distinct du blanc
 // du reste du libelle sans se fondre dans le bleu.
 static Color hl_letters(const Theme *th, int focused) {
-    return focused ? (Color){ 0.56f, 0.89f, 1.0f, 1.0f } : theme_accent_text(th);
+    // (Sur une ligne allumee en accent DOUX, l'accent du theme reste lisible : pas d'inversion.)
+    return (focused && !th->lit_soft) ? (Color){ 0.56f, 0.89f, 1.0f, 1.0f } : theme_accent_text(th);
 }
 
 // Texte avec SURLIGNAGE : la premiere occurrence de `needle` (casse ET accents ignores,
@@ -13727,6 +13728,14 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     float pw = 860.0f * dpi; if (pw > (float)w - 80.0f) pw = (float)w - 80.0f;   // largeur du popup
     float py = 48.0f * dpi;
     float px = ((float)w - pw) * 0.5f;
+    // Version web (theme lit_soft) : la ligne courante en accent DOUX, son contenu garde ses
+    // couleurs ; survol = simple voile ; en-tetes sans bande ; fond de fenetre assombri et champ
+    // cercle d'accent, comme "Aller a".
+    const int web = g_web_ui, soft = th->lit_soft;
+    if (web) py = (float)h * 0.10f;
+    Color litfill = soft ? th->accent_dim : th->accent;
+    Color onlit   = soft ? th->accent : (Color){ 1, 1, 1, 1 };
+    Color onlit_d = soft ? th->text_dim : (Color){ 1, 1, 1, 0.80f };
 
     // ACCORDEON : pour chaque categorie, un en-tete pliable ; si depliee, ses commandes (2 lignes).
     // Filtre actif -> liste PLATE des commandes correspondantes (sans en-tetes).
@@ -13788,6 +13797,8 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     py += slide;
     g_cmd_rx = px; g_cmd_ry = py; g_cmd_rw = pw; g_cmd_rh = ph;
 
+    if (web)   // le reste de la fenetre passe au second plan
+        cnt += push_rect(&g_small_arena, 0, 0, (float)w, (float)h, 0.0f, 0.0f, 0.0f, 0.50f * ao, 0, 0, 0, (float)w, (float)h);
     cnt += push_card(&g_small_arena, th, &CARD_PALETTE, px, py, pw, ph, th->menu_bg, ao, 0, 0, (float)w, (float)h);
 
     float sx = px + pad, sy = py + pad, sw = pw - 2.0f * pad;
@@ -13811,6 +13822,11 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     }
     float fldw = clusterx - sx - 6.0f * dpi;
     ui_modal_field(sx, sy, fldw, searchh);      // -> I-beam au survol
+    if (web) {   // le champ en vrai champ : cadre arrondi a l'accent
+        float fr = 10.0f * dpi;
+        cnt += push_ring4(&g_small_arena, sx, sy, fldw, searchh, COL(goa(th->accent, ao)),
+                          fr, fr, fr, fr, 1.5f * dpi, px, py, pw, ph);
+    }
     cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, ICON_M_SEARCH, sx + 4.0f * dpi, sy, 24.0f * dpi, searchh, 15.0f * dpi, COL(goa(th->text_dim, ao)), sx, sy, fldw, searchh);
     float tx = sx + 32.0f * dpi;
     char pickph[192];
@@ -13823,7 +13839,7 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     }
     field_text(&g_small_arena, &g_menu_font, th, palette_field(&g_cmd_fld, g_cmd_query), g_cmd_query,
                prompt, tx, sy, sx + fldw - tx, searchh, FIELD_FOCUS, ao, sx, sy, fldw, searchh, &cnt);
-    { Color sl = th->text_faint; sl.a = 0.25f;
+    if (!web) { Color sl = th->text_faint; sl.a = 0.25f;
       cnt += push_rect(&g_small_arena, sx, sy + searchh, sw, 1.0f, COL(goa(sl, ao)), 0, px, py, pw, ph); }
 
     // Liste (accordeon, hauteurs variables -> defilement en PIXELS).
@@ -13841,7 +13857,7 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
     scroll_layout(&g_cmd_sv, &SCROLL_CARD, &g_cmd_scroll, px, listy, pw, listh, totalH);
     scroll_input(&g_cmd_sv, &SCROLL_CARD);   // glisser, clic sur la barre
 
-    float bx0 = px + 5.0f * dpi, bw0 = pw - 10.0f * dpi, brnd = 5.0f * dpi;
+    float bx0 = px + 5.0f * dpi, bw0 = pw - 10.0f * dpi, brnd = 5.0f * dpi * theme_round(th);
     if (g_cmd_sv.has_bar) bw0 -= scroll_gutter(&SCROLL_CARD);   // les lignes s'arretent AVANT la barre
     float y = listy - g_cmd_scroll;
     for (int k = 0; k < n; k++) {
@@ -13872,17 +13888,17 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
             if (r->is_header) {
                 int exp = g_cmd_expanded[r->cat];
                 if (focused) {
-                    cnt += push_rect(&g_small_arena, bx0, y + 1.0f, bw0, rh - 2.0f, COL(goa(th->accent, ao)), brnd, sx, listy, sw, listh);
+                    cnt += push_rect(&g_small_arena, bx0, y + 1.0f, bw0, rh - 2.0f, COL(goa(litfill, ao)), brnd, sx, listy, sw, listh);
                 } else if (hov) {   // survol : meme voile clair qu'une ligne de fichier
-                    Color he = th->accent; he.a = 1.0f;
+                    Color he = soft ? th->hover : th->accent; if (!soft) he.a = 1.0f;
                     cnt += push_rect(&g_small_arena, bx0, y + 1.0f, bw0, rh - 2.0f, COL(goa(he, ao)), brnd, sx, listy, sw, listh);
-                    cnt += push_rect(&g_small_arena, bx0 + 1.0f, y + 2.0f, bw0 - 2.0f, rh - 4.0f, COL(goa(theme_hover_fill(th), ao)), brnd - 1.0f, sx, listy, sw, listh);
-                } else {
+                    cnt += push_rect(&g_small_arena, bx0 + 1.0f, y + 2.0f, bw0 - 2.0f, rh - 4.0f, COL(goa(soft ? (Color){ 0, 0, 0, 0 } : theme_hover_fill(th), ao)), brnd - 1.0f, sx, listy, sw, listh);
+                } else if (!soft) {   // (version web : pas de bande au repos)
                     float a = 0.05f;
                     Color hb = { th->panel.r * (1 - a) + th->text.r * a, th->panel.g * (1 - a) + th->text.g * a, th->panel.b * (1 - a) + th->text.b * a, 1.0f };
                     cnt += push_rect(&g_small_arena, bx0, y + 1.0f, bw0, rh - 2.0f, COL(goa(hb, ao)), brnd, sx, listy, sw, listh);
                 }
-                Color hc = focused ? goa((Color){ 1, 1, 1, 1 }, ao) : goa(th->text_dim, ao);
+                Color hc = focused ? goa(onlit, ao) : goa(th->text_dim, ao);
                 float chx = px + 12.0f * dpi;
                 cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, exp ? ICON_CHEVRON_DOWN : ICON_CHEVRON_RIGHT, chx, y, 14.0f * dpi, rh, 11.0f * dpi, COL(hc), px, cly, pw, clh);
                 cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, g_cmdcats[r->cat].icon, chx + 18.0f * dpi, y, ic, rh, ic, COL(hc), px, cly, pw, clh);
@@ -13892,11 +13908,11 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
                 // "Ajouter une combinaison..." ; pendant un choix, "Aucune commande".
                 int bk = (r->cmd >= -MOUSEBIND_MAX) ? -1 - r->cmd : -1;
                 if (bk >= g_mousebind_n) bk = -1;   // ligne retiree a l'instant (clic plus haut)
-                if (focused) cnt += push_rect(&g_small_arena, bx0, y + 1.0f, bw0, rh - 2.0f, COL(goa(th->accent, ao)), brnd, sx, listy, sw, listh);
+                if (focused) cnt += push_rect(&g_small_arena, bx0, y + 1.0f, bw0, rh - 2.0f, COL(goa(litfill, ao)), brnd, sx, listy, sw, listh);
                 else if (hov) {
-                    Color he = th->accent; he.a = 1.0f;
+                    Color he = soft ? th->hover : th->accent; if (!soft) he.a = 1.0f;
                     cnt += push_rect(&g_small_arena, bx0, y + 1.0f, bw0, rh - 2.0f, COL(goa(he, ao)), brnd, sx, listy, sw, listh);
-                    cnt += push_rect(&g_small_arena, bx0 + 1.0f, y + 2.0f, bw0 - 2.0f, rh - 4.0f, COL(goa(theme_hover_fill(th), ao)), brnd - 1.0f, sx, listy, sw, listh);
+                    cnt += push_rect(&g_small_arena, bx0 + 1.0f, y + 2.0f, bw0 - 2.0f, rh - 4.0f, COL(goa(soft ? (Color){ 0, 0, 0, 0 } : theme_hover_fill(th), ao)), brnd - 1.0f, sx, listy, sw, listh);
                 }
                 char title[96], pill[96];
                 const char *desc = "";
@@ -13914,8 +13930,8 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
                     desc = tr(capture ? STR_MOUSE_PRESS : STR_MOUSE_ADD_DESC);
                     if (capture) snprintf(pill, sizeof(pill), "\xE2\x80\xA6");
                 } else snprintf(title, sizeof(title), "%s", tr(STR_MOUSE_NONE));
-                Color tt = goa(focused ? (Color){ 1, 1, 1, 1 } : th->text, ao);
-                Color dd = goa(focused ? (Color){ 1, 1, 1, 0.80f } : th->text_faint, ao);
+                Color tt = goa(focused ? onlit : th->text, ao);
+                Color dd = goa(focused ? onlit_d : th->text_faint, ao);
                 float ix = px + 30.0f * dpi;
                 if (g_cmd_dense || !desc[0]) {   // sans description (aucune commande) : titre centre
                     cnt += font_emit_text(&g_small_arena, &g_menu_font, (g_cmd_dense && capture) ? desc : title, ix, y + (rh - lh) * 0.5f, COL(tt), px, cly, pw, clh);
@@ -13929,9 +13945,9 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
                     Color kb, kf, kt;
                     if (capture) { kb = goa(th->accent, ao); kf = kb; kt = goa((Color){ 1, 1, 1, 1 }, ao); }
                     else {
-                        kb = focused ? goa((Color){ 1, 1, 1, 0.85f }, ao) : (Color){ th->text_faint.r, th->text_faint.g, th->text_faint.b, 0.55f * ao };
-                        kf = focused ? goa(th->accent, ao) : goa(th->panel, ao);
-                        kt = focused ? goa((Color){ 1, 1, 1, 1 }, ao) : goa(th->text_dim, ao);
+                        kb = (focused && !soft) ? goa((Color){ 1, 1, 1, 0.85f }, ao) : (Color){ th->text_faint.r, th->text_faint.g, th->text_faint.b, 0.55f * ao };
+                        kf = (focused && !soft) ? goa(th->accent, ao) : goa(th->panel, ao);
+                        kt = (focused && !soft) ? goa((Color){ 1, 1, 1, 1 }, ao) : goa(th->text_dim, ao);
                     }
                     cnt += push_rect(&g_small_arena, kx, ky, kw, kh, COL(kb), 4.0f, px, cly, pw, clh);
                     cnt += push_rect(&g_small_arena, kx + 1.0f, ky + 1.0f, kw - 2.0f, kh - 2.0f, COL(kf), 3.0f, px, cly, pw, clh);
@@ -13944,8 +13960,8 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
                         mix0 = rx2; mix1 = rx2 + rs; miy0 = ry2; miy1 = ry2 + rs;
                         int rhov2 = g_mouse_x >= (int)rx2 && g_mouse_x < (int)(rx2 + rs) &&
                                     g_mouse_y >= (int)ry2 && g_mouse_y < (int)(ry2 + rs);
-                        Color rc2 = rhov2 ? (focused ? (Color){ 1, 1, 1, 1 } : th->text)
-                                          : (focused ? (Color){ 1, 1, 1, 0.75f } : th->text_dim);
+                        Color rc2 = rhov2 ? (focused && !soft ? (Color){ 1, 1, 1, 1 } : th->text)
+                                          : (focused && !soft ? (Color){ 1, 1, 1, 0.75f } : th->text_dim);
                         if (mic == 1)
                             cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, 0xE7A7 /* Undo */,
                                         rx2, ry2, rs, rs, 13.0f * dpi, COL(goa(rc2, ao)), px, cly, pw, clh);
@@ -13968,14 +13984,14 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
                         sc = scbuf[0] ? scbuf : "+";
                     }
                 }
-                if (focused) cnt += push_rect(&g_small_arena, bx0, y + 1.0f, bw0, rh - 2.0f, COL(goa(th->accent, ao)), brnd, sx, listy, sw, listh);
+                if (focused) cnt += push_rect(&g_small_arena, bx0, y + 1.0f, bw0, rh - 2.0f, COL(goa(litfill, ao)), brnd, sx, listy, sw, listh);
                 else if (hov) {   // survol : voile #99DEF8 + contour accent (comme un fichier)
-                    Color he = th->accent; he.a = 1.0f;
+                    Color he = soft ? th->hover : th->accent; if (!soft) he.a = 1.0f;
                     cnt += push_rect(&g_small_arena, bx0, y + 1.0f, bw0, rh - 2.0f, COL(goa(he, ao)), brnd, sx, listy, sw, listh);
-                    cnt += push_rect(&g_small_arena, bx0 + 1.0f, y + 2.0f, bw0 - 2.0f, rh - 4.0f, COL(goa(theme_hover_fill(th), ao)), brnd - 1.0f, sx, listy, sw, listh);
+                    cnt += push_rect(&g_small_arena, bx0 + 1.0f, y + 2.0f, bw0 - 2.0f, rh - 4.0f, COL(goa(soft ? (Color){ 0, 0, 0, 0 } : theme_hover_fill(th), ao)), brnd - 1.0f, sx, listy, sw, listh);
                 }
-                Color tt = goa(focused ? (Color){ 1, 1, 1, 1 } : th->text, ao);
-                Color dd = goa(focused ? (Color){ 1, 1, 1, 0.80f } : th->text_faint, ao);
+                Color tt = goa(focused ? onlit : th->text, ao);
+                Color dd = goa(focused ? onlit_d : th->text_faint, ao);
                 // Lettres tapees en couleur (titre et description), comme dans "Aller a" : on voit
                 // pourquoi une commande est sortie, surtout quand c'est sa description qui repond.
                 Color hlc = goa(hl_letters(th, focused), ao);
@@ -14002,9 +14018,9 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
                     if (capturing)     { kb = goa(th->accent, ao); kf = goa(th->accent, ao); kt = goa((Color){ 1, 1, 1, 1 }, ao); }
                     else if (conflict) { kb = goa(red, ao);        kf = goa(red, ao);        kt = goa((Color){ 1, 1, 1, 1 }, ao); }
                     else {
-                        kb = focused ? goa((Color){ 1, 1, 1, 0.85f }, ao) : (Color){ th->text_faint.r, th->text_faint.g, th->text_faint.b, 0.55f * ao };
-                        kf = focused ? goa(th->accent, ao) : goa(th->panel, ao);   // focus : interieur = l'accent de la bande
-                        kt = focused ? goa((Color){ 1, 1, 1, 1 }, ao) : goa(th->text_dim, ao);
+                        kb = (focused && !soft) ? goa((Color){ 1, 1, 1, 0.85f }, ao) : (Color){ th->text_faint.r, th->text_faint.g, th->text_faint.b, 0.55f * ao };
+                        kf = (focused && !soft) ? goa(th->accent, ao) : goa(th->panel, ao);   // focus : interieur = l'accent de la bande
+                        kt = (focused && !soft) ? goa((Color){ 1, 1, 1, 1 }, ao) : goa(th->text_dim, ao);
                     }
                     cnt += push_rect(&g_small_arena, kx, ky, kw, kh, COL(kb), 4.0f, px, cly, pw, clh);
                     cnt += push_rect(&g_small_arena, kx + 1.0f, ky + 1.0f, kw - 2.0f, kh - 2.0f, COL(kf), 3.0f, px, cly, pw, clh);
@@ -14026,8 +14042,8 @@ static int draw_cmd_popup(const Theme *th, int w, int h) {
                             rvx0 = rx2; rvx1 = rx2 + rs; rvy0 = ry2; rvy1 = ry2 + rs;
                             int rhov2 = g_mouse_x >= (int)rx2 && g_mouse_x < (int)(rx2 + rs) &&
                                         g_mouse_y >= (int)ry2 && g_mouse_y < (int)(ry2 + rs);
-                            Color rc2 = rhov2 ? (focused ? (Color){ 1, 1, 1, 1 } : th->text)
-                                              : (focused ? (Color){ 1, 1, 1, 0.75f } : th->text_dim);
+                            Color rc2 = rhov2 ? (focused && !soft ? (Color){ 1, 1, 1, 1 } : th->text)
+                                              : (focused && !soft ? (Color){ 1, 1, 1, 0.75f } : th->text_dim);
                             cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, 0xE7A7 /* Undo */,
                                         rx2, ry2, rs, rs, 13.0f * dpi, COL(goa(rc2, ao)), px, cly, pw, clh);
                         }
@@ -14404,7 +14420,7 @@ static void opt_stepper_value(int id, char *out, int cap) {
 static const char *opt_pill_value(int id, const Theme *th) {
     if (opt_enum_var(id)) return opt_enum_label(id, *opt_enum_var(id));
     switch (id) {
-        case OPT_THEME: return th->name;
+        case OPT_THEME: (void)th; return g_themes[g_theme_idx].name;   // le CHOIX, pas la palette web qui le remplace
         case OPT_LANG:  return i18n_lang_name(i18n_get_lang());
         case OPT_FONT:  return g_font_name[0] ? g_font_name : "Segoe UI";
         case OPT_SCHEME_LIGHT:
@@ -14798,7 +14814,10 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     if (g_opt_sel >= g_opt_vn) g_opt_sel = g_opt_vn > 0 ? g_opt_vn - 1 : 0;
 
     // Compact : plus de description, la ligne se resserre sur son seul libelle.
-    float rowh = g_opt_dense ? (lh + 20.0f * dpi) : 52.0f * dpi;
+    // Version web : des lignes plus hautes, la ligne courante en accent DOUX (pas un contour), un
+    // voile au survol, ni filets entre les lignes ; fond assombri et champ cercle d'accent.
+    const int web = g_web_ui;
+    float rowh = g_opt_dense ? (lh + (web ? 26.0f : 20.0f) * dpi) : (web ? 60.0f : 52.0f) * dpi;
     float pad = UI_PAD_CARD * dpi, footh = lh + 14.0f * dpi;
     float pw = 640.0f * dpi; if (pw > (float)w - 80.0f) pw = (float)w - 80.0f;
     float content_h = (float)g_opt_vn * rowh;              // hauteur totale des lignes RETENUES
@@ -14828,6 +14847,8 @@ static void draw_options_popup(const Theme *th, int w, int h) {
     py += slide;
     g_opt_rx = px; g_opt_ry = py; g_opt_rw = pw; g_opt_rh = ph;
 
+    if (web)   // le reste de la fenetre passe au second plan
+        push_rect(&g_small_arena, 0, 0, (float)w, (float)h, 0.0f, 0.0f, 0.0f, 0.50f * ao, 0, 0, 0, (float)w, (float)h);
     push_card(&g_small_arena, th, &CARD_PALETTE, px, py, pw, ph, th->menu_bg, ao, 0, 0, (float)w, (float)h);
 
     // --- Barre du haut : loupe + champ + boutons (densite, fermer) -------------------------
@@ -14851,6 +14872,11 @@ static void draw_options_popup(const Theme *th, int w, int h) {
 
         float fldw = clusterx - sx2 - 6.0f * dpi;
         ui_modal_field(sx2, sy2, fldw, fieldh);   // -> I-beam au survol
+        if (web) {   // le champ en vrai champ : cadre arrondi a l'accent
+            float fr = 10.0f * dpi;
+            push_ring4(&g_small_arena, sx2, sy2, fldw, fieldh, COL(goa(th->accent, ao)),
+                       fr, fr, fr, fr, 1.5f * dpi, px, py, pw, ph);
+        }
         font_emit_icon_sized(&g_small_arena, f, ICON_M_SEARCH, sx2 + 4.0f * dpi, sy2,
                              24.0f * dpi, fieldh, 15.0f * dpi, COL(goa(th->text_dim, ao)),
                              sx2, sy2, fldw, fieldh);
@@ -14858,7 +14884,7 @@ static void draw_options_popup(const Theme *th, int w, int h) {
         field_text(&g_small_arena, f, th, palette_field(&g_opt_fld, g_opt_search), g_opt_search,
                    tr(STR_OPT_SEARCH), tx2, sy2, sx2 + fldw - tx2, fieldh, FIELD_FOCUS, ao,
                    sx2, sy2, fldw, fieldh, NULL);
-        { Color sl = th->text_faint; sl.a = 0.25f;
+        if (!web) { Color sl = th->text_faint; sl.a = 0.25f;
           push_rect(&g_small_arena, sx2, sy2 + fieldh, sw2, 1.0f, COL(goa(sl, ao)), 0,
                     px, py, pw, ph); }
     }
@@ -14909,14 +14935,21 @@ static void draw_options_popup(const Theme *th, int w, int h) {
 
         // Survol et focus clavier : le MEME contour accent d'un pixel, sans voile -- il apparait
         // d'un coup sous la souris, et la ligne focalisee garde le sien pendant ce temps.
-        if (focused || (hov && !rdis)) {
+        if (web) {
+            if (focused || (hov && !rdis)) {
+                Color fc = focused ? th->accent_dim : th->hover;
+                float rr = 12.0f * dpi;
+                push_rect(&g_small_arena, px + 6.0f * dpi, y + 2.0f, pw - 12.0f * dpi - sbw, rowh - 4.0f,
+                          COL(goa(fc, ao)), rr, cx, cyv, cw, chv);
+            }
+        } else if (focused || (hov && !rdis)) {
             Color oc = th->accent;
             push_ring4(&g_small_arena, px + 5.0f * dpi, y + 2.0f, pw - 10.0f * dpi - sbw, rowh - 4.0f,
                        oc.r, oc.g, oc.b, ao, 4.0f * dpi, 4.0f * dpi, 4.0f * dpi, 4.0f * dpi, 1.0f,
                        cx, cyv, cw, chv);
         }
         // Fin separateur sous chaque ligne (sauf la derniere).
-        if (i < OPT_N - 1) {
+        if (!web && i < OPT_N - 1) {
             Color sl = th->text_faint; sl.a = 0.18f;
             push_rect(&g_small_arena, px + 12.0f * dpi, y + rowh - 1.0f, pw - 24.0f * dpi - sbw, 1.0f,
                       COL(goa(sl, ao)), 0, cx, cyv, cw, chv);

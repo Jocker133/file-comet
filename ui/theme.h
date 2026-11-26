@@ -40,7 +40,17 @@ typedef struct Theme {
     Color text_faint;  // texte tres attenue (taille)
     Color dir;         // nom de dossier
     Color file;        // nom de fichier
+    // --- FORME des surfaces (laisses a zero : la forme de base du kit) ---
+    // Un theme peut changer la silhouette des popups en plus de leurs couleurs : c'est ce qui
+    // fait passer tout le kit (cartes, boutons, menus) d'un design a l'autre sans toucher aux
+    // sites de dessin.
+    float round;       // multiplicateur des arrondis (cartes, boutons, lignes de menu) ; 0 = 1
+    Color card_edge;   // bordure des cartes, opaque ; alpha 0 = text_faint a l'opacite du niveau
+    int   lit_soft;    // ligne de menu allumee : accent DOUX + contenu accent (0 : accent plein + blanc)
 } Theme;
+
+// Multiplicateur d'arrondi effectif du theme (cf. Theme.round).
+static inline float theme_round(const Theme *th) { return th->round > 0.0f ? th->round : 1.0f; }
 
 extern const Theme g_themes[];
 extern const int   g_theme_count;

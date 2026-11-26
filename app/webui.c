@@ -39,6 +39,9 @@ static const Theme s_web[2] = {
         .text_faint = { 0.541f, 0.576f, 0.639f, 1.0f },   // #8A93A3
         .dir        = { 0.078f, 0.094f, 0.141f, 1.0f },
         .file       = { 0.078f, 0.094f, 0.141f, 1.0f },
+        .round      = 1.75f,                              // coins nettement plus ronds
+        .card_edge  = { 0.890f, 0.902f, 0.925f, 1.0f },   // #E3E6EC, le filet des cartes
+        .lit_soft   = 1,
     },
     {
         .name = "Web",
@@ -58,6 +61,9 @@ static const Theme s_web[2] = {
         .text_faint = { 0.420f, 0.451f, 0.522f, 1.0f },   // #6B7385
         .dir        = { 0.906f, 0.914f, 0.933f, 1.0f },
         .file       = { 0.906f, 0.914f, 0.933f, 1.0f },
+        .round      = 1.75f,
+        .card_edge  = { 0.188f, 0.208f, 0.255f, 1.0f },   // #303541, un cran au-dessus des filets
+        .lit_soft   = 1,
     },
 };
 

@@ -31,12 +31,14 @@ const CardStyle CARD_MENU    = { 8.0f, 3, { { 5.0f, 20.0f, 0.85f }, { 3.0f, 10.0
 int push_card(Arena *a, const Theme *th, const CardStyle *st,
               float x, float y, float w, float h, Color bg, float opacity,
               float cx, float cy, float cw, float ch) {
-    float s = g_dpi_scale, r = st->radius * s;
+    float s = g_dpi_scale, r = st->radius * s * theme_round(th);
     int n = 0;
     for (int i = 0; i < st->nshadow && i < 3; i++)
         n += push_shadow(a, x, y + st->shadow[i].dy * s, w, h, r, st->shadow[i].blur * s,
                          st->shadow[i].alpha * opacity, cx, cy, cw, ch);
-    Color edge = th->text_faint; edge.a = st->border_alpha * opacity;
+    Color edge = th->text_faint; edge.a = st->border_alpha;
+    if (th->card_edge.a > 0.0f) edge = th->card_edge;   // bordure propre au theme (nette, opaque)
+    edge.a *= opacity;
     n += push_rect(a, x, y, w, h, COL(edge), r, cx, cy, cw, ch);
     // Fond en retrait d'UN pixel physique, rayon diminue d'autant : les deux arrondis restent
     // concentriques, la bordure garde la meme epaisseur dans les coins.
@@ -144,7 +146,7 @@ int button_frame(Arena *a, const Theme *th, const ButtonStyle *st,
             if (!hov) fill.a = 0.16f;
         }
         fill.a *= opacity;
-        n += push_rect(a, x, y, w, h, COL(fill), st->radius * s, clx, cly, clw, clh);
+        n += push_rect(a, x, y, w, h, COL(fill), st->radius * s * theme_round(th), clx, cly, clw, clh);
     } else if (active || hov) {
         Color fill = active                            ? theme_hover_fill(th)
                    : (st->hover == BTN_HOVER_ACCENT)   ? theme_hover_fill(th)
@@ -152,7 +154,7 @@ int button_frame(Arena *a, const Theme *th, const ButtonStyle *st,
                    : (Color){ 0.85f, 0.30f, 0.25f, 0.85f };
         fill.a *= opacity;
         float ix = st->inset_x * s, iy = st->inset_y * s;
-        n += push_rect(a, x + ix, y + iy, w - 2.0f * ix, h - 2.0f * iy, COL(fill), st->radius * s,
+        n += push_rect(a, x + ix, y + iy, w - 2.0f * ix, h - 2.0f * iy, COL(fill), st->radius * s * theme_round(th),
                        clx, cly, clw, clh);
     }
     if (content) {
@@ -169,7 +171,7 @@ int button_frame(Arena *a, const Theme *th, const ButtonStyle *st,
         c.a *= opacity;
         *content = c;
     }
-    if (focused) n += focus_ring(a, th, x, y, w, h, st->radius, clx, cly, clw, clh);
+    if (focused) n += focus_ring(a, th, x, y, w, h, st->radius * theme_round(th), clx, cly, clw, clh);
     if (cnt) *cnt += n;
     // Le 2e clic d'un double-clic compte comme un clic : un bouton ne connait pas le double-clic.
     // Entree / Espace sur le bouton qui a le focus valent un clic.
@@ -217,8 +219,10 @@ int button_text(Arena *a, Font *f, const Theme *th, const ButtonStyle *st,
 void button_group(Arena *a, const Theme *th, float x, float y, float w, float h,
                   float clx, float cly, float clw, float clh, int *cnt) {
     Color edge = th->text_faint; edge.a = 0.55f;   // vise un gris ~#C6C6C7 sur fond clair
-    int n = push_rect(a, x, y, w, h, COL(edge), 6.0f, clx, cly, clw, clh);
-    n += push_rect(a, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, COL(th->panel), 5.0f, clx, cly, clw, clh);
+    if (th->card_edge.a > 0.0f) edge = th->card_edge;
+    float r = 6.0f * theme_round(th);
+    int n = push_rect(a, x, y, w, h, COL(edge), r, clx, cly, clw, clh);
+    n += push_rect(a, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, COL(th->panel), r - 1.0f, clx, cly, clw, clh);
     if (cnt) *cnt += n;
 }
 
@@ -230,14 +234,15 @@ Color menu_row(Arena *a, const Theme *th, float x, float w, float y, float h, in
     float s = g_dpi_scale;
     int n = 0;
     if (!(flags & MENU_DISABLED) && (flags & (MENU_LIT | MENU_SOFT))) {
-        Color fill = (flags & MENU_LIT) ? th->accent : theme_hover_fill(th);
+        Color fill = (flags & MENU_LIT) ? (th->lit_soft ? th->accent_dim : th->accent)
+                   : th->lit_soft ? th->hover : theme_hover_fill(th);
         fill.a *= opacity;
         n += push_rect(a, x + UI_MENU_SEL_X * s, y + 1.0f * s, w - 2.0f * UI_MENU_SEL_X * s,
-                       h - 2.0f * s, COL(fill), UI_MENU_SEL_R * s, clx, cly, clw, clh);
+                       h - 2.0f * s, COL(fill), UI_MENU_SEL_R * s * theme_round(th), clx, cly, clw, clh);
     }
     if (cnt) *cnt += n;
     Color c = (flags & MENU_DISABLED) ? th->text_faint
-            : (flags & MENU_LIT)      ? (Color){ 1.0f, 1.0f, 1.0f, 1.0f }
+            : (flags & MENU_LIT)      ? (th->lit_soft ? th->accent : (Color){ 1.0f, 1.0f, 1.0f, 1.0f })
             :                           th->text;
     c.a *= opacity;
     return c;
@@ -428,7 +433,9 @@ int stepper_box(Arena *a, Font *f, const Theme *th, float x, float y, const char
     }
     if (!hot) over = -1;
     Color bd = ctl_mix(bg, th->text, CTL_BORDER), base = ctl_mix(bg, th->text, CTL_FILL);
-    int n = push_rect(a, x, y, w, h, bd.r, bd.g, bd.b, opacity, 5.0f * s, clx, cly, clw, clh);
+    float rr = theme_round(th), ri = 4.0f * s * rr;   // arrondis : ceux du theme
+    if (ri > h * 0.5f - 1.0f) ri = h * 0.5f - 1.0f;
+    int n = push_rect(a, x, y, w, h, bd.r, bd.g, bd.b, opacity, ri + 1.0f, clx, cly, clw, clh);
     for (int i = 0; i < 2; i++) {
         // anim[2i] = survol, anim[2i+1] = appui. Survol : 35 % d'accent ; appui : l'accent plein.
         float *hv = &anim[2 * i], *pr = &anim[2 * i + 1];
@@ -439,8 +446,8 @@ int stepper_box(Arena *a, Font *f, const Theme *th, float x, float y, const char
         Color fc = ctl_mix(base, th->accent, mixv);
         float bx = i == 0 ? x + 1.0f : x + w - bw;   // le lisere exterieur reste visible
         n += push_rect4(a, bx, y + 1.0f, bw - 1.0f, h - 2.0f, fc.r, fc.g, fc.b, opacity,
-                        i == 0 ? 4.0f * s : 0.0f, i == 0 ? 0.0f : 4.0f * s,
-                        i == 0 ? 0.0f : 4.0f * s, i == 0 ? 4.0f * s : 0.0f, clx, cly, clw, clh);
+                        i == 0 ? ri : 0.0f, i == 0 ? 0.0f : ri,
+                        i == 0 ? 0.0f : ri, i == 0 ? ri : 0.0f, clx, cly, clw, clh);
         // Signe : traits de 2 px, texte a 59 % sur le bouton ; le croisement du + double la
         // couverture (deux traits translucides superposes), d'ou un centre plus clair.
         Color g1 = ctl_mix(fc, th->text, 0.59f), g2 = ctl_mix(fc, th->text, 0.83f);

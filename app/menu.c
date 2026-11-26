@@ -276,7 +276,7 @@ int draw_context_menu(const Theme *th, int w, int h) {
         // fait deja dans la palette de commandes, "Aller a" et les options. En sombre, base est
         // plus foncee que le fond du menu, ce qui donne un champ en creux.
         // Coins hauts arrondis pour epouser la carte, coins bas droits (le separateur suit).
-        float rtop = MENU_RADIUS - 1.0f;
+        float rtop = MENU_RADIUS * theme_round(th) - 1.0f;
         cnt += push_rect4(&g_frame_arena, mx + 1, my + 1, mwc - 2, sh - 1,
                           COL(th->base), rtop, rtop, 0, 0, mx, my, mwc, sh);
         float icx = mx + 12.0f * ds;
@@ -372,6 +372,9 @@ int draw_context_menu(const Theme *th, int w, int h) {
         if (top + MENU_ITEM_H <= my + sh || top >= my + vh) continue;   // hors viewport items
         // Item "courant" surligne, meme sans souris : 1er a l'ouverture, dernier survole ensuite.
         int ihov = (!mi->dis && g_menu_cur == it);
+        // Sur une ligne allumee en ACCENT PLEIN, les marques (case, pastille, raccourci) passent
+        // au blanc ; allumee en accent DOUX (theme lit_soft), elles gardent leurs couleurs.
+        int inv = ihov && !th->lit_soft;
         Color fg = menu_row(&g_frame_arena, th, mx, row_w, top, MENU_ITEM_H,
                             mi->dis ? MENU_DISABLED : ihov ? MENU_LIT : 0, 1.0f,
                             clx, cly, clw, clh, &cnt);
@@ -398,7 +401,7 @@ int draw_context_menu(const Theme *th, int w, int h) {
             Color pc = { ((mi->tint >> 16) & 0xFF) / 255.0f, ((mi->tint >> 8) & 0xFF) / 255.0f,
                          (mi->tint & 0xFF) / 255.0f, 1.0f };
             cnt += push_rect(&g_frame_arena, px, py, ps, ps, COL(pc), ps * 0.5f, clx, cly, clw, clh);
-            Color po = ihov ? (Color){ 1, 1, 1, 0.55f } : (Color){ th->text.r, th->text.g, th->text.b, 0.25f };
+            Color po = inv ? (Color){ 1, 1, 1, 0.55f } : (Color){ th->text.r, th->text.g, th->text.b, 0.25f };
             cnt += push_ring4(&g_frame_arena, px, py, ps, ps, po.r, po.g, po.b, po.a,
                               ps * 0.5f, ps * 0.5f, ps * 0.5f, ps * 0.5f, 1.0f, clx, cly, clw, clh);
         }
@@ -415,7 +418,7 @@ int draw_context_menu(const Theme *th, int w, int h) {
         if (mi->check) {
             // CASE A COCHER carree, collee au bord droit : bascule independante.
             float cs = 15.0f * ds, cxb = right - cs, cyb = top + (MENU_ITEM_H - cs) * 0.5f;
-            if (ihov) {
+            if (inv) {
                 // Ligne SURVOLEE : son fond est deja l'accent, une case pleine accent y
                 // disparaitrait. Contour BLANC au trait (l'interieur laisse voir le bleu) +
                 // coche blanche -- la case reste lisible, cochee comme decochee.
@@ -434,8 +437,8 @@ int draw_context_menu(const Theme *th, int w, int h) {
             // actif elle porte une fleche de direction (asc/desc) -- re-cliquer inverse.
             float rs = 14.0f * ds, rxc = right - rs, ryc = top + (MENU_ITEM_H - rs) * 0.5f;
             if (mi->radio >= 2) {
-                Color rf = ihov ? (Color){ 1, 1, 1, 1 } : th->accent;    // inversee sur fond accent
-                Color in = ihov ? th->accent : (Color){ 1, 1, 1, 1 };
+                Color rf = inv ? (Color){ 1, 1, 1, 1 } : th->accent;    // inversee sur fond accent
+                Color in = inv ? th->accent : (Color){ 1, 1, 1, 1 };
                 cnt += push_rect(&g_frame_arena, rxc, ryc, rs, rs, COL(rf), rs * 0.5f, clx, cly, clw, clh);
                 if (mi->radio >= 3)
                     cnt += font_emit_icon_sized(&g_frame_arena, &g_menu_font,
@@ -445,8 +448,8 @@ int draw_context_menu(const Theme *th, int w, int h) {
                     cnt += push_rect(&g_frame_arena, rxc + rs * 0.5f - 2.0f * ds, ryc + rs * 0.5f - 2.0f * ds,
                                      4.0f * ds, 4.0f * ds, COL(in), 2.0f * ds, clx, cly, clw, clh);
             } else {
-                Color ring = ihov ? (Color){ 1, 1, 1, 0.9f } : th->text_faint;
-                if (!ihov) ring.a = 0.55f;
+                Color ring = inv ? (Color){ 1, 1, 1, 0.9f } : th->text_faint;
+                if (!inv) ring.a = 0.55f;
                 cnt += push_ring4(&g_frame_arena, rxc, ryc, rs, rs, ring.r, ring.g, ring.b, ring.a,
                                   rs * 0.5f, rs * 0.5f, rs * 0.5f, rs * 0.5f, 1.2f, clx, cly, clw, clh);
             }
@@ -456,7 +459,7 @@ int draw_context_menu(const Theme *th, int w, int h) {
         // en porter plusieurs (alternatives Windows : "Ctrl+V   Shift+Insert") ; ils sont
         // separes par '\t' dans la chaine et poses de droite a gauche.
         if (mi->shortcut && mi->shortcut[0]) {
-            Color sct = ihov ? (Color){ 1,1,1,0.92f } : th->text_dim;
+            Color sct = inv ? (Color){ 1,1,1,0.92f } : th->text_dim;
             float chy = top + (MENU_ITEM_H - g_menu_font.line_height) * 0.5f;
             float py0 = chy > cly ? chy : cly;
             float py1 = (chy + g_menu_font.line_height < cly + clh) ? (chy + g_menu_font.line_height) : (cly + clh);
