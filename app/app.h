@@ -220,6 +220,12 @@ extern float g_dpi_scale;
 // SPLIT coupe son rectangle en deux enfants (V = cote a cote, H = empile) selon un ratio.
 #define DIV_W      (6.0f * g_dpi_scale)   // largeur d'un separateur
 #define LEAF_TAB_H (32.0f * g_dpi_scale)  // hauteur de la barre d'onglets d'un panneau
+// Sous les onglets, la BARRE D'OUTILS du panneau (fleches, fil d'Ariane, filtre). Les deux forment
+// la TETE du panneau ; sa liste commence dessous. Celle du panneau du coin haut-gauche s'etend
+// au-dessus de la barre laterale : barre laterale et liste demarrent ainsi au meme niveau.
+extern int g_web_ui;
+#define PANE_TB_H   ((g_web_ui ? 50.0f : 36.0f) * g_dpi_scale)
+#define LEAF_HEAD_H (LEAF_TAB_H + PANE_TB_H)
 #define MAX_NODES (2 * MAX_TABS)    // un arbre a N feuilles a 2N-1 noeuds
 typedef enum { NODE_LEAF, NODE_SPLIT } NodeKind;
 typedef enum { SPLIT_V, SPLIT_H }     SplitDir;   // V = cote a cote, H = empile
@@ -237,6 +243,8 @@ struct PaneNode {
     PaneNode *a, *b;                // SPLIT : enfants (a = gauche/haut)
     // Transitoire (recalcule chaque frame) :
     float     x, y, w, h;           // rectangle attribue
+    float     hx;                   // bord GAUCHE de la tete (onglets + barre d'outils) : x, ou 0
+                                    //   pour le panneau du coin haut-gauche (au-dessus de la barre laterale)
     float     tabw;                 // largeur d'un onglet dans sa barre (hit-test souris)
     int       tab0, tabvis;         // premier onglet MONTRE et nombre d'onglets qui tiennent : une
                                     //   barre trop etroite n'en montre qu'une partie, l'actif toujours

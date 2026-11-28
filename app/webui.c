@@ -67,10 +67,50 @@ static const Theme s_web[2] = {
     },
 };
 
+static Color wmix(Color a, Color b, float k) {
+    return (Color){ a.r + (b.r - a.r) * k, a.g + (b.g - a.g) * k, a.b + (b.b - a.b) * k, 1.0f };
+}
+
+// La palette web d'un theme : la FORME et les voiles du modele web (clair ou sombre selon le
+// theme), les couleurs du THEME -- ses fonds, son texte, son accent. Chaque theme a ainsi sa
+// version web (Pollux reste ambre, Eridanus sarcelle) au lieu d'un seul violet pour tous.
+// Calculee une fois par theme et gardee : theme() est appele a chaque image.
 const Theme *webui_theme(const Theme *base) {
+    static Theme       cache[32];
+    static const Theme *key[32];
+    static int          n;
+    for (int i = 0; i < n; i++) if (key[i] == base) return &cache[i];
     const Color p = base->panel;
     int dark = 0.299f * p.r + 0.587f * p.g + 0.114f * p.b < 0.5f;
-    return &s_web[dark ? 1 : 0];
+    if (n >= 32) return &s_web[dark ? 1 : 0];
+    const Color W = { 1, 1, 1, 1 }, K = { 0, 0, 0, 1 };
+    Theme t = s_web[dark ? 1 : 0];
+    t.panel = base->panel;
+    t.text = t.dir = t.file = base->text;
+    if (dark) {
+        t.base = t.sidebar = wmix(base->base, K, 0.35f);       // le fond, un cran sous les cartes
+        t.text_dim   = wmix(base->text, base->panel, 0.38f);
+        t.text_faint = wmix(base->text, base->panel, 0.58f);
+        // A peine eclairci : lisible en texte sur le sombre, sans perdre le BLANC qu'on pose dessus
+        // (bouton Nouveau, ligne selectionnee) -- a 30 %, ce blanc ne se lisait plus.
+        t.accent     = wmix(base->accent, W, 0.12f);
+        t.accent_dim = wmix(base->panel, base->accent, 0.28f);
+        t.menu_bg    = wmix(base->panel, base->text, 0.04f);
+        t.separator  = wmix(base->panel, base->text, 0.11f);
+        t.card_edge  = wmix(base->panel, base->text, 0.16f);
+    } else {
+        t.base = t.sidebar = wmix(base->base, (Color){ 0.86f, 0.88f, 0.91f, 1.0f }, 0.30f);
+        t.text_dim   = wmix(base->text, base->panel, 0.35f);
+        t.text_faint = wmix(base->text, base->panel, 0.55f);
+        t.accent     = base->accent;
+        t.accent_dim = wmix(base->panel, base->accent, 0.10f);
+        t.menu_bg    = base->panel;
+        t.separator  = wmix(base->panel, base->text, 0.11f);
+        t.card_edge  = t.separator;
+    }
+    t.hover = dark ? (Color){ 1, 1, 1, 0.05f } : (Color){ t.accent.r, t.accent.g, t.accent.b, 0.06f };
+    key[n] = base; cache[n] = t;
+    return &cache[n++];
 }
 
 // --- Barre d'application -------------------------------------------------------------------

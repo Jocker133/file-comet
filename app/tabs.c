@@ -227,7 +227,7 @@ PaneNode *leaf_at(PaneNode *n, int mx, int my) {
 PaneNode *leaf_strip_at(PaneNode *n, int mx, int my) {
     if (!n) return NULL;
     if (n->kind == NODE_LEAF)
-        return (mx >= n->x && mx < n->x + n->w && my >= n->y && my < n->y + LEAF_TAB_H) ? n : NULL;
+        return (mx >= n->hx && mx < n->x + n->w && my >= n->y && my < n->y + LEAF_TAB_H) ? n : NULL;
     PaneNode *r = leaf_strip_at(n->a, mx, my);
     return r ? r : leaf_strip_at(n->b, mx, my);
 }

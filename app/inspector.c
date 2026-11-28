@@ -1532,7 +1532,7 @@ void inspector_split(float *cx, float *cy, float *cw, float *ch, float top_reser
     }
     g_ox = g_ix; g_oy = g_iy; g_ow = g_iw; g_oh = g_ih;
     if (g_web_ui) {   // version web : une CARTE dans sa tranche, alignee sur celles des panneaux
-        float m = 10.0f * g_dpi_scale, t = 4.0f * g_dpi_scale;
+        float m = 10.0f * g_dpi_scale, t = 14.0f * g_dpi_scale;   // (t = ecart sous la tete, comme les cartes)
         if (g_side_right) { g_iy += t; g_iw -= m; g_ih -= t + m; }
         else              { g_ix += m; g_iw -= 2.0f * m; g_ih -= m; }
     }
