@@ -13,6 +13,7 @@
 #include "prunegate.h"   // PruneGate (champ de Pane)
 #include "font.h"      // FONT_FAMILY_MAX (famille de police persistee)
 #include "scroll.h"    // ScrollView (barre de defilement du panneau)
+#include "editfield.h" // EditField (ef_clipboard_key, defini dans main.c)
 
 #define HIST_MAX      64
 #define VIEWCACHE_CAP 32
@@ -349,7 +350,7 @@ void locnav_request(const char *dir, const char *name);
 
 // Utilitaires definis dans main.c (horloge + log fichier), partages avec les modules.
 double now_ms(void);                       // ms depuis le boot (QPC, double : precis des annees)
-void   LOG(const char *fmt, ...);          // log dans fc_debug.log
+void   LOG(const char *fmt, ...);          // log dans fc_debug.log (dossier des reglages)
 void   log_flush_now(void);                 // vide le journal sur disque tout de suite (rapport de plantage)
 
 // Dossiers RECENTS (store dans main.c) : lus/ecrits par la persistance (settings.c).
@@ -398,6 +399,8 @@ extern float g_sidebar_w;   // largeur LOGIQUE de la barre laterale (persistee)
 const char *recent_label(int i, char *buf, int cap);
 int recent_hint(int i, char *hint, int cap);
 void open_file_reported(const char *path);
+int ef_clipboard_key(EditField *e, char *buf, int cap, unsigned key, int ctrl,
+                     int unquote, HWND hwnd);
 
 // Reglages et fonctions de main.c utilises par le popup Options
 extern int g_elevated;  // processus lance en administrateur (jeton eleve)

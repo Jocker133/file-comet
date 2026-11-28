@@ -798,8 +798,18 @@ void restore_window(HWND hwnd) {
     ShowWindow(hwnd, noact ? SW_SHOWNOACTIVATE : SW_SHOW);
 }
 
+void settings_set_path(const char *path_utf8) {
+    snprintf(g_spath, sizeof(g_spath), "%s", path_utf8 ? path_utf8 : "");
+}
+
 void settings_save(HWND hwnd) {
-    if (g_save_blocked) { size_cache_save(); return; }   // fichier illisible laisse intact (cf. settings_ensure_loaded)
+    settings_save_json(hwnd);
+    size_cache_save();   // tailles de dossiers (fichier separe)
+}
+
+int settings_save_json(HWND hwnd) {
+    if (g_save_blocked) return 0;   // fichier illisible laisse intact (cf. settings_ensure_loaded)
+    int ok = 0;
     JsonW w; json_w_init(&w);
     json_w_obj_begin(&w);
 
@@ -1081,11 +1091,10 @@ void settings_save(HWND hwnd) {
             if (GetFileAttributesW(wud) != INVALID_FILE_ATTRIBUTES && !CopyFileW(wud, wb, FALSE))
                 LOG("reglages : copie de securite impossible (err %lu)", GetLastError());
         }
-        write_atomic(settings_path(), json_w_cstr(&w), w.len);
+        ok = write_atomic(settings_path(), json_w_cstr(&w), w.len);
     }
     json_w_free(&w);
-
-    size_cache_save();   // tailles de dossiers (fichier separe)
+    return ok;
 }
 
 // =============================== § Debounce ===================================

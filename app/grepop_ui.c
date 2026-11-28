@@ -21,12 +21,12 @@
 
 // =============================== § Etat du dessin ==============================
 
-ScrollView         g_grepop_sv;             // barre des resultats de la recherche de contenu
-ScrollView         g_grepop_pv_sv;          // barre de son apercu
+static ScrollView         g_grepop_sv;             // barre des resultats de la recherche de contenu
+static ScrollView         g_grepop_pv_sv;          // barre de son apercu
 static float       g_grepop_pv_scroll;      // defilement de l'apercu (px)
 // Defilement HORIZONTAL de l'apercu : les lignes longues ne sont plus coupees au bord. La marge
 // des numeros reste fixe ; seul le texte glisse.
-ScrollView         g_grepop_pv_hsv;
+static ScrollView         g_grepop_pv_hsv;
 static float       g_grepop_pv_hscroll;     // decalage (px)
 static float       g_grepop_pv_wseen;       // plus large ligne VUE (mesuree) : complete l'estimation
 static int         g_grepop_pv_wgen = -1;   // ... pour ce fichier (cf. grepop_preview_gen)
@@ -34,30 +34,248 @@ static int         g_grepop_pv_wgen = -1;   // ... pour ce fichier (cf. grepop_p
 // 2 = la plage (ligne, c0, c1) donnee (occurrence Ctrl+F). Resolu a la frame, largeurs connues.
 static int         g_grepop_pv_hrev, g_grepop_pv_hrev_l, g_grepop_pv_hrev_c0, g_grepop_pv_hrev_c1;
 static int         g_grepop_pv_sel = -1, g_grepop_pv_line = -1;   // la correspondance sur laquelle il est cale
-float              g_grepop_pv_y, g_grepop_pv_h;                  // rect de l'apercu (molette)
-int                g_grepop_split_drag;     // separateur liste / apercu saisi
+static float              g_grepop_pv_y, g_grepop_pv_h;                  // rect de l'apercu (molette)
+static int                g_grepop_split_drag;     // separateur liste / apercu saisi
 static float       g_grepop_split_x0, g_grepop_split_x1, g_grepop_split_y0, g_grepop_split_y1;
 static float       g_grepop_histb_x, g_grepop_histb_y, g_grepop_histb_w, g_grepop_histb_h;   // loupe de l'historique
-DropList           g_grepop_hist_dl;        // la liste de l'historique
-int                g_grepop_tocol_req;      // Ctrl+Entree : ranger les fichiers trouves dans une collection
+static DropList           g_grepop_hist_dl;        // la liste de l'historique
+static int                g_grepop_tocol_req;      // Ctrl+Entree : ranger les fichiers trouves dans une collection
 // Bouton "Choisir un dossier" clique : la fenetre de Windows s'ouvre APRES l'image (elle est
 // modale et fait tourner sa propre boucle -- cf. pickfolder.h), dans fc_after_frame.
-int                g_grepop_browse_req;
+static int                g_grepop_browse_req;
 // Selection dans l'apercu (lecture seule) : ancre (l0, c0) et curseur (l1, c1), lignes a partir de
 // 1, colonnes d'AFFICHAGE en octets (cf. grepop_preview_line). Focus 2 = l'apercu a le clavier.
 static int         g_grepop_ps_on;
-int                g_grepop_ps_drag;
+static int                g_grepop_ps_drag;
 static int         g_grepop_ps_l0, g_grepop_ps_c0, g_grepop_ps_l1, g_grepop_ps_c1;
-int                g_grepop_nclick;         // rang du dernier appui dans sa rafale (3 = triple-clic)
+static int                g_grepop_nclick;         // rang du dernier appui dans sa rafale (3 = triple-clic)
 // Recherche dans l'apercu (Ctrl+F) : ses occurrences, refaites quand la requete ou le fichier
 // change ; la courante (-1 = aucune) ; la demande du clavier (+1 suivante, -1 precedente, 2 =
 // la premiere a partir de la selection -- on vient de taper).
 #define GREPOP_PF_MAX 4096
 static GrepPvMatch g_grepop_pf_m[GREPOP_PF_MAX];
 static int         g_grepop_pf_n, g_grepop_pf_total, g_grepop_pf_cur = -1;
-int                g_grepop_pf_go;
+static int                g_grepop_pf_go;
 static int         g_grepop_pf_gen = -1;
 static char        g_grepop_pf_last[GREP_NEEDLE];
+
+// =============================== § Souris, clavier, frappe ================
+
+static void grepop_ps_copy(HWND hwnd);      // definis plus bas, pres du dessin
+static void grepop_ps_select_all(void);
+static void grepop_pf_show(void);
+static void grepop_root_commit(void);
+
+// Bouton relache : separateur et selection de l'apercu poses. 1 = l'un d'eux etait saisi.
+int grepop_drag_end(void) {
+    int had = 0;
+    if (g_grepop_split_drag) { g_grepop_split_drag = 0; settings_mark_dirty(); had = 1; }
+    if (g_grepop_ps_drag)    { g_grepop_ps_drag = 0; had = 1; }
+    return had;
+}
+
+// Curseur de redimensionnement : separateur saisi, ou survole.
+int grepop_split_hot(int x, int y) { return g_grepop_split_drag || grepop_split_at(x, y); }
+
+// Demandes posees pendant le dessin, executees APRES l'image (cf. fc_after_frame) : lues une fois.
+int grepop_take_tocol_req(void)  { int r = g_grepop_tocol_req;  g_grepop_tocol_req = 0;  return r; }
+int grepop_take_browse_req(void) { int r = g_grepop_browse_req; g_grepop_browse_req = 0; return r; }
+
+// L'Echap qui SUIT en WM_CHAR une fermeture par Echap (WM_KEYDOWN) trouverait le popup deja
+// ferme et irait fermer l'apercu derriere -- deux fermetures pour une touche. On l'avale.
+static int g_grepop_eat_esc = 0;
+
+int mouse_over_grepop(void) {
+    return g_grepop_open && (float)g_mouse_x >= g_grepop_x && (float)g_mouse_x < g_grepop_x + g_grepop_w &&
+           (float)g_mouse_y >= g_grepop_y && (float)g_mouse_y < g_grepop_y + g_grepop_h;
+}
+
+// Appui dans le popup : ses zones le traitent au dessin (g_click). `nclick` : rang de l'appui
+// dans sa rafale (3 = triple-clic : la ligne de l'apercu).
+void grepop_press(int nclick) { g_grepop_nclick = nclick; }
+
+// Un glissement a commence a l'appui (champ, separateur, selection de l'apercu) : la souris
+// doit etre capturee pour le suivre hors du popup.
+int grepop_dragging(void) {
+    return g_grepop_ef.drag || g_grepop_mask_ef.drag || g_grepop_pf_ef.drag ||
+           g_grepop_split_drag || g_grepop_ps_drag;
+}
+
+// Molette (modal) : seulement SES listes -- l'historique s'il est deroule, sinon les resultats
+// ou l'apercu, selon la position (x, y CLIENT) que porte le message : deux zones defilantes se
+// touchent au separateur, la derniere position vue ne suffit pas.
+void grepop_wheel(int x, int y, int delta, int shift) {
+    int inx = x >= (int)g_grepop_x && x < (int)(g_grepop_x + g_grepop_w);
+    if (g_grepop_hist_open && droplist_wheel(&g_grepop_hist_dl, delta)) { /* prise */ }
+    else if (inx && y >= (int)g_grepop_list_y && y < (int)(g_grepop_list_y + g_grepop_list_h)) {
+        // Sur la liste, la molette PARCOURT les resultats, une ligne par cran : la
+        // selection suit et l'apercu avec (les crans partiels d'un pave s'accumulent).
+        static int s_acc = 0;
+        int gn = g_grepop_res.n;
+        s_acc += delta;
+        int steps = s_acc / WHEEL_DELTA;
+        s_acc -= steps * WHEEL_DELTA;
+        if (steps && gn > 0) {
+            int s2 = (g_grepop_sel < 0 ? 0 : g_grepop_sel) - steps;
+            g_grepop_sel = s2 < 0 ? 0 : s2 >= gn ? gn - 1 : s2;
+            g_grepop_reveal = 1;
+        }
+    }
+    else if (inx && y >= (int)g_grepop_pv_y && y < (int)(g_grepop_pv_y + g_grepop_pv_h)) {
+        // Maj + molette : a l'horizontale, comme dans un editeur.
+        if (shift)
+            scroll_wheel(&g_grepop_pv_hsv, delta, g_font.line_height * 3.0f);
+        else
+            scroll_wheel(&g_grepop_pv_sv, delta, g_font.line_height * 3.0f);
+    }
+}
+
+// Molette INCLINEE sur l'apercu : defiler a l'horizontale, cran par cran (vers la droite = > 0).
+// 1 = prise (ailleurs, elle reste un geste attribuable).
+int grepop_hwheel(int x, int y, int delta) {
+    if (x < (int)g_grepop_x || x >= (int)(g_grepop_x + g_grepop_w) ||
+        y < (int)g_grepop_pv_y || y >= (int)(g_grepop_pv_y + g_grepop_pv_h)) return 0;
+    scroll_wheel(&g_grepop_pv_hsv, -delta, g_font.line_height * 3.0f);
+    return 1;
+}
+
+// Il prend TOUT le clavier. Les fleches parcourent les resultats sans quitter le champ (Entree
+// ouvre), Tab passe au masque, Ctrl+Debut/Fin vont aux bouts de la liste, le reste edite le
+// champ qui a le focus. La frappe arrive par grepop_char. L'appelant rafraichit apres.
+void grepop_key(int vk, int gctrl, int gshift, HWND hwnd) {
+        EditField *ge = grepop_focus_ef();
+        int  gcap = 0;
+        char *gb  = grepop_focus_buf(&gcap);
+        int  gn   = g_grepop_res.n;
+        int  page = (g_grepop_rowh > 0.0f) ? (int)(g_grepop_list_h / g_grepop_rowh) : 10;
+        if (page < 1) page = 1;
+        ef_clamp(ge, gb);
+        // L'apercu a le focus (on y a clique) : les touches d'EDITION reviennent a la
+        // phrase -- l'apercu ne s'ecrit pas, et une frappe ne doit pas se perdre.
+        if (g_grepop_focus == 2 && (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_HOME ||
+                                    vk == VK_END || vk == VK_DELETE))
+            g_grepop_focus = 0;
+        // L'historique deroule prend les fleches, Entree et Echap ; le reste le referme
+        // et suit son chemin (on retape par-dessus).
+        if (g_grepop_hist_open) {
+            int hn = g_grepop_hist_n;
+            if (vk == VK_UP || vk == VK_DOWN) {
+                if (hn > 0) {
+                    int c2 = g_grepop_hist_cur + (vk == VK_DOWN ? 1 : -1);
+                    g_grepop_hist_cur = c2 < 0 ? 0 : c2 >= hn ? hn - 1 : c2;
+                }
+                return;
+            }
+            if (vk == VK_RETURN || vk == VK_ESCAPE) {
+                if (vk == VK_RETURN && g_grepop_hist_cur >= 0) grepop_hist_pick(g_grepop_hist_cur);
+                else grepop_hist_toggle();
+                if (vk == VK_ESCAPE) g_grepop_eat_esc = 1;
+                return;
+            }
+            grepop_hist_toggle();
+        }
+        // Le champ du DOSSIER a le clavier : Entree le valide (la recherche repart dedans),
+        // Echap l'abandonne -- sans fermer le popup, on revient a la phrase.
+        if (g_grepop_focus == 4 && (vk == VK_RETURN || vk == VK_ESCAPE)) {
+            if (vk == VK_RETURN) grepop_root_commit();
+            else { g_grepop_root_bad = 0; g_grepop_focus = 0; ef_select_all(&g_grepop_ef, g_grepop_query); g_grepop_eat_esc = 1; }
+            return;
+        }
+        // La barre de recherche de l'apercu a le clavier : Entree / Bas = occurrence
+        // suivante, Maj+Entree / Haut = precedente ; le reste edite son champ.
+        if (g_grepop_focus == 3 && (vk == VK_RETURN || vk == VK_UP || vk == VK_DOWN)) {
+            g_grepop_pf_go = (vk == VK_UP || (vk == VK_RETURN && gshift)) ? -1 : 1;
+            return;
+        }
+        switch (vk) {
+            case VK_ESCAPE:   // ce qui est pose par-dessus d'abord : filtres, barre de recherche
+                if (g_grepop_pick_open >= 0) g_grepop_pick_open = -1;
+                else if (g_grepop_pf_open) { g_grepop_pf_open = 0; if (g_grepop_focus == 3) g_grepop_focus = 2; }
+                else grepop_close();
+                g_grepop_eat_esc = 1; break;
+            case VK_F3:   // occurrence suivante / precedente dans l'apercu
+                if (g_grepop_pf_open) g_grepop_pf_go = gshift ? -1 : 1;
+                break;
+            case VK_TAB: {   // phrase -> masque -> dossier -> phrase (Maj : a l'envers)
+                int nxt = g_grepop_focus == 0 ? (gshift ? 4 : 1)
+                        : g_grepop_focus == 1 ? (gshift ? 0 : 4)
+                        : g_grepop_focus == 4 ? (gshift ? 1 : 0) : 0;
+                if (nxt == 4) { grepop_root_edit(); break; }
+                g_grepop_root_bad = 0;
+                g_grepop_focus = nxt;
+                int c2 = 0; char *b2 = grepop_focus_buf(&c2);
+                ef_select_all(grepop_focus_ef(), b2);
+                break; }
+            case VK_RETURN:   // Ctrl+Entree : les fichiers trouves, en collection
+                if (gctrl) { if (gn > 0) g_grepop_tocol_req = 1; }
+                else if (g_grepop_sel >= 0) grepop_activate(g_grepop_sel);
+                break;
+            case VK_F5: grepop_rerun(); break;
+            case VK_F8:   // comme popup ferme : suivante, Maj = precedente (en boucle)
+                if (gn > 0) {
+                    int s2 = g_grepop_sel < 0 ? 0 : g_grepop_sel + (gshift ? -1 : 1);
+                    g_grepop_sel = (s2 + gn) % gn; g_grepop_reveal = 1;
+                }
+                break;
+            case VK_UP:
+                if (gn > 0) { g_grepop_sel = g_grepop_sel <= 0 ? 0 : g_grepop_sel - 1; g_grepop_reveal = 1; }
+                break;
+            case VK_DOWN:
+                if (gn > 0) { g_grepop_sel = g_grepop_sel < 0 ? 0 : (g_grepop_sel + 1 < gn ? g_grepop_sel + 1 : gn - 1);
+                              g_grepop_reveal = 1; }
+                break;
+            case VK_PRIOR:
+                if (gn > 0) { g_grepop_sel = g_grepop_sel - page < 0 ? 0 : g_grepop_sel - page; g_grepop_reveal = 1; }
+                break;
+            case VK_NEXT:
+                if (gn > 0) { g_grepop_sel = g_grepop_sel + page >= gn ? gn - 1 : g_grepop_sel + page; g_grepop_reveal = 1; }
+                break;
+            case VK_LEFT:   ef_left (ge, gb, gctrl, gshift); break;
+            case VK_RIGHT:  ef_right(ge, gb, gctrl, gshift); break;
+            case VK_HOME:
+                if (gctrl && gn > 0) { g_grepop_sel = 0; g_grepop_reveal = 1; } else ef_home(ge, gshift);
+                break;
+            case VK_END:
+                if (gctrl && gn > 0) { g_grepop_sel = gn - 1; g_grepop_reveal = 1; } else ef_end(ge, gb, gshift);
+                break;
+            case VK_DELETE: ef_delete(ge, gb); break;
+            case 'A':   // l'apercu a le focus : tout son texte ; sinon le champ
+                if (gctrl) { if (g_grepop_focus == 2) grepop_ps_select_all(); else ef_select_all(ge, gb); }
+                break;
+            case 'F':   // le raccourci qui l'a ouvert : ramene au champ, texte selectionne
+                if (gctrl && gshift) { g_grepop_focus = 0; ef_select_all(&g_grepop_ef, g_grepop_query); }
+                else if (gctrl && (g_grepop_focus == 2 || g_grepop_focus == 3)) grepop_pf_show();   // dans le fichier
+                break;
+            case 'C': case 'X': case 'V':
+                // L'apercu se lit : on y copie, rien d'autre. Coller repart dans la phrase.
+                if (g_grepop_focus == 2 && gctrl && vk == 'C') { grepop_ps_copy(hwnd); break; }
+                if (g_grepop_focus == 2 && gctrl && vk == 'X') break;
+                if (g_grepop_focus == 2 && gctrl) g_grepop_focus = 0;
+                ef_clipboard_key(ge, gb, gcap, (unsigned)vk, gctrl, 0, hwnd);
+                break;
+            default: break;
+        }
+}
+
+int grepop_char_eaten(unsigned c) {
+    if (!g_grepop_eat_esc) return 0;
+    g_grepop_eat_esc = 0;
+    return c == 27;
+}
+
+// La frappe va au champ qui a le focus.
+void grepop_char(unsigned c) {
+    // On tape (pas Ctrl+C, qui arrive ici en caractere 3) : c'est pour la phrase.
+    if (g_grepop_focus == 2 && (c == '\b' || c >= 32)) g_grepop_focus = 0;
+    // On corrige : le rouge s'en va. Pas sur le '' que Windows tire de la touche
+    // Entree -- c'est elle qui vient de le poser.
+    if (g_grepop_focus == 4 && (c == '\b' || c >= 32)) g_grepop_root_bad = 0;
+    EditField *ge = grepop_focus_ef();
+    int  gcap = 0;
+    char *gb  = grepop_focus_buf(&gcap);
+    if (c == '\b') ef_backspace(ge, gb);
+    else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF)) ef_insert_cp(ge, gb, gcap, c);
+}
 
 // --- RECHERCHE DANS LE CONTENU : le popup (modele dans app/grepop.c) ---------------------------
 // Une boite au-dessus du volet, dans la passe la plus haute. Le champ en tete, ses options
@@ -185,14 +403,14 @@ static int grepop_ps_range(int *l0, int *c0, int *l1, int *c1) {
 }
 
 // Ctrl+C dans l'apercu : le texte du fichier tel qu'il est ecrit (tabulations d'origine).
-void grepop_ps_copy(HWND hwnd) {
+static void grepop_ps_copy(HWND hwnd) {
     int l0, c0, l1, c1;
     if (!grepop_ps_range(&l0, &c0, &l1, &c1)) return;
     char *t = grepop_preview_copy(l0, c0, l1, c1);
     if (t) { fileops_copy_text(t, hwnd); free(t); }
 }
 
-void grepop_ps_select_all(void) {
+static void grepop_ps_select_all(void) {
     int nl = grepop_preview_nlines();
     if (nl <= 0) return;
     char b[GREP_PV_LINE];
@@ -203,7 +421,7 @@ void grepop_ps_select_all(void) {
 
 // Ctrl+F dans l'apercu : la barre de recherche s'ouvre et prend le clavier. Un bout de ligne
 // selectionne devient ce qu'on cherche, comme dans un editeur.
-void grepop_pf_show(void) {
+static void grepop_pf_show(void) {
     int l0, c0, l1, c1;
     if (grepop_ps_range(&l0, &c0, &l1, &c1) && l0 == l1) {
         char b[GREP_PV_LINE];
@@ -252,7 +470,7 @@ int grepop_split_at(int x, int y) {
 // guillemets ("Copier en tant que chemin" de l'Explorateur en met), des '/' , une barre finale, une
 // variable d'environnement (%USERPROFILE%\Documents). Il faut un chemin ABSOLU qui designe un
 // dossier : un relatif dependrait du dossier courant du processus, que personne ne voit.
-void grepop_root_commit(void) {
+static void grepop_root_commit(void) {
     char t[1024];
     const char *a = g_grepop_root_buf;
     while (*a == ' ' || *a == '\t' || *a == '"') a++;

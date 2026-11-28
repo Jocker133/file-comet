@@ -12,7 +12,12 @@
 
 #define REG_PATH "Software\\FileComet"   // ancien stockage : lu UNE FOIS pour migration
 
-void settings_save(HWND hwnd);   // serialise tout l'etat -> JSON (ecriture atomique)
+void settings_save(HWND hwnd);   // serialise tout l'etat -> JSON (ecriture atomique) + cache des tailles
+int  settings_save_json(HWND hwnd);   // le JSON SEUL ; 1 = ecrit. hwnd NULL : sans la cle "window"
+// Fichier de reglages IMPOSE, au lieu de celui resolu au lancement (portable / %APPDATA%). Sert au
+// test d'aller-retour (--settings-roundtrip) : appele avant settings_load, il garantit que le vrai
+// fichier de l'utilisateur n'est jamais ouvert.
+void settings_set_path(const char *path_utf8);
 void settings_load(void);        // recharge layout + theme + bookmarks + recents au demarrage
 // Le DOSSIER des reglages (portable a cote de l'exe, sinon %APPDATA%\FileComet), sans barre
 // finale : c'est la que vivent aussi les autres fichiers persistants de l'application.

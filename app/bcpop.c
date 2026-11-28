@@ -37,21 +37,21 @@ typedef struct BcpopScan {
 // =============================== § Etat ====================================
 
 int   g_bcpop_open = 0;
-char  g_bcpop_dir[1024];             // dossier liste
+static char  g_bcpop_dir[1024];             // dossier liste
 static float g_bcpop_ax = 0, g_bcpop_ay = 0;   // ancre (pastille du segment / sous la toolbar)
-char  g_bcpop_query[1024] = "";      // filtre (mode chevron) OU chemin complet (mode segment actif)
-static char  g_bcpop_ftags[96] = "";        // jetons des pastilles (cf. g_goto_ftags)
-int   g_bcpop_path_mode = 0;         // 1 = popup "segment actif" : champ chemin + boutons nav + pied keycaps
-EditField g_bcpop_ef;
-int   g_bcpop_sel = 0;               // ligne selectionnee (liste filtree)
-float g_bcpop_scroll = 0;
+static char  g_bcpop_query[1024] = "";      // filtre (mode chevron) OU chemin complet (mode segment actif)
+static char  g_bcpop_ftags[96] = "";        // jetons des pastilles (cf. ceux d'Aller a)
+static int   g_bcpop_path_mode = 0;         // 1 = popup "segment actif" : champ chemin + boutons nav + pied keycaps
+static EditField g_bcpop_ef;
+static int   g_bcpop_sel = 0;               // ligne selectionnee (liste filtree)
+static float g_bcpop_scroll = 0;
 static float g_bcpop_rx, g_bcpop_ry, g_bcpop_rw, g_bcpop_rh;    // rect (pose a la frame)
 
-float g_bcpop_listy = 0, g_bcpop_rowh = 0, g_bcpop_listh = 0;
-float g_bcpop_clrx0 = 0, g_bcpop_clrx1 = 0, g_bcpop_textx = 0, g_bcpop_fy0 = 0, g_bcpop_fy1 = 0;
+static float g_bcpop_listy = 0, g_bcpop_rowh = 0, g_bcpop_listh = 0;
+static float g_bcpop_clrx0 = 0, g_bcpop_clrx1 = 0, g_bcpop_textx = 0, g_bcpop_fy0 = 0, g_bcpop_fy1 = 0;
 static char  g_bcpop_names[BCPOP_MAX][264]; // listing leger (noms UTF-8 tronques)
 
-unsigned char g_bcpop_isdir[BCPOP_MAX];
+static unsigned char g_bcpop_isdir[BCPOP_MAX];
 static int   g_bcpop_ord[BCPOP_MAX];        // ordre trie (dossiers d'abord, alpha)
 
 static int   g_bcpop_n = 0;
@@ -59,14 +59,14 @@ static int   g_bcpop_n = 0;
 // de la derniere est pris, les autres -- dossiers deja depasses par la frappe -- sont jetes.
 static volatile LONG g_bcpop_gen = 0;
 static int   g_bcpop_loading = 0;           // un listage est en vol pour g_bcpop_dir
-int   g_bcpop_vis[BCPOP_MAX];        // indices filtres (poses par le draw)
+static int   g_bcpop_vis[BCPOP_MAX];        // indices filtres (poses par le draw)
 
-int   g_bcpop_visn = 0;
-GotoRow g_bcpop_grows[BOOKMARK_MAX + 128];   // lignes Go To du popup chemin (posees au draw)
+static int   g_bcpop_visn = 0;
+static GotoRow g_bcpop_grows[BOOKMARK_MAX + 128];   // lignes Go To du popup chemin (posees au draw)
 
-int   g_bcpop_gn = 0;                        // nb de lignes Go To
-int   g_bcpop_gmode = 0;                     // 1 = le popup chemin montre le contenu Go To
-ScrollView g_bcpop_sv;               // barre de la liste (cf. ui/scroll.h)
+static int   g_bcpop_gn = 0;                        // nb de lignes Go To
+static int   g_bcpop_gmode = 0;                     // 1 = le popup chemin montre le contenu Go To
+static ScrollView g_bcpop_sv;               // barre de la liste (cf. ui/scroll.h)
 
 // =============================== § Listage, tri, activation ===============
 
@@ -214,6 +214,164 @@ void bcpop_activate(int idx) {   // idx = index BRUT dans g_bcpop_names
     g_bcpop_open = 0; g_dirty = 1;
 }
 
+// =============================== § Souris, clavier, frappe ================
+
+const char *bcpop_dir(void)       { return g_bcpop_dir; }
+int         bcpop_path_mode(void) { return g_bcpop_path_mode; }
+
+// Ligne d'Aller a (liste sans '\') : en-tete = plier ; fichier = OUVRIR ; dossier = naviguer
+// (Ctrl = dans un nouvel onglet).
+static void bcpop_activate_grow(int row, int ctrl) {
+    if (row < 0 || row >= g_bcpop_gn) return;
+    GotoRow *gr = &g_bcpop_grows[row];
+    if (gr->is_header) {
+        goto_section_toggle(gr->sec);
+    } else if (goto_is_file(gr->is_file, gr->path)) {   // fichier : OUVRIR (pas naviguer)
+        open_file_reported(gr->path);
+        g_bcpop_open = 0;
+    } else {
+        if (ctrl) snprintf(g_newtab_path, sizeof(g_newtab_path), "%s", gr->path);
+        else      snprintf(g_nav_path,    sizeof(g_nav_path),    "%s", gr->path);
+        g_bcpop_open = 0;
+    }
+}
+
+int bcpop_wheel(int delta) {
+    if (!mouse_over_bcpop()) return 0;
+    scroll_wheel(&g_bcpop_sv, delta, g_bcpop_rowh * 2.0f);
+    return 1;
+}
+
+// Appui DANS le popup (champ / croix / ligne). 0 = pas sur le popup.
+int bcpop_click(int is_dbl, int ctrl) {
+    if (!mouse_over_bcpop()) return 0;
+    // Barre de defilement : la frame la traite (glisser, page vers le clic).
+    if (scroll_bar_at(&g_bcpop_sv, &SCROLL_CARD, (float)g_mouse_x, (float)g_mouse_y)) {
+        g_click = 1;
+        return BCPOP_CLICK_SCROLL;
+    }
+    if ((float)g_mouse_y >= g_bcpop_fy0 && (float)g_mouse_y < g_bcpop_fy1) {   // champ
+        if ((float)g_mouse_x >= g_bcpop_clrx0 && (float)g_mouse_x < g_bcpop_clrx1) {
+            if (g_bcpop_path_mode) {   // cluster back / forward / up / close
+                int bi = (int)(((float)g_mouse_x - g_bcpop_clrx0) / ((g_bcpop_clrx1 - g_bcpop_clrx0) * 0.25f));
+                if (bi < 0) bi = 0;
+                if (bi > 3) bi = 3;
+                if      (bi == 0) g_nav_back = 1;
+                else if (bi == 1) g_nav_forward = 1;
+                else if (bi == 2) g_nav_up = 1;
+                if (bi < 3) g_bcpop_open = 0;
+                else g_click = 1;   // la croix s'arme et n'agit qu'au relachement (cf. dessin)
+            } else if (g_bcpop_query[0]) { g_bcpop_query[0] = 0; ef_reset(&g_bcpop_ef); g_bcpop_sel = 0; }
+            else g_bcpop_open = 0;
+        } else {
+            if (is_dbl) ef_click_word(&g_bcpop_ef, &g_menu_font, g_bcpop_query, (float)g_mouse_x - g_bcpop_textx);
+            else        ef_click     (&g_bcpop_ef, &g_menu_font, g_bcpop_query, (float)g_mouse_x - g_bcpop_textx);
+            return BCPOP_CLICK_FIELD;
+        }
+    } else if ((float)g_mouse_y >= g_bcpop_listy && g_bcpop_rowh > 0.0f &&
+               (float)g_mouse_y < g_bcpop_listy + g_bcpop_listh) {             // ligne (PAS le pied)
+        int row = (int)(((float)g_mouse_y - g_bcpop_listy + g_bcpop_scroll) / g_bcpop_rowh);
+        if (g_bcpop_gmode) bcpop_activate_grow(row, ctrl);   // contenu Aller a
+        else if (row >= 0 && row < g_bcpop_visn) bcpop_activate(g_bcpop_vis[row]);
+    } else {
+        // Reste du popup : le bandeau de filtres. Il connait sa propre mise en page, donc c'est
+        // lui qui decide -- on lui passe le clic.
+        g_click = 1;
+        g_click_ctrl = ctrl;
+    }
+    return BCPOP_CLICK_DONE;
+}
+
+// Fin (ou abandon) du glissement de selection dans le champ. 1 = un glissement etait en cours.
+int bcpop_field_drag_end(void) {
+    if (!g_bcpop_ef.drag) return 0;
+    g_bcpop_ef.drag = 0;
+    return 1;
+}
+
+// Haut/Bas = liste ; Entree = activer ; Echap = fermer ; le reste = edition du champ. La frappe
+// arrive par bcpop_char.
+void bcpop_key(int vk, int bctrl, int bshift, HWND hwnd) {
+    ef_clamp(&g_bcpop_ef, g_bcpop_query);
+    switch (vk) {
+        case VK_ESCAPE: g_bcpop_open = 0; break;
+        case VK_UP:     if (g_bcpop_sel > (g_bcpop_path_mode ? -1 : 0)) g_bcpop_sel--; break;
+        case VK_DOWN:   if (g_bcpop_sel < (g_bcpop_gmode ? g_bcpop_gn : g_bcpop_visn) - 1) g_bcpop_sel++; break;
+        case VK_RETURN:
+            if (g_bcpop_gmode) bcpop_activate_grow(g_bcpop_sel, bctrl);   // contenu Aller a
+            else if (g_bcpop_path_mode && bctrl) {   // Ctrl+Entree : ouvrir dans le panneau (nouvel onglet)
+                if (g_bcpop_sel >= 0 && g_bcpop_sel < g_bcpop_visn) {
+                    int ei = g_bcpop_vis[g_bcpop_sel];
+                    if (g_bcpop_isdir[ei]) {
+                        char pth[1300]; bcpop_entry_path(ei, pth, sizeof(pth));
+                        snprintf(g_newtab_path, sizeof(g_newtab_path), "%.1023s", pth);
+                        g_bcpop_open = 0;
+                    }
+                } else if (g_bcpop_query[0]) {
+                    snprintf(g_newtab_path, sizeof(g_newtab_path), "%s", g_bcpop_query);
+                    g_bcpop_open = 0;
+                }
+            }
+            else if (g_bcpop_sel >= 0 && g_bcpop_sel < g_bcpop_visn) bcpop_activate(g_bcpop_vis[g_bcpop_sel]);
+            else if (g_bcpop_path_mode && g_bcpop_query[0]) {   // aucune ligne : utiliser le chemin tel que tape
+                snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_bcpop_query);
+                g_bcpop_open = 0;
+            }
+            break;
+        case VK_TAB:
+            if (g_bcpop_gmode) {   // "deplier" : le champ DEVIENT le chemin de l'item selectionne
+                if (g_bcpop_sel >= 0 && g_bcpop_sel < g_bcpop_gn) {
+                    GotoRow *gr = &g_bcpop_grows[g_bcpop_sel];
+                    if (!gr->is_header && !gr->is_thispc && !gr->is_file && gr->path[0]) {
+                        size_t pl2 = strlen(gr->path);
+                        snprintf(g_bcpop_query, sizeof(g_bcpop_query),
+                                 (pl2 && gr->path[pl2 - 1] == '\\') ? "%s" : "%s\\", gr->path);
+                        ef_end(&g_bcpop_ef, g_bcpop_query, 0); ef_collapse(&g_bcpop_ef);
+                        g_bcpop_sel = 0; g_bcpop_scroll = 0;
+                    }
+                }
+            }
+            else if (g_bcpop_path_mode && g_bcpop_sel >= 0 && g_bcpop_sel < g_bcpop_visn) {
+                int ei = g_bcpop_vis[g_bcpop_sel];
+                if (g_bcpop_isdir[ei]) {   // "deplier" : le champ DEVIENT ce dossier (rescan au prochain draw)
+                    char pth[1300]; bcpop_entry_path(ei, pth, sizeof(pth));
+                    size_t pl2 = strlen(pth);
+                    if (pl2 && pth[pl2 - 1] == '\\') pth[pl2 - 1] = 0;
+                    snprintf(g_bcpop_query, sizeof(g_bcpop_query), "%.1020s\\", pth);
+                    ef_end(&g_bcpop_ef, g_bcpop_query, 0); ef_collapse(&g_bcpop_ef);
+                    g_bcpop_sel = 0; g_bcpop_scroll = 0;
+                }
+            }
+            break;
+        case VK_LEFT:   ef_left  (&g_bcpop_ef, g_bcpop_query, bctrl, bshift); break;
+        case VK_RIGHT:  ef_right (&g_bcpop_ef, g_bcpop_query, bctrl, bshift); break;
+        case VK_HOME:   ef_home  (&g_bcpop_ef, bshift); break;
+        case VK_END:    ef_end   (&g_bcpop_ef, g_bcpop_query, bshift); break;
+        case VK_DELETE: ef_delete(&g_bcpop_ef, g_bcpop_query); g_bcpop_sel = 0; break;
+        case 'A':       if (bctrl) ef_select_all(&g_bcpop_ef, g_bcpop_query); break;
+        case 'C': case 'X': case 'V':
+            // Champ de CHEMIN -> on retire les guillemets d'un chemin colle.
+            if (ef_clipboard_key(&g_bcpop_ef, g_bcpop_query, (int)sizeof(g_bcpop_query),
+                                 (unsigned)vk, bctrl, 1, hwnd)) {
+                g_bcpop_sel = 0; g_bcpop_scroll = 0;
+            }
+            break;
+        default: break;
+    }
+}
+
+// La frappe alimente le champ de filtre.
+void bcpop_char(unsigned c) {
+    if (c == '\b') {
+        ef_backspace(&g_bcpop_ef, g_bcpop_query); g_bcpop_sel = 0; g_bcpop_scroll = 0;
+    } else if (c == 27) {
+        g_bcpop_open = 0;
+    } else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF)) {
+        ef_insert_cp(&g_bcpop_ef, g_bcpop_query, (int)sizeof(g_bcpop_query), c);
+        g_bcpop_sel = 0; g_bcpop_scroll = 0;
+    }
+}
+
 // =============================== § Dessin ==================================
 
 // Dropdown du fil d'Ariane : champ de filtre + contenu du dossier. Bande PETITE police
@@ -242,15 +400,9 @@ void draw_bcpop(const Theme *th, int w, int h) {
     }
     int n = 0;
     if (gmode) {
-        // Reutilise goto_build (il lit g_goto_query) : on lui prete notre filtre le temps de l'appel.
-        char qsave[128], tsave[96];
-        snprintf(qsave, sizeof(qsave), "%s", g_goto_query);
-        snprintf(tsave, sizeof(tsave), "%s", g_goto_ftags);
-        snprintf(g_goto_query, sizeof(g_goto_query), "%s", g_bcpop_query);
-        snprintf(g_goto_ftags, sizeof(g_goto_ftags), "%s", g_bcpop_ftags);
-        n = goto_build(g_bcpop_grows, (int)(sizeof(g_bcpop_grows) / sizeof(g_bcpop_grows[0])));
-        snprintf(g_goto_query, sizeof(g_goto_query), "%s", qsave);
-        snprintf(g_goto_ftags, sizeof(g_goto_ftags), "%s", tsave);
+        // Les lignes d'Aller a, construites sur NOTRE requete.
+        n = goto_build(g_bcpop_grows, (int)(sizeof(g_bcpop_grows) / sizeof(g_bcpop_grows[0])),
+                       g_bcpop_query, g_bcpop_ftags, NULL, 0);
         g_bcpop_visn = 0;
     } else {
         for (int k = 0; k < g_bcpop_n; k++) {
@@ -409,8 +561,7 @@ void draw_bcpop(const Theme *th, int w, int h) {
             float tw = font_text_width(f, toks[t].s);
             if (toks[t].cap) {
                 float capw = tw + capvpad, rad = caph * 0.5f;
-                push_rect(&g_small_arena, fx, capy, capw, caph, COL(kb), rad, px, py, pw, ph);
-                push_rect(&g_small_arena, fx + 1.0f, capy + 1.0f, capw - 2.0f, caph - 2.0f, COL(kf), rad - 1.0f, px, py, pw, ph);
+                push_rect_outlined(&g_small_arena, fx, capy, capw, caph, kb, kf, rad, px, py, pw, ph);
                 font_emit_text(&g_small_arena, f, toks[t].s, fx + capvpad * 0.5f, tyk, COL(th->text_dim), px, py, pw, ph);
                 fx += capw + toks[t].gap;
             } else {
@@ -458,7 +609,7 @@ void draw_bcpop(const Theme *th, int w, int h) {
             menu_row(&g_small_arena, th, px, rw + 8.0f * dpi, y, rowh, selrow ? MENU_LIT : 0, 1.0f,
                      px, ly0, pw, lyh, NULL);
             if (gr->is_header) {
-                int coll = (gr->sec >= 0 && gr->sec < GS_COUNT) ? g_goto_collapsed[gr->sec] : 0;
+                int coll = goto_section_collapsed(gr->sec);
                 Color hc = selrow ? (Color){ 1, 1, 1, 1 } : (hov ? th->text : th->text_dim);
                 font_emit_icon_sized(&g_small_arena, f, gr->glyph, rx + 6.0f * dpi, y, isz2, rowh, isz2,
                                      COL(hc), px, ly0, pw, lyh);

@@ -2387,8 +2387,7 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         float ux2 = g_ox + g_ow, uy2 = g_oy + g_oh;
         cnt += push_rect(&g_frame_arena, ux, uy, ux2 - ux, uy2 - uy, COL(th->base), 0, 0, 0, fw, fh);
         float cr = 14.0f * dpi;
-        cnt += push_rect(&g_frame_arena, g_ix, g_iy, g_iw, g_ih, COL(th->separator), cr, 0, 0, fw, fh);
-        cnt += push_rect(&g_frame_arena, g_ix + 1.0f, g_iy + 1.0f, g_iw - 2.0f, g_ih - 2.0f, COL(th->panel), cr - 1.0f, 0, 0, fw, fh);
+        cnt += push_rect_outlined(&g_frame_arena, g_ix, g_iy, g_iw, g_ih, th->separator, th->panel, cr, 0, 0, fw, fh);
     } else
     cnt += push_rect(&g_frame_arena, g_ix, g_iy, g_iw, g_ih, COL(th->panel), 8.0f, 0, 0, fw, fh);
     {
@@ -2771,8 +2770,7 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         g_tx_w = aw - pad - scroll_gutter(&SCROLL_CARD); g_tx_h = ah - 2.0f * pad;
 
         Color tb = th->text_faint; tb.a = 0.25f;
-        cnt += push_rect(&g_frame_arena, ax, ay, aw, ah, COL(tb), 6.0f, clx, cly, clw, clh);
-        cnt += push_rect(&g_frame_arena, ax + 1, ay + 1, aw - 2, ah - 2, COL(th->panel), 5.0f, clx, cly, clw, clh);
+        cnt += push_rect_outlined(&g_frame_arena, ax, ay, aw, ah, tb, th->panel, 6.0f, clx, cly, clw, clh);
 
         // Word-wrap a la largeur COURANTE du cadre : recalcule si le separateur a bouge.
         if (g_wrap_w != g_tx_w || !g_wraps) wrap_rebuild(g_tx_w);

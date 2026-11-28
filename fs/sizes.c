@@ -264,15 +264,37 @@ static void size_cache_put(const char *path, unsigned long long size, unsigned n
     e->stamp = GetTickCount64(); e->used = 1;
 }
 
-// Persistance du cache de tailles sur DISQUE (fichier binaire dans le CWD, comme le log).
+// Persistance du cache de tailles sur DISQUE (fichier binaire, dans le dossier des reglages).
 // Sauve a la fermeture, recharge au demarrage -> les tailles s'affichent instantanement
 // meme apres avoir ferme/rouvert l'app (comportement vise). On n'ecrit que les
 // entrees occupees. Magic en tete pour ignorer un fichier d'un ancien format.
+//
+// Il vivait dans le dossier COURANT du processus : lancee par un raccourci qui en pose un autre
+// ("Demarrer dans"), depuis un terminal ou par une autre application, l'app perdait son cache ou
+// en semait des copies. Le dossier est donne au demarrage (size_cache_set_dir) ; l'ancien fichier
+// du dossier courant est relu une fois s'il n'existe rien au nouvel endroit, et laisse en place.
 #define SIZE_CACHE_FILE  "fc_sizecache.dat"
+static wchar_t g_size_cache_path[1100] = L"";   // vide = dossier courant (comportement d'origine)
+
+void size_cache_set_dir(const char *dir_utf8) {
+    wchar_t wd[1024];
+    if (!dir_utf8 || !dir_utf8[0] || !MultiByteToWideChar(CP_UTF8, 0, dir_utf8, -1, wd, 1024)) {
+        g_size_cache_path[0] = 0;
+        return;
+    }
+    _snwprintf_s(g_size_cache_path, 1100, _TRUNCATE, L"%ls\\%hs", wd, SIZE_CACHE_FILE);
+}
+// Chemin LARGE : un dossier de reglages accentue (C:\Users\Elodie...) ne s'ouvre pas en ANSI.
+static FILE *size_cache_open(const char *mode_ansi, const wchar_t *mode_w) {
+    FILE *f = NULL;
+    if (g_size_cache_path[0]) { if (_wfopen_s(&f, g_size_cache_path, mode_w) != 0) f = NULL; }
+    else if (fopen_s(&f, SIZE_CACHE_FILE, mode_ansi) != 0) f = NULL;
+    return f;
+}
 #define SIZE_CACHE_MAGIC 0xFC517E01u
 void size_cache_save(void) {
-    FILE *f = NULL;
-    if (fopen_s(&f, SIZE_CACHE_FILE, "wb") != 0 || !f) return;
+    FILE *f = size_cache_open("wb", L"wb");
+    if (!f) return;
     unsigned magic = SIZE_CACHE_MAGIC;
     fwrite(&magic, sizeof(magic), 1, f);
     for (int i = 0; i < SIZE_CACHE_CAP; i++)
@@ -280,8 +302,9 @@ void size_cache_save(void) {
     fclose(f);
 }
 void size_cache_load(void) {
-    FILE *f = NULL;
-    if (fopen_s(&f, SIZE_CACHE_FILE, "rb") != 0 || !f) return;
+    FILE *f = size_cache_open("rb", L"rb");
+    if (!f && g_size_cache_path[0] && fopen_s(&f, SIZE_CACHE_FILE, "rb") != 0) f = NULL;   // ancien emplacement
+    if (!f) return;
     unsigned magic = 0;
     if (fread(&magic, sizeof(magic), 1, f) == 1 && magic == SIZE_CACHE_MAGIC) {
         SizeCacheEntry e;

@@ -160,7 +160,7 @@ Color theme_accent_text(const Theme *th) {
 }
 
 Color theme_hover_fill(const Theme *th) {
-    const float a = 0.40f;   // 40% : accent sur panel blanc = #99DEF8 pile (verifie sur les 3 canaux)
+    const float a = 0.40f;   // 40 % d'accent sur le fond du panneau
     Color c = { th->panel.r * (1.0f - a) + th->accent.r * a,
                 th->panel.g * (1.0f - a) + th->accent.g * a,
                 th->panel.b * (1.0f - a) + th->accent.b * a, 1.0f };

@@ -5532,7 +5532,77 @@ static void test_copyeng(void) {
     ce_rmtree(T);
 }
 
-int main(void) {
+// --- "--json-same A B [cle ignoree...]" : comparaison STRUCTURELLE de deux fichiers JSON --------
+// Sert a settings_test.bat (aller-retour des reglages). Objets compares sans tenir compte de
+// l'ordre des cles ; les cles listees sont ignorees au premier niveau. Chaque difference est
+// affichee avec son chemin. Code : 0 = identiques, 1 = differents, 2 = fichier illisible.
+static int jsame_diffs = 0;
+static void jsame_report(const char *path, const char *what) {
+    if (jsame_diffs++ < 40) printf("  %s : %s\n", path[0] ? path : "(racine)", what);
+}
+static void jsame_cmp(const JsonValue *a, const JsonValue *b, const char *path,
+                      char **ign, int nign, int top) {
+    char sub[512];
+    if (a->type != b->type) { jsame_report(path, "type different"); return; }
+    switch (a->type) {
+        case JSON_NULL: break;
+        case JSON_BOOL: if (a->boolean != b->boolean) jsame_report(path, "booleen different"); break;
+        case JSON_NUM:  if (a->num != b->num) {
+                            char m[96]; snprintf(m, sizeof(m), "%g -> %g", a->num, b->num);
+                            jsame_report(path, m);
+                        } break;
+        case JSON_STR:  if (strcmp(a->str, b->str) != 0) {
+                            char m[600]; snprintf(m, sizeof(m), "\"%.250s\" -> \"%.250s\"", a->str, b->str);
+                            jsame_report(path, m);
+                        } break;
+        case JSON_ARR:
+            if (a->arr.count != b->arr.count) {
+                char m[64]; snprintf(m, sizeof(m), "%d elements -> %d", a->arr.count, b->arr.count);
+                jsame_report(path, m);
+            }
+            for (int i = 0; i < a->arr.count && i < b->arr.count; i++) {
+                snprintf(sub, sizeof(sub), "%s[%d]", path, i);
+                jsame_cmp(a->arr.items[i], b->arr.items[i], sub, ign, nign, 0);
+            }
+            break;
+        case JSON_OBJ:
+            for (int pass = 0; pass < 2; pass++) {   // 0 : cles de a ; 1 : cles de b absentes de a
+                const JsonValue *x = pass ? b : a, *y = pass ? a : b;
+                for (int i = 0; i < x->obj.count; i++) {
+                    const char *k = x->obj.members[i].key;
+                    int skip = 0;
+                    for (int j = 0; top && j < nign; j++) if (strcmp(k, ign[j]) == 0) skip = 1;
+                    if (skip) continue;
+                    snprintf(sub, sizeof(sub), "%s%s%s", path, path[0] ? "." : "", k);
+                    const JsonValue *yv = json_obj_get(y, k);
+                    if (!yv) { jsame_report(sub, pass ? "cle ajoutee" : "cle perdue"); continue; }
+                    if (!pass) jsame_cmp(x->obj.members[i].val, yv, sub, ign, nign, 0);
+                }
+            }
+            break;
+    }
+}
+static const JsonValue *jsame_load(Arena *ar, const char *path) {
+    FILE *f = NULL;
+    if (fopen_s(&f, path, "rb") != 0 || !f) return NULL;
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    char *buf = (char *)arena_push(ar, (size_t)n + 1, 1);
+    size_t got = fread(buf, 1, (size_t)n, f);
+    fclose(f);
+    return json_parse(ar, buf, (int)got);
+}
+static int json_same_main(int argc, char **argv) {
+    if (argc < 4) { printf("usage : fc_tests --json-same A B [cle ignoree...]\n"); return 2; }
+    Arena ar = arena_create(64 * 1024 * 1024);
+    const JsonValue *a = jsame_load(&ar, argv[2]), *b = jsame_load(&ar, argv[3]);
+    if (!a || !b) { printf("  illisible : %s\n", !a ? argv[2] : argv[3]); return 2; }
+    jsame_cmp(a, b, "", argv + 4, argc - 4, 1);
+    if (jsame_diffs > 40) printf("  ... (%d differences en tout)\n", jsame_diffs);
+    return jsame_diffs ? 1 : 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "--json-same") == 0) return json_same_main(argc, argv);
     RUN_TEST(test_create_reserves_without_commit);
     RUN_TEST(test_push_advances_cursor);
     RUN_TEST(test_alignment);

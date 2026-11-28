@@ -1,0 +1,282 @@
+{
+  "theme": 3,
+  "animations": 0,
+  "attach_existing": 0,
+  "sidebar_w": 300,
+  "font_delta": 2,
+  "vsync": 0,
+  "recents_track": 0,
+  "recents_show": 0,
+  "recents_shown": 8,
+  "thumbs": 0,
+  "fps_cap": 120,
+  "reverse_scroll": 1,
+  "alt_rows": 1,
+  "ui_web": 1,
+  "alt_strength": 300,
+  "hover_underline": 1,
+  "overscroll": 1,
+  "miller_col_w": 260,
+  "dblclick_parent": 1,
+  "video_autoplay": 1,
+  "shell_copy": 1,
+  "copy_verify": 1,
+  "video_muted": 1,
+  "video_volume": 40,
+  "git_status": 0,
+  "show_checkboxes": 0,
+  "show_tooltips": 0,
+  "show_hidden": 1,
+  "show_system": 1,
+  "show_ext": 0,
+  "row_spacing": 8,
+  "inactive_opacity": 80,
+  "round_corners": 0,
+  "cleartype": 1,
+  "calc_sizes": 1,
+  "calc_ssd": 0,
+  "calc_hdd": 0,
+  "calc_net": 1,
+  "single_click": 1,
+  "single_click_dirs": 1,
+  "hover_select": 1,
+  "grep_exclude": 5,
+  "grep_types": 7,
+  "grep_case": 1,
+  "grep_word": 1,
+  "grep_scope": 2,
+  "grep_mask": "*.txt",
+  "grep_split": 600,
+  "grep_max_mb": 16,
+  "grep_history": [
+    "alpha",
+    "beta gamma"
+  ],
+  "inspector_layout": 1,
+  "insp_sel_sort": 1,
+  "newtab_show": 1,
+  "breadcrumbs": 0,
+  "font_name": "Consolas",
+  "startup": 0,
+  "charkey": 1,
+  "compact_paths": 1,
+  "sidebar_follow": 1,
+  "sys_scheme": 1,
+  "scheme_light": 2,
+  "scheme_dark": 3,
+  "columns": [
+    {
+      "col": "name",
+      "visible": 1
+    },
+    {
+      "col": "size",
+      "visible": 1
+    },
+    {
+      "col": "type",
+      "visible": 0
+    },
+    {
+      "col": "datemodified",
+      "visible": 1
+    },
+    {
+      "col": "totalitems",
+      "visible": 1
+    },
+    {
+      "col": "datecreated",
+      "visible": 1
+    },
+    {
+      "col": "dateaccessed",
+      "visible": 0
+    },
+    {
+      "col": "volumeusage",
+      "visible": 0
+    },
+    {
+      "col": "folderusage",
+      "visible": 0
+    },
+    {
+      "col": "path",
+      "visible": 0
+    },
+    {
+      "col": "empty1",
+      "visible": 0
+    },
+    {
+      "col": "empty2",
+      "visible": 0
+    },
+    {
+      "col": "empty3",
+      "visible": 0
+    },
+    {
+      "col": "empty4",
+      "visible": 0
+    }
+  ],
+  "ctxmenu": {
+    "strip": [
+      "cut",
+      "copy",
+      "paste",
+      "rename",
+      "delete"
+    ],
+    "menu": [
+      "open",
+      "openwith",
+      "saferename",
+      "-",
+      "deleteperm",
+      "-",
+      "orderup",
+      "orderdown",
+      "-",
+      "color",
+      "tags",
+      "-",
+      "copypath",
+      "zip",
+      "tgz",
+      "extracthere",
+      "extractto",
+      "opentarget",
+      "-",
+      "shell",
+      "-",
+      "properties"
+    ],
+    "more": [
+      "compare"
+    ],
+    "hidden": [
+      "tgz"
+    ],
+    "shell_hidden": [
+      "git_gui"
+    ]
+  },
+  "lockedviews": [
+    {
+      "path": "C:\\fc_fixture\\locked",
+      "sort_col": 2,
+      "sort_desc": 1,
+      "dir_order": 1,
+      "view_mode": 1,
+      "view_zoom": 30,
+      "group_date": 1,
+      "treemap": 0,
+      "miller": 0,
+      "scope": 1
+    }
+  ],
+  "labelcolors": [
+    {
+      "path": "C:\\fc_fixture\\rouge.txt",
+      "rgb": 15022389
+    }
+  ],
+  "collections": [
+    {
+      "id": 1,
+      "name": "Vacances",
+      "rgb": 2001125,
+      "items": [
+        "C:\\fc_fixture\\photo1.jpg",
+        "C:\\fc_fixture\\photo2.jpg"
+      ]
+    }
+  ],
+  "itemorders": [
+    {
+      "path": "C:\\fc_fixture\\range",
+      "names": [
+        "zeta",
+        "alpha",
+        "mu"
+      ]
+    }
+  ],
+  "shortcuts": [
+    {
+      "id": "view.xlarge",
+      "mods": 3,
+      "vk": 54
+    },
+    {
+      "id": "view.large",
+      "mods": 3,
+      "vk": 53
+    },
+    {
+      "id": "view.medium",
+      "mods": 3,
+      "vk": 52
+    },
+    {
+      "id": "view.columns",
+      "mods": 3,
+      "vk": 51
+    },
+    {
+      "id": "view.list",
+      "mods": 3,
+      "vk": 50
+    },
+    {
+      "id": "view.details",
+      "mods": 3,
+      "vk": 49
+    },
+    {
+      "id": "tree.toggle",
+      "mods": 1,
+      "vk": 32
+    },
+    {
+      "id": "view.cascade",
+      "mods": 3,
+      "vk": 55
+    },
+    {
+      "id": "file.copy",
+      "mods": 1,
+      "vk": 67
+    },
+    {
+      "id": "file.cut",
+      "mods": 1,
+      "vk": 88
+    },
+    {
+      "id": "file.paste",
+      "mods": 1,
+      "vk": 86
+    },
+    {
+      "id": "file.delete",
+      "mods": 0,
+      "vk": 46
+    },
+    {
+      "id": "file.delete_perm",
+      "mods": 2,
+      "vk": 46
+    },
+    {
+      "id": "file.rename",
+      "mods": 0,
+      "vk": 113
+    },
+    {
+      "id": "file.saferename",
+      "mods": 1,
+      "vk": 1

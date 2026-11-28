@@ -3,33 +3,28 @@
 
 // RECHERCHE DANS LE CONTENU : le DESSIN du popup (app/grepop_ui.c). L'etat vivant et le modele
 // sont dans grepop.h ; ici, l'etat propre au dessin que la procedure de fenetre lit aussi
-// (molette, glisser, curseur de la souris, raccourcis).
+// (molette, glisser, curseur de la souris, raccourcis) : il passe par les fonctions ci-dessous.
 
 #include "grepop.h"
 #include "scroll.h"
 #include "dropdown.h"
 #include "theme.h"
 
-// --- Etat du dessin lu par la procedure de fenetre ---
-extern ScrollView g_grepop_sv;             // barre des resultats
-extern ScrollView g_grepop_pv_sv;          // barre verticale de l'apercu
-extern ScrollView g_grepop_pv_hsv;         // ... et horizontale
-extern float      g_grepop_pv_y, g_grepop_pv_h;   // rect de l'apercu (molette)
-extern DropList   g_grepop_hist_dl;        // liste de l'historique
-extern int        g_grepop_split_drag;     // separateur liste / apercu saisi
-extern int        g_grepop_ps_drag;        // selection en cours dans l'apercu (glisser)
-extern int        g_grepop_nclick;         // rang du dernier appui dans sa rafale (3 = triple-clic)
-extern int        g_grepop_pf_go;          // recherche dans l'apercu : +1 suivante, -1 precedente, 2 = depuis la selection
-extern int        g_grepop_tocol_req;      // Ctrl+Entree : ranger les fichiers trouves dans une collection
-extern int        g_grepop_browse_req;     // "Choisir un dossier" clique : fenetre ouverte apres l'image
-
 // --- Fonctions ---
 int  draw_grepop(const Theme *th, int w, int h);   // le popup ; renvoie le nombre de formes
+int  mouse_over_grepop(void);
+void grepop_press(int nclick);             // appui dans le popup (rang dans la rafale)
+int  grepop_dragging(void);                // un glissement a commence : capturer la souris
+void grepop_wheel(int x, int y, int delta, int shift);   // molette (x, y CLIENT du message)
+int  grepop_hwheel(int x, int y, int delta);              // molette inclinee ; 1 = prise
+void grepop_key(int vk, int ctrl, int shift, HWND hwnd);  // tout le clavier (popup MODAL)
+int  grepop_char_eaten(unsigned c);        // 1 = caractere a avaler (Echap deja traite)
+void grepop_char(unsigned c);              // caractere tape : au champ qui a le focus
 int  grepop_split_at(int x, int y);        // (x, y) sur le separateur liste / apercu ?
 void grepop_hist_toggle(void);             // deroule / replie l'historique
-void grepop_root_commit(void);             // Entree dans le champ du dossier de la recherche
-void grepop_ps_select_all(void);           // Ctrl+A dans l'apercu
-void grepop_ps_copy(HWND hwnd);            // Ctrl+C dans l'apercu
-void grepop_pf_show(void);                 // Ctrl+F : ouvre la recherche dans l'apercu
+int  grepop_drag_end(void);                // bouton relache ; 1 = un glissement etait en cours
+int  grepop_split_hot(int x, int y);       // curseur de redimensionnement a afficher ?
+int  grepop_take_tocol_req(void);          // Ctrl+Entree : ranger les resultats en collection
+int  grepop_take_browse_req(void);         // "Choisir un dossier" clique
 
 #endif

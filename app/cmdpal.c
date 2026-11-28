@@ -15,6 +15,8 @@
 #include "menu.h"         // icones (ICON_M_*, glyphs.h)
 #include "icons.h"        // icons_size
 #include "i18n.h"
+#include "utf8.h"
+#include "scroll.h"
 #include "commands.h"     // commandes remappables, raccourcis, gestes de souris
 #include "search_match.h" // surlignage casse + accents
 #include "settings.h"     // settings_mark_dirty
@@ -43,34 +45,32 @@ void  cmd_row_activate(int code, HWND hwnd);
 // =============================== § Etat ====================================
 
 static EditField g_cmd_fld;    // le champ (dessin seulement, cf. palette_field)
-ScrollView g_cmd_sv;
+static ScrollView g_cmd_sv;
 // REBIND (A4) : >= 0 = index (dans g_commands) de la commande dont on CAPTURE le prochain
 // raccourci (clic sur la keycap dans la palette). La keycap affiche "..." pendant la capture.
-int   g_rebind_cmd = -1;
+static int   g_rebind_cmd = -1;
 int   g_cmd_open = 0;
-char  g_cmd_query[128] = "";
-int   g_cmd_caret = 0;
-int   g_cmd_sel = 0;
-int   g_cmd_count = 0;
-float g_cmd_scroll = 0.0f;
-float g_cmd_open_t = 0.0f;
-float g_cmd_h = 0.0f;
-int   g_cmd_fresh = 0;
-int   g_cmd_dense = 0;           // 0 = lignes hautes (defaut), 1 = compact (bouton de densite)
-int   g_cmd_page = 8;
-int   g_cmd_cat = -1;            // (obsolete, conserve neutre)
-unsigned char g_cmd_expanded[16] = {0};  // accordeon : 1 = categorie depliee (defaut : repliees)
-int   g_cmd_sel_cat = -1;        // en-tete focalise -> categorie a plier/deplier (pose par draw)
-static int   g_cmd_sel_action = -1;     // commande focalisee -> action a executer (pose par draw)
+static char  g_cmd_query[128] = "";
+static int   g_cmd_caret = 0;
+static int   g_cmd_sel = 0;
+static int   g_cmd_count = 0;
+static float g_cmd_scroll = 0.0f;
+static float g_cmd_open_t = 0.0f;
+static float g_cmd_h = 0.0f;
+static int   g_cmd_fresh = 0;
+static int   g_cmd_dense = 0;           // 0 = lignes hautes (defaut), 1 = compact (bouton de densite)
+static int   g_cmd_page = 8;
+static unsigned char g_cmd_expanded[16] = {0};  // accordeon : 1 = categorie depliee (defaut : repliees)
+static int   g_cmd_sel_cat = -1;        // en-tete focalise -> categorie a plier/deplier (pose par draw)
 // Rects des boutons du champ (poses par draw_cmd_popup, lus dans WM_LBUTTONDOWN pour traiter le
 // clic AVANT le chrome qui sinon le vole). y0/y1 = bande ; densite a gauche, fermer (X) a droite.
-float g_cmd_btn_y0, g_cmd_btn_y1, g_cmd_densex0, g_cmd_densex1;
+static float g_cmd_btn_y0, g_cmd_btn_y1, g_cmd_densex0, g_cmd_densex1;
 static float g_cmd_rx, g_cmd_ry, g_cmd_rw, g_cmd_rh;
 // Choix de la commande d'un geste de souris (cf. cmdpal.h) : g_mpick = le geste, g_mpick_new = 1
 // s'il vient d'etre ajoute (abandonner le choix le retire), g_mcap = un geste est attendu.
-int        g_mpick = -1, g_mcap = 0;
+static int        g_mpick = -1, g_mcap = 0;
 static int g_mpick_new = 0;
-int   g_cmd_sel_code   = CMDROW_NIL;   // ligne focalisee (CmdRow.cmd), posee par draw
+static int   g_cmd_sel_code   = CMDROW_NIL;   // ligne focalisee (CmdRow.cmd), posee par draw
 static int   g_cmd_focus_code = CMDROW_NIL;   // ligne a focaliser au prochain dessin
 
 int mouse_over_cmd(void) {
@@ -291,6 +291,88 @@ void cmd_row_activate(int code, HWND hwnd) {
     g_dirty = 1;
 }
 
+// =============================== § Ouverture, clavier, molette ============
+
+void cmdpal_open(void) {
+    g_cmd_open = 1; g_cmd_query[0] = 0; g_cmd_caret = 0; g_cmd_sel = 0;
+    g_cmd_scroll = 0.0f; g_cmd_h = 0.0f; g_cmd_open_t = 0.0f; g_cmd_fresh = 1;
+}
+
+// Palette MODALE : fleches naviguent, Echap ferme ; la frappe (filtre) arrive par cmdpal_char.
+void cmdpal_key(int vk, HWND hwnd) {
+    switch (vk) {
+        case VK_ESCAPE:   // attente d'un geste, puis choix de commande, puis la palette
+            if (g_mcap)            g_mcap = 0;
+            else if (g_mpick >= 0) cmd_row_activate(CMDROW_NIL, hwnd);
+            else                   g_cmd_open = 0;
+            break;
+        case VK_UP:     if (g_cmd_sel > 0) g_cmd_sel--; break;
+        case VK_DOWN:   if (g_cmd_sel < g_cmd_count - 1) g_cmd_sel++; break;
+        case VK_PRIOR:  g_cmd_sel = g_cmd_sel - g_cmd_page < 0 ? 0 : g_cmd_sel - g_cmd_page; break;
+        case VK_NEXT:   g_cmd_sel = g_cmd_sel + g_cmd_page > g_cmd_count - 1 ? g_cmd_count - 1 : g_cmd_sel + g_cmd_page;
+                        if (g_cmd_sel < 0) g_cmd_sel = 0;
+                        break;
+        case VK_LEFT:   if (g_cmd_sel_cat >= 0 && g_cmd_sel_cat < 16) g_cmd_expanded[g_cmd_sel_cat] = 0; break;  // replier l'en-tete focalise
+        case VK_RIGHT:  if (g_cmd_sel_cat >= 0 && g_cmd_sel_cat < 16) g_cmd_expanded[g_cmd_sel_cat] = 1; break;  // deplier
+        case VK_RETURN:
+            if (g_cmd_sel_cat >= 0 && g_cmd_sel_cat < 16) g_cmd_expanded[g_cmd_sel_cat] = !g_cmd_expanded[g_cmd_sel_cat];  // en-tete : plier/deplier
+            else if (g_cmd_sel_code != CMDROW_NIL) cmd_row_activate(g_cmd_sel_code, hwnd);                           // commande : executer (ou attribuer)
+            break;
+        default: break;
+    }
+}
+
+// La frappe alimente le champ de recherche (filtre).
+void cmdpal_char(unsigned c) {
+    if (c == '\b') {
+        if (g_cmd_query[0]) { int p = utf8_prev(g_cmd_query, (int)strlen(g_cmd_query)); g_cmd_query[p] = 0; g_cmd_sel = 0; }
+    } else if (c == 27) {
+        g_cmd_open = 0;
+    } else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF)) {
+        utf8_insert_cp(g_cmd_query, (int)sizeof(g_cmd_query), (int)strlen(g_cmd_query), c);
+        g_cmd_sel = 0;
+    }
+}
+
+// La molette defile SA liste (jamais rien derriere). 1 = la liste a bouge.
+int cmdpal_wheel(int delta) {
+    if (!mouse_over_cmd()) return 0;
+    scroll_wheel(&g_cmd_sv, delta, 44.0f * g_dpi_scale * 2.0f);
+    return 1;
+}
+
+// Clic sur le bouton de DENSITE (traite a l'appui, AVANT le chrome qui volerait le clic du haut).
+// 1 = le clic etait pour lui.
+int cmdpal_click_density(void) {
+    if (g_mouse_y >= (int)g_cmd_btn_y0 && g_mouse_y < (int)g_cmd_btn_y1 &&
+        g_mouse_x >= (int)g_cmd_densex0 && g_mouse_x < (int)g_cmd_densex1) {
+        g_cmd_dense = !g_cmd_dense;
+        return 1;
+    }
+    return 0;
+}
+
+// CAPTURE de raccourci : PRIORITE ABSOLUE -- la palette reste ouverte pendant la capture et son
+// clavier modal avalerait sinon la combinaison. Echap = annuler ; un modificateur seul est
+// ignore (on attend la touche finale). 1 = touche consommee par la capture.
+int cmdpal_capturing(void) { return g_rebind_cmd >= 0; }
+int cmdpal_capture_key(int vk, int mods) {
+    if (g_rebind_cmd >= 0 && !g_cmd_open) g_rebind_cmd = -1;   // palette fermee : capture annulee
+    if (g_rebind_cmd < 0) return 0;
+    if (vk == VK_ESCAPE) { g_rebind_cmd = -1; return 1; }
+    if (vk != VK_CONTROL && vk != VK_SHIFT && vk != VK_MENU &&
+        vk != VK_LWIN && vk != VK_RWIN && vk != VK_CAPITAL) {
+        // Un CONFLIT n'est plus resolu d'office : les deux commandes gardent la combinaison, la
+        // palette l'affiche en ROUGE avec une infobulle -- c'est l'utilisateur qui tranche
+        // (retablir ou rebinder l'une des deux).
+        g_commands[g_rebind_cmd].mods = mods;
+        g_commands[g_rebind_cmd].vk   = vk;
+        g_rebind_cmd = -1;
+        settings_mark_dirty();
+    }
+    return 1;
+}
+
 // =============================== § Dessin ==================================
 
 // Dessine la palette de commandes (categories) + traite la souris. Clavier dans window_proc.
@@ -363,7 +445,7 @@ int draw_cmd_popup(const Theme *th, int w, int h) {
             if (!rows_[k].is_header && rows_[k].cmd == g_cmd_focus_code) { g_cmd_sel = k; break; }
         g_cmd_focus_code = CMDROW_NIL;
     }
-    g_cmd_sel_cat = -1; g_cmd_sel_action = -1; g_cmd_sel_code = CMDROW_NIL;
+    g_cmd_sel_cat = -1; g_cmd_sel_code = CMDROW_NIL;
     float totalH = 0.0f; for (int k = 0; k < n; k++) totalH += rows_[k].is_header ? hh : chh;
 
     // Hauteur cible = contenu exact, animee (comme Go To).
@@ -459,7 +541,7 @@ int draw_cmd_popup(const Theme *th, int w, int h) {
             int focused = (k == g_cmd_sel);
             if (focused) {
                 if (r->is_header) g_cmd_sel_cat = r->cat;
-                else { g_cmd_sel_code = r->cmd; if (r->cmd >= 0) g_cmd_sel_action = g_cmdlist[r->cmd].action; }
+                else g_cmd_sel_code = r->cmd;
             }
             float kcx0 = 0, kcx1 = 0, kcy0 = 0, kcy1 = 0;   // rect de la keycap (clic = rebind)
             float xbx0 = 0, xbx1 = 0, xby0 = 0, xby1 = 0;   // croix d'ANNULATION (capture en cours)
@@ -532,8 +614,7 @@ int draw_cmd_popup(const Theme *th, int w, int h) {
                         kf = (focused && !soft) ? goa(th->accent, ao) : goa(th->panel, ao);
                         kt = (focused && !soft) ? goa((Color){ 1, 1, 1, 1 }, ao) : goa(th->text_dim, ao);
                     }
-                    cnt += push_rect(&g_small_arena, kx, ky, kw, kh, COL(kb), 4.0f, px, cly, pw, clh);
-                    cnt += push_rect(&g_small_arena, kx + 1.0f, ky + 1.0f, kw - 2.0f, kh - 2.0f, COL(kf), 3.0f, px, cly, pw, clh);
+                    cnt += push_rect_outlined(&g_small_arena, kx, ky, kw, kh, kb, kf, 4.0f, px, cly, pw, clh);
                     cnt += font_emit_text(&g_small_arena, &g_menu_font, pill, kx + 6.0f * dpi, y + (rh - lh) * 0.5f, COL(kt), px, cly, pw, clh);
                     // Geste nu detourne de sa commande d'usine : RETABLIR. Combinaison ajoutee : RETIRER.
                     if (bk >= 0 && bk < MG_COUNT && strcmp(g_mousebinds[bk].cmd, mousebind_default(bk)) != 0) mic = 1;
@@ -605,8 +686,7 @@ int draw_cmd_popup(const Theme *th, int w, int h) {
                         kf = (focused && !soft) ? goa(th->accent, ao) : goa(th->panel, ao);   // focus : interieur = l'accent de la bande
                         kt = (focused && !soft) ? goa((Color){ 1, 1, 1, 1 }, ao) : goa(th->text_dim, ao);
                     }
-                    cnt += push_rect(&g_small_arena, kx, ky, kw, kh, COL(kb), 4.0f, px, cly, pw, clh);
-                    cnt += push_rect(&g_small_arena, kx + 1.0f, ky + 1.0f, kw - 2.0f, kh - 2.0f, COL(kf), 3.0f, px, cly, pw, clh);
+                    cnt += push_rect_outlined(&g_small_arena, kx, ky, kw, kh, kb, kf, 4.0f, px, cly, pw, clh);
                     cnt += font_emit_text(&g_small_arena, &g_menu_font, sc, kx + 6.0f * dpi, y + (rh - lh) * 0.5f, COL(kt), px, cly, pw, clh);
                     if (capturing) {   // croix rouge : ANNULER la capture (binding inchange)
                         float xs = 18.0f * dpi;
@@ -707,8 +787,7 @@ int draw_cmd_popup(const Theme *th, int w, int h) {
         float tw = font_text_width(&g_menu_font, toks[t].s);
         if (toks[t].cap) {
             float capw = tw + capvpad; Color ke = th->text_faint; ke.a = 0.55f;
-            cnt += push_rect(&g_small_arena, fx, capy, capw, caph, COL(goa(ke, ao)), 4.0f, px, py, pw, ph);
-            cnt += push_rect(&g_small_arena, fx + 1.0f, capy + 1.0f, capw - 2.0f, caph - 2.0f, COL(goa(th->panel, ao)), 3.0f, px, py, pw, ph);
+            cnt += push_rect_outlined(&g_small_arena, fx, capy, capw, caph, goa(ke, ao), goa(th->panel, ao), 4.0f, px, py, pw, ph);
             cnt += font_emit_text(&g_small_arena, &g_menu_font, toks[t].s, fx + capvpad * 0.5f, ty, COL(goa(th->text_dim, ao)), px, py, pw, ph);
             fx += capw + toks[t].gap;
         } else { cnt += font_emit_text(&g_small_arena, &g_menu_font, toks[t].s, fx, ty, COL(fc), px, py, pw, ph); fx += tw + toks[t].gap; }

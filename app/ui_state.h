@@ -8,6 +8,7 @@
 #include "ui_frame.h"   // etat de frame du kit (inclut arena.h et font.h)
 
 extern char  g_nav_path[1024]; // demande differee : naviguer vers ce chemin ("" = aucune)
+extern char  g_newtab_path[1024];   // ... l'ouvrir dans un NOUVEL onglet ("" = aucune)
 extern char  g_locnav_dir[1024], g_locnav_name[520];   // idem, puis y selectionner cet element
 extern char  g_tree_toggle_path[1024];  // demande differee : plier/deplier ce dossier ("" = aucune)
 extern char  g_sb_sel_path[1024];       // entree de sidebar SELECTIONNEE (bleu) ; "" = aucune

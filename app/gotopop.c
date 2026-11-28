@@ -12,6 +12,7 @@
 #include "palkit.h"      // outils communs des palettes
 #include "menu.h"        // icones (ICON_M_*, glyphs.h)
 #include "i18n.h"
+#include "utf8.h"
 #include "ui_state.h"    // souris, arenes, polices
 #include "query.h"       // analyse de la requete
 #include "icons.h"       // icones du systeme (lecteurs, dossiers)
@@ -45,7 +46,7 @@ int goto_dir_hint(const GotoRow *r) {
 // Popup "Aller a..." (Go To) : grosse boite centree, recherche + liste des emplacements
 // (marque-pages + raccourcis), navigation clavier. Etat lu par window_proc (clavier modal).
 int   g_goto_open = 0;
-char  g_goto_query[128] = "";
+static char  g_goto_query[128] = "";
 static EditField g_goto_fld;     // le champ (dessin seulement, cf. palette_field)
 // Ce qui se SURLIGNE dans les resultats : le premier terme de nom de la requete analysee, pas la
 // frappe entiere -- "rapport 2024" ou "b.bat -tag:x" ne se trouvent jamais d'un bloc dans un nom.
@@ -56,30 +57,29 @@ static char  g_goto_hl[128] = "";
 // deja l'etat des filtres juste sous le champ -- les cacher du texte ne les rend pas invisibles.
 // Une requete TAPEE a la main ("type:image") continue de marcher : les deux sources sont
 // concatenees avant l'analyse.
-char  g_goto_ftags[96] = "";
+static char  g_goto_ftags[96] = "";
 // Derniere recherche NON VIDE. Rouvrir le panneau repart d'un champ vide -- c'est le bon defaut,
 // on l'ouvre presque toujours pour chercher autre chose. Mais quand on l'a ferme par erreur, ou
 // qu'on veut rejouer la meme recherche apres avoir navigue, tout retaper est une punition.
 // Fleche haut sur un champ VIDE la restitue : c'est le geste du terminal, que personne n'a besoin
 // d'apprendre.
-char  g_goto_lastq[128] = "";
-int   g_goto_caret = 0;          // curseur dans le champ (offset d'octet)
-int   g_goto_sel = 0;            // index selectionne (dans la liste filtree)
-int   g_goto_count = 0;          // nb d'entrees filtrees (pose a la frame)
-unsigned char g_goto_hdr[BOOKMARK_MAX + 128] = {0};  // 1 = ligne k est un en-tete de section
-signed char   g_goto_sec[BOOKMARK_MAX + 128] = {0};  // index de section de la ligne k (en-tete) ; -1 = item
+static char  g_goto_lastq[128] = "";
+static int   g_goto_caret = 0;          // curseur dans le champ (offset d'octet)
+static int   g_goto_sel = 0;            // index selectionne (dans la liste filtree)
+static int   g_goto_count = 0;          // nb d'entrees filtrees (pose a la frame)
+static unsigned char g_goto_hdr[BOOKMARK_MAX + 128] = {0};  // 1 = ligne k est un en-tete de section
+static signed char   g_goto_sec[BOOKMARK_MAX + 128] = {0};  // index de section de la ligne k (en-tete) ; -1 = item
 
-unsigned char g_goto_collapsed[GS_COUNT] = { 0 };
-char  g_goto_sel_path[1024] = "";// chemin de l'entree selectionnee (pose a la frame)
-int   g_goto_sel_isfile = 0;     // 1 = l'entree selectionnee est un FICHIER (Entree = ouvrir)
-ScrollView g_goto_sv;
-float g_goto_scroll = 0.0f;
-float g_goto_h = 0.0f;           // hauteur ANIMEE du popup (s'ajuste au contenu ; 0 = a (re)initialiser)
-float g_goto_open_t = 0.0f;      // progression de l'animation d'OUVERTURE (0 -> 1 ; fondu + glissement)
-int   g_goto_fresh = 0;          // popup juste ouvert -> poser le focus sur le 1er ITEM (pas un en-tete)
+static unsigned char g_goto_collapsed[GS_COUNT] = { 0 };
+static char  g_goto_sel_path[1024] = "";// chemin de l'entree selectionnee (pose a la frame)
+static int   g_goto_sel_isfile = 0;     // 1 = l'entree selectionnee est un FICHIER (Entree = ouvrir)
+static ScrollView g_goto_sv;
+static float g_goto_scroll = 0.0f;
+static float g_goto_h = 0.0f;           // hauteur ANIMEE du popup (s'ajuste au contenu ; 0 = a (re)initialiser)
+static float g_goto_open_t = 0.0f;      // progression de l'animation d'OUVERTURE (0 -> 1 ; fondu + glissement)
+static int   g_goto_fresh = 0;          // popup juste ouvert -> poser le focus sur le 1er ITEM (pas un en-tete)
 static float g_goto_rx, g_goto_ry, g_goto_rw, g_goto_rh;   // rect du popup (frame courante)
-int   g_goto_page = 8;           // lignes par page (PgUp / PgDn), pose au dessin
-char g_goto_newtab[1024] = ""; // Go To : Ctrl+Entree -> ouvrir ce chemin dans un NOUVEL onglet
+static int   g_goto_page = 8;           // lignes par page (PgUp / PgDn), pose au dessin
 
 // =============================== § Liste ===================================
 
@@ -137,15 +137,15 @@ static int goto_q_keep(const Query *q, const char *label, const char *path) {
 // non selectionnable, repliable) suivi de ses items. Une section REPLIEE n'emet que son
 // en-tete. Quand un filtre est actif, on APLATIT (aucun en-tete, juste les resultats). Une
 // section sans aucun item voit son en-tete retire. Renvoie le nombre de lignes.
-int goto_build(GotoRow *out, int cap) {
+int goto_build(GotoRow *out, int cap, const char *q, const char *tags, char *hl, int hlcap) {
     int n = 0;
     // Ce sur quoi on cherche vraiment : ce qui est tape, plus ce que les pastilles ont pose.
     char effq[224];
-    if (g_goto_query[0] && g_goto_ftags[0]) snprintf(effq, sizeof(effq), "%s %s", g_goto_query, g_goto_ftags);
-    else snprintf(effq, sizeof(effq), "%s", g_goto_ftags[0] ? g_goto_ftags : g_goto_query);
+    if (q[0] && tags[0]) snprintf(effq, sizeof(effq), "%s %s", q, tags);
+    else snprintf(effq, sizeof(effq), "%s", tags[0] ? tags : q);
     int filtering = effq[0] != 0;
     Query gq; query_parse(&gq, effq);
-    snprintf(g_goto_hl, sizeof(g_goto_hl), "%s", gq.inc_n > 0 ? gq.inc_raw[0] : "");
+    if (hl && hlcap > 0) snprintf(hl, (size_t)hlcap, "%s", gq.inc_n > 0 ? gq.inc_raw[0] : "");
 
     // --- Section "Recents" (dossiers recemment ouverts, plus recent en tete) ---
     {
@@ -267,8 +267,8 @@ int goto_build(GotoRow *out, int cap) {
             // Sans etiquette exigee, l'index cherche sur le reste ; une etiquette EXCLUE ecarte
             // ensuite ses resultats, chemin par chemin.
             char needle[224], ftags[224];
-            query_strip_tags(g_goto_query, needle, (int)sizeof(needle));
-            query_strip_tags(g_goto_ftags, ftags, (int)sizeof(ftags));
+            query_strip_tags(q, needle, (int)sizeof(needle));
+            query_strip_tags(tags, ftags, (int)sizeof(ftags));
             int hn = nameindex_search(needle, ftags, ihits, 300);
             for (int k = 0; k < hn; k++) {
                 char fullp[1024];
@@ -292,6 +292,89 @@ int goto_build(GotoRow *out, int cap) {
         for (int k = 0; k < irn && n < cap; k++) out[n++] = irows[k];
     }
     return n;
+}
+
+// =============================== § Ouverture, clavier, molette ============
+
+// Ouvre le popup sur un champ vide, la liste en tete (l'animation repart de zero).
+void gotopop_open(void) {
+    g_goto_open = 1; g_goto_query[0] = 0; g_goto_ftags[0] = 0; g_goto_caret = 0; g_goto_sel = 0;
+    g_goto_scroll = 0.0f; g_goto_h = 0.0f; g_goto_open_t = 0.0f; g_goto_fresh = 1;
+}
+
+void goto_section_toggle(int sec) {
+    if (sec >= 0 && sec < GS_COUNT) g_goto_collapsed[sec] = !g_goto_collapsed[sec];
+}
+int goto_section_collapsed(int sec) {
+    return (sec >= 0 && sec < GS_COUNT) ? g_goto_collapsed[sec] : 0;
+}
+
+// Popup MODAL : fleches naviguent, Entree ouvre, Echap ferme ; la frappe (filtre) arrive par
+// gotopop_char. Tout le reste est avale par l'appelant.
+void gotopop_key(int vk, int ctrl) {
+    // La selection traverse TOUTES les lignes (en-tetes inclus).
+    int sel = g_goto_sel;
+    int on_hdr = (sel >= 0 && sel < g_goto_count && g_goto_hdr[sel]);
+    int sec    = (on_hdr && g_goto_sec[sel] >= 0) ? g_goto_sec[sel] : -1;
+    switch (vk) {
+        case VK_ESCAPE: g_goto_open = 0; break;
+        case VK_UP:
+            // Champ vide : la fleche haut ne peut pas remonter dans une liste ou la
+            // selection est deja en tete, autant lui donner le role qu'elle a partout
+            // ailleurs -- rappeler ce qu'on a tape la fois d'avant.
+            if (!g_goto_query[0] && g_goto_lastq[0]) {
+                snprintf(g_goto_query, sizeof(g_goto_query), "%s", g_goto_lastq);
+                g_goto_sel = 0; g_goto_scroll = 0.0f;
+            } else if (g_goto_sel > 0) g_goto_sel--;
+            break;
+        case VK_DOWN:   if (g_goto_sel < g_goto_count - 1) g_goto_sel++; break;
+        case VK_PRIOR:  g_goto_sel = g_goto_sel - g_goto_page < 0 ? 0 : g_goto_sel - g_goto_page; break;
+        case VK_NEXT:   g_goto_sel = g_goto_sel + g_goto_page > g_goto_count - 1 ? g_goto_count - 1 : g_goto_sel + g_goto_page;
+                        if (g_goto_sel < 0) g_goto_sel = 0;
+                        break;
+        case VK_TAB:    goto_section_toggle(sec); break;
+        case VK_RETURN:
+            if (on_hdr) {                       // en-tete focalise : Entree = plier/deplier
+                goto_section_toggle(sec);
+            } else if (g_goto_sel_path[0]) {    // item : ouvrir + fermer le popup
+                if (goto_is_file(g_goto_sel_isfile, g_goto_sel_path))   // FICHIER : OUVRIR (pas naviguer)
+                    open_file_reported(g_goto_sel_path);
+                else if (ctrl)                          // Ctrl+Entree : ouvrir dans un NOUVEL onglet
+                    snprintf(g_newtab_path, sizeof(g_newtab_path), "%s", g_goto_sel_path);
+                else                                    // Entree : ouvrir dans l'onglet courant
+                    snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_goto_sel_path);
+                g_goto_open = 0;
+            } else {
+                g_goto_open = 0;
+            }
+            break;
+        default: break;
+    }
+}
+
+// La frappe alimente le champ de recherche (filtre).
+void gotopop_char(unsigned c) {
+    if (c == '\b') {
+        if (g_goto_query[0]) {
+            int p = utf8_prev(g_goto_query, (int)strlen(g_goto_query));
+            g_goto_query[p] = 0; g_goto_sel = 0;
+        }
+    } else if (c == 27) {
+        g_goto_open = 0;
+    } else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF)) {
+        utf8_insert_cp(g_goto_query, (int)sizeof(g_goto_query), (int)strlen(g_goto_query), c);
+        g_goto_sel = 0;
+    }
+    // La memoire suit la frappe et ne retient que du non-vide : effacer son champ ne
+    // doit pas effacer ce qu'on pourra rappeler juste apres.
+    if (g_goto_query[0]) snprintf(g_goto_lastq, sizeof(g_goto_lastq), "%s", g_goto_query);
+}
+
+// La molette defile SA liste (et jamais rien derriere). 1 = la liste a bouge.
+int gotopop_wheel(int delta) {
+    if (!mouse_over_goto()) return 0;
+    scroll_wheel(&g_goto_sv, delta, UI_H_PALETTE_ROW * g_dpi_scale * 2.0f);
+    return 1;
 }
 
 // =============================== § Dessin ==================================
@@ -322,7 +405,8 @@ int draw_goto_popup(const Theme *th, int w, int h) {
     // --- Lignes construites AVANT de dimensionner : la hauteur s'ajuste EXACTEMENT au contenu
     //     (pas de zone vide en bas). ---
     GotoRow rows[BOOKMARK_MAX + 128];
-    int nrows = goto_build(rows, (int)(sizeof(rows) / sizeof(rows[0])));
+    int nrows = goto_build(rows, (int)(sizeof(rows) / sizeof(rows[0])), g_goto_query, g_goto_ftags,
+                           g_goto_hl, (int)sizeof(g_goto_hl));
     g_goto_count = nrows;
     for (int k = 0; k < nrows && k < (int)(sizeof(g_goto_hdr)); k++) {
         g_goto_hdr[k] = (unsigned char)rows[k].is_header;            // la selection peut se poser sur un en-tete
@@ -548,7 +632,7 @@ int draw_goto_popup(const Theme *th, int w, int h) {
                              wnx, wcy, bx0 + bw0 - 10.0f * dpi - wnx, wch);
             if (hov && g_click) {
                 if (goto_is_file(r->is_file, r->path)) open_file_reported(r->path);
-                else if (g_click_ctrl) snprintf(g_goto_newtab, sizeof(g_goto_newtab), "%s", r->path);
+                else if (g_click_ctrl) snprintf(g_newtab_path, sizeof(g_newtab_path), "%s", r->path);
                 else                   snprintf(g_nav_path,    sizeof(g_nav_path),    "%s", r->path);
                 g_goto_open = 0; g_dirty = 1;
             }
@@ -617,7 +701,7 @@ int draw_goto_popup(const Theme *th, int w, int h) {
         }
         if (hov && g_click) {                       // clic : ouvrir + fermer (Ctrl+clic -> nouvel onglet)
             if (goto_is_file(r->is_file, r->path)) open_file_reported(r->path);   // FICHIER : OUVRIR
-            else if (g_click_ctrl) snprintf(g_goto_newtab, sizeof(g_goto_newtab), "%s", r->path);
+            else if (g_click_ctrl) snprintf(g_newtab_path, sizeof(g_newtab_path), "%s", r->path);
             else                   snprintf(g_nav_path,    sizeof(g_nav_path),    "%s", r->path);
             g_goto_open = 0; g_dirty = 1;
         }
@@ -657,8 +741,7 @@ int draw_goto_popup(const Theme *th, int w, int h) {
             const float bf = 0.20f, ff = 0.05f;   // fond des keycaps plus clair
             Color kb = { th->panel.r*(1-bf)+th->text.r*bf, th->panel.g*(1-bf)+th->text.g*bf, th->panel.b*(1-bf)+th->text.b*bf, 1.0f };
             Color kf = { th->panel.r*(1-ff)+th->text.r*ff, th->panel.g*(1-ff)+th->text.g*ff, th->panel.b*(1-ff)+th->text.b*ff, 1.0f };
-            cnt += push_rect(&g_small_arena, fx, capy, capw, caph, COL(goa(kb, ao)), rad, px, py, pw, ph);
-            cnt += push_rect(&g_small_arena, fx + 1.0f, capy + 1.0f, capw - 2.0f, caph - 2.0f, COL(goa(kf, ao)), rad - 1.0f, px, py, pw, ph);
+            cnt += push_rect_outlined(&g_small_arena, fx, capy, capw, caph, goa(kb, ao), goa(kf, ao), rad, px, py, pw, ph);
             cnt += font_emit_text(&g_small_arena, &g_menu_font, toks[t].s, fx + capvpad * 0.5f, ty, COL(goa(th->text_dim, ao)), px, py, pw, ph);
             fx += capw + toks[t].gap;
         } else {

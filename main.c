@@ -606,8 +606,8 @@ static EditField g_filter_ef = {0}; // curseur + selection + glissement du champ
 // et declencher une copie de FICHIERS). `unquote` : retire les guillemets englobants du texte
 // colle -- vrai pour un champ de CHEMIN (notre "Copier le chemin" et celui de l'Explorateur en
 // mettent), faux pour un champ de recherche ou les guillemets peuvent etre voulus.
-static int ef_clipboard_key(EditField *e, char *buf, int cap, unsigned key, int ctrl,
-                            int unquote, HWND hwnd) {
+int ef_clipboard_key(EditField *e, char *buf, int cap, unsigned key, int ctrl,
+                     int unquote, HWND hwnd) {
     if (!ctrl) return 0;
     if (key == 'C' || key == 'X') {
         if (ef_has_sel(e)) {
@@ -729,14 +729,6 @@ static int mouse_over_histpop(void) {
            g_mouse_y >= g_histpop_y && g_mouse_y < g_histpop_y + g_histpop_h;
 }
 
-// Popup de recherche dans le contenu (cf. app/grepop.h) : son rect est pose par le dessin.
-// Echap le ferme en WM_KEYDOWN ; le caractere 27 qui SUIT en WM_CHAR trouverait le popup deja
-// ferme et irait fermer l'apercu derriere -- deux fermetures pour une touche. On l'avale.
-static int g_grepop_eat_esc = 0;
-static int mouse_over_grepop(void) {
-    return g_grepop_open && (float)g_mouse_x >= g_grepop_x && (float)g_mouse_x < g_grepop_x + g_grepop_w &&
-           (float)g_mouse_y >= g_grepop_y && (float)g_mouse_y < g_grepop_y + g_grepop_h;
-}
 
 // --- COLLECTIONS : leur section dans la barre laterale ---------------------------------------
 // Ce sont des DESTINATIONS, comme les marque-pages : elles vivent dans la barre laterale, sous eux
@@ -987,6 +979,7 @@ int g_nav_into = -1;      // index (dans P->files) du dossier ou entrer (-1 = au
 int g_nav_up   = 0;       // demande de remonter au parent
 int g_nav_back = 0;       // demande "precedent" (historique)
 int g_nav_forward = 0;    // demande "suivant" (historique)
+char g_newtab_path[1024] = "";   // demande differee : ouvrir ce chemin dans un NOUVEL onglet ("" = aucune)
 char        g_nav_path[1024] = "";  // demande de naviguer (fil d'Ariane) -- extern dans ui_state.h
 
 // --- Dossiers RECENTS : ring "plus recent en tete", dedoublonne. Alimente a chaque changement
@@ -995,15 +988,6 @@ char        g_nav_path[1024] = "";  // demande de naviguer (fil d'Ariane) -- ext
 static char g_recents[RECENTS_MAX][1024];
 static int  g_recents_n = 0;
 static int  g_recents_collapsed = 0;   // section "Recents" repliee dans la sidebar
-// Affiche un TOAST (message ephemere, bas centre). printf-style.
-static void toast(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(g_toast_text, sizeof(g_toast_text), fmt, ap);
-    va_end(ap);
-    g_toast_t0 = now_ms();
-    g_dirty = 1;
-}
 
 // --- Suppression DEFINITIVE en attente de confirmation ---------------------------------------
 // La question se pose HORS frame. Une boite modale ouverte pendant l'emission pomperait des
@@ -1087,7 +1071,7 @@ static void delperm_flush(HWND hwnd) {
     g_dirty = 1;
 }
 
-// Meme chose, accessible aux modules (declare dans app.h).
+// Affiche un TOAST (message ephemere, bas centre). printf-style. Declare dans app.h.
 void app_toast(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -1124,7 +1108,7 @@ void open_file_reported(const char *path) {
                                                          tr(STR_OPEN_BADFILE);
     const char *nm = strrchr(path, '\\');
     nm = nm ? nm + 1 : path;
-    toast(tr(STR_OPEN_FAIL), nm, why);
+    app_toast(tr(STR_OPEN_FAIL), nm, why);
     LOG("ouverture refusee : \"%s\" (code ShellExecute %d)", path, e);
 }
 
@@ -1966,36 +1950,20 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             // Go To modal : la molette defile SA liste (et jamais rien derriere).
             if (g_goto_open) {
-                if (mouse_over_goto()) {
-                    scroll_wheel(&g_goto_sv, delta, UI_H_PALETTE_ROW * g_dpi_scale * 2.0f);
-                    g_dirty = 1; if (g_ready) render_frame(hwnd);
-                }
+                if (gotopop_wheel(delta)) { g_dirty = 1; if (g_ready) render_frame(hwnd); }
                 return 0;
             }
             if (g_opt_open) {           // popup Options modal : la molette defile SA liste (longue)
-                // Un dropdown ouvert (liste de polices...) prime : il est AU-DESSUS du popup,
-                // defiler la liste derriere lui pendant qu'on le parcourt serait incoherent.
-                if (g_opt_drop >= 0 && droplist_wheel(&g_opt_dl, delta)) {
-                    if (g_ready) render_frame(hwnd);
-                    return 0;
-                }
-                if (mouse_over_opt()) {
-                    scroll_wheel(&g_opt_sv, delta, 52.0f * g_dpi_scale * 1.5f);
-                    if (g_ready) render_frame(hwnd);
-                }
+                if (options_wheel(delta) && g_ready) render_frame(hwnd);
                 return 0;
             }
             // Palette de commandes MODALE : la molette defile SA liste (jamais rien derriere).
             if (g_cmd_open) {
-                if (mouse_over_cmd()) {
-                    scroll_wheel(&g_cmd_sv, delta, 44.0f * g_dpi_scale * 2.0f);
-                    g_dirty = 1; if (g_ready) render_frame(hwnd);
-                }
+                if (cmdpal_wheel(delta)) { g_dirty = 1; if (g_ready) render_frame(hwnd); }
                 return 0;
             }
             // Dropdown du fil d'Ariane sous la souris : on defile SA liste.
-            if (g_bcpop_open && mouse_over_bcpop()) {
-                scroll_wheel(&g_bcpop_sv, delta, g_bcpop_rowh * 2.0f);
+            if (g_bcpop_open && bcpop_wheel(delta)) {
                 g_dirty = 1;
                 if (g_ready) render_frame(hwnd);
                 return 0;
@@ -2010,33 +1978,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // Popup de recherche dans le contenu : modal, la molette ne va qu'a SES listes -- celle
             // de l'historique si elle est deroulee, sinon les resultats ou l'apercu, selon la souris.
             if (g_grepop_open) {
-                // La zone visee se lit a la position que porte le message (ecran), pas a la
-                // derniere position vue : deux zones defilantes se touchent au separateur.
                 POINT wp = { (short)LOWORD(lparam), (short)HIWORD(lparam) };
                 ScreenToClient(hwnd, &wp);
-                int inx = wp.x >= (int)g_grepop_x && wp.x < (int)(g_grepop_x + g_grepop_w);
-                if (g_grepop_hist_open && droplist_wheel(&g_grepop_hist_dl, delta)) { /* prise */ }
-                else if (inx && wp.y >= (int)g_grepop_list_y && wp.y < (int)(g_grepop_list_y + g_grepop_list_h)) {
-                    // Sur la liste, la molette PARCOURT les resultats, une ligne par cran : la
-                    // selection suit et l'apercu avec (les crans partiels d'un pave s'accumulent).
-                    static int s_acc = 0;
-                    int gn = g_grepop_res.n;
-                    s_acc += delta;
-                    int steps = s_acc / WHEEL_DELTA;
-                    s_acc -= steps * WHEEL_DELTA;
-                    if (steps && gn > 0) {
-                        int s2 = (g_grepop_sel < 0 ? 0 : g_grepop_sel) - steps;
-                        g_grepop_sel = s2 < 0 ? 0 : s2 >= gn ? gn - 1 : s2;
-                        g_grepop_reveal = 1;
-                    }
-                }
-                else if (inx && wp.y >= (int)g_grepop_pv_y && wp.y < (int)(g_grepop_pv_y + g_grepop_pv_h)) {
-                    // Maj + molette : a l'horizontale, comme dans un editeur.
-                    if (GET_KEYSTATE_WPARAM(wparam) & MK_SHIFT)
-                        scroll_wheel(&g_grepop_pv_hsv, delta, g_font.line_height * 3.0f);
-                    else
-                        scroll_wheel(&g_grepop_pv_sv, delta, g_font.line_height * 3.0f);
-                }
+                grepop_wheel(wp.x, wp.y, delta, (GET_KEYSTATE_WPARAM(wparam) & MK_SHIFT) != 0);
                 g_dirty = 1;
                 if (g_ready) render_frame(hwnd);
                 return 0;
@@ -2155,57 +2099,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             // Dropdown du fil d'Ariane : clic DANS le popup (champ / croix / ligne).
             if (g_bcpop_open) {
-                if (mouse_over_bcpop()) {
-                    // Barre de defilement : la frame la traite (glisser, page vers le clic).
-                    if (scroll_bar_at(&g_bcpop_sv, &SCROLL_CARD, (float)g_mouse_x, (float)g_mouse_y)) {
-                        g_click = 1;
-                        g_dirty = 1; if (g_ready) render_frame(hwnd);
-                        if (scroll_dragging()) SetCapture(hwnd);
-                        return 0;
-                    }
-                    if ((float)g_mouse_y >= g_bcpop_fy0 && (float)g_mouse_y < g_bcpop_fy1) {   // champ
-                        if ((float)g_mouse_x >= g_bcpop_clrx0 && (float)g_mouse_x < g_bcpop_clrx1) {
-                            if (g_bcpop_path_mode) {   // cluster back / forward / up / close
-                                int b = (int)(((float)g_mouse_x - g_bcpop_clrx0) / ((g_bcpop_clrx1 - g_bcpop_clrx0) * 0.25f));
-                                if (b < 0) b = 0; if (b > 3) b = 3;
-                                if      (b == 0) g_nav_back = 1;
-                                else if (b == 1) g_nav_forward = 1;
-                                else if (b == 2) g_nav_up = 1;
-                                if (b < 3) g_bcpop_open = 0;
-                                else g_click = 1;   // la croix s'arme et n'agit qu'au relachement (cf. dessin)
-                            } else if (g_bcpop_query[0]) { g_bcpop_query[0] = 0; ef_reset(&g_bcpop_ef); g_bcpop_sel = 0; }
-                            else g_bcpop_open = 0;
-                        } else {
-                            if (is_dbl) ef_click_word(&g_bcpop_ef, &g_menu_font, g_bcpop_query, (float)g_mouse_x - g_bcpop_textx);
-                            else        ef_click     (&g_bcpop_ef, &g_menu_font, g_bcpop_query, (float)g_mouse_x - g_bcpop_textx);
-                            SetCapture(hwnd);
-                        }
-                    } else if ((float)g_mouse_y >= g_bcpop_listy && g_bcpop_rowh > 0.0f &&
-                               (float)g_mouse_y < g_bcpop_listy + g_bcpop_listh) {             // ligne (PAS le pied)
-                        int row = (int)(((float)g_mouse_y - g_bcpop_listy + g_bcpop_scroll) / g_bcpop_rowh);
-                        if (g_bcpop_gmode) {   // contenu Go To : en-tete = plier ; item = naviguer (Ctrl = onglet)
-                            if (row >= 0 && row < g_bcpop_gn) {
-                                GotoRow *gr = &g_bcpop_grows[row];
-                                if (gr->is_header) {
-                                    if (gr->sec >= 0 && gr->sec < GS_COUNT) g_goto_collapsed[gr->sec] = !g_goto_collapsed[gr->sec];
-                                } else if (goto_is_file(gr->is_file, gr->path)) {   // fichier : OUVRIR (pas naviguer)
-                                    open_file_reported(gr->path);
-                                    g_bcpop_open = 0;
-                                } else {
-                                    if (wparam & MK_CONTROL) snprintf(g_goto_newtab, sizeof(g_goto_newtab), "%s", gr->path);
-                                    else                     snprintf(g_nav_path,    sizeof(g_nav_path),    "%s", gr->path);
-                                    g_bcpop_open = 0;
-                                }
-                            }
-                        }
-                        else if (row >= 0 && row < g_bcpop_visn) bcpop_activate(g_bcpop_vis[row]);
-                    } else {
-                        // Reste du popup : le bandeau de filtres. Il connait sa propre mise en
-                        // page, donc c'est lui qui decide -- on lui passe le clic.
-                        g_click = 1;
-                        g_click_ctrl = (wparam & MK_CONTROL) ? 1 : 0;
-                    }
+                int r = bcpop_click(is_dbl, (wparam & MK_CONTROL) != 0);
+                if (r) {
                     g_dirty = 1; if (g_ready) render_frame(hwnd);
+                    // Barre de defilement : la frame vient de la traiter (glisser, page vers le
+                    // clic) ; champ : selection au glisser. Les deux suivent la souris.
+                    if (r == BCPOP_CLICK_FIELD || (r == BCPOP_CLICK_SCROLL && scroll_dragging())) SetCapture(hwnd);
                     return 0;
                 }
             }
@@ -2235,12 +2134,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // portees, lignes).
             if (g_grepop_open && mouse_over_grepop()) {
                 g_click = 1; g_dblclick = is_dbl;
-                g_grepop_nclick = appwin_down_count();   // triple-clic : la ligne de l'apercu
                 g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
                 g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
+                grepop_press(appwin_down_count());   // rang de l'appui dans sa rafale (triple-clic)
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
-                if (g_grepop_ef.drag || g_grepop_mask_ef.drag || g_grepop_pf_ef.drag || scroll_dragging() ||
-                    g_grepop_split_drag || g_grepop_ps_drag) SetCapture(hwnd);
+                if (grepop_dragging() || scroll_dragging()) SetCapture(hwnd);
                 return 0;
             }
             // Panneau d'historique : dedans -> g_click (les lignes traitent).
@@ -2258,7 +2156,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // g_click (les items traitent).
             if ((g_tabmenu_open && mouse_over_tabmenu()) || (g_colpop_open && mouse_over_colmenu()) ||
                 (g_colrm_open && mouse_over_colrm()) ||
-                (g_rdrop_pending && mouse_over_rdmenu()) || (g_opt_open && fc_over_opt())) {
+                (g_rdrop_pending && mouse_over_rdmenu()) || (g_opt_open && options_over())) {
                 g_click = 1;
                 g_click_ctrl  = (wparam & MK_CONTROL) ? 1 : 0;
                 g_click_shift = (wparam & MK_SHIFT)   ? 1 : 0;
@@ -2270,11 +2168,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // (barre d'outils/onglets) qui sinon volerait le clic du haut. La croix, elle, passe
             // par g_click : elle s'arme a l'appui et n'agit qu'au relachement (cf. BTN_CARD_CLOSE).
             if (g_cmd_open && mouse_over_cmd()) {
-                if (g_mouse_y >= (int)g_cmd_btn_y0 && g_mouse_y < (int)g_cmd_btn_y1) {
-                    if (g_mouse_x >= (int)g_cmd_densex0 && g_mouse_x < (int)g_cmd_densex1) {
-                        g_cmd_dense = !g_cmd_dense; g_dirty = 1; if (g_ready) render_frame(hwnd); return 0;
-                    }
-                }
+                if (cmdpal_click_density()) { g_dirty = 1; if (g_ready) render_frame(hwnd); return 0; }
                 // Ailleurs dans le popup (lignes, barre de defilement) : on pose g_click, le popup
                 // traite (la liste
                 // derriere est deja neutralisee par fc_hover_blocked()).
@@ -2461,9 +2355,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
         case WM_LBUTTONUP:
             g_lbtn_held = 0;
-            if (g_opt_slide >= 0) { g_opt_slide = -1; ReleaseCapture(); g_dirty = 1; }   // curseur lache
-            if (g_grepop_split_drag) { g_grepop_split_drag = 0; ReleaseCapture(); settings_mark_dirty(); g_dirty = 1; }
-            if (g_grepop_ps_drag)    { g_grepop_ps_drag = 0; ReleaseCapture(); g_dirty = 1; }   // selection de l'apercu posee
+            if (options_slider_release()) { ReleaseCapture(); g_dirty = 1; }   // curseur des Options lache
+            if (grepop_drag_end()) { ReleaseCapture(); g_dirty = 1; }   // separateur / selection de l'apercu poses
             // L'appui n'avait pas active la fenetre (cf. WM_MOUSEACTIVATE) : c'etait un clic,
             // pas un glissement, elle vient devant maintenant.
             if (g_activate_pending == WM_LBUTTONDOWN) { g_activate_pending = 0; SetForegroundWindow(hwnd); }
@@ -2550,8 +2443,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
-            if (g_bcpop_ef.drag) {    // fin du glissement dans le champ du dropdown du fil d'Ariane
-                g_bcpop_ef.drag = 0; ReleaseCapture();
+            if (bcpop_field_drag_end()) {    // fin du glissement dans le champ de la liste du fil d'Ariane
+                ReleaseCapture();
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
@@ -2728,9 +2621,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (g_grepop_open) {
                 POINT wp = { (short)LOWORD(lparam), (short)HIWORD(lparam) };
                 ScreenToClient(hwnd, &wp);
-                if (wp.x >= (int)g_grepop_x && wp.x < (int)(g_grepop_x + g_grepop_w) &&
-                    wp.y >= (int)g_grepop_pv_y && wp.y < (int)(g_grepop_pv_y + g_grepop_pv_h)) {
-                    scroll_wheel(&g_grepop_pv_hsv, -GET_WHEEL_DELTA_WPARAM(wparam), g_font.line_height * 3.0f);
+                if (grepop_hwheel(wp.x, wp.y, GET_WHEEL_DELTA_WPARAM(wparam))) {
                     if (g_ready) render_frame(hwnd);
                     return 0;
                 }
@@ -2781,7 +2672,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             g_colresize_on = 0;      // redimensionnement de colonne
             g_mc_drag = 0;           // bordure de la cascade
             g_filter_ef.drag  = 0;      // selection dans le champ de filtre
-            g_bcpop_ef.drag   = 0;      // champ du dropdown du fil d'Ariane
+            bcpop_field_drag_end();     // champ de la liste du fil d'Ariane
             scroll_release();           // barres de defilement (popups comme panneaux)
             g_tfpop_ef.drag   = 0;      // selection dans le champ du popup filtre-type
             g_grepop_ef.drag  = 0;      // ... et dans les champs du popup de recherche de contenu
@@ -2824,7 +2715,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 // Place APRES les glissements en cours : ceux-la gardent leur curseur, un drag
                 // demarre ne pouvant de toute facon pas coexister avec un popup.
                 // Le separateur liste / apercu du popup de recherche dans le contenu : il se saisit.
-                if (g_grepop_split_drag || grepop_split_at(pt.x, pt.y)) { SetCursor(LoadCursor(NULL, IDC_SIZENS)); return TRUE; }
+                if (grepop_split_hot(pt.x, pt.y)) { SetCursor(LoadCursor(NULL, IDC_SIZENS)); return TRUE; }
                 if (popup_any_open() || g_netadd_open) {
                     // Une exception : le CHAMP DE SAISIE du popup lui-meme (ui_modal_field), qui
                     // garde son I-beam. Hit-teste a `pt`, position REELLE lue plus haut.
@@ -2932,7 +2823,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             int cm = ((GetKeyState(VK_CONTROL) & 0x8000) ? MODK_CTRL : 0) |
                      ((GetKeyState(VK_SHIFT)   & 0x8000) ? MODK_SHIFT : 0) | MODK_ALT;
             if (!(lparam & (1 << 29)) || wparam == VK_F4 || wparam == VK_MENU ||
-                !(g_rebind_cmd >= 0 || command_bound(cm, (int)wparam)))
+                !(cmdpal_capturing() || command_bound(cm, (int)wparam)))
                 break;
             s_sys_alt = 1;
             s_sys_ate = 1;   // le WM_SYSCHAR qui suit eventuellement n'est pas un menu a ouvrir
@@ -3071,124 +2962,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // vont aux bouts de la liste, le reste edite le champ qui a le focus. La frappe arrive
             // par WM_CHAR.
             if (g_grepop_open) {
-                int gctrl  = (GetKeyState(VK_CONTROL) & 0x8000) ? 1 : 0;
-                int gshift = (GetKeyState(VK_SHIFT)   & 0x8000) ? 1 : 0;
-                EditField *ge = grepop_focus_ef();
-                int  gcap = 0;
-                char *gb  = grepop_focus_buf(&gcap);
-                int  gn   = g_grepop_res.n;
-                int  page = (g_grepop_rowh > 0.0f) ? (int)(g_grepop_list_h / g_grepop_rowh) : 10;
-                if (page < 1) page = 1;
-                ef_clamp(ge, gb);
-                // L'apercu a le focus (on y a clique) : les touches d'EDITION reviennent a la
-                // phrase -- l'apercu ne s'ecrit pas, et une frappe ne doit pas se perdre.
-                if (g_grepop_focus == 2 && (wparam == VK_LEFT || wparam == VK_RIGHT || wparam == VK_HOME ||
-                                            wparam == VK_END || wparam == VK_DELETE))
-                    g_grepop_focus = 0;
-                // L'historique deroule prend les fleches, Entree et Echap ; le reste le referme
-                // et suit son chemin (on retape par-dessus).
-                if (g_grepop_hist_open) {
-                    int hn = g_grepop_hist_n;
-                    if (wparam == VK_UP || wparam == VK_DOWN) {
-                        if (hn > 0) {
-                            int c2 = g_grepop_hist_cur + (wparam == VK_DOWN ? 1 : -1);
-                            g_grepop_hist_cur = c2 < 0 ? 0 : c2 >= hn ? hn - 1 : c2;
-                        }
-                        g_dirty = 1; if (g_ready) render_frame(hwnd);
-                        return 0;
-                    }
-                    if (wparam == VK_RETURN || wparam == VK_ESCAPE) {
-                        if (wparam == VK_RETURN && g_grepop_hist_cur >= 0) grepop_hist_pick(g_grepop_hist_cur);
-                        else grepop_hist_toggle();
-                        if (wparam == VK_ESCAPE) g_grepop_eat_esc = 1;
-                        g_dirty = 1; if (g_ready) render_frame(hwnd);
-                        return 0;
-                    }
-                    grepop_hist_toggle();
-                }
-                // Le champ du DOSSIER a le clavier : Entree le valide (la recherche repart dedans),
-                // Echap l'abandonne -- sans fermer le popup, on revient a la phrase.
-                if (g_grepop_focus == 4 && (wparam == VK_RETURN || wparam == VK_ESCAPE)) {
-                    if (wparam == VK_RETURN) grepop_root_commit();
-                    else { g_grepop_root_bad = 0; g_grepop_focus = 0; ef_select_all(&g_grepop_ef, g_grepop_query); g_grepop_eat_esc = 1; }
-                    g_dirty = 1; if (g_ready) render_frame(hwnd);
-                    return 0;
-                }
-                // La barre de recherche de l'apercu a le clavier : Entree / Bas = occurrence
-                // suivante, Maj+Entree / Haut = precedente ; le reste edite son champ.
-                if (g_grepop_focus == 3 && (wparam == VK_RETURN || wparam == VK_UP || wparam == VK_DOWN)) {
-                    g_grepop_pf_go = (wparam == VK_UP || (wparam == VK_RETURN && gshift)) ? -1 : 1;
-                    g_dirty = 1; if (g_ready) render_frame(hwnd);
-                    return 0;
-                }
-                switch (wparam) {
-                    case VK_ESCAPE:   // ce qui est pose par-dessus d'abord : filtres, barre de recherche
-                        if (g_grepop_pick_open >= 0) g_grepop_pick_open = -1;
-                        else if (g_grepop_pf_open) { g_grepop_pf_open = 0; if (g_grepop_focus == 3) g_grepop_focus = 2; }
-                        else grepop_close();
-                        g_grepop_eat_esc = 1; break;
-                    case VK_F3:   // occurrence suivante / precedente dans l'apercu
-                        if (g_grepop_pf_open) g_grepop_pf_go = gshift ? -1 : 1;
-                        break;
-                    case VK_TAB: {   // phrase -> masque -> dossier -> phrase (Maj : a l'envers)
-                        int nxt = g_grepop_focus == 0 ? (gshift ? 4 : 1)
-                                : g_grepop_focus == 1 ? (gshift ? 0 : 4)
-                                : g_grepop_focus == 4 ? (gshift ? 1 : 0) : 0;
-                        if (nxt == 4) { grepop_root_edit(); break; }
-                        g_grepop_root_bad = 0;
-                        g_grepop_focus = nxt;
-                        int c2 = 0; char *b2 = grepop_focus_buf(&c2);
-                        ef_select_all(grepop_focus_ef(), b2);
-                        break; }
-                    case VK_RETURN:   // Ctrl+Entree : les fichiers trouves, en collection
-                        if (gctrl) { if (gn > 0) g_grepop_tocol_req = 1; }
-                        else if (g_grepop_sel >= 0) grepop_activate(g_grepop_sel);
-                        break;
-                    case VK_F5: grepop_rerun(); break;
-                    case VK_F8:   // comme popup ferme : suivante, Maj = precedente (en boucle)
-                        if (gn > 0) {
-                            int s2 = g_grepop_sel < 0 ? 0 : g_grepop_sel + (gshift ? -1 : 1);
-                            g_grepop_sel = (s2 + gn) % gn; g_grepop_reveal = 1;
-                        }
-                        break;
-                    case VK_UP:
-                        if (gn > 0) { g_grepop_sel = g_grepop_sel <= 0 ? 0 : g_grepop_sel - 1; g_grepop_reveal = 1; }
-                        break;
-                    case VK_DOWN:
-                        if (gn > 0) { g_grepop_sel = g_grepop_sel < 0 ? 0 : (g_grepop_sel + 1 < gn ? g_grepop_sel + 1 : gn - 1);
-                                      g_grepop_reveal = 1; }
-                        break;
-                    case VK_PRIOR:
-                        if (gn > 0) { g_grepop_sel = g_grepop_sel - page < 0 ? 0 : g_grepop_sel - page; g_grepop_reveal = 1; }
-                        break;
-                    case VK_NEXT:
-                        if (gn > 0) { g_grepop_sel = g_grepop_sel + page >= gn ? gn - 1 : g_grepop_sel + page; g_grepop_reveal = 1; }
-                        break;
-                    case VK_LEFT:   ef_left (ge, gb, gctrl, gshift); break;
-                    case VK_RIGHT:  ef_right(ge, gb, gctrl, gshift); break;
-                    case VK_HOME:
-                        if (gctrl && gn > 0) { g_grepop_sel = 0; g_grepop_reveal = 1; } else ef_home(ge, gshift);
-                        break;
-                    case VK_END:
-                        if (gctrl && gn > 0) { g_grepop_sel = gn - 1; g_grepop_reveal = 1; } else ef_end(ge, gb, gshift);
-                        break;
-                    case VK_DELETE: ef_delete(ge, gb); break;
-                    case 'A':   // l'apercu a le focus : tout son texte ; sinon le champ
-                        if (gctrl) { if (g_grepop_focus == 2) grepop_ps_select_all(); else ef_select_all(ge, gb); }
-                        break;
-                    case 'F':   // le raccourci qui l'a ouvert : ramene au champ, texte selectionne
-                        if (gctrl && gshift) { g_grepop_focus = 0; ef_select_all(&g_grepop_ef, g_grepop_query); }
-                        else if (gctrl && (g_grepop_focus == 2 || g_grepop_focus == 3)) grepop_pf_show();   // dans le fichier
-                        break;
-                    case 'C': case 'X': case 'V':
-                        // L'apercu se lit : on y copie, rien d'autre. Coller repart dans la phrase.
-                        if (g_grepop_focus == 2 && gctrl && wparam == 'C') { grepop_ps_copy(hwnd); break; }
-                        if (g_grepop_focus == 2 && gctrl && wparam == 'X') break;
-                        if (g_grepop_focus == 2 && gctrl) g_grepop_focus = 0;
-                        ef_clipboard_key(ge, gb, gcap, (unsigned)wparam, gctrl, 0, hwnd);
-                        break;
-                    default: break;
-                }
+                grepop_key((int)wparam, (GetKeyState(VK_CONTROL) & 0x8000) != 0,
+                           (GetKeyState(VK_SHIFT) & 0x8000) != 0, hwnd);
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
@@ -3226,88 +3001,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // Dropdown du fil d'Ariane : Haut/Bas = liste ; Entree = activer ; Echap = fermer ;
             // le reste = edition du champ (EditField). Frappe via WM_CHAR.
             if (g_bcpop_open) {
-                int bctrl  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-                int bshift = (GetKeyState(VK_SHIFT)   & 0x8000) != 0;
-                ef_clamp(&g_bcpop_ef, g_bcpop_query);
-                switch (wparam) {
-                    case VK_ESCAPE: g_bcpop_open = 0; break;
-                    case VK_UP:     if (g_bcpop_sel > (g_bcpop_path_mode ? -1 : 0)) g_bcpop_sel--; break;
-                    case VK_DOWN:   if (g_bcpop_sel < (g_bcpop_gmode ? g_bcpop_gn : g_bcpop_visn) - 1) g_bcpop_sel++; break;
-                    case VK_RETURN:
-                        if (g_bcpop_gmode) {   // contenu Go To : en-tete = plier/deplier ; item = naviguer
-                            if (g_bcpop_sel >= 0 && g_bcpop_sel < g_bcpop_gn) {
-                                GotoRow *gr = &g_bcpop_grows[g_bcpop_sel];
-                                if (gr->is_header) {
-                                    if (gr->sec >= 0 && gr->sec < GS_COUNT) g_goto_collapsed[gr->sec] = !g_goto_collapsed[gr->sec];
-                                } else if (goto_is_file(gr->is_file, gr->path)) {   // fichier : OUVRIR (pas naviguer)
-                                    open_file_reported(gr->path);
-                                    g_bcpop_open = 0;
-                                } else {
-                                    if (bctrl) snprintf(g_goto_newtab, sizeof(g_goto_newtab), "%s", gr->path);
-                                    else       snprintf(g_nav_path,    sizeof(g_nav_path),    "%s", gr->path);
-                                    g_bcpop_open = 0;
-                                }
-                            }
-                        }
-                        else if (g_bcpop_path_mode && bctrl) {   // Ctrl+Entree : ouvrir dans le panneau (nouvel onglet)
-                            if (g_bcpop_sel >= 0 && g_bcpop_sel < g_bcpop_visn) {
-                                int ei = g_bcpop_vis[g_bcpop_sel];
-                                if (g_bcpop_isdir[ei]) {
-                                    char pth[1300]; bcpop_entry_path(ei, pth, sizeof(pth));
-                                    snprintf(g_goto_newtab, sizeof(g_goto_newtab), "%.1023s", pth);
-                                    g_bcpop_open = 0;
-                                }
-                            } else if (g_bcpop_query[0]) {
-                                snprintf(g_goto_newtab, sizeof(g_goto_newtab), "%s", g_bcpop_query);
-                                g_bcpop_open = 0;
-                            }
-                        }
-                        else if (g_bcpop_sel >= 0 && g_bcpop_sel < g_bcpop_visn) bcpop_activate(g_bcpop_vis[g_bcpop_sel]);
-                        else if (g_bcpop_path_mode && g_bcpop_query[0]) {   // aucune ligne : utiliser le chemin tel que tape
-                            snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_bcpop_query);
-                            g_bcpop_open = 0;
-                        }
-                        break;
-                    case VK_TAB:
-                        if (g_bcpop_gmode) {   // "deplier" : le champ DEVIENT le chemin de l'item selectionne
-                            if (g_bcpop_sel >= 0 && g_bcpop_sel < g_bcpop_gn) {
-                                GotoRow *gr = &g_bcpop_grows[g_bcpop_sel];
-                                if (!gr->is_header && !gr->is_thispc && !gr->is_file && gr->path[0]) {
-                                    size_t pl2 = strlen(gr->path);
-                                    snprintf(g_bcpop_query, sizeof(g_bcpop_query),
-                                             (pl2 && gr->path[pl2 - 1] == '\\') ? "%s" : "%s\\", gr->path);
-                                    ef_end(&g_bcpop_ef, g_bcpop_query, 0); ef_collapse(&g_bcpop_ef);
-                                    g_bcpop_sel = 0; g_bcpop_scroll = 0;
-                                }
-                            }
-                        }
-                        else if (g_bcpop_path_mode && g_bcpop_sel >= 0 && g_bcpop_sel < g_bcpop_visn) {
-                            int ei = g_bcpop_vis[g_bcpop_sel];
-                            if (g_bcpop_isdir[ei]) {   // "deplier" : le champ DEVIENT ce dossier (rescan au prochain draw)
-                                char pth[1300]; bcpop_entry_path(ei, pth, sizeof(pth));
-                                size_t pl2 = strlen(pth);
-                                if (pl2 && pth[pl2 - 1] == '\\') pth[pl2 - 1] = 0;
-                                snprintf(g_bcpop_query, sizeof(g_bcpop_query), "%.1020s\\", pth);
-                                ef_end(&g_bcpop_ef, g_bcpop_query, 0); ef_collapse(&g_bcpop_ef);
-                                g_bcpop_sel = 0; g_bcpop_scroll = 0;
-                            }
-                        }
-                        break;
-                    case VK_LEFT:   ef_left  (&g_bcpop_ef, g_bcpop_query, bctrl, bshift); break;
-                    case VK_RIGHT:  ef_right (&g_bcpop_ef, g_bcpop_query, bctrl, bshift); break;
-                    case VK_HOME:   ef_home  (&g_bcpop_ef, bshift); break;
-                    case VK_END:    ef_end   (&g_bcpop_ef, g_bcpop_query, bshift); break;
-                    case VK_DELETE: ef_delete(&g_bcpop_ef, g_bcpop_query); g_bcpop_sel = 0; break;
-                    case 'A':       if (bctrl) ef_select_all(&g_bcpop_ef, g_bcpop_query); break;
-                    case 'C': case 'X': case 'V':
-                        // Champ de CHEMIN -> on retire les guillemets d'un chemin colle.
-                        if (ef_clipboard_key(&g_bcpop_ef, g_bcpop_query, (int)sizeof(g_bcpop_query),
-                                             (unsigned)wparam, bctrl, 1, hwnd)) {
-                            g_bcpop_sel = 0; g_bcpop_scroll = 0;
-                        }
-                        break;
-                    default: break;
-                }
+                bcpop_key((int)wparam, (GetKeyState(VK_CONTROL) & 0x8000) != 0,
+                          (GetKeyState(VK_SHIFT) & 0x8000) != 0, hwnd);
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
@@ -3341,49 +3036,21 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // pendant la capture et son bloc modal (plus bas) avalerait sinon la combinaison.
             // Echap = annuler ; un modificateur seul est ignore (on attend la touche finale).
             // CONFLIT : l'autre commande est DELIEE (mods=vk=0, keycap "+").
-            if (g_rebind_cmd >= 0 && !g_cmd_open) g_rebind_cmd = -1;   // palette fermee : capture annulee
-            if (g_rebind_cmd >= 0) {
-                if (wparam == VK_ESCAPE) { g_rebind_cmd = -1; g_dirty = 1; return 0; }
-                if (wparam != VK_CONTROL && wparam != VK_SHIFT && wparam != VK_MENU &&
-                    wparam != VK_LWIN && wparam != VK_RWIN && wparam != VK_CAPITAL) {
-                    int rmods = ((GetKeyState(VK_CONTROL) & 0x8000) ? MODK_CTRL : 0) |
-                                ((GetKeyState(VK_SHIFT)   & 0x8000) ? MODK_SHIFT : 0) |
-                                (kalt ? MODK_ALT : 0);
-                    // Un CONFLIT n'est plus resolu d'office : les deux commandes gardent la
-                    // combinaison, la palette l'affiche en ROUGE avec une infobulle -- c'est
-                    // l'utilisateur qui tranche (retablir ou rebinder l'une des deux).
-                    g_commands[g_rebind_cmd].mods = rmods;
-                    g_commands[g_rebind_cmd].vk   = (int)wparam;
-                    g_rebind_cmd = -1;
-                    settings_mark_dirty();
+            {
+                int rmods = ((GetKeyState(VK_CONTROL) & 0x8000) ? MODK_CTRL : 0) |
+                            ((GetKeyState(VK_SHIFT)   & 0x8000) ? MODK_SHIFT : 0) |
+                            (kalt ? MODK_ALT : 0);
+                if (cmdpal_capture_key((int)wparam, rmods)) {
+                    g_dirty = 1;
+                    if (wparam != VK_ESCAPE && g_ready) render_frame(hwnd);   // Echap : rendu a la frame
+                    return 0;
                 }
-                g_dirty = 1;
-                if (g_ready) render_frame(hwnd);
-                return 0;
             }
 
             // Popup OPTIONS modal : fleches = ligne, Gauche/Droite = valeur, Entree/Espace =
             // basculer, Echap = fermer.
             if (g_opt_open) {
-                switch (wparam) {
-                    // Echap vide le filtre AVANT de fermer : refermer en perdant sa recherche
-                    // d'un seul coup obligerait a tout retrouver au retour.
-                    case VK_ESCAPE:
-                        if (g_opt_drop >= 0)        g_opt_drop = -1;
-                        else if (g_opt_search[0]) { g_opt_search[0] = 0; }
-                        else                        g_opt_open = 0;
-                        break;
-                    case VK_UP:     if (g_opt_sel > 0) g_opt_sel--; g_opt_scroll_to_sel = 1; break;
-                    case VK_DOWN:   g_opt_sel++; g_opt_scroll_to_sel = 1; break;   // borne par le draw (OPT_N pas visible ici)
-                    case VK_PRIOR:  g_opt_sel = g_opt_sel - g_opt_page < 0 ? 0 : g_opt_sel - g_opt_page; g_opt_scroll_to_sel = 1; break;
-                    case VK_NEXT:   g_opt_sel += g_opt_page; g_opt_scroll_to_sel = 1; break;   // borne par le draw
-                    // g_opt_sel indexe la liste FILTREE : on repasse par g_opt_vis pour
-                    // retrouver la ligne reelle.
-                    case VK_LEFT:   if (g_opt_sel < g_opt_vn) opt_activate(g_opt_vis[g_opt_sel], -1); break;
-                    case VK_RIGHT:  if (g_opt_sel < g_opt_vn) opt_activate(g_opt_vis[g_opt_sel], +1); break;
-                    case VK_RETURN: case VK_SPACE:
-                                    if (g_opt_sel < g_opt_vn) opt_activate(g_opt_vis[g_opt_sel], +1); break;
-                }
+                options_key((int)wparam);
                 g_dirty = 1;
                 if (g_ready) render_frame(hwnd);
                 return 0;
@@ -3408,70 +3075,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             // Palette de commandes MODALE : fleches naviguent, Echap ferme ; la frappe (filtre)
             // arrive via WM_CHAR. (Entree = ouvrir le sous-menu -> a cabler.)
             if (g_cmd_open && !selfkey) {
-                switch (wparam) {
-                    case VK_ESCAPE:   // attente d'un geste, puis choix de commande, puis la palette
-                        if (g_mcap)            g_mcap = 0;
-                        else if (g_mpick >= 0) cmd_row_activate(CMDROW_NIL, hwnd);
-                        else                   g_cmd_open = 0;
-                        break;
-                    case VK_UP:     if (g_cmd_sel > 0) g_cmd_sel--; break;
-                    case VK_DOWN:   if (g_cmd_sel < g_cmd_count - 1) g_cmd_sel++; break;
-                    case VK_PRIOR:  g_cmd_sel = g_cmd_sel - g_cmd_page < 0 ? 0 : g_cmd_sel - g_cmd_page; break;
-                    case VK_NEXT:   g_cmd_sel = g_cmd_sel + g_cmd_page > g_cmd_count - 1 ? g_cmd_count - 1 : g_cmd_sel + g_cmd_page;
-                                    if (g_cmd_sel < 0) g_cmd_sel = 0;
-                                    break;
-                    case VK_LEFT:   if (g_cmd_sel_cat >= 0 && g_cmd_sel_cat < 16) g_cmd_expanded[g_cmd_sel_cat] = 0; break;  // replier l'en-tete focalise
-                    case VK_RIGHT:  if (g_cmd_sel_cat >= 0 && g_cmd_sel_cat < 16) g_cmd_expanded[g_cmd_sel_cat] = 1; break;  // deplier
-                    case VK_RETURN:
-                        if (g_cmd_sel_cat >= 0 && g_cmd_sel_cat < 16) g_cmd_expanded[g_cmd_sel_cat] = !g_cmd_expanded[g_cmd_sel_cat];  // en-tete : plier/deplier
-                        else if (g_cmd_sel_code != CMDROW_NIL) cmd_row_activate(g_cmd_sel_code, hwnd);                           // commande : executer (ou attribuer)
-                        break;
-                    default: break;
-                }
+                cmdpal_key((int)wparam, hwnd);
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
             // Popup "Aller a..." MODAL : fleches naviguent, Entree ouvre, Echap ferme ; la
             // frappe (filtre) arrive via WM_CHAR. On avale tout le reste.
             if (g_goto_open && !selfkey) {
-                // La selection traverse TOUTES les lignes (en-tetes inclus).
-                int sel = g_goto_sel;
-                int on_hdr = (sel >= 0 && sel < g_goto_count && g_goto_hdr[sel]);
-                int sec    = (on_hdr && g_goto_sec[sel] >= 0) ? g_goto_sec[sel] : -1;
-                switch (wparam) {
-                    case VK_ESCAPE: g_goto_open = 0; break;
-                    case VK_UP:
-                        // Champ vide : la fleche haut ne peut pas remonter dans une liste ou la
-                        // selection est deja en tete, autant lui donner le role qu'elle a partout
-                        // ailleurs -- rappeler ce qu'on a tape la fois d'avant.
-                        if (!g_goto_query[0] && g_goto_lastq[0]) {
-                            snprintf(g_goto_query, sizeof(g_goto_query), "%s", g_goto_lastq);
-                            g_goto_sel = 0; g_goto_scroll = 0.0f;
-                        } else if (g_goto_sel > 0) g_goto_sel--;
-                        break;
-                    case VK_DOWN:   if (g_goto_sel < g_goto_count - 1) g_goto_sel++; break;
-                    case VK_PRIOR:  g_goto_sel = g_goto_sel - g_goto_page < 0 ? 0 : g_goto_sel - g_goto_page; break;
-                    case VK_NEXT:   g_goto_sel = g_goto_sel + g_goto_page > g_goto_count - 1 ? g_goto_count - 1 : g_goto_sel + g_goto_page;
-                                    if (g_goto_sel < 0) g_goto_sel = 0;
-                                    break;
-                    case VK_TAB:    if (sec >= 0 && sec < GS_COUNT) g_goto_collapsed[sec] = !g_goto_collapsed[sec]; break;
-                    case VK_RETURN:
-                        if (on_hdr) {                       // en-tete focalise : Entree = plier/deplier
-                            if (sec >= 0 && sec < GS_COUNT) g_goto_collapsed[sec] = !g_goto_collapsed[sec];
-                        } else if (g_goto_sel_path[0]) {    // item : ouvrir + fermer le popup
-                            if (goto_is_file(g_goto_sel_isfile, g_goto_sel_path))   // FICHIER : OUVRIR (pas naviguer)
-                                open_file_reported(g_goto_sel_path);
-                            else if (GetKeyState(VK_CONTROL) & 0x8000)   // Ctrl+Entree : ouvrir dans un NOUVEL onglet
-                                snprintf(g_goto_newtab, sizeof(g_goto_newtab), "%s", g_goto_sel_path);
-                            else                                    // Entree : ouvrir dans l'onglet courant
-                                snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_goto_sel_path);
-                            g_goto_open = 0;
-                        } else {
-                            g_goto_open = 0;
-                        }
-                        break;
-                    default: break;
-                }
+                gotopop_key((int)wparam, (GetKeyState(VK_CONTROL) & 0x8000) != 0);
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
@@ -3907,37 +3518,20 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
             // Pendant une CAPTURE de raccourci, les WM_CHAR compagnons de la combinaison
             // capturee ne doivent pas taper dans le filtre de la palette.
-            if (g_rebind_cmd >= 0) return 0;
+            if (cmdpal_capturing()) return 0;
 
             // Popup Options ouvert : la frappe alimente SON filtre (et ne passe jamais derriere).
             if (g_opt_open) {
-                if (c == '\b') {
-                    if (g_opt_search[0]) {
-                        int p = utf8_prev(g_opt_search, (int)strlen(g_opt_search));
-                        g_opt_search[p] = 0;
-                    }
-                } else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF)) {
-                    utf8_insert_cp(g_opt_search, (int)sizeof(g_opt_search),
-                                   (int)strlen(g_opt_search), c);
-                }
+                options_char(c);
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;   // rien ne passe derriere le popup modal
             }
 
             // Popup de recherche dans le contenu : la frappe va au champ qui a le focus, jamais
             // derriere. Entree, Echap, Tab et les fleches ont ete traites en WM_KEYDOWN.
-            if (g_grepop_eat_esc) { g_grepop_eat_esc = 0; if (c == 27) return 0; }
+            if (grepop_char_eaten(c)) return 0;
             if (g_grepop_open) {
-                // On tape (pas Ctrl+C, qui arrive ici en caractere 3) : c'est pour la phrase.
-                if (g_grepop_focus == 2 && (c == '\b' || c >= 32)) g_grepop_focus = 0;
-                // On corrige : le rouge s'en va. Pas sur le '' que Windows tire de la touche
-                // Entree -- c'est elle qui vient de le poser.
-                if (g_grepop_focus == 4 && (c == '\b' || c >= 32)) g_grepop_root_bad = 0;
-                EditField *ge = grepop_focus_ef();
-                int  gcap = 0;
-                char *gb  = grepop_focus_buf(&gcap);
-                if (c == '\b') ef_backspace(ge, gb);
-                else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF)) ef_insert_cp(ge, gb, gcap, c);
+                grepop_char(c);
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
@@ -3976,14 +3570,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
             // Dropdown du fil d'Ariane : la frappe alimente son champ de filtre.
             if (g_bcpop_open) {
-                if (c == '\b') {
-                    ef_backspace(&g_bcpop_ef, g_bcpop_query); g_bcpop_sel = 0; g_bcpop_scroll = 0;
-                } else if (c == 27) {
-                    g_bcpop_open = 0;
-                } else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF)) {
-                    ef_insert_cp(&g_bcpop_ef, g_bcpop_query, (int)sizeof(g_bcpop_query), c);
-                    g_bcpop_sel = 0; g_bcpop_scroll = 0;
-                }
+                bcpop_char(c);
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
@@ -4002,34 +3589,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 
             // Palette de commandes ouverte : la frappe alimente SON champ de recherche (filtre).
             if (g_cmd_open) {
-                if (c == '\b') {
-                    if (g_cmd_query[0]) { int p = utf8_prev(g_cmd_query, (int)strlen(g_cmd_query)); g_cmd_query[p] = 0; g_cmd_sel = 0; }
-                } else if (c == 27) {
-                    g_cmd_open = 0;
-                } else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF)) {
-                    utf8_insert_cp(g_cmd_query, (int)sizeof(g_cmd_query), (int)strlen(g_cmd_query), c);
-                    g_cmd_sel = 0;
-                }
+                cmdpal_char(c);
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
 
             // Popup "Aller a..." ouvert : la frappe alimente SON champ de recherche (filtre).
             if (g_goto_open) {
-                if (c == '\b') {
-                    if (g_goto_query[0]) {
-                        int p = utf8_prev(g_goto_query, (int)strlen(g_goto_query));
-                        g_goto_query[p] = 0; g_goto_sel = 0;
-                    }
-                } else if (c == 27) {
-                    g_goto_open = 0;
-                } else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF)) {
-                    utf8_insert_cp(g_goto_query, (int)sizeof(g_goto_query), (int)strlen(g_goto_query), c);
-                    g_goto_sel = 0;
-                }
-                // La memoire suit la frappe et ne retient que du non-vide : effacer son champ ne
-                // doit pas effacer ce qu'on pourra rappeler juste apres.
-                if (g_goto_query[0]) snprintf(g_goto_lastq, sizeof(g_goto_lastq), "%s", g_goto_query);
+                gotopop_char(c);
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
                 return 0;
             }
@@ -5132,8 +4699,7 @@ void command_app_action(int what) {
         case CMDA_WEBUI: web_ui_set(!g_web_ui); break;
         case CMDA_OPEN_OPTIONS:
             g_hampop_open = 0;
-            g_opt_open = 1; g_opt_sel = 0; g_opt_open_t = 0.0f; g_opt_drop = -1; g_opt_scroll = 0.0f;
-        g_opt_search[0] = 0;   // chaque ouverture repart d'une liste complete
+            options_open();
             break;
         // Les deux grands panneaux BASCULENT : le raccourci qui les ouvre les referme. Il ne
         // faisait que rouvrir, ce qui laissait Echap et la croix comme seules sorties -- on
@@ -5143,8 +4709,7 @@ void command_app_action(int what) {
         case CMDA_OPEN_PALETTE:
             g_hampop_open = 0;
             if (g_cmd_open) { g_cmd_open = 0; break; }
-            g_cmd_open = 1; g_cmd_query[0] = 0; g_cmd_caret = 0; g_cmd_sel = 0; g_cmd_cat = -1;
-            g_cmd_scroll = 0.0f; g_cmd_h = 0.0f; g_cmd_open_t = 0.0f; g_cmd_fresh = 1;
+            cmdpal_open();
             break;
         case CMDA_GREP_NEXT:
         case CMDA_GREP_PREV:
@@ -5180,8 +4745,7 @@ void command_app_action(int what) {
         case CMDA_OPEN_GOTO:
             g_hampop_open = 0;
             if (g_goto_open) { g_goto_open = 0; break; }
-            g_goto_open = 1; g_goto_query[0] = 0; g_goto_ftags[0] = 0; g_goto_caret = 0; g_goto_sel = 0;
-            g_goto_scroll = 0.0f; g_goto_h = 0.0f; g_goto_open_t = 0.0f; g_goto_fresh = 1;
+            gotopop_open();
             break;
         case CMDA_SPLIT_V: g_split_req = SPLIT_V; break;
         case CMDA_SPLIT_H: g_split_req = SPLIT_H; break;
@@ -8211,8 +7775,7 @@ static int emit_web_tools(const Theme *th, Pane *pane, const PaneView *v, float 
     float bw = 30.0f * k, bh = 24.0f * k, gp = 3.0f * k;
     float gw = web_toggle_w(), gh = bh + 2.0f * gp;
     float gx = sbx + sbw + 8.0f * k, gy = y + (h - gh) * 0.5f;
-    count += push_rect(&g_frame_arena, gx, gy, gw, gh, COL(th->separator), 10.0f * k, clx, cly, clw, clh);
-    count += push_rect(&g_frame_arena, gx + 1.0f, gy + 1.0f, gw - 2.0f, gh - 2.0f, COL(th->base), 10.0f * k - 1.0f, clx, cly, clw, clh);
+    count += push_rect_outlined(&g_frame_arena, gx, gy, gw, gh, th->separator, th->base, 10.0f * k, clx, cly, clw, clh);
     for (int b = 0; b < 2; b++) {
         float bx = gx + gp + (float)b * (bw + gp), by = gy + gp;
         int on  = b == 0 ? (!v->is_grid && !v->is_miller && !v->is_treemap) : v->is_grid;
@@ -8393,14 +7956,14 @@ static int emit_pane_toolbar(const Theme *th, Pane *pane, const PaneView *v, int
         int in_y = !g_bcpop_open && g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h && bcx < bc_right && g_mouse_x < bc_right;
         int hovA = in_y && g_mouse_x >= bcx && g_mouse_x < bcx + pw;
         int hovB = in_y && has_next && g_mouse_x >= bcx + pw && g_mouse_x < bcx + pw + chevw;
-        int is_open = g_bcpop_open && _stricmp(g_bcpop_dir, THISPC_PATH) == 0;
+        int is_open = g_bcpop_open && _stricmp(bcpop_dir(), THISPC_PATH) == 0;
         if (!is_open && !hovA && !hovB) BC_WEB_PILL(bcx, pw, pane->is_thispc);
         if (is_open) {   // pastille chevron decalee de +2px a droite
             count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw + chevw, pill_h,
                                COL(th->accent), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);
         } else if (hovA) {   // memes bords que la pastille chevron : gauche a texte-5, pas de saut
             count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw - 2.0f * ds, pill_h,
-                               COL(theme_hover_fill(th)), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);  // fond #99DEF8, sans contour
+                               COL(theme_hover_fill(th)), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);  // fond de survol, sans contour
         } else if (hovB) {
             count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw + chevw, pill_h,
                                COL(theme_hover_fill(th)), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);
@@ -8501,14 +8064,14 @@ static int emit_pane_toolbar(const Theme *th, Pane *pane, const PaneView *v, int
             int hovA  = in_y && g_mouse_x >= bcx && g_mouse_x < bcx + pw;
             int hovB  = in_y && has_next && g_mouse_x >= bcx + pw && g_mouse_x < bcx + pw + chevw;
             // Dropdown OUVERT pour CE segment : pastille ACCENT pleine (texte + chevron blancs).
-            int is_open = g_bcpop_open && !g_bcpop_path_mode && has_next && _stricmp(g_bcpop_dir, target) == 0;
+            int is_open = g_bcpop_open && !bcpop_path_mode() && has_next && _stricmp(bcpop_dir(), target) == 0;
             if (!is_open && !hovA && !hovB) BC_WEB_PILL(bcx, pw, is_active);
             if (is_open) {   // pastille chevron decalee de +2px a droite
                 count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw + chevw, pill_h,
                                    COL(th->accent), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);
             } else if (hovA) {   // memes bords que la pastille chevron : gauche a texte-5, pas de saut
                 count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw - 2.0f * ds, pill_h,
-                                   COL(theme_hover_fill(th)), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);  // fond #99DEF8, sans contour
+                                   COL(theme_hover_fill(th)), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);  // fond de survol, sans contour
             } else if (hovB) {
                 // pastille elargie : segment + chevron (curseur STANDARD)
                 count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw + chevw, pill_h,
@@ -8764,9 +8327,8 @@ static int emit_thispc_view(const Theme *th, Pane *pane, const PaneView *v, int 
                            th->accent.g + (1.0f - th->accent.g) * m,
                            th->accent.b + (1.0f - th->accent.b) * m, 1.0f };
             Color edge = { th->accent.r, th->accent.g, th->accent.b, 0.55f };  // liseré accent
-            count += push_rect(&g_frame_arena, x, y, tile_w, tile_h, COL(edge), rr, clx, cly, clw, clh);
-            count += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, tile_w - 2.0f, tile_h - 2.0f, COL(fill), rr - 1.0f, clx, cly, clw, clh);
-        } else if (hov) {                   // survol : fond #99DEF8 + contour #00ADEE
+            count += push_rect_outlined(&g_frame_arena, x, y, tile_w, tile_h, edge, fill, rr, clx, cly, clw, clh);
+        } else if (hov) {                   // survol : fond de survol du theme + contour accent
             float t = 1.0f;
             Color fill = theme_hover_fill(th);
             Color edge = th->accent; edge.a = 1.0f;
@@ -8873,24 +8435,20 @@ static int emit_grid_view(const Theme *th, Pane *pane, const PaneView *v, int w,
             Color bd = is_sel ? th->accent : th->separator;
             if (!is_sel && (hov || is_focus)) { bd = th->accent; bd.a = hov ? 0.55f : 0.80f; }
             Color cf = is_sel ? th->accent_dim : hov ? th->panel : th->base;
-            count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh, COL(bd), cardr, clx, cly, clw, clh);
-            count += push_rect(&g_frame_arena, cardx + 1, cardy + 1, cardw - 2, cardh - 2, COL(cf), cardr - 1, clx, cly, clw, clh);
+            count += push_rect_outlined(&g_frame_arena, cardx, cardy, cardw, cardh, bd, cf, cardr, clx, cly, clw, clh);
         } else if (is_sel) {
             Color fill = { th->accent.r + (1.0f - th->accent.r) * 0.18f,
                            th->accent.g + (1.0f - th->accent.g) * 0.18f,
                            th->accent.b + (1.0f - th->accent.b) * 0.18f, 1.0f };
             Color edge = { fill.r * 0.78f, fill.g * 0.78f, fill.b * 0.78f, 1.0f };
-            count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh, COL(edge), cardr, clx, cly, clw, clh);
-            count += push_rect(&g_frame_arena, cardx + 1, cardy + 1, cardw - 2, cardh - 2, COL(fill), cardr - 1, clx, cly, clw, clh);
+            count += push_rect_outlined(&g_frame_arena, cardx, cardy, cardw, cardh, edge, fill, cardr, clx, cly, clw, clh);
         } else if (hov) {
-            Color fill = theme_hover_fill(th);          // #99DEF8
-            Color hc = th->accent; hc.a = 1.0f;         // contour #00ADEE
-            count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh, COL(hc), cardr, clx, cly, clw, clh);
-            count += push_rect(&g_frame_arena, cardx + 1, cardy + 1, cardw - 2, cardh - 2, COL(fill), cardr - 1, clx, cly, clw, clh);
+            Color fill = theme_hover_fill(th);          // fond de survol du theme
+            Color hc = th->accent; hc.a = 1.0f;         // contour accent
+            count += push_rect_outlined(&g_frame_arena, cardx, cardy, cardw, cardh, hc, fill, cardr, clx, cly, clw, clh);
         } else if (is_focus) {
             Color oc = th->accent; oc.a = 0.85f;
-            count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh, COL(oc), cardr, clx, cly, clw, clh);
-            count += push_rect(&g_frame_arena, cardx + 1, cardy + 1, cardw - 2, cardh - 2, COL(th->panel), cardr - 1, clx, cly, clw, clh);
+            count += push_rect_outlined(&g_frame_arena, cardx, cardy, cardw, cardh, oc, th->panel, cardr, clx, cly, clw, clh);
         }
         // Marque de couleur, dessinee APRES la carte pour rester visible sur une cellule
         // selectionnee (dont le nom passe au blanc et perd sa teinte). Deux formes, parce
@@ -9086,9 +8644,9 @@ static int emit_col_headers(const Theme *th, Pane *pane, const PaneView *v, int 
             if (on_cb) {                                 // survol checkbox -> blanc + contour gris
                 fill = th->panel;
                 hc = th->text_faint; hc.a = 0.40f;
-            } else {                                     // survol titre -> fond #99DEF8 + contour #00ADEE
-                fill = theme_hover_fill(th);             // #99DEF8 (accent 40% sur panel)
-                hc = th->accent; hc.a = 1.0f;            // contour = accent plein = #00ADEE
+            } else {                                     // survol titre -> fond de survol du theme + contour accent
+                fill = theme_hover_fill(th);             // accent fondu sur le panneau
+                hc = th->accent; hc.a = 1.0f;            // contour = accent plein
             }
             float t = 1.0f, rr = 5.0f;                            // arrondi STYLE, qui DEBORDE au-dela des barres
             // Partie DROITE des cotes = exactement les barres [colhead_y+3 .. colhead_y+ROW_H-3].
@@ -9409,17 +8967,17 @@ static int emit_list_rows(const Theme *th, Pane *pane, const PaneView *v, int w,
                 // (opaque) si la souris est aussi dessus (sinon le rect interieur ecraserait le survol).
                 float t = 1.0f;
                 Color interior = th->panel;
-                if (hov) interior = theme_hover_fill(th);   // #99DEF8 si la ligne focus est aussi survolee
+                if (hov) interior = theme_hover_fill(th);   // si la ligne focus est aussi survolee
                 Color oc = th->accent; oc.a = 0.85f;   // net et un peu fonce (distinct du survol)
                 count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh,
                                    COL(oc), cardr, row->clip_x, cy, row->clip_w, ch);
                 count += push_rect(&g_frame_arena, cardx + t, cardy + t, cardw - 2 * t, cardh - 2 * t,
                                    COL(interior), cardr - t, row->clip_x, cy, row->clip_w, ch);
             } else if (hov) {
-                // Survol : fond #99DEF8 + contour #00ADEE (via theme_hover_fill).
+                // Survol : fond de survol du theme (theme_hover_fill) + contour accent.
                 float t = 1.0f;
                 Color fill = theme_hover_fill(th);
-                Color hc = th->accent; hc.a = 1.0f;    // contour = accent plein = #00ADEE
+                Color hc = th->accent; hc.a = 1.0f;    // contour = accent plein
                 count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh,
                                    COL(hc), cardr, row->clip_x, cy, row->clip_w, ch);
                 count += push_rect(&g_frame_arena, cardx + t, cardy + t, cardw - 2 * t, cardh - 2 * t,
@@ -10179,7 +9737,7 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
         } else if (thov && !chov) {   // survol du CORPS (pas la croix) : bleu plein bord a bord, pas de liseré blanc
             float tg = IsZoomed(g_hwnd) ? 1.0f : 4.0f * k;   // meme gap haut que l'onglet actif
             count += push_rect(&g_frame_arena, tx, sy + tg, tw - 2.0f * k, LEAF_TAB_H - tg - 1.0f,
-                               COL(theme_hover_fill(th)), 8 * k, sx, sy, sw, LEAF_TAB_H);   // bleu #99DEF8, sans contour
+                               COL(theme_hover_fill(th)), 8 * k, sx, sy, sw, LEAF_TAB_H);   // fond de survol, sans contour
         }
         // Fin separateur vertical au bord DROIT de chaque onglet INACTIF,
         // sauf si l'onglet suivant est l'actif (son propre contour fait la separation).
@@ -10261,7 +9819,7 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
             if (chov)   // pastille 29x23 r8 (mesure validee par le user), centree sur la croix
                 count += push_rect(&g_frame_arena, cxx + 9.0f * k - 14.5f * k, tabmid - 11.5f * k, 29.0f * k, 23.0f * k,
                                    COL(theme_hover_fill(th)), 8 * k, sx, sy, sw, LEAF_TAB_H);
-            // Croix : grise au repos ; au survol, ACCENT ASSOMBRI (#1A6480 sur #99DEF8).
+            // Croix : grise au repos ; au survol, ACCENT ASSOMBRI sur le fond de survol.
             Color xcol = chov ? (Color){ th->accent.r * 0.33f, th->accent.g * 0.33f,
                                          th->accent.b * 0.33f, 1.0f }   // nominal fonce : l'AA du petit glyphe eclaircit
                               : th->text_faint;
@@ -10377,7 +9935,7 @@ static int emit_window_buttons(const Theme *th, int w, int h) {
         int hov = (g_mouse_x >= (int)bx && g_mouse_x < (int)(bx + bw) &&
                    g_mouse_y >= 0 && g_mouse_y < (int)bh);
         if (g_winbtn_armed >= 0 && g_winbtn_armed != i) hov = 0;   // arme : les VOISINS ne s'allument pas
-        // PRESSE = meme logique qu'une ligne fichier : survol clair (#99DEF8 / rouge clair),
+        // PRESSE = meme logique qu'une ligne fichier : survol clair (fond de survol / rouge clair),
         // clic = couleur pleine (accent / rouge fonce) + glyphe BLANC. L'etat presse PERSISTE
         // tant que le bouton est tenu, meme si la souris sort ; il tombe au relachement.
         int pressed = (g_winbtn_armed == i);
@@ -10393,7 +9951,7 @@ static int emit_window_buttons(const Theme *th, int w, int h) {
                 // rouge ; le survol prend donc le rouge franc, et l'appui monte encore d'un cran.
                 Color bg = pressed ? (Color){ 0.93f, 0.11f, 0.14f, 1.0f } : (Color){ 0.80f, 0.15f, 0.15f, 1.0f };
                 count += push_rect(&g_frame_arena, bx, 0.0f, bw, bh, COL(bg), 0, 0, 0, (float)w, (float)h);
-            } else {         // reduire/agrandir : survol = bleu clair #99DEF8, presse = accent plein
+            } else {         // reduire/agrandir : survol = fond de survol, presse = accent plein
                 Color bg = pressed ? th->accent : theme_hover_fill(th);
                 count += push_rect(&g_frame_arena, bx, 0.0f, bw, bh, COL(bg), 0, 0, 0, (float)w, (float)h);
             }
@@ -10575,16 +10133,14 @@ static float draw_keycap(Font *f, const char *s, float right, float cy, int on_a
     float x = right - capw, y = cy - caph * 0.5f;
     if (on_accent) {   // sur le bleu : fin contour blanc, interieur = accent, texte blanc ADOUCI (moins agressif)
         Color line = { 1, 1, 1, 0.85f };
-        push_rect(&g_small_arena, x, y, capw, caph, COL(line), rad, clx, cly, clw, clh);
-        push_rect(&g_small_arena, x + 1.0f, y + 1.0f, capw - 2.0f, caph - 2.0f, COL(th->accent), rad - 1.0f, clx, cly, clw, clh);
+        push_rect_outlined(&g_small_arena, x, y, capw, caph, line, th->accent, rad, clx, cly, clw, clh);
         Color txt = { 1, 1, 1, 0.90f };
         font_emit_text(&g_small_arena, f, s, x + padx, cy - lh * 0.5f, COL(txt), clx, cly, clw, clh);
     } else {           // repos : fin contour gris + remplissage gris plus clair + texte gris moyen
         const float bf = 0.20f, ff = 0.05f;   // fond des keycaps plus clair
         Color border = { th->panel.r*(1-bf)+th->text.r*bf, th->panel.g*(1-bf)+th->text.g*bf, th->panel.b*(1-bf)+th->text.b*bf, 1.0f };
         Color fill   = { th->panel.r*(1-ff)+th->text.r*ff, th->panel.g*(1-ff)+th->text.g*ff, th->panel.b*(1-ff)+th->text.b*ff, 1.0f };
-        push_rect(&g_small_arena, x, y, capw, caph, COL(border), rad, clx, cly, clw, clh);
-        push_rect(&g_small_arena, x + 1.0f, y + 1.0f, capw - 2.0f, caph - 2.0f, COL(fill), rad - 1.0f, clx, cly, clw, clh);
+        push_rect_outlined(&g_small_arena, x, y, capw, caph, border, fill, rad, clx, cly, clw, clh);
         font_emit_text(&g_small_arena, f, s, x + padx, cy - lh * 0.5f, COL(th->text_dim), clx, cly, clw, clh);
     }
     return capw;
@@ -10686,7 +10242,7 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
         switch (clicked) {
             case HACT_SAVELAYOUT: settings_save(g_hwnd); break;   // sauvegarde immediate de la disposition
             case HACT_GOTO:                                       // ouvre le popup central "Aller a..."
-                g_goto_open = 1; g_goto_query[0] = 0; g_goto_ftags[0] = 0; g_goto_caret = 0; g_goto_sel = 0; g_goto_scroll = 0.0f; g_goto_h = 0.0f; g_goto_open_t = 0.0f; g_goto_fresh = 1;
+                gotopop_open();
                 break;
             case HACT_GREP:                                       // recherche dans le contenu (Ctrl+Maj+F)
                 // DIFFEREE : l'ouverture rassemble la selection dans l'arene de frame, et on
@@ -10695,11 +10251,10 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
                 g_grep_request = 1;
                 break;
             case HACT_COMMANDS:                                   // ouvre la palette de commandes
-                g_cmd_open = 1; g_cmd_query[0] = 0; g_cmd_caret = 0; g_cmd_sel = 0; g_cmd_cat = -1; g_cmd_scroll = 0.0f; g_cmd_h = 0.0f; g_cmd_open_t = 0.0f; g_cmd_fresh = 1;
+                cmdpal_open();
                 break;
             case HACT_OPTIONS:                                    // ouvre le popup Options
-                g_opt_open = 1; g_opt_sel = 0; g_opt_open_t = 0.0f; g_opt_drop = -1; g_opt_scroll = 0.0f;
-        g_opt_search[0] = 0;   // chaque ouverture repart d'une liste complete
+                options_open();
                 break;
             case HACT_CTXMENU:                                    // editeur du menu d'un element
                 ctxedit_open();
@@ -10822,8 +10377,7 @@ int cmd_run(int action, HWND hwnd) {
         case CA_FORWARD: g_nav_forward = 1; break;
         case CA_UP: g_nav_up = 1; break;
         case CA_GOTO:
-            g_goto_open = 1; g_goto_query[0] = 0; g_goto_ftags[0] = 0; g_goto_caret = 0; g_goto_sel = 0;
-            g_goto_scroll = 0.0f; g_goto_h = 0.0f; g_goto_open_t = 0.0f; g_goto_fresh = 1;
+            gotopop_open();
             break;
         case CA_THEME: g_theme_idx = (g_theme_idx + 1) % g_theme_count; settings_mark_dirty(); break;
         case CA_COPYTEXT: if (inspector_has_selection()) inspector_copy_selection(hwnd); break;
@@ -10965,8 +10519,7 @@ static int colmenu_checkbox(float x, float y, float sz, int checked, int faded, 
                             chk.r, chk.g, chk.b, chk.a, clx, cly, clw, clh);
     } else {
         Color ring = th->text_faint; ring.a = 0.38f;
-        n += push_rect(&g_small_arena, x, y, sz, sz, COL(ring), 4.0f, clx, cly, clw, clh);
-        n += push_rect(&g_small_arena, x + 1.0f, y + 1.0f, sz - 2.0f, sz - 2.0f, COL(th->menu_bg), 3.0f, clx, cly, clw, clh);
+        n += push_rect_outlined(&g_small_arena, x, y, sz, sz, ring, th->menu_bg, 4.0f, clx, cly, clw, clh);
     }
     return n;
 }
@@ -11930,19 +11483,19 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         PaneNode *dst = other_leaf();
         int fr3 = (i18n_get_lang() == LANG_FR);
         if (!dst) {
-            toast(fr3 ? "Aucun autre panneau" : "No other panel");
+            app_toast(fr3 ? "Aucun autre panneau" : "No other panel");
         } else {
             Pane *dp = &g_tabs[dst->tabs[dst->active]];
             if (dp->is_thispc || !dp->dir[0] || (dp->dir[0] == ':' && dp->dir[1] == ':') ||
                 strcmp(P->dir, BIN_PATH) == 0) {
-                toast(fr3 ? "L'autre panneau n'est pas un dossier" : "Other panel is not a folder");
+                app_toast(fr3 ? "L'autre panneau n'est pas un dossier" : "Other panel is not a folder");
             } else if (mv && _stricmp(dp->dir, P->dir) == 0) {
-                toast(fr3 ? "Déjà dans ce dossier" : "Already in this folder");
+                app_toast(fr3 ? "Déjà dans ce dossier" : "Already in this folder");
             } else {
                 const char **paths = NULL;
                 int n2 = collect_selected_paths(&paths);
                 if (n2 <= 0) {
-                    toast(fr3 ? "Aucune sélection" : "Nothing selected");
+                    app_toast(fr3 ? "Aucune sélection" : "Nothing selected");
                 } else {
                     // Le bandeau est prepare ICI mais affiche a la FIN de l'operation : le
                     // promettre avant qu'elle ait lieu, alors qu'elle peut echouer ou etre
@@ -12375,7 +11928,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         float sb_indent = 32.0f;   // decalage des ELEMENTS sous leur menu (icone a ~46px du bord)
         Color white_t = { 1.0f, 1.0f, 1.0f, 1.0f };
         // Survol d'un element de sidebar (menus ET sous-menus) = MEME look qu'une ligne fichier
-        // SELECTIONNEE : fond bleu FORT (#00ADEE) + texte/icones monochromes BLANCS (white_t,
+        // SELECTIONNEE : fond ACCENT plein + texte/icones monochromes BLANCS (white_t,
         // applique par site selon l'etat de survol). Les icones en couleur restent colorees.
         Color sb_fill = th->accent;
         Color sb_edge = th->accent;
@@ -12540,11 +12093,11 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                         if (on_trash) { g_bm_confirm = 1; g_bm_confirm_idx = bi; g_bm_confirm_x = trx; g_bm_confirm_y = sy + row_h;
                                        focus_set(FOC_BM_YES); }   // Entree confirme, comme un clic sur "Oui"
                         else if (g_bm_dead[bi])   // mort : pas de navigation (la poubelle reste active)
-                            toast(tr(STR_LOC_NOT_FOUND));
+                            app_toast(tr(STR_LOC_NOT_FOUND));
                         else          snprintf(g_nav_path, sizeof(g_nav_path), "%s", b->path);
                     }
                     if (sbk_row(sbk_key('B', b->path), sy, row_h, 1, -1) & SBK_OPEN) {
-                        if (g_bm_dead[bi]) toast(tr(STR_LOC_NOT_FOUND));
+                        if (g_bm_dead[bi]) app_toast(tr(STR_LOC_NOT_FOUND));
                         else               snprintf(g_nav_path, sizeof(g_nav_path), "%s", b->path);
                     }
                     sy += row_h;
@@ -13565,8 +13118,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                        g_mouse_y >= ry && g_mouse_y < ry + VIEWPOP_BTNH;
             // (pas de curseur "main" sur les boutons : on garde la fleche normale)
             if (is_sel) {                               // actif -> bleu de survol de la liste
-                count += push_rect(&g_frame_arena, rowx, ry, roww, VIEWPOP_BTNH, COL(hovedge), 6, 0, 0, (float)w, (float)h);
-                count += push_rect(&g_frame_arena, rowx + 1.0f, ry + 1.0f, roww - 2.0f, VIEWPOP_BTNH - 2.0f, COL(hovfill), 5, 0, 0, (float)w, (float)h);
+                count += push_rect_outlined(&g_frame_arena, rowx, ry, roww, VIEWPOP_BTNH, hovedge, hovfill, 6, 0, 0, (float)w, (float)h);
             } else if (rhov) {                          // survol -> voile leger
                 count += push_rect(&g_frame_arena, rowx, ry, roww, VIEWPOP_BTNH, COL(th->hover), 6, 0, 0, (float)w, (float)h);
             }
@@ -13588,8 +13140,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             count += push_rect(&g_frame_arena, rowx, ry - 6.0f * g_dpi_scale, mrw, 1.0f, COL(th->separator), 0, px, py, pw, ph);
             int mhov = g_mouse_x >= rowx && g_mouse_x < rowx + mrw && g_mouse_y >= ry && g_mouse_y < ry + VIEWPOP_BTNH;
             if (P->miller) {
-                count += push_rect(&g_frame_arena, rowx, ry, mrw, VIEWPOP_BTNH, COL(hovedge), 6, 0, 0, (float)w, (float)h);
-                count += push_rect(&g_frame_arena, rowx + 1.0f, ry + 1.0f, mrw - 2.0f, VIEWPOP_BTNH - 2.0f, COL(hovfill), 5, 0, 0, (float)w, (float)h);
+                count += push_rect_outlined(&g_frame_arena, rowx, ry, mrw, VIEWPOP_BTNH, hovedge, hovfill, 6, 0, 0, (float)w, (float)h);
             } else if (mhov) {
                 count += push_rect(&g_frame_arena, rowx, ry, mrw, VIEWPOP_BTNH, COL(th->hover), 6, 0, 0, (float)w, (float)h);
             }
@@ -14004,26 +13555,26 @@ static void fileops_pump(void) {
         // Elements que le shell n'a pas su designer : ils n'ont PAS ete traites. A dire AVANT
         // le message de reussite, et que l'operation ait abouti ou non -- une suppression qui
         // ne supprime rien se terminait jusqu'ici sans un mot.
-        if (d.skipped > 0) toast(tr(STR_OP_SKIPPED), d.skipped);
+        if (d.skipped > 0) app_toast(tr(STR_OP_SKIPPED), d.skipped);
         // Copie ou deplacement de NOTRE moteur arrete en route : le dire -- le shell montrait ses
         // propres boites, le moteur n'a que ce message. Ce qui etait termine reste, et le journal
         // ci-dessus permet de le retirer par Ctrl+Z.
         copyui_done(&d);   // elements sautes en route : la carte des echecs, avec "Reessayer"
         if ((d.kind == 2 || d.kind == 3 || d.kind == 4) && !d.ok) {
-            if (d.canceled) toast("%s", tr(d.kind == 3 ? STR_MOVE_CANCELED : STR_COPY_CANCELED));
+            if (d.canceled) app_toast("%s", tr(d.kind == 3 ? STR_MOVE_CANCELED : STR_COPY_CANCELED));
             else if (d.err) {
                 char why[400];
                 fileops_err_text(d.err, why, sizeof(why));
                 const char *lf = strrchr(d.errpath, '\\');
-                toast(tr(STR_COPY_FAIL), lf ? lf + 1 : d.errpath, why);
+                app_toast(tr(STR_COPY_FAIL), lf ? lf + 1 : d.errpath, why);
             }
         }
         // Suppression definitive : on annonce ce qui est REELLEMENT parti. Le dire meme quand
         // rien n'a abouti -- une action irreversible ne se termine pas sans un mot.
-        if (d.kind == 6) toast(tr(STR_DELPERM_DONE), d.count);
+        if (d.kind == 6) app_toast(tr(STR_DELPERM_DONE), d.count);
         if (d.ok) {
-            if (d.verified > 0) toast(tr(STR_COPY_VERIFIED), d.verified);   // ce que l'option a garanti
-            else if (d.toast[0] && d.skipped == 0) toast("%s", d.toast);
+            if (d.verified > 0) app_toast(tr(STR_COPY_VERIFIED), d.verified);   // ce que l'option a garanti
+            else if (d.toast[0] && d.skipped == 0) app_toast("%s", d.toast);
 
             // Vue de RECHERCHE : rien ne la rafraichit tout seul (re-indexer coute une passe
             // complete), on retire donc les lignes visees. Seulement si la recherche n'a pas
@@ -14489,7 +14040,7 @@ static void render_frame(HWND hwnd) {
         char ap[1024];
         if (current_item_path(ap, sizeof(ap))) quicklook_follow(ap);
     }
-    if (quicklook_take_missing()) toast("%s", tr(STR_QL_MISSING));
+    if (quicklook_take_missing()) app_toast("%s", tr(STR_QL_MISSING));
 
     // L'inspector suit la SELECTION du panneau actif (ne recharge que si le chemin change).
     if (inspector_is_open() && P->selected >= 0) {
@@ -14556,13 +14107,13 @@ static void render_frame(HWND hwnd) {
     if (g_btn_armed && g_lbtn_held && GetCapture() != hwnd) SetCapture(hwnd);
 
     // Go To : Ctrl+Entree/Ctrl+clic -> ouvrir le chemin dans un NOUVEL onglet du panneau focalise.
-    if (g_goto_newtab[0]) {
+    if (g_newtab_path[0]) {
         PaneNode *l = g_focus_leaf;
         if (l && l->kind == NODE_LEAF && l->ntabs < MAX_TABS) {
-            int nt = tab_alloc(g_goto_newtab);                  // cree l'onglet + lance le scan
+            int nt = tab_alloc(g_newtab_path);                  // cree l'onglet + lance le scan
             if (nt >= 0) { l->tabs[l->ntabs++] = nt; l->active = l->ntabs - 1; focus_leaf_set(l); }
         }
-        g_goto_newtab[0] = 0;
+        g_newtab_path[0] = 0;
     }
 
     // Actions de barre d'onglets (par panneau), traitees avant la navigation.
@@ -14643,7 +14194,7 @@ static void render_frame(HWND hwnd) {
             case ACT_PATH_SUBFOLDERS:   g_search_toggle = g_active; break;
             // Menu d'une entree de la barre laterale (pd = son chemin).
             case ACT_SB_EXPAND:         sbt_toggle(pd); settings_mark_dirty(); break;
-            case ACT_SB_NEWTAB:         snprintf(g_goto_newtab, sizeof(g_goto_newtab), "%s", pd); g_dirty = 1; break;   // traite a la frame suivante
+            case ACT_SB_NEWTAB:         snprintf(g_newtab_path, sizeof(g_newtab_path), "%s", pd); g_dirty = 1; break;   // traite a la frame suivante
             case ACT_SB_OTHER:          snprintf(g_sb_other_path, sizeof(g_sb_other_path), "%s", pd); g_dirty = 1; break;
             case ACT_SB_COPYPATH: {     // entre guillemets, comme "Copier le chemin d'acces"
                 char q[1100];
@@ -14660,8 +14211,7 @@ static void render_frame(HWND hwnd) {
                 if (g_focus_leaf) { g_tabclose_leaf = g_focus_leaf; g_tabclose_pos = g_focus_leaf->active; }
                 break;
             case ACT_PATH_OPTIONS:
-                g_opt_open = 1; g_opt_sel = 0; g_opt_open_t = 0.0f; g_opt_drop = -1; g_opt_scroll = 0.0f;
-        g_opt_search[0] = 0;   // chaque ouverture repart d'une liste complete
+                options_open();
                 break;
             case ACT_PATH_EXPLORER: {   // ouvre CE dossier dans l'Explorateur de Windows
                 wchar_t wdir[1024];
@@ -14698,8 +14248,7 @@ static void render_frame(HWND hwnd) {
     // dans une collection au nom de la phrase, qu'on ouvre. On y trie, copie, compresse... avec
     // les gestes ordinaires du listing. La meme phrase reutilise sa collection (videe d'abord) :
     // relancer une recherche ne doit pas en empiler les copies.
-    if (g_grepop_tocol_req) {
-        g_grepop_tocol_req = 0;
+    if (grepop_take_tocol_req()) {
         if (grepop_has_results()) {
             char name[600];
             snprintf(name, sizeof(name), tr(STR_GREP_COL_NAME), g_grepop_query);
@@ -14992,14 +14541,7 @@ static int fc_handoff(const char *dir, const char *sel, int mode) {
 static void fc_menu_close(void)     { g_menu_open = 0; shellmenu_free(); }
 // Un choix deja fait (g_rdrop_do) attend la frame suivante pour s'executer : ne pas l'annuler.
 static void fc_rdrop_close(void)    { if (g_rdrop_do < 0) dnd_rdrop_finish(0); }
-static void fc_opt_close(void)      { g_opt_open = 0; g_opt_drop = -1; }
 static void fc_bm_confirm_close(void) { g_bm_confirm = 0; g_bm_confirm_idx = -1; focus_set(0); }
-// Le popup Options COMPREND sa liste de valeurs, qui deborde de la carte : un clic sur une valeur
-// hors de la carte n'est pas un clic "dehors".
-static int fc_over_opt(void) {
-    return mouse_over_opt() ||
-           (g_opt_open && g_opt_drop >= 0 && droplist_over(&g_opt_dl));
-}
 static int fc_over_bm_confirm(void) {
     if (!g_bm_confirm) return 0;
     float px, py, pw, ph, ox, oy, ow, oh, ax, ay, aw, ah;
@@ -15021,7 +14563,7 @@ static Popup g_popups[] = {
     { &g_bcpop_open,      mouse_over_bcpop,    NULL,                POPUP_MODAL },
     { &g_goto_open,       mouse_over_goto,     NULL,                POPUP_MODAL },
     { &g_cmd_open,        mouse_over_cmd,      NULL,                POPUP_MODAL },
-    { &g_opt_open,        fc_over_opt,         fc_opt_close,        POPUP_MODAL },
+    { &g_opt_open,        options_over,        options_close,       POPUP_MODAL },
     { &g_grepop_open,     mouse_over_grepop,   grepop_close,        POPUP_MODAL },
     { &g_bm_confirm,      fc_over_bm_confirm,  fc_bm_confirm_close, POPUP_MODAL },
     { &g_sr_open,         saferename_over,     saferename_close_request, POPUP_MODAL },
@@ -15121,8 +14663,7 @@ static void fc_tick(HWND hwnd) {
 // vivent les chemins serait recyclee sous nos pieds.
 static void fc_after_frame(HWND hwnd) {
     delperm_flush(hwnd);
-    if (g_grepop_browse_req) {   // cf. g_grepop_browse_req
-        g_grepop_browse_req = 0;
+    if (grepop_take_browse_req()) {   // la fenetre de Windows est modale : apres l'image
         char picked[1024];
         if (g_grepop_open && pick_folder(hwnd, g_grepop_root[0] == ':' ? "" : g_grepop_root, picked, (int)sizeof(picked))) {
             grepop_set_root(picked);
@@ -15192,6 +14733,49 @@ static double fc_deadline_ms(void) {
     return best;
 }
 
+// Langue : defaut = celle de Windows ; un choix sauvegarde (JSON) a la priorite.
+static void apply_saved_lang(void) {
+    Lang sys = i18n_detect_default();
+    i18n_set_lang(sys);
+    int lang = settings_get_lang();   // -1 si la cle est absente
+    // La cle n'est plus ecrite que sur un choix DELIBERE : la trouver, c'est donc que
+    // l'utilisateur a demande cette langue-la, et elle prime sur Windows.
+    //
+    // Sauf pour les reglages ecrits AVANT cette regle, ou la cle etait posee a chaque
+    // sauvegarde : la valeur y vaut simplement la langue affichee, sans dire si elle a
+    // ete choisie ou seulement subie. On tranche par ce qu'elle contient -- egale a celle
+    // de Windows, elle ne prouve aucun choix et on la laisse tomber, ce qui rend le suivi
+    // de Windows aux installations existantes. Differente, elle ne peut venir que d'un
+    // choix, et on la garde.
+    if (lang >= 0 && lang < LANG_COUNT && (Lang)lang != sys) {
+        i18n_set_lang((Lang)lang);
+        g_lang_explicit = 1;
+    }
+}
+
+// --- TEST des reglages : "--settings-roundtrip ENTREE SORTIE" ---------------------------------
+// Charge ENTREE par le vrai chemin de lecture, reecrit tout dans SORTIE par le vrai chemin
+// d'ecriture, et sort -- sans fenetre ni journal. settings_test.bat compare ensuite les fichiers :
+// un reglage lu mais jamais ecrit (ou l'inverse) s'y voit tout de suite. Le chemin est IMPOSE
+// avant toute lecture : le fichier reel de l'utilisateur n'est jamais ouvert. Par prudence, une
+// SORTIE qui porte le nom des vrais reglages est refusee. Le cache des tailles n'est pas ecrit
+// (settings_save_json). Codes : 0 = ecrit, 1 = rien ecrit, 2 = arguments invalides.
+static int settings_roundtrip(const char *in, const char *out) {
+    const char *base = out;
+    for (const char *c = out; *c; c++) if (*c == '\\' || *c == '/') base = c + 1;
+    if (_strnicmp(base, "FileComet-UserData", 18) == 0) return 2;
+    QueryPerformanceFrequency(&g_qpc_freq);   // now_ms / LOG
+    g_log_t0 = now_ms();
+    settings_set_path(in);   // EN PREMIER : tout ce qui suit lit les reglages (langue comprise)
+    InitializeCriticalSection(&g_mailbox_lock);   // les onglets charges lancent leur listage
+    apply_saved_lang();
+    cols_default();                 // memes defauts qu'au lancement, AVANT la surcharge du fichier
+    command_snapshot_defaults();
+    settings_load();
+    settings_set_path(out);
+    return settings_save_json(NULL) ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
     opt_capture_defaults();   // AVANT tout chargement de reglages (cf. opt_capture_defaults)
     // Les arguments en UTF-8, relus dans la ligne de commande UNICODE. Le `argv` du CRT est dans la
@@ -15237,6 +14821,9 @@ int main(int argc, char **argv) {
         // ne sait pas provoquer pour de vrai sans reinitialiser le pilote de toute la machine.
         // Le renderer fait semblant ; rien ne sort de ce processus (cf. renderer_simulate_loss).
         if (strcmp(argv[a], "--simulate-gpu-loss") == 0) { g_sim_gpu_loss = 1; continue; }
+        // "--settings-roundtrip ENTREE SORTIE" : test des reglages (cf. settings_roundtrip).
+        if (strcmp(argv[a], "--settings-roundtrip") == 0)
+            return a + 2 < argc ? settings_roundtrip(argv[a + 1], argv[a + 2]) : 2;
         if (g_cli_dir[0]) continue;
         // "C:\" entre guillemets arrive en `C:"` : la regle des arguments Windows lit \" comme un
         // guillemet echappe. Le guillemet final redevient donc le '\' qu'il etait.
@@ -15286,9 +14873,23 @@ int main(int argc, char **argv) {
     OleInitialize(NULL);
     QueryPerformanceFrequency(&g_qpc_freq);
     g_log_t0 = now_ms();
+    // Journaux et rapports de plantage : dans le dossier des REGLAGES (a cote de l'exe en
+    // portable, sinon %APPDATA%\FileComet), pas dans le dossier courant du processus. Celui-ci
+    // depend de la facon dont on lance l'app (raccourci "Demarrer dans", terminal, autre
+    // application) : les journaux se dispersaient, et un exe installe dans un dossier non
+    // inscriptible n'en ecrivait aucun. Chemins LARGES : un dossier accentue doit marcher.
+    static char s_log_dir[1024];
+    wchar_t wlog[1100], werr[1100];
+    settings_dir(s_log_dir, (int)sizeof(s_log_dir));
+    {
+        wchar_t wdir[1024];
+        if (!MultiByteToWideChar(CP_UTF8, 0, s_log_dir, -1, wdir, 1024)) wdir[0] = 0;
+        _snwprintf_s(wlog, 1100, _TRUNCATE, wdir[0] ? L"%ls\\fc_debug.log"  : L"fc_debug.log",  wdir);
+        _snwprintf_s(werr, 1100, _TRUNCATE, wdir[0] ? L"%ls\\fc_stderr.log" : L"fc_stderr.log", wdir);
+    }
     // Ouvert SANS interdire la lecture : le journal doit pouvoir se lire pendant que l'application
     // tourne -- c'est justement quand quelque chose n'en finit pas qu'on veut le regarder.
-    g_log_file = _fsopen("fc_debug.log", "w", _SH_DENYNO);
+    g_log_file = _wfsopen(wlog, L"w", _SH_DENYNO);
     // Chronometrage du DEMARRAGE, permanent. Un demarrage lent ne se reproduit pas sur la
     // machine du developpeur : il depend du disque, du shell, et surtout des lecteurs RESEAU
     // montes. Sans releve, on en est reduit a supposer. Le cout est de quelques lignes de log.
@@ -15298,8 +14899,8 @@ int main(int argc, char **argv) {
     if (g_log_file) setvbuf(g_log_file, NULL, _IOFBF, 65536);   // gros buffer (64 KB)
     // Des que le journal existe : un plantage doit laisser un rapport a cote de lui.
     {
-        static const CrashConfig crash = { L"File Comet", L"FileComet", L"fc_debug.log", NULL, LOG, log_flush_now };
-        crashdump_install(&crash);
+        const CrashConfig crash = { L"File Comet", L"FileComet", L"fc_debug.log", s_log_dir, LOG, log_flush_now };
+        crashdump_install(&crash);   // la configuration est copiee ; s_log_dir est statique
     }
     if (crash_test) crashdump_selftest();
     // Une assertion qui echoue ecrit sur stderr puis abort(). En sous-systeme FENETRE il n'y a
@@ -15309,14 +14910,14 @@ int main(int argc, char **argv) {
     // d'assertion (expression, fichier, ligne) y est lisible apres coup.
     {
         FILE *errf = NULL;
-        if (freopen_s(&errf, "fc_stderr.log", "w", stderr) == 0 && errf)
+        if (_wfreopen_s(&errf, werr, L"w", stderr) == 0 && errf)
             setvbuf(errf, NULL, _IONBF, 0);
     }
     {   // flush en arriere-plan ; refuse, le journal se vide encore au rapport de plantage
         HANDLE lt = CreateThread(NULL, 0, log_flush_run, NULL, 0, NULL);
         if (lt) CloseHandle(lt);
     }
-    LOG("start (log file: fc_debug.log)");
+    LOG("start (journal : %s\\fc_debug.log)", s_log_dir);
 
     // Charge NtQueryDirectoryFile depuis ntdll. ntdll.dll est TOUJOURS deja chargee
     // dans tout processus Windows -> GetModuleHandle suffit, pas besoin de LoadLibrary.
@@ -15373,12 +14974,14 @@ int main(int argc, char **argv) {
         // qui, lui, survit a la fermeture de la boite.
         const char *why = renderer_last_error();
         LOG("rendu GPU indisponible : %s", why[0] ? why : "cause inconnue");
-        char msg[512];
+        char msg[1700];
         snprintf(msg, sizeof(msg),
                  "Impossible d'initialiser le rendu GPU.\n\n%s\n\n"
-                 "Detail ecrit dans fc_debug.log, a cote de l'executable.",
-                 why[0] ? why : "Cause inconnue.");
-        MessageBoxA(NULL, msg, "File Comet", MB_ICONERROR);
+                 "Detail ecrit dans %s\\fc_debug.log.",
+                 why[0] ? why : "Cause inconnue.", s_log_dir);
+        wchar_t wmsg[1700];   // le chemin peut porter des accents : la boite en Unicode
+        if (MultiByteToWideChar(CP_UTF8, 0, msg, -1, wmsg, 1700)) MessageBoxW(NULL, wmsg, L"File Comet", MB_ICONERROR);
+        else MessageBoxA(NULL, msg, "File Comet", MB_ICONERROR);
         return 1;
     }
     BOOT_STEP("  .device GPU");
@@ -15397,26 +15000,7 @@ int main(int argc, char **argv) {
     renderer_set_thumbs(thumbs_atlas_tex());
     BOOT_STEP("miniatures");
 
-    // Langue : defaut = celle de Windows ; un choix sauvegarde (JSON) a la priorite.
-    // A determiner AVANT places_init (la sidebar batit ses libelles via tr()).
-    Lang sys = i18n_detect_default();
-    i18n_set_lang(sys);
-    {
-        int lang = settings_get_lang();   // -1 si la cle est absente
-        // La cle n'est plus ecrite que sur un choix DELIBERE : la trouver, c'est donc que
-        // l'utilisateur a demande cette langue-la, et elle prime sur Windows.
-        //
-        // Sauf pour les reglages ecrits AVANT cette regle, ou la cle etait posee a chaque
-        // sauvegarde : la valeur y vaut simplement la langue affichee, sans dire si elle a
-        // ete choisie ou seulement subie. On tranche par ce qu'elle contient -- egale a celle
-        // de Windows, elle ne prouve aucun choix et on la laisse tomber, ce qui rend le suivi
-        // de Windows aux installations existantes. Differente, elle ne peut venir que d'un
-        // choix, et on la garde.
-        if (lang >= 0 && lang < LANG_COUNT && (Lang)lang != sys) {
-            i18n_set_lang((Lang)lang);
-            g_lang_explicit = 1;
-        }
-    }
+    apply_saved_lang();   // AVANT places_init (la sidebar batit ses libelles via tr())
 
     // SUSPECT PRINCIPAL d'un demarrage lent : places_init interroge l'espace libre de CHAQUE
     // lecteur, sur le thread d'interface. Une lettre reseau dont le serveur dort ou repond mal
@@ -15476,6 +15060,11 @@ int main(int argc, char **argv) {
         snprintf(g_locnav_dir,  sizeof(g_locnav_dir),  "%s", g_cli_dir);
         snprintf(g_locnav_name, sizeof(g_locnav_name), "%s", g_cli_sel);
     } else if (g_cli_dir[0]) snprintf(g_nav_path, sizeof(g_nav_path), "%s", g_cli_dir);
+    {   // le cache vit a cote des reglages, pas dans le dossier courant du processus
+        char sd[1024];
+        settings_dir(sd, (int)sizeof(sd));
+        size_cache_set_dir(sd);
+    }
     size_cache_load();   // recharge les tailles de dossiers persistees -> affichage instantane
     BOOT_STEP("cache des tailles");
 

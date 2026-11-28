@@ -1,8 +1,8 @@
 #ifndef CMDPAL_H
 #define CMDPAL_H
 
-// PALETTE DE COMMANDES (app/cmdpal.c) : categories, liste, raccourcis, gestes de souris. Le
-// clavier reste dans la procedure de fenetre (main.c).
+// PALETTE DE COMMANDES (app/cmdpal.c) : categories, liste, raccourcis, gestes de souris. Etat
+// prive ; la procedure de fenetre lui passe clavier, molette et clics (cmdpal_*).
 
 #include "app.h"
 #include "theme.h"
@@ -25,32 +25,18 @@ enum {
 // "Ajouter une combinaison..." attend un geste (bouton lateral ou molette inclinee).
 enum { CMDROW_NONE = -1000, CMDROW_ADD = -1001, CMDROW_NIL = -100000 };   // lignes speciales (CmdRow.cmd)
 
-// --- Etat lu par la procedure de fenetre (clavier, molette, clics hors dessin) ---
-extern int           g_cmd_open;
-extern char          g_cmd_query[128];
-extern int           g_cmd_caret;
-extern int           g_cmd_sel;            // index de la ligne focalisee
-extern int           g_cmd_count;          // nb de lignes (pose au dessin)
-extern int           g_cmd_sel_code;       // ligne focalisee (CmdRow.cmd), posee au dessin
-extern int           g_cmd_sel_cat;        // en-tete focalise -> categorie a plier/deplier
-extern unsigned char g_cmd_expanded[16];   // accordeon : 1 = categorie depliee
-extern int           g_cmd_cat;            // (obsolete, conserve neutre)
-extern int           g_cmd_dense;          // 0 = lignes hautes (defaut), 1 = compact
-extern int           g_cmd_page;           // lignes par page (PgUp / PgDn), pose au dessin
-extern ScrollView    g_cmd_sv;
-extern float         g_cmd_scroll;
-extern float         g_cmd_h;              // hauteur ANIMEE du popup
-extern float         g_cmd_open_t;         // animation d'ouverture (0 -> 1)
-extern int           g_cmd_fresh;          // juste ouvert
-// Boutons du champ (poses au dessin, lus au clic AVANT le chrome qui le volerait) : bande y0..y1,
-// densite a gauche, fermer (X) a droite.
-extern float         g_cmd_btn_y0, g_cmd_btn_y1, g_cmd_densex0, g_cmd_densex1;
-extern int           g_rebind_cmd;         // >= 0 : commande dont on CAPTURE le prochain raccourci
-extern int           g_mpick, g_mcap;      // choix de la commande d'un geste (cf. CMDROW_*)
+extern int g_cmd_open;   // la pile des popups le lit (survol, clic dehors, Echap)
 
 // --- Fonctions ---
 int  draw_cmd_popup(const Theme *th, int w, int h);   // la palette + sa souris ; nb de formes
 int  mouse_over_cmd(void);
+void cmdpal_open(void);
+void cmdpal_key(int vk, HWND hwnd);          // touche (palette MODALE : l'appelant avale le reste)
+void cmdpal_char(unsigned c);                // caractere tape (filtre)
+int  cmdpal_wheel(int delta);                // molette ; 1 = la liste a bouge
+int  cmdpal_click_density(void);             // appui : 1 = le bouton de densite l'a pris
+int  cmdpal_capturing(void);                 // un raccourci est en cours de capture ?
+int  cmdpal_capture_key(int vk, int mods);   // 1 = touche consommee par la capture
 void cmd_row_activate(int code, HWND hwnd);  // Entree ou clic sur une ligne (CMDROW_NIL = abandon)
 int  mouse_gesture(int gesture, int mods, HWND hwnd);  // execute (ou attribue) un geste de souris
 

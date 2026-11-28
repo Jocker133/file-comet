@@ -15,6 +15,7 @@
 #include "palkit.h"       // outils communs des palettes
 #include "menu.h"         // icones (ICON_M_*, glyphs.h)
 #include "utf8.h"
+#include "scroll.h"
 #include "i18n.h"
 #include "fuzzy.h"        // appariement flou de la recherche
 #include "ui_state.h"     // souris, arenes, polices
@@ -108,32 +109,32 @@ typedef struct { int src, id; } OptDropSrc;
 
 static EditField g_opt_fld;    // le champ (dessin seulement, cf. palette_field)
 int   g_opt_open = 0;
-int   g_opt_sel = 0;
-float g_opt_open_t = 0.0f;
+static int   g_opt_sel = 0;
+static float g_opt_open_t = 0.0f;
 static float g_opt_rx, g_opt_ry, g_opt_rw, g_opt_rh;
-int   g_opt_drop = -1;              // ligne dont le DROPDOWN est ouvert (-1 = aucun)
-int   g_opt_slide = -1;             // ligne des Options dont le curseur est saisi (-1 = aucune)
+static int   g_opt_drop = -1;              // ligne dont le DROPDOWN est ouvert (-1 = aucun)
+static int   g_opt_slide = -1;             // ligne des Options dont le curseur est saisi (-1 = aucune)
 static float g_opt_dropx, g_opt_dropy, g_opt_dropw, g_opt_droph;   // pilule du dropdown ouvert
-DropList g_opt_dl;                  // sa liste de valeurs (cf. ui/dropdown.h)
+static DropList g_opt_dl;                  // sa liste de valeurs (cf. ui/dropdown.h)
 
 // Filtre du popup Options. La liste passe 39 lignes : sans filtre, trouver un reglage demande
 // de la parcourir entiere. Meme geste que dans "Aller a" et la palette : on tape, ca reduit.
-char  g_opt_search[96] = "";
-int   g_opt_vis[96];                // lignes retenues (indices dans g_optrows)
+static char  g_opt_search[96] = "";
+static int   g_opt_vis[96];                // lignes retenues (indices dans g_optrows)
 
-int   g_opt_vn = 0;                 // combien -- g_opt_sel indexe CETTE liste, pas la table
+static int   g_opt_vn = 0;                 // combien -- g_opt_sel indexe CETTE liste, pas la table
 static int   g_opt_dense = 0;              // 1 = compact : la description est masquee
-float g_opt_scroll = 0.0f;          // defilement vertical de la liste d'options (longue)
-ScrollView g_opt_sv;                 // sa barre (cf. ui/scroll.h)
+static float g_opt_scroll = 0.0f;          // defilement vertical de la liste d'options (longue)
+static ScrollView g_opt_sv;                 // sa barre (cf. ui/scroll.h)
 
-int   g_opt_scroll_to_sel = 0;      // 1 = recaler le defilement sur la ligne selectionnee (nav clavier)
+static int   g_opt_scroll_to_sel = 0;      // 1 = recaler le defilement sur la ligne selectionnee (nav clavier)
 static float g_opt_rows_y0, g_opt_rows_vh; // fenetre visible des lignes (calculee au rendu, lue par la molette)
 
 static char  g_opt_fonts[OPT_FONTS_MAX][FONT_FAMILY_MAX];
 static int   g_opt_fonts_n = -1;          // -1 = pas encore enumere
 // Lignes visibles d'une page de liste (palette, Aller a, Options) : posees au dessin, lues par
 // Page precedente / Page suivante, qui sautent d'autant.
-int   g_opt_page = 8;
+static int   g_opt_page = 8;
 
 static const OptRow g_optrows[] = {
     // --- Nos reglages, reellement branches (a garder) ---
@@ -691,6 +692,71 @@ static const char *opt_drop_label(void *ud, int i) {
     const OptDropSrc *ds = (const OptDropSrc *)ud;
     return ds->src == 1 ? g_themes[i].name : ds->src == 2 ? g_opt_fonts[i]
          : ds->src == 3 ? opt_enum_label(ds->id, i) : i18n_lang_label((Lang)i);
+}
+
+// =============================== § Ouverture, clavier, molette ============
+
+void options_open(void) {
+    g_opt_open = 1; g_opt_sel = 0; g_opt_open_t = 0.0f; g_opt_drop = -1; g_opt_scroll = 0.0f;
+    g_opt_search[0] = 0;   // chaque ouverture repart d'une liste complete
+}
+void options_close(void) { g_opt_open = 0; g_opt_drop = -1; }
+
+// Le popup COMPREND sa liste de valeurs, qui deborde de la carte : un clic sur une valeur hors
+// de la carte n'est pas un clic "dehors".
+int options_over(void) {
+    return mouse_over_opt() || (g_opt_open && g_opt_drop >= 0 && droplist_over(&g_opt_dl));
+}
+
+// Popup MODAL : fleches = ligne, Gauche/Droite = valeur, Entree/Espace = basculer, Echap = fermer.
+void options_key(int vk) {
+    switch (vk) {
+        // Echap vide le filtre AVANT de fermer : refermer en perdant sa recherche d'un seul coup
+        // obligerait a tout retrouver au retour.
+        case VK_ESCAPE:
+            if (g_opt_drop >= 0)        g_opt_drop = -1;
+            else if (g_opt_search[0]) { g_opt_search[0] = 0; }
+            else                        g_opt_open = 0;
+            break;
+        case VK_UP:     if (g_opt_sel > 0) g_opt_sel--; g_opt_scroll_to_sel = 1; break;
+        case VK_DOWN:   g_opt_sel++; g_opt_scroll_to_sel = 1; break;   // borne par le dessin
+        case VK_PRIOR:  g_opt_sel = g_opt_sel - g_opt_page < 0 ? 0 : g_opt_sel - g_opt_page; g_opt_scroll_to_sel = 1; break;
+        case VK_NEXT:   g_opt_sel += g_opt_page; g_opt_scroll_to_sel = 1; break;   // borne par le dessin
+        // g_opt_sel indexe la liste FILTREE : on repasse par g_opt_vis pour retrouver la ligne reelle.
+        case VK_LEFT:   if (g_opt_sel < g_opt_vn) opt_activate(g_opt_vis[g_opt_sel], -1); break;
+        case VK_RIGHT:  if (g_opt_sel < g_opt_vn) opt_activate(g_opt_vis[g_opt_sel], +1); break;
+        case VK_RETURN: case VK_SPACE:
+                        if (g_opt_sel < g_opt_vn) opt_activate(g_opt_vis[g_opt_sel], +1); break;
+    }
+}
+
+// La frappe alimente le filtre (et ne passe jamais derriere le popup modal).
+void options_char(unsigned c) {
+    if (c == '\b') {
+        if (g_opt_search[0]) {
+            int p = utf8_prev(g_opt_search, (int)strlen(g_opt_search));
+            g_opt_search[p] = 0;
+        }
+    } else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF)) {
+        utf8_insert_cp(g_opt_search, (int)sizeof(g_opt_search), (int)strlen(g_opt_search), c);
+    }
+}
+
+// La molette defile SA liste (longue). Une liste de valeurs ouverte (polices...) prime : elle est
+// AU-DESSUS du popup, defiler la liste derriere elle pendant qu'on la parcourt serait incoherent.
+// 1 = quelque chose a bouge.
+int options_wheel(int delta) {
+    if (g_opt_drop >= 0 && droplist_wheel(&g_opt_dl, delta)) return 1;
+    if (!mouse_over_opt()) return 0;
+    scroll_wheel(&g_opt_sv, delta, 52.0f * g_dpi_scale * 1.5f);
+    return 1;
+}
+
+// Bouton relache : le curseur de reglage saisi (s'il y en a un) est lache. 1 = il y en avait un.
+int options_slider_release(void) {
+    if (g_opt_slide < 0) return 0;
+    g_opt_slide = -1;
+    return 1;
 }
 
 // =============================== § Dessin ==================================

@@ -29,6 +29,12 @@ extern const CardStyle CARD_PALETTE;   // palettes centrales (Aller a, commandes
 extern const CardStyle CARD_DIALOG;    // grands panneaux, info-bulle riche
 extern const CardStyle CARD_MENU;      // menu contextuel : ombre en trois couches
 
+// Rectangle CERCLE : contour `edge` d'un pixel physique, puis fond `fill` en retrait d'un pixel, au
+// rayon diminue d'autant -- les deux arrondis restent concentriques, le contour garde la meme
+// epaisseur dans les coins. Renvoie le nombre de shapes emises (0 a 2).
+int push_rect_outlined(Arena *a, float x, float y, float w, float h, Color edge, Color fill,
+                       float radius, float cx, float cy, float cw, float ch);
+
 // Emet une carte de `st` sur (x, y, w, h) : ombre(s), bordure, fond `bg`. Rayon et ombres
 // suivent l'echelle de l'ecran (g_dpi_scale) ; la bordure reste UN pixel physique, nette.
 // `opacity` multiplie tout (fondu d'ouverture ; 1 sinon). Renvoie le nombre de shapes emises.

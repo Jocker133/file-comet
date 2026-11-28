@@ -28,6 +28,14 @@ const CardStyle CARD_DIALOG  = { 9.0f, 1, { { 4.0f, 20.0f, 0.45f } }, 0.16f };
 const CardStyle CARD_MENU    = { 8.0f, 3, { { 5.0f, 20.0f, 0.85f }, { 3.0f, 10.0f, 0.80f },
                                             { 1.0f,  4.0f, 0.55f } }, 0.20f };
 
+int push_rect_outlined(Arena *a, float x, float y, float w, float h, Color edge, Color fill,
+                       float radius, float cx, float cy, float cw, float ch) {
+    int n = push_rect(a, x, y, w, h, COL(edge), radius, cx, cy, cw, ch);
+    n += push_rect(a, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, COL(fill), radius > 1.0f ? radius - 1.0f : 0.0f,
+                   cx, cy, cw, ch);
+    return n;
+}
+
 int push_card(Arena *a, const Theme *th, const CardStyle *st,
               float x, float y, float w, float h, Color bg, float opacity,
               float cx, float cy, float cw, float ch) {
@@ -39,12 +47,8 @@ int push_card(Arena *a, const Theme *th, const CardStyle *st,
     Color edge = th->text_faint; edge.a = st->border_alpha;
     if (th->card_edge.a > 0.0f) edge = th->card_edge;   // bordure propre au theme (nette, opaque)
     edge.a *= opacity;
-    n += push_rect(a, x, y, w, h, COL(edge), r, cx, cy, cw, ch);
-    // Fond en retrait d'UN pixel physique, rayon diminue d'autant : les deux arrondis restent
-    // concentriques, la bordure garde la meme epaisseur dans les coins.
     bg.a *= opacity;
-    n += push_rect(a, x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f, COL(bg), r > 1.0f ? r - 1.0f : 0.0f,
-                   cx, cy, cw, ch);
+    n += push_rect_outlined(a, x, y, w, h, edge, bg, r, cx, cy, cw, ch);
     return n;
 }
 
