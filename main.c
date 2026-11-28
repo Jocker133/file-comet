@@ -6632,9 +6632,6 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
 
 // (push_search_icon / push_tree_icon / push_spinner -> ui/widgets.c)
 
-// Emet (par-dessus les fonds deja emis par ui_emit_shapes) le contenu textuel d'UN
-// panneau : barre d'outils + fil d'Ariane, en-tetes de colonnes, et les lignes
-// (icone, nom/renommage, type, date, compteurs, taille). Renvoie le nb de shapes.
 // =============================== § pane_emit ==================================
 
 // Cadenas dessine maison (le glyphe Segoe a 12px rendait
@@ -8247,181 +8244,265 @@ static int emit_web_tools(const Theme *th, Pane *pane, const PaneView *v, float 
     return count;
 }
 
-static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
-    // Champs du renommage multiple : seuls ceux dessines CETTE frame recevront un clic -- une ligne
-    // sortie de la vue garderait sinon un rectangle perime, par-dessus une autre.
-    if (pane == P) for (int i = 0; i < g_mr_n; i++) g_mr_info[i].gw = 0.0f;
-    (void)w; (void)h;
+// Barre d'outils d'un panneau : precedent / suivant / remonter, fil d'Ariane, champ de filtre.
+static int emit_pane_toolbar(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
     int count = 0;
     Box  *header = v->header;
-    float list_x = v->list_x; (void)list_x;
-    // Mode recherche : colonnes fixes Nom|Emplacement|Modifie|Taille (x_type = debut Emplacement,
-    // x_size/c_size_w = Taille, c_date_w = largeur Modifie). Mode normal : via vcol_* (modele).
-    float x_name = v->x_name, x_text = v->x_text, x_type = v->x_type, x_size = v->x_size;
-    float c_date_w = v->c_date_w, c_size_w = v->c_size_w;
-    // Disposition modele (mode normal). En recherche, la colonne Nom s'arrete a x_type (debut
-    // d'Emplacement) ; en mode normal, a x_cols (debut du bloc de colonnes de droite).
-    int   vncol = v->vncol;
-    const int   *vcol_id = v->vcol_id;
-    const float *vcol_x  = v->vcol_x;
-    const float *vcol_w  = v->vcol_w;
-    float x_cols = v->x_cols;
-    float x_nameend = pane->search_mode ? x_type : x_cols;   // bord droit de la colonne Nom
-    float ICON_W = v->icon_w;
-    float row_h  = v->row_h;   // hauteur de ligne (pilotee par le zoom de CE panneau)
-    float colhead_y = v->colhead_y;
-    int first = v->first, vis = v->vis, active = v->active;
-    FileList *fl = pane_list(pane);   // source d'affichage (listing ou resultats)
-    int      *flt = pane_filt(pane);
+    int   active = v->active;
+    float tb_y = header->y;
+    float tb_h = header->h;
+    const float ds = g_dpi_scale;   // echelle de l'ecran : toute la barre la suit
+    float bw = 26.0f * ds, bh = 20.0f * ds, bgap = 3.0f * ds;
+    // Champ de filtre en PETITE police -> hauteur reduite.
+    float field_h = g_menu_font.line_height + 8.0f * ds;
+    float by = tb_y + (tb_h - bh) * 0.5f;
+    float clx = header->clip_x, cly = header->clip_y, clw = header->clip_w, clh = header->clip_h;
+    float ty_tb = tb_y + (tb_h - g_menu_font.line_height) * 0.5f;   // fil d'Ariane en petite police
+    float bx = header->x;
+    // Champ de filtre (recherche) aligne a droite de la barre d'outils ; le fil
+    // d'Ariane s'arrete avant lui.
+    // Champ de recherche DIMENSIONNE COMME UNE ZONE DE SAISIE, pas comme un bouton. Il etait
+    // cale sur la hauteur du fil d'Ariane, donc aussi plat que lui : on ne voyait pas qu'on
+    // pouvait y ecrire. Plus large et plus haut, il se lit comme ce qu'il est.
+    float fb_w = header->w * 0.42f;
+    if (fb_w > 320.0f * g_dpi_scale) fb_w = 320.0f * g_dpi_scale;
+    if (fb_w < 110.0f * g_dpi_scale) fb_w = 110.0f * g_dpi_scale;
+    float fb_h = field_h + 6.0f * g_dpi_scale;
+    float fb_x = header->x + header->w - fb_w - 3.0f * ds;
+    float fb_y = tb_y + (tb_h - fb_h) * 0.5f;
+    // Version web : tri et bascule Liste/Grille juste avant le champ ; le reste s'arrete avant eux.
+    float wtw = web_tools_w(pane);
+    float fb_l = fb_x - (wtw > 0.0f ? wtw + 10.0f * ds : 0.0f);
+    if (wtw > 0.0f && fb_l - header->x < 220.0f * ds) { wtw = 0.0f; fb_l = fb_x; }   // panneau etroit : le fil d'abord
+    if (wtw > 0.0f)
+        count += emit_web_tools(th, pane, v, fb_l + 4.0f * ds, tb_y, tb_h,
+                                header->clip_x, header->clip_y, header->clip_w, header->clip_h, w, h);
+    // Les boutons s'arretent AVANT le champ : dans un panneau etroit (grande echelle, ecran
+    // scinde), ceux qui tomberaient dessous ne sont ni dessines ni cliquables -- un clic dans
+    // le champ ne doit pas partir en "precedent".
+    float tb_lim = fb_l - 4.0f * ds;
+    // Fin separateur vertical entre groupes de boutons.
+    #define TB_VSEP() do {                                                                     \
+        Color _vs = th->text_faint; _vs.a = 0.35f;                                             \
+        if (bx + 1.0f < tb_lim)                                                                \
+            count += push_rect(&g_frame_arena, bx + 1.0f, by + 3.0f * ds, 1.0f, bh - 6.0f * ds, COL(_vs), 0, clx, cly, clw, clh); \
+        bx += 4.0f * ds + bgap;                                                                \
+    } while (0)
 
-    // --- Barre d'outils : precedent / suivant / remonter + fil d'Ariane ---
+    int can_up = !pane->is_thispc && (int)strlen(pane->dir) > 3;   // "X:\" = racine, pas de parent ; "Ce PC" = sommet
+
+    if (pane->back_n > 0 && bx + bw <= tb_lim) dnd_reg_rect(bx, by, bw, bh, 4, "::back");   // spring "revenir" pendant un drag
+    if (bx + bw <= tb_lim && toolbar_button(th, bx, by, bw, bh, ICON_BACK,    pane->back_n > 0, clx, cly, clw, clh, &count)) g_nav_back = 1;
+    bx += bw + bgap;
+    if (bx + bw <= tb_lim && toolbar_button(th, bx, by, bw, bh, ICON_FORWARD, pane->fwd_n  > 0, clx, cly, clw, clh, &count)) g_nav_forward = 1;
+    bx += bw + bgap;
+    if (bx + bw <= tb_lim && toolbar_button(th, bx, by, bw, bh, ICON_UP,      can_up,           clx, cly, clw, clh, &count)) g_nav_up = 1;
+    bx += bw + bgap;
+    // Chevron "recents" : ouvre l'historique de navigation (pile precedent).
+    if (bx + bw <= tb_lim && toolbar_button(th, bx, by, bw, bh, ICON_CHEVRON_DOWN, pane->back_n > 0, clx, cly, clw, clh, &count))
+        menu_open_for_recent(pane, bx, by + bh + 3.0f * ds, w, h);
+    bx += bw + bgap;
+
+    TB_VSEP();   // | entre la navigation et cadenas/marque-page
+
+    // (le cadenas a quitte cette barre pour le groupe du BAS A DROITE, colle au libelle du
+    //  mode de vue : un cadenas isole entre "precedent" et "marque-page" ne pouvait rien
+    //  vouloir dire, ses voisins parlant de navigation. A cote de "Details", il emprunte le
+    //  mot qui est deja la.)
+
+    // --- Bouton marque-page (a gauche du fil d'Ariane) : epingle/desepingle la page courante. ---
+    // Bouton MARQUE-PAGE : ruban maison (contour = non epingle, plein = epingle), cf. helper.
+    if (bx + bw <= tb_lim) {
+        int bmk  = bookmark_find(pane->dir) >= 0;
+        int bhov = g_mouse_x >= bx && g_mouse_x < bx + bw && g_mouse_y >= by && g_mouse_y < by + bh;
+        if (bhov)
+            count += push_rect(&g_frame_arena, bx, by, bw, bh, COL(theme_hover_fill(th)), 4.0f * ds, clx, cly, clw, clh);
+        Color ink = th->text_faint;                                    // gris moyen #909293
+        Color bg  = bhov ? theme_hover_fill(th) : th->panel;           // fond sous le ruban (encoche du plein)
+        count += draw_bookmark_ribbon(bx + bw * 0.5f, by + bh * 0.5f, bmk, ink, bg, clx, cly, clw, clh);
+        if (bhov && (g_click || g_dblclick) && pane->dir[0]) { bookmark_toggle(pane->dir); settings_mark_dirty(); }
+    }
+    bx += bw + bgap;
+
+    TB_VSEP();   // | entre cadenas/marque-page et le fil d'Ariane
+    bx += 4.0f * ds;
+    #undef TB_VSEP
+
+    float bc_right = fb_l - 34.0f * ds;   // reserve le bouton "..." (20px) + marges a droite du fil
+    float bcx = bx;
+    const char *p = pane->dir;
+    int rendered_any = 0;
+    float seg_pad = (g_web_ui ? 10.0f : 6.0f) * ds;         // padding interne d'un segment (pastille)
+    float pill_h  = field_h + (g_web_ui ? 5.0f : 1.0f) * ds; // pastille de survol d'un segment (~24px)
+    float pill_y  = tb_y + (tb_h - pill_h) * 0.5f + 1.5f * ds;   // 1px sous l'axe
+    // Fil d'Ariane NU : pas de boite/conteneur, PETITE police, segments
+    // gris clair et element COURANT plus fonce.
+    Color seg_dim  = th->text_faint;                   // segments non courants (~#909293)
+    Color seg_cur  = { th->text.r * 0.6f + th->text_dim.r * 0.4f, th->text.g * 0.6f + th->text_dim.g * 0.4f,
+                       th->text.b * 0.6f + th->text_dim.b * 0.4f, 1.0f };   // courant (~#3E3F40)
+    // Version web : chaque segment est une PASTILLE visible au repos (fond doux), le courant
+    // en accent -- le chemin se lit comme une suite de boutons, pas comme du texte.
+    if (g_web_ui) { seg_dim = th->text_dim; seg_cur = th->accent; }
+    const float bc_r = g_web_ui ? pill_h * 0.5f : 8.0f * ds;   // arrondi des pastilles
+    #define BC_WEB_PILL(X, W, CUR) do { if (g_web_ui)                                                      count += push_rect(&g_frame_arena, (X) + 2.0f * ds, pill_y, (W) - 2.0f * ds, pill_h,                                      COL((CUR) ? th->accent_dim : th->base), pill_h * 0.5f,                                             bx, tb_y, bc_right - bx, tb_h + 2.0f); } while (0)
+
+    // UNE COLLECTION PREND LA PLACE DU FIL D'ARIANE. Elle n'a pas de chemin -- ce n'est pas un
+    // endroit du disque -- et en fabriquer un mentirait sur ce qu'on regarde. La pastille dit
+    // donc son nom, dans la meme forme que celle de la portee du listing : c'est deja la forme
+    // qui signifie "ceci n'est pas un dossier", et elle ne se tape pas comme un chemin.
+    //
+    // La RECLIQUER en sort. Ce n'est qu'un raccourci vers "precedent" : la collection est une
+    // destination de l'historique comme une autre, donc les fleches, les onglets et la session
+    // la traitent sans rien savoir d'elle.
+    // La CORBEILLE prend la meme pastille : elle n'est pas davantage un endroit du disque.
+    int col_here = col_path_id(pane->dir);
+    int bin_here = strcmp(pane->dir, BIN_PATH) == 0;
+    if (col_here >= 0 || bin_here) {
+        char lbl[COL_NAME_MAX + 8];
+        snprintf(lbl, sizeof(lbl), "%s", bin_here ? tr(STR_FOLDER_RECYCLEBIN) : col_name(col_here));
+        float sw = font_text_width(&g_menu_font, lbl);
+        float pw = seg_pad + 16.0f * ds + sw + seg_pad;
+        int hov = !g_bcpop_open && g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h &&
+                  g_mouse_x >= bcx && g_mouse_x < bcx + pw && bcx < bc_right && g_mouse_x < bc_right;
+        Color fill = th->accent; fill.a = hov ? 0.30f : 0.18f;
+        count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw, pill_h, COL(fill), 8.0f * ds,
+                           bx, tb_y, bc_right - bx, tb_h + 2.0f);
+        count += font_emit_icon_sized(&g_frame_arena, &g_font, bin_here ? ICON_TRASH : ICON_TAG,
+                                      bcx + seg_pad, pill_y, 14.0f * ds, pill_h, 11.0f * ds,
+                                      COL(th->accent), bx, tb_y, bc_right - bx, tb_h + 2.0f);
+        font_emit_text(&g_small_arena, &g_menu_font, lbl, bcx + seg_pad + 16.0f * ds, ty_tb,
+                       COL(th->accent), bx, tb_y, bc_right - bx, tb_h);
+        if (hov) g_hover_link = 1;
+        if (hov && g_click) { g_click = 0; g_col_back_req = 1; }
+        bcx += pw;
+        rendered_any = 1;
+    }
+    // Racine "Ce PC" : TOUJOURS rendue (vue virtuelle OU chemin de lecteur). ACTIVE (foncee)
+    // quand on est SUR la vue "Ce PC" ; le trail (crumb) continue derriere, en gris -- ainsi
+    // remonter jusqu'a "Ce PC" ne fait pas disparaitre le fil.
     {
-        float tb_y = header->y;
-        float tb_h = header->h;
-        const float ds = g_dpi_scale;   // echelle de l'ecran : toute la barre la suit
-        float bw = 26.0f * ds, bh = 20.0f * ds, bgap = 3.0f * ds;
-        // Champ de filtre en PETITE police -> hauteur reduite.
-        float field_h = g_menu_font.line_height + 8.0f * ds;
-        float by = tb_y + (tb_h - bh) * 0.5f;
-        float clx = header->clip_x, cly = header->clip_y, clw = header->clip_w, clh = header->clip_h;
-        float ty_tb = tb_y + (tb_h - g_menu_font.line_height) * 0.5f;   // fil d'Ariane en petite police
-        float bx = header->x;
-        // Champ de filtre (recherche) aligne a droite de la barre d'outils ; le fil
-        // d'Ariane s'arrete avant lui.
-        // Champ de recherche DIMENSIONNE COMME UNE ZONE DE SAISIE, pas comme un bouton. Il etait
-        // cale sur la hauteur du fil d'Ariane, donc aussi plat que lui : on ne voyait pas qu'on
-        // pouvait y ecrire. Plus large et plus haut, il se lit comme ce qu'il est.
-        float fb_w = header->w * 0.42f;
-        if (fb_w > 320.0f * g_dpi_scale) fb_w = 320.0f * g_dpi_scale;
-        if (fb_w < 110.0f * g_dpi_scale) fb_w = 110.0f * g_dpi_scale;
-        float fb_h = field_h + 6.0f * g_dpi_scale;
-        float fb_x = header->x + header->w - fb_w - 3.0f * ds;
-        float fb_y = tb_y + (tb_h - fb_h) * 0.5f;
-        // Version web : tri et bascule Liste/Grille juste avant le champ ; le reste s'arrete avant eux.
-        float wtw = web_tools_w(pane);
-        float fb_l = fb_x - (wtw > 0.0f ? wtw + 10.0f * ds : 0.0f);
-        if (wtw > 0.0f && fb_l - header->x < 220.0f * ds) { wtw = 0.0f; fb_l = fb_x; }   // panneau etroit : le fil d'abord
-        if (wtw > 0.0f)
-            count += emit_web_tools(th, pane, v, fb_l + 4.0f * ds, tb_y, tb_h,
-                                    header->clip_x, header->clip_y, header->clip_w, header->clip_h, w, h);
-        // Les boutons s'arretent AVANT le champ : dans un panneau etroit (grande echelle, ecran
-        // scinde), ceux qui tomberaient dessous ne sont ni dessines ni cliquables -- un clic dans
-        // le champ ne doit pas partir en "precedent".
-        float tb_lim = fb_l - 4.0f * ds;
-        // Fin separateur vertical entre groupes de boutons.
-        #define TB_VSEP() do {                                                                     \
-            Color _vs = th->text_faint; _vs.a = 0.35f;                                             \
-            if (bx + 1.0f < tb_lim)                                                                \
-                count += push_rect(&g_frame_arena, bx + 1.0f, by + 3.0f * ds, 1.0f, bh - 6.0f * ds, COL(_vs), 0, clx, cly, clw, clh); \
-            bx += 4.0f * ds + bgap;                                                                \
-        } while (0)
-
-        int can_up = !pane->is_thispc && (int)strlen(pane->dir) > 3;   // "X:\" = racine, pas de parent ; "Ce PC" = sommet
-
-        if (pane->back_n > 0 && bx + bw <= tb_lim) dnd_reg_rect(bx, by, bw, bh, 4, "::back");   // spring "revenir" pendant un drag
-        if (bx + bw <= tb_lim && toolbar_button(th, bx, by, bw, bh, ICON_BACK,    pane->back_n > 0, clx, cly, clw, clh, &count)) g_nav_back = 1;
-        bx += bw + bgap;
-        if (bx + bw <= tb_lim && toolbar_button(th, bx, by, bw, bh, ICON_FORWARD, pane->fwd_n  > 0, clx, cly, clw, clh, &count)) g_nav_forward = 1;
-        bx += bw + bgap;
-        if (bx + bw <= tb_lim && toolbar_button(th, bx, by, bw, bh, ICON_UP,      can_up,           clx, cly, clw, clh, &count)) g_nav_up = 1;
-        bx += bw + bgap;
-        // Chevron "recents" : ouvre l'historique de navigation (pile precedent).
-        if (bx + bw <= tb_lim && toolbar_button(th, bx, by, bw, bh, ICON_CHEVRON_DOWN, pane->back_n > 0, clx, cly, clw, clh, &count))
-            menu_open_for_recent(pane, bx, by + bh + 3.0f * ds, w, h);
-        bx += bw + bgap;
-
-        TB_VSEP();   // | entre la navigation et cadenas/marque-page
-
-        // (le cadenas a quitte cette barre pour le groupe du BAS A DROITE, colle au libelle du
-        //  mode de vue : un cadenas isole entre "precedent" et "marque-page" ne pouvait rien
-        //  vouloir dire, ses voisins parlant de navigation. A cote de "Details", il emprunte le
-        //  mot qui est deja la.)
-
-        // --- Bouton marque-page (a gauche du fil d'Ariane) : epingle/desepingle la page courante. ---
-        // Bouton MARQUE-PAGE : ruban maison (contour = non epingle, plein = epingle), cf. helper.
-        if (bx + bw <= tb_lim) {
-            int bmk  = bookmark_find(pane->dir) >= 0;
-            int bhov = g_mouse_x >= bx && g_mouse_x < bx + bw && g_mouse_y >= by && g_mouse_y < by + bh;
-            if (bhov)
-                count += push_rect(&g_frame_arena, bx, by, bw, bh, COL(theme_hover_fill(th)), 4.0f * ds, clx, cly, clw, clh);
-            Color ink = th->text_faint;                                    // gris moyen #909293
-            Color bg  = bhov ? theme_hover_fill(th) : th->panel;           // fond sous le ruban (encoche du plein)
-            count += draw_bookmark_ribbon(bx + bw * 0.5f, by + bh * 0.5f, bmk, ink, bg, clx, cly, clw, clh);
-            if (bhov && (g_click || g_dblclick) && pane->dir[0]) { bookmark_toggle(pane->dir); settings_mark_dirty(); }
+    // Racine "Ce PC" devant un chemin de lecteur LOCAL ("X:\..."). Cliquable -> vue "Ce PC".
+    // (Plus tard les emplacements reseau auront une autre racine : le fil d'Ariane distinguera.)
+    int bc_root_open = 0;
+            if (col_here < 0 && !bin_here && (pane->is_thispc || (p[0] && p[1] == ':'))) {
+        const char *root = tr(STR_SIDEBAR_DRIVES);
+        float sw = font_text_width(&g_menu_font, root);
+        float pw = seg_pad + sw + seg_pad;
+        int has_next = !pane->is_thispc || (g_breadcrumbs && pane->crumb[0]);   // un chemin suivra-t-il ?
+        float chevw = has_next ? (font_text_width(&g_menu_font, "\xE2\x80\xBA") + 8.0f * ds) : 0.0f;
+        int in_y = !g_bcpop_open && g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h && bcx < bc_right && g_mouse_x < bc_right;
+        int hovA = in_y && g_mouse_x >= bcx && g_mouse_x < bcx + pw;
+        int hovB = in_y && has_next && g_mouse_x >= bcx + pw && g_mouse_x < bcx + pw + chevw;
+        int is_open = g_bcpop_open && _stricmp(g_bcpop_dir, THISPC_PATH) == 0;
+        if (!is_open && !hovA && !hovB) BC_WEB_PILL(bcx, pw, pane->is_thispc);
+        if (is_open) {   // pastille chevron decalee de +2px a droite
+            count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw + chevw, pill_h,
+                               COL(th->accent), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);
+        } else if (hovA) {   // memes bords que la pastille chevron : gauche a texte-5, pas de saut
+            count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw - 2.0f * ds, pill_h,
+                               COL(theme_hover_fill(th)), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);  // fond #99DEF8, sans contour
+        } else if (hovB) {
+            count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw + chevw, pill_h,
+                               COL(theme_hover_fill(th)), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);
         }
-        bx += bw + bgap;
-
-        TB_VSEP();   // | entre cadenas/marque-page et le fil d'Ariane
-        bx += 4.0f * ds;
-        #undef TB_VSEP
-
-        float bc_right = fb_l - 34.0f * ds;   // reserve le bouton "..." (20px) + marges a droite du fil
-        float bcx = bx;
-        const char *p = pane->dir;
-        int rendered_any = 0;
-        float seg_pad = (g_web_ui ? 10.0f : 6.0f) * ds;         // padding interne d'un segment (pastille)
-        float pill_h  = field_h + (g_web_ui ? 5.0f : 1.0f) * ds; // pastille de survol d'un segment (~24px)
-        float pill_y  = tb_y + (tb_h - pill_h) * 0.5f + 1.5f * ds;   // 1px sous l'axe
-        // Fil d'Ariane NU : pas de boite/conteneur, PETITE police, segments
-        // gris clair et element COURANT plus fonce.
-        Color seg_dim  = th->text_faint;                   // segments non courants (~#909293)
-        Color seg_cur  = { th->text.r * 0.6f + th->text_dim.r * 0.4f, th->text.g * 0.6f + th->text_dim.g * 0.4f,
-                           th->text.b * 0.6f + th->text_dim.b * 0.4f, 1.0f };   // courant (~#3E3F40)
-        // Version web : chaque segment est une PASTILLE visible au repos (fond doux), le courant
-        // en accent -- le chemin se lit comme une suite de boutons, pas comme du texte.
-        if (g_web_ui) { seg_dim = th->text_dim; seg_cur = th->accent; }
-        const float bc_r = g_web_ui ? pill_h * 0.5f : 8.0f * ds;   // arrondi des pastilles
-        #define BC_WEB_PILL(X, W, CUR) do { if (g_web_ui)                                                      count += push_rect(&g_frame_arena, (X) + 2.0f * ds, pill_y, (W) - 2.0f * ds, pill_h,                                      COL((CUR) ? th->accent_dim : th->base), pill_h * 0.5f,                                             bx, tb_y, bc_right - bx, tb_h + 2.0f); } while (0)
-
-        // UNE COLLECTION PREND LA PLACE DU FIL D'ARIANE. Elle n'a pas de chemin -- ce n'est pas un
-        // endroit du disque -- et en fabriquer un mentirait sur ce qu'on regarde. La pastille dit
-        // donc son nom, dans la meme forme que celle de la portee du listing : c'est deja la forme
-        // qui signifie "ceci n'est pas un dossier", et elle ne se tape pas comme un chemin.
-        //
-        // La RECLIQUER en sort. Ce n'est qu'un raccourci vers "precedent" : la collection est une
-        // destination de l'historique comme une autre, donc les fleches, les onglets et la session
-        // la traitent sans rien savoir d'elle.
-        // La CORBEILLE prend la meme pastille : elle n'est pas davantage un endroit du disque.
-        int col_here = col_path_id(pane->dir);
-        int bin_here = strcmp(pane->dir, BIN_PATH) == 0;
-        if (col_here >= 0 || bin_here) {
-            char lbl[COL_NAME_MAX + 8];
-            snprintf(lbl, sizeof(lbl), "%s", bin_here ? tr(STR_FOLDER_RECYCLEBIN) : col_name(col_here));
-            float sw = font_text_width(&g_menu_font, lbl);
-            float pw = seg_pad + 16.0f * ds + sw + seg_pad;
-            int hov = !g_bcpop_open && g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h &&
-                      g_mouse_x >= bcx && g_mouse_x < bcx + pw && bcx < bc_right && g_mouse_x < bc_right;
-            Color fill = th->accent; fill.a = hov ? 0.30f : 0.18f;
-            count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw, pill_h, COL(fill), 8.0f * ds,
-                               bx, tb_y, bc_right - bx, tb_h + 2.0f);
-            count += font_emit_icon_sized(&g_frame_arena, &g_font, bin_here ? ICON_TRASH : ICON_TAG,
-                                          bcx + seg_pad, pill_y, 14.0f * ds, pill_h, 11.0f * ds,
-                                          COL(th->accent), bx, tb_y, bc_right - bx, tb_h + 2.0f);
-            font_emit_text(&g_small_arena, &g_menu_font, lbl, bcx + seg_pad + 16.0f * ds, ty_tb,
-                           COL(th->accent), bx, tb_y, bc_right - bx, tb_h);
-            if (hov) g_hover_link = 1;
-            if (hov && g_click) { g_click = 0; g_col_back_req = 1; }
-            bcx += pw;
-            rendered_any = 1;
+        Color rc2 = is_open ? (Color){ 1, 1, 1, 1 } : (pane->is_thispc ? seg_cur : seg_dim);
+        font_emit_text(&g_small_arena, &g_menu_font, root, bcx + seg_pad, ty_tb,
+                       COL(rc2), bx, tb_y, bc_right - bx, tb_h);
+        if (hovA && g_click) snprintf(g_nav_path, sizeof(g_nav_path), "%s", THISPC_PATH);
+        if (hovB && g_click && !g_bcpop_open) {
+            bcpop_open_for(THISPC_PATH, bcx, tb_y + tb_h + 4.0f * ds);
+            g_click = 0;
         }
-        // Racine "Ce PC" : TOUJOURS rendue (vue virtuelle OU chemin de lecteur). ACTIVE (foncee)
-        // quand on est SUR la vue "Ce PC" ; le trail (crumb) continue derriere, en gris -- ainsi
-        // remonter jusqu'a "Ce PC" ne fait pas disparaitre le fil.
-        {
-        // Racine "Ce PC" devant un chemin de lecteur LOCAL ("X:\..."). Cliquable -> vue "Ce PC".
-        // (Plus tard les emplacements reseau auront une autre racine : le fil d'Ariane distinguera.)
-        int bc_root_open = 0;
-                if (col_here < 0 && !bin_here && (pane->is_thispc || (p[0] && p[1] == ':'))) {
-            const char *root = tr(STR_SIDEBAR_DRIVES);
-            float sw = font_text_width(&g_menu_font, root);
-            float pw = seg_pad + sw + seg_pad;
-            int has_next = !pane->is_thispc || (g_breadcrumbs && pane->crumb[0]);   // un chemin suivra-t-il ?
+        bc_root_open = is_open;
+        bcx += pw;
+        rendered_any = 1;
+    }
+    // Fil d'Ariane PERSISTANT : on itere sur pane->crumb (le chemin le plus
+    // profond visite), pas sur pane->dir. Le segment ACTIF (== dir) est fonce ; TOUS les
+    // autres (ancetres ET descendants restes affiches) sont gris.
+    {
+    int bc_prev_open = bc_root_open;   // le segment precedent a-t-il son dropdown ouvert ? (chevron v blanc)
+    // Reglage "Fil d'Ariane du chemin" : desactive, on n'itere que sur le dossier COURANT,
+    // donc les sous-dossiers deja visites ne restent plus affiches en grise derriere lui.
+    // Une collection ne parcourt AUCUN segment : la pastille au-dessus dit tout, et le
+    // trail memorise (crumb) est celui du dernier vrai dossier -- l'afficher derriere le
+    // nom de la collection donnerait a croire qu'on est encore quelque part sur le disque.
+    const char *trail = (col_here >= 0 || bin_here) ? ""
+                      : (g_breadcrumbs && pane->crumb[0]) ? pane->crumb
+                                                         : (pane->is_thispc ? "" : pane->dir);
+    p = trail;                                         // itere sur le TRAIL (la racine est deja rendue)
+    size_t dirlen = strlen(pane->dir);
+    while (dirlen > 3 && pane->dir[dirlen - 1] == '\\') dirlen--;   // normalise (pas de \ final, sauf racine)
+    while (*p && bcx < bc_right) {
+        const char *q = p;
+        while (*q && *q != '\\') q++;
+        int sl = (int)(q - p);
+        if (sl > 0) {
+            if (rendered_any) {                        // chevron separateur (zone de survol B du segment PRECEDENT)
+                // Chevron DESSINE (2 segments SDF) au gabarit : trait fin ~1px,
+                // ~4px de large x ~8px de haut (le glyphe de fonte etait trop petit).
+                float sepw = font_text_width(&g_menu_font, "\xE2\x80\xBA");
+                float cxx = bcx + 4.0f * ds + sepw * 0.5f;
+                float cyy = tb_y + tb_h * 0.5f + 2.0f * ds;             // centre du chevron (legerement sous l'axe)
+                float cdx = 1.2f * g_dpi_scale, cdy = 2.7f * g_dpi_scale, ct = 0.85f * g_dpi_scale;
+                Color cc = bc_prev_open ? (Color){ 1, 1, 1, 1 } : th->text_faint;
+                if (bc_prev_open) {   // dropdown ouvert sur le segment d'avant : v BAS et BLANC (meme gabarit tourne)
+                    push_line(&g_small_arena, cxx - cdy, cyy - cdx, cxx, cyy + cdx, ct,
+                              cc.r, cc.g, cc.b, cc.a, bx, tb_y, bc_right - bx, tb_h);
+                    push_line(&g_small_arena, cxx, cyy + cdx, cxx + cdy, cyy - cdx, ct,
+                              cc.r, cc.g, cc.b, cc.a, bx, tb_y, bc_right - bx, tb_h);
+                } else {              // chevron droit ">"
+                    push_line(&g_small_arena, cxx - cdx, cyy - cdy, cxx + cdx, cyy, ct,
+                              cc.r, cc.g, cc.b, cc.a, bx, tb_y, bc_right - bx, tb_h);
+                    push_line(&g_small_arena, cxx + cdx, cyy, cxx - cdx, cyy + cdy, ct,
+                              cc.r, cc.g, cc.b, cc.a, bx, tb_y, bc_right - bx, tb_h);
+                }
+                bcx += sepw + 8.0f * ds;   // 10px de part et d'autre du chevron
+            }
+            char seg[260];
+            int cpy = sl < 259 ? sl : 259;
+            memcpy(seg, p, (size_t)cpy); seg[cpy] = 0;
+
+            char target[1024];
+            size_t cut = (size_t)(q - trail);
+            memcpy(target, trail, cut); target[cut] = 0;
+            size_t tl = strlen(target);
+            if (tl >= 2 && target[tl - 1] == ':') { target[tl] = '\\'; target[tl + 1] = 0; tl++; }
+
+            // Racine de lecteur -> nom convivial "Disque local (C:)" ; dossier connu -> son
+            // nom dans la langue ("Telechargements", la ou le disque dit "Downloads").
+            char dlbl[80];
+            const char *segtxt = (places_drive_label(target, dlbl, sizeof(dlbl)) ||
+                                  places_known_label(target, dlbl, sizeof(dlbl)) ||
+                                  mtp_label(target, dlbl, sizeof(dlbl))) ? dlbl : seg;
+            // Reglage "Chemins compacts" : les segments longs sont tronques avec une
+            // ellipse. On le fait ICI, avant la mesure : la largeur du libelle pilote
+            // toute la geometrie de la pastille (survol, chevron, clic), qui reste donc
+            // coherente avec ce qui est reellement affiche. Le chemin CIBLE d'un clic
+            // (`target`) n'est pas touche -- seul l'affichage raccourcit.
+            char segshort[260];
+            if (g_compact_paths) {
+                ellide_menu(segshort, sizeof(segshort), segtxt, BC_SEG_MAXW);
+                segtxt = segshort;
+            }
+            float sw = font_text_width(&g_menu_font, segtxt);
+
+            // Segment ACTIF = celui dont le chemin (normalise) est le dossier courant.
+            size_t ntl = tl; while (ntl > 3 && target[ntl - 1] == '\\') ntl--;
+            int is_active = (ntl == dirlen && _strnicmp(target, pane->dir, ntl) == 0);
+
+            float pw = seg_pad + sw + seg_pad;          // largeur de la pastille (texte + padding)
+            // Deux zones de survol : A = le segment seul (clic = naviguer) ;
+            // B = le CHEVRON qui suit, pastille elargie segment+chevron (clic = dropdown, phase 2).
+            const char *rest = q; if (*rest == '\\') rest++;
+            int has_next = (*rest != 0);
             float chevw = has_next ? (font_text_width(&g_menu_font, "\xE2\x80\xBA") + 8.0f * ds) : 0.0f;
-            int in_y = !g_bcpop_open && g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h && bcx < bc_right && g_mouse_x < bc_right;
-            int hovA = in_y && g_mouse_x >= bcx && g_mouse_x < bcx + pw;
-            int hovB = in_y && has_next && g_mouse_x >= bcx + pw && g_mouse_x < bcx + pw + chevw;
-            int is_open = g_bcpop_open && _stricmp(g_bcpop_dir, THISPC_PATH) == 0;
-            if (!is_open && !hovA && !hovB) BC_WEB_PILL(bcx, pw, pane->is_thispc);
+            int in_y  = !g_bcpop_open && g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h && bcx < bc_right && g_mouse_x < bc_right;
+            int hovA  = in_y && g_mouse_x >= bcx && g_mouse_x < bcx + pw;
+            int hovB  = in_y && has_next && g_mouse_x >= bcx + pw && g_mouse_x < bcx + pw + chevw;
+            // Dropdown OUVERT pour CE segment : pastille ACCENT pleine (texte + chevron blancs).
+            int is_open = g_bcpop_open && !g_bcpop_path_mode && has_next && _stricmp(g_bcpop_dir, target) == 0;
+            if (!is_open && !hovA && !hovB) BC_WEB_PILL(bcx, pw, is_active);
             if (is_open) {   // pastille chevron decalee de +2px a droite
                 count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw + chevw, pill_h,
                                    COL(th->accent), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);
@@ -8429,849 +8510,774 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                 count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw - 2.0f * ds, pill_h,
                                    COL(theme_hover_fill(th)), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);  // fond #99DEF8, sans contour
             } else if (hovB) {
+                // pastille elargie : segment + chevron (curseur STANDARD)
                 count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw + chevw, pill_h,
                                    COL(theme_hover_fill(th)), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);
             }
-            Color rc2 = is_open ? (Color){ 1, 1, 1, 1 } : (pane->is_thispc ? seg_cur : seg_dim);
-            font_emit_text(&g_small_arena, &g_menu_font, root, bcx + seg_pad, ty_tb,
-                           COL(rc2), bx, tb_y, bc_right - bx, tb_h);
-            if (hovA && g_click) snprintf(g_nav_path, sizeof(g_nav_path), "%s", THISPC_PATH);
-            if (hovB && g_click && !g_bcpop_open) {
-                bcpop_open_for(THISPC_PATH, bcx, tb_y + tb_h + 4.0f * ds);
-                g_click = 0;
+            dnd_reg_rect(bcx + 2.0f * ds, pill_y, pw, pill_h, 3, target);   // segment = cible du drag
+            Color c = is_open ? (Color){ 1, 1, 1, 1 } : (is_active ? seg_cur : seg_dim);
+            font_emit_text(&g_small_arena, &g_menu_font, segtxt, bcx + seg_pad, ty_tb,
+                           COL(c), bx, tb_y, bc_right - bx, tb_h);
+            if (hovA && g_click) {
+                if (is_active && !g_bcpop_open) {   // segment ACTIF : popup chemin, pas de navigation
+                    bcpop_open_path(pane->dir, bx, tb_y + tb_h + 4.0f * ds);
+                    g_click = 0;
+                } else if (!is_active) snprintf(g_nav_path, sizeof(g_nav_path), "%s", target);
             }
-            bc_root_open = is_open;
+            if (hovB && g_click && !g_bcpop_open) {   // clic sur le chevron -> dropdown du dossier
+                bcpop_open_for(target, bcx, tb_y + tb_h + 4.0f * ds);
+                g_click = 0;   // consomme (rien d'autre ne doit reagir)
+            }
+            bc_prev_open = is_open;   // le chevron (dessine a l'iteration suivante) devient un v BLANC
             bcx += pw;
             rendered_any = 1;
         }
-        // Fil d'Ariane PERSISTANT : on itere sur pane->crumb (le chemin le plus
-        // profond visite), pas sur pane->dir. Le segment ACTIF (== dir) est fonce ; TOUS les
-        // autres (ancetres ET descendants restes affiches) sont gris.
-        {
-        int bc_prev_open = bc_root_open;   // le segment precedent a-t-il son dropdown ouvert ? (chevron v blanc)
-        // Reglage "Fil d'Ariane du chemin" : desactive, on n'itere que sur le dossier COURANT,
-        // donc les sous-dossiers deja visites ne restent plus affiches en grise derriere lui.
-        // Une collection ne parcourt AUCUN segment : la pastille au-dessus dit tout, et le
-        // trail memorise (crumb) est celui du dernier vrai dossier -- l'afficher derriere le
-        // nom de la collection donnerait a croire qu'on est encore quelque part sur le disque.
-        const char *trail = (col_here >= 0 || bin_here) ? ""
-                          : (g_breadcrumbs && pane->crumb[0]) ? pane->crumb
-                                                             : (pane->is_thispc ? "" : pane->dir);
-        p = trail;                                         // itere sur le TRAIL (la racine est deja rendue)
-        size_t dirlen = strlen(pane->dir);
-        while (dirlen > 3 && pane->dir[dirlen - 1] == '\\') dirlen--;   // normalise (pas de \ final, sauf racine)
-        while (*p && bcx < bc_right) {
-            const char *q = p;
-            while (*q && *q != '\\') q++;
-            int sl = (int)(q - p);
-            if (sl > 0) {
-                if (rendered_any) {                        // chevron separateur (zone de survol B du segment PRECEDENT)
-                    // Chevron DESSINE (2 segments SDF) au gabarit : trait fin ~1px,
-                    // ~4px de large x ~8px de haut (le glyphe de fonte etait trop petit).
-                    float sepw = font_text_width(&g_menu_font, "\xE2\x80\xBA");
-                    float cxx = bcx + 4.0f * ds + sepw * 0.5f;
-                    float cyy = tb_y + tb_h * 0.5f + 2.0f * ds;             // centre du chevron (legerement sous l'axe)
-                    float cdx = 1.2f * g_dpi_scale, cdy = 2.7f * g_dpi_scale, ct = 0.85f * g_dpi_scale;
-                    Color cc = bc_prev_open ? (Color){ 1, 1, 1, 1 } : th->text_faint;
-                    if (bc_prev_open) {   // dropdown ouvert sur le segment d'avant : v BAS et BLANC (meme gabarit tourne)
-                        push_line(&g_small_arena, cxx - cdy, cyy - cdx, cxx, cyy + cdx, ct,
-                                  cc.r, cc.g, cc.b, cc.a, bx, tb_y, bc_right - bx, tb_h);
-                        push_line(&g_small_arena, cxx, cyy + cdx, cxx + cdy, cyy - cdx, ct,
-                                  cc.r, cc.g, cc.b, cc.a, bx, tb_y, bc_right - bx, tb_h);
-                    } else {              // chevron droit ">"
-                        push_line(&g_small_arena, cxx - cdx, cyy - cdy, cxx + cdx, cyy, ct,
-                                  cc.r, cc.g, cc.b, cc.a, bx, tb_y, bc_right - bx, tb_h);
-                        push_line(&g_small_arena, cxx + cdx, cyy, cxx - cdx, cyy + cdy, ct,
-                                  cc.r, cc.g, cc.b, cc.a, bx, tb_y, bc_right - bx, tb_h);
-                    }
-                    bcx += sepw + 8.0f * ds;   // 10px de part et d'autre du chevron
-                }
-                char seg[260];
-                int cpy = sl < 259 ? sl : 259;
-                memcpy(seg, p, (size_t)cpy); seg[cpy] = 0;
-
-                char target[1024];
-                size_t cut = (size_t)(q - trail);
-                memcpy(target, trail, cut); target[cut] = 0;
-                size_t tl = strlen(target);
-                if (tl >= 2 && target[tl - 1] == ':') { target[tl] = '\\'; target[tl + 1] = 0; tl++; }
-
-                // Racine de lecteur -> nom convivial "Disque local (C:)" ; dossier connu -> son
-                // nom dans la langue ("Telechargements", la ou le disque dit "Downloads").
-                char dlbl[80];
-                const char *segtxt = (places_drive_label(target, dlbl, sizeof(dlbl)) ||
-                                      places_known_label(target, dlbl, sizeof(dlbl)) ||
-                                      mtp_label(target, dlbl, sizeof(dlbl))) ? dlbl : seg;
-                // Reglage "Chemins compacts" : les segments longs sont tronques avec une
-                // ellipse. On le fait ICI, avant la mesure : la largeur du libelle pilote
-                // toute la geometrie de la pastille (survol, chevron, clic), qui reste donc
-                // coherente avec ce qui est reellement affiche. Le chemin CIBLE d'un clic
-                // (`target`) n'est pas touche -- seul l'affichage raccourcit.
-                char segshort[260];
-                if (g_compact_paths) {
-                    ellide_menu(segshort, sizeof(segshort), segtxt, BC_SEG_MAXW);
-                    segtxt = segshort;
-                }
-                float sw = font_text_width(&g_menu_font, segtxt);
-
-                // Segment ACTIF = celui dont le chemin (normalise) est le dossier courant.
-                size_t ntl = tl; while (ntl > 3 && target[ntl - 1] == '\\') ntl--;
-                int is_active = (ntl == dirlen && _strnicmp(target, pane->dir, ntl) == 0);
-
-                float pw = seg_pad + sw + seg_pad;          // largeur de la pastille (texte + padding)
-                // Deux zones de survol : A = le segment seul (clic = naviguer) ;
-                // B = le CHEVRON qui suit, pastille elargie segment+chevron (clic = dropdown, phase 2).
-                const char *rest = q; if (*rest == '\\') rest++;
-                int has_next = (*rest != 0);
-                float chevw = has_next ? (font_text_width(&g_menu_font, "\xE2\x80\xBA") + 8.0f * ds) : 0.0f;
-                int in_y  = !g_bcpop_open && g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h && bcx < bc_right && g_mouse_x < bc_right;
-                int hovA  = in_y && g_mouse_x >= bcx && g_mouse_x < bcx + pw;
-                int hovB  = in_y && has_next && g_mouse_x >= bcx + pw && g_mouse_x < bcx + pw + chevw;
-                // Dropdown OUVERT pour CE segment : pastille ACCENT pleine (texte + chevron blancs).
-                int is_open = g_bcpop_open && !g_bcpop_path_mode && has_next && _stricmp(g_bcpop_dir, target) == 0;
-                if (!is_open && !hovA && !hovB) BC_WEB_PILL(bcx, pw, is_active);
-                if (is_open) {   // pastille chevron decalee de +2px a droite
-                    count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw + chevw, pill_h,
-                                       COL(th->accent), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);
-                } else if (hovA) {   // memes bords que la pastille chevron : gauche a texte-5, pas de saut
-                    count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw - 2.0f * ds, pill_h,
-                                       COL(theme_hover_fill(th)), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);  // fond #99DEF8, sans contour
-                } else if (hovB) {
-                    // pastille elargie : segment + chevron (curseur STANDARD)
-                    count += push_rect(&g_frame_arena, bcx + 2.0f * ds, pill_y, pw + chevw, pill_h,
-                                       COL(theme_hover_fill(th)), bc_r, bx, tb_y, bc_right - bx, tb_h + 2.0f);
-                }
-                dnd_reg_rect(bcx + 2.0f * ds, pill_y, pw, pill_h, 3, target);   // segment = cible du drag
-                Color c = is_open ? (Color){ 1, 1, 1, 1 } : (is_active ? seg_cur : seg_dim);
-                font_emit_text(&g_small_arena, &g_menu_font, segtxt, bcx + seg_pad, ty_tb,
-                               COL(c), bx, tb_y, bc_right - bx, tb_h);
-                if (hovA && g_click) {
-                    if (is_active && !g_bcpop_open) {   // segment ACTIF : popup chemin, pas de navigation
-                        bcpop_open_path(pane->dir, bx, tb_y + tb_h + 4.0f * ds);
-                        g_click = 0;
-                    } else if (!is_active) snprintf(g_nav_path, sizeof(g_nav_path), "%s", target);
-                }
-                if (hovB && g_click && !g_bcpop_open) {   // clic sur le chevron -> dropdown du dossier
-                    bcpop_open_for(target, bcx, tb_y + tb_h + 4.0f * ds);
-                    g_click = 0;   // consomme (rien d'autre ne doit reagir)
-                }
-                bc_prev_open = is_open;   // le chevron (dessine a l'iteration suivante) devient un v BLANC
-                bcx += pw;
-                rendered_any = 1;
-            }
-            p = q; if (*p == '\\') p++;
-        }
-        }
-        }
-
-        #undef BC_WEB_PILL
-        // --- Zone "continuite" : l'espace libre a DROITE du fil d'Ariane est
-        //     cliquable. Survol = longue pastille arrondie ; clic = popup CHEMIN du dossier
-        //     courant (le meme que le clic sur le segment actif). Puis le bouton "...", qui
-        //     ouvre le popup d'options du chemin.
-        {
-            float dots_w = 20.0f * ds;
-            float dots_x = fb_l - 8.0f * ds - dots_w;
-
-            // PASTILLE DE PORTEE, juste apres le dernier segment.
-            //
-            // La vue a plat n'est pas un mode d'affichage de plus : Details, Liste et Icones
-            // disent COMMENT les lignes sont dessinees, la portee dit LESQUELLES existent. Elle
-            // vit donc dans le fil d'Ariane, qui dit deja ou l'on est -- la profondeur a laquelle
-            // on regarde est une propriete de "ou l'on est".
-            //
-            // Et surtout : c'est un etat qu'on ne doit PAS pouvoir oublier. A plat, un Ctrl+A
-            // suivi de Suppr efface une arborescence entiere alors qu'on croyait vider un
-            // dossier. Un bouton range ailleurs se clique et s'oublie ; ici, l'etat est ecrit
-            // au bout du chemin, dans la phrase meme qui dit ce qu'on regarde.
-            float pill_x1 = bcx + 4.0f * ds;
-            {
-                int flat = pane->search_mode;
-                const char *lbl = tr(flat ? STR_SCOPE_FLAT : STR_SCOPE_FOLDER);
-                float lw2 = font_text_width(&g_menu_font, lbl);
-                float pw2 = lw2 + 20.0f * g_dpi_scale;
-                float px2 = bcx + 8.0f * g_dpi_scale;
-                float ph2 = pill_h - 4.0f * ds, py2 = pill_y + 2.0f * ds;
-                if (px2 + pw2 < dots_x - 8.0f * ds) {          // pas la place : la pastille s'efface
-                    int phov = g_mouse_x >= (int)px2 && g_mouse_x < (int)(px2 + pw2) &&
-                               g_mouse_y >= (int)py2 && g_mouse_y < (int)(py2 + ph2);
-                    // Au repos elle porte un CONTOUR : sans lui, un mot pose dans une barre se lit
-                    // comme une etiquette, pas comme une commande. C'est le contour qui dit
-                    // "ceci se clique", et le fond ne fait que dire dans quel etat on est.
-                    Color pb = flat ? th->accent : (phov ? theme_hover_fill(th) : th->panel);
-                    Color pbd = flat ? th->accent : (Color){ th->text_faint.r, th->text_faint.g,
-                                                             th->text_faint.b, phov ? 0.75f : 0.45f };
-                    count += push_rect(&g_frame_arena, px2, py2, pw2, ph2, COL(pbd), ph2 * 0.5f,
-                                       bx, tb_y, fb_l - bx, tb_h + 2.0f);
-                    count += push_rect(&g_frame_arena, px2 + 1.0f, py2 + 1.0f, pw2 - 2.0f, ph2 - 2.0f,
-                                       COL(pb), ph2 * 0.5f - 1.0f, bx, tb_y, fb_l - bx, tb_h + 2.0f);
-                    Color pc = flat ? (Color){ 1, 1, 1, 1 } : (phov ? th->text : th->text_dim);
-                    // PAS de "count +=" : count denombre les formes de l'ARENE DE FRAME, et ce
-                    // texte-ci vit dans la petite arene, rendue dans une autre passe. Le compter
-                    // ici ferait lire au moteur autant de Shape de trop apres la fin du tableau.
-                    // Les segments du fil d'Ariane, juste au-dessus, ne le comptent pas non plus.
-                    font_emit_text(&g_small_arena, &g_menu_font, lbl,
-                                            px2 + (pw2 - lw2) * 0.5f,
-                                            py2 + (ph2 - g_menu_font.line_height) * 0.5f,
-                                            COL(pc), bx, tb_y, fb_l - bx, tb_h + 2.0f);
-                    if (phov) g_hover_link = 1;
-                    if (phov && g_click) {
-                        g_search_toggle = (int)(pane - g_tabs);   // meme bascule que le bouton du
-                        g_click = 0; g_dirty = 1;                 // champ : un seul etat, deux portes
-                    }
-                    pill_x1 = px2 + pw2 + 4.0f * ds;
-                }
-            }
-
-            float zx0 = pill_x1, zx1 = dots_x - 6.0f * ds;
-            if (zx1 > zx0 + 8.0f * ds) {
-                int zhov = !g_bcpop_open && g_mouse_x >= (int)zx0 && g_mouse_x < (int)zx1 &&
-                           g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h;
-                if (zhov) {
-                    count += push_rect(&g_frame_arena, zx0, pill_y, zx1 - zx0, pill_h,
-                                       COL(theme_hover_fill(th)), pill_h * 0.5f, bx, tb_y, fb_l - bx, tb_h + 2.0f);
-                    if (g_click) {
-                        bcpop_open_path(pane->dir, bx, tb_y + tb_h + 4.0f * ds);
-                        g_click = 0;
-                    }
-                }
-            }
-            // Bouton "..." (3 points VERTICAUX dessines main : nets a cette taille).
-            float dcx = dots_x + dots_w * 0.5f, dcy = tb_y + tb_h * 0.5f;
-            int dhov = !g_bcpop_open && g_mouse_x >= (int)dots_x && g_mouse_x < (int)(dots_x + dots_w) &&
-                       g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h;
-            if (dhov)
-                count += push_rect(&g_frame_arena, dots_x, pill_y, dots_w, pill_h,
-                                   COL(theme_hover_fill(th)), 5.0f * ds, bx, tb_y, fb_l - bx, tb_h + 2.0f);
-            Color dc2 = th->text_dim;
-            for (int d = 0; d < 3; d++) {
-                float dy = dcy + ((float)d - 1.0f) * 4.0f * ds;
-                count += push_rect(&g_frame_arena, dcx - 1.0f * ds, dy - 1.0f * ds, 2.0f * ds, 2.0f * ds, COL(dc2), 1.0f * ds,
-                                   bx, tb_y, fb_l - bx, tb_h + 2.0f);
-            }
-            if (dhov && g_click) {
-                g_path_anchor_x = bx;                    // meme ancre que l'editeur de chemin
-                g_path_anchor_y = tb_y + tb_h + 4.0f * ds;    // ouvert par un clic dans la barre
-                menu_open_for_path(pane, dots_x, tb_y + tb_h + 4.0f * ds, w, h);
-                g_click = 0;
-            }
-        }
-
-        // --- Champ de filtre/recherche : plat au repos (loupe + placeholder), cadre en
-        //     edition. A droite, un bouton bascule "recherche dans les sous-dossiers". ---
-        int fediting = active && g_filter_editing;
-
-        // Bouton bascule (a droite, dans le champ).
-        float tbtn = fb_h - 8.0f * ds;
-        float tbx  = fb_x + fb_w - tbtn - 4.0f * ds;
-        float tby  = fb_y + (fb_h - tbtn) * 0.5f;
-        int thov = g_mouse_x >= tbx && g_mouse_x < tbx + tbtn &&
-                   g_mouse_y >= tby && g_mouse_y < tby + tbtn;
-        // Pas de bouton de filtres ICI : ce champ filtre ce qui est deja a l'ecran, et il n'a
-        // pas la place d'exposer des options sans devenir illisible. Les filtres vivent la ou il
-        // y a de l'espace et ou la recherche est le sujet -- le panneau Aller a, et le popup du
-        // fil d'Ariane. Les mots-cles tapes a la main, eux, marchent partout.
-        float qbx  = tbx;   // le champ s'arrete au meme endroit qu'avant le bouton
-        int   qhov = 0;
-
-        int fhov = g_mouse_x >= fb_x && g_mouse_x < fb_x + fb_w &&
-                   g_mouse_y >= fb_y && g_mouse_y < fb_y + fb_h;
-        if (fhov && !thov) g_hover_text = 1;
-        if (thov)          g_hover_link = 1;
-
-        // Contour arrondi : gris clair tres leger au repos, accent + fond net en edition.
-        float fr = 6.0f * ds, bw2 = fediting ? 1.5f : 1.0f;
-        Color border = th->accent, fill = th->base;
-        if (!fediting) {
-            border = th->text_faint; border.a = 0.40f;   // contour discret
-            fill   = th->panel;                          // interieur = fond du panneau (parait vide)
-        }
-        count += push_rect(&g_frame_arena, fb_x, fb_y, fb_w, fb_h, COL(border), fr, clx, cly, clw, clh);
-        count += push_rect(&g_frame_arena, fb_x + bw2, fb_y + bw2, fb_w - 2 * bw2, fb_h - 2 * bw2,
-                           COL(fill), fr - bw2, clx, cly, clw, clh);
-        Color holebg = fediting ? th->base : th->panel;  // fond derriere la loupe
-
-        // Loupe a gauche (glyphe vectoriel net, comme le Go To).
-        (void)holebg;
-        float isz = fb_h * 0.52f, ix = fb_x + 9.0f * ds;
-        count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_M_SEARCH, ix, fb_y, isz + 4.0f * ds, fb_h, isz,
-                                      COL(th->text_faint), clx, cly, clw, clh);
-
-        float ftx = ix + isz + 7.0f * ds;
-        float fcw = (qbx - 6.0f * ds) - ftx;
-        // Texte, selection et curseur. Champ vide : l'invite reste affichee MEME en edition --
-        // c'est elle qui dit le mode, Filtrer ou Rechercher. L'etat d'edition partage
-        // (g_filter_ef) n'appartient qu'au panneau qui edite : les autres montrent le debut de
-        // leur texte.
-        {
-            char fph[64]; const char *phs;
-            if (pane->search_mode) {
-                phs = tr(STR_SEARCH_PLACEHOLDER);
-            } else {                       // "Filtrer N fichiers" : N = total d'elements du dossier
-                snprintf(fph, sizeof(fph), tr(STR_FILTER_PLACEHOLDER), pane->files.count);
-                phs = fph;
-            }
-            EditField idle = { 0 };
-            field_text(&g_small_arena, &g_menu_font, th, fediting ? &g_filter_ef : &idle, pane->filter_input,
-                       phs, ftx, fb_y, fcw, fb_h, fediting ? FIELD_FOCUS : 0, 1.0f, clx, cly, clw, clh, NULL);
-        }
-
-        // Dessin du bouton bascule (fond si actif/survole, icone arborescence).
-        if (pane->search_mode || thov) {
-            Color tb = pane->search_mode ? th->accent_dim : th->hover;
-            count += push_rect(&g_frame_arena, tbx, tby, tbtn, tbtn, COL(tb), 4.0f * ds, clx, cly, clw, clh);
-        }
-        {
-            Color tic = pane->search_mode ? th->accent : th->text_faint;
-            float tisz = tbtn * 0.60f;
-            count += push_tree_icon(&g_frame_arena, tbx + (tbtn - tisz * 0.7f) * 0.5f,
-                                    tby + (tbtn - tisz) * 0.5f, tisz, tic, clx, cly, clw, clh);
-        }
-        if (thov && tooltip_hover("filter.subfolders", tbx, tby + tbtn + 4.0f * ds, TT_BELOW)) {
-            char sc[40];   // le raccourci vivant (remappable), comme partout
-            command_shortcut_id("search.subfolders", sc, (int)sizeof(sc));
-            tooltip_cmd("", tr(STR_PATH_SUBFOLDERS), sc, NULL);
-        }
-
-        if (g_click && thov) {                       // bascule du mode : NE focalise PAS le champ
-            g_search_toggle = (int)(pane - g_tabs);  // (placeholder visible = on voit le mode).
-            g_filter_editing = 0;                    // jamais d'edition au clic toggle (placeholder reste visible)
-            g_click = 0;                             // consomme : pas de re-traitement ailleurs
-            g_dirty = 1;                             // DIFFERE : cancel_search ne doit pas tourner
-        } else if (g_dblclick && fhov && !thov && !qhov) {   // double-clic SUR LE CHAMP (jamais sur un bouton :
-            g_filter_editing = 1;                    // un double-clic sur le toggle focalisait le champ par erreur)
-            ef_click_word(&g_filter_ef, &g_menu_font, pane->filter_input, g_mouse_x - ftx);
-        } else if (g_click && fhov && !thov && !qhov) {      // clic SUR LE CHAMP (pas un bouton) -> editer + curseur
-            g_filter_editing = 1;
-            ef_click(&g_filter_ef, &g_menu_font, pane->filter_input, g_mouse_x - ftx);
-        } else if (g_filter_ef.drag && fediting) {   // glissement en cours (bouton maintenu)
-            ef_drag_to(&g_filter_ef, &g_menu_font, pane->filter_input, g_mouse_x - ftx);
-        }
+        p = q; if (*p == '\\') p++;
+    }
+    }
     }
 
-    // ===== VUE EN CASCADE : colonnes successives a la place de la liste =====
-    if (v->is_miller) {
-        count += emit_miller(th, pane, v, w, h);
-        return count;
-    }
-
-    // ===== VUE TREEMAP : mosaique des tailles a la place de la liste =====
-    if (v->is_treemap) {
-        count += emit_treemap(th, pane, v, w, h);
-        return count;
-    }
-
-    // ===== VUE "Ce PC" : liste des lecteurs (icone + nom + barre de remplissage + espace) =====
-    if (v->is_thispc) {
-        float clx = v->list_x, cly = v->list_y, clw = v->inner_w, clh = v->list_h;
-        // Largeur de tuile FIXE (icone + nom + barre + texte), pas toute la largeur du panneau :
-        // la zone de survol/clic colle ainsi a l'apparence visuelle (facon natif).
-        const float k = g_dpi_scale;
-        float x = v->list_x + 4.0f * k, tile_w = THISPC_TILE_W, tile_h = THISPC_TILE_H;
-        if (tile_w > v->inner_w - 10.0f * g_dpi_scale) tile_w = v->inner_w - 10.0f * g_dpi_scale;
-        float y = v->list_y + 6.0f * g_dpi_scale - pane->scroll_y;
-        // Titre de section.
-        font_emit_text(&g_small_arena, &g_menu_font, "Périphériques et lecteurs",
-                       x + 8.0f * k, y, COL(th->text_dim), clx, cly, clw, clh);
-        y += g_menu_font.line_height + 10.0f * g_dpi_scale;
-
-        // Barre de defilement, meme traitement que la barre laterale (style CARTE, posee sur les
-        // tuiles). Le pouce commun des listes est court-circuite ici (has_bar = 0).
-        scroll_draw(&g_frame_arena, th, &SCROLL_CARD, &pane->sv, 1.0f, clx, cly, clw, clh, &count);
-
-        int nplaces; const Place *pls = places_list(&nplaces);
-        int di = 0, hit_tile = 0, rclick_done = 0;   // di = rang du lecteur (sert d'indice de selection)
-        for (int i = 0; i < nplaces; i++) {
-            const Place *e = &pls[i];
-            if (!e->is_drive) continue;
-            int hov = g_mouse_x >= x && g_mouse_x < x + tile_w &&
-                      g_mouse_y >= y && g_mouse_y < y + tile_h &&
-                      g_mouse_y >= cly && g_mouse_y < cly + clh &&
-                      !fc_hover_blocked();
-            int is_sel   = (pane->anchor   == di);   // SELECTIONNE -> carte pleine (persiste, comme un fichier)
-            int is_focus = (pane->selected == di);   // FOCUS seul -> anneau (apres un clic dans le vide)
-            if (hov && g_click)    { pane->selected = di; pane->anchor = di; hit_tile = 1; }  // selectionne + focus
-            if (hov && g_rclick)   { pane->selected = di; pane->anchor = di;                  // clic droit -> selectionne + menu du lecteur
-                                     menu_open_for_drive(e->path, 1, w, h); rclick_done = 1; }
-            if (hov && g_dblclick) snprintf(g_nav_path, sizeof(g_nav_path), "%s", e->path);
-            float rr = 8.0f * k;
-            if (is_sel) {                       // carte pleine bleue : plus soutenue que le survol, sans etre agressive
-                float m = 0.45f;                // melange accent -> blanc (0 = accent pur, 1 = blanc)
-                Color fill = { th->accent.r + (1.0f - th->accent.r) * m,
-                               th->accent.g + (1.0f - th->accent.g) * m,
-                               th->accent.b + (1.0f - th->accent.b) * m, 1.0f };
-                Color edge = { th->accent.r, th->accent.g, th->accent.b, 0.55f };  // liseré accent
-                count += push_rect(&g_frame_arena, x, y, tile_w, tile_h, COL(edge), rr, clx, cly, clw, clh);
-                count += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, tile_w - 2.0f, tile_h - 2.0f, COL(fill), rr - 1.0f, clx, cly, clw, clh);
-            } else if (hov) {                   // survol : fond #99DEF8 + contour #00ADEE
-                float t = 1.0f;
-                Color fill = theme_hover_fill(th);
-                Color edge = th->accent; edge.a = 1.0f;
-                count += push_rect(&g_frame_arena, x, y, tile_w, tile_h, COL(edge), rr, clx, cly, clw, clh);
-                count += push_rect(&g_frame_arena, x + t, y + t, tile_w - 2 * t, tile_h - 2 * t, COL(fill), rr - t, clx, cly, clw, clh);
-            } else if (is_focus) {              // focus seul (clic dans le vide) -> anneau accent
-                Color oc = th->accent; oc.a = 0.85f;
-                count += push_rect(&g_frame_arena, x, y, tile_w, tile_h, COL(oc), rr, clx, cly, clw, clh);
-                count += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, tile_w - 2.0f, tile_h - 2.0f,
-                                   COL(th->panel), rr - 1.0f, clx, cly, clw, clh);
-            }
-            // Icone du lecteur.
-            float isz = 28.0f * k, iy = y + (tile_h - isz) * 0.5f;
-            count += push_icon(&g_frame_arena, x + 10.0f * k, iy, isz, e->u0, e->v0, e->u1, e->v1, clx, cly, clw, clh);
-            float tx = x + 10.0f * k + isz + 12.0f * k;
-            // Nom du lecteur : toujours noir.
-            font_emit_text(&g_small_arena, &g_menu_font, e->label, tx, y + 9.0f * k, COL(th->text), clx, cly, clw, clh);
-            // Barre de remplissage (rouge si presque plein, facon Windows).
-            // Largeur FIXE et courte, comme la vue native "Ce PC" (pas pleine largeur).
-            float bx = tx, bw = 160.0f * k, by = y + 26.0f * k, bh = 6.0f * k;
-            Color trk = th->text_faint; trk.a = 0.22f;
-            count += push_rect(&g_frame_arena, bx, by, bw, bh, COL(trk), bh * 0.5f, clx, cly, clw, clh);
-            if (e->fill >= 0.0f) {
-                float fw = bw * e->fill; if (fw < 4.0f * k && e->fill > 0.0f) fw = 4.0f * k;
-                Color barc = (e->fill > 0.9f) ? (Color){ 0.85f, 0.30f, 0.25f, 1.0f } : th->accent;
-                count += push_rect(&g_frame_arena, bx, by, fw, bh, COL(barc), bh * 0.5f, clx, cly, clw, clh);
-            }
-            // Espace libre / total.
-            if (e->total_bytes > 0) {
-                char fb[24], tb[24], ftxt[80];
-                files_format_size(e->free_bytes,  fb, sizeof(fb));
-                files_format_size(e->total_bytes, tb, sizeof(tb));
-                snprintf(ftxt, sizeof(ftxt), "%s libres sur %s", fb, tb);
-                Color szcol = is_sel ? th->text : th->text_faint;   // noir si selectionne, gris sinon
-                font_emit_text(&g_small_arena, &g_menu_font, ftxt, tx, y + 38.0f * k, COL(szcol), clx, cly, clw, clh);
-            }
-            y += tile_h + 8.0f * k;
-            di++;
-        }
-        // Clic dans le vide (zone contenu, hors tuile) : on retire la SELECTION PLEINE (carte)
-        // mais on garde le FOCUS -> il ne reste que l'anneau, exactement comme l'Explorateur.
-        if (g_click && !hit_tile &&
-            g_mouse_x >= clx && g_mouse_x < clx + clw &&
-            g_mouse_y >= cly && g_mouse_y < cly + clh)
-            pane->anchor = -1;
-        // Clic droit dans le vide -> menu de l'objet "Ce PC" (CLSID shell : Gerer, Proprietes systeme...).
-        if (g_rclick && !rclick_done &&
-            g_mouse_x >= clx && g_mouse_x < clx + clw &&
-            g_mouse_y >= cly && g_mouse_y < cly + clh)
-            menu_open_for_drive("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", 0, w, h);
-        return count;
-    }
-
-    // ===== DESSIN GRILLE D'ICONES (icone centree + nom dessous) =====
-    if (v->is_grid) {
-        emit_empty_state(th, pane, v);   // rien a montrer : dire POURQUOI
-        float clx = v->list_x, cly = v->list_y, clw = v->inner_w, clh = v->list_h;
-        float gicon = v->icon_w, cw = v->cell_w, chh = v->cell_h;
-        emit_marquee(th, pane, v);       // rectangle de selection (sous les cellules : en
-                                         // grille elles portent icones et vignettes, qu'un
-                                         // voile bleu par-dessus rendrait sales)
-        int   cols = v->grid_cols, gn = pane_fcount(pane);
-        Color white = { 1.0f, 1.0f, 1.0f, 1.0f };
-        for (int k = 0; k < v->vis; k++) {
-            int di = v->first + k;
-            if (di < 0 || di >= gn) continue;
-            int col = di % cols, rr = di / cols;
-            float cx  = v->list_x + (float)col * cw;
-            float cyc = v->list_y - pane->scroll_y + (float)rr * chh;
-            if (cyc + chh < cly || cyc > cly + clh) continue;
-            int ei = flt[di];
-            FileEntry *e = &fl->entries[ei];
-            int is_sel = e->selected;
-            int is_focus = (di == pane->selected);
-            int hov = g_mouse_x >= cx && g_mouse_x < cx + cw &&
-                      g_mouse_x < clx + clw - (v->has_bar ? SBAR_W : 0.0f) &&
-                      g_mouse_y >= cyc && g_mouse_y < cyc + chh &&
-                      g_mouse_y >= cly && g_mouse_y < cly + clh &&
-                      !fc_hover_blocked();
-            char gpath[1024]; entry_abs_path(pane, ei, gpath, sizeof(gpath));
-            unsigned glcol = labelcolor_get(gpath);
-            unsigned long long gtags = col_mask_of(gpath);
-            // Modes compacts : fin separateur horizontal entre elements (facon Details).
-            if (v->cell_style == 1) {
-                Color sline = th->row_rule;
-                count += push_rect(&g_frame_arena, cx, cyc + chh - 1.0f, cw, 1.0f, COL(sline), 0, clx, cly, clw, clh);
-            }
-            // Carte de surbrillance : meme marges qu'en Details pour les compacts (zone identique),
-            // un peu plus inset pour les grandes vignettes.
-            float cm  = (v->cell_style == 1) ? 3.0f : 4.0f;
-            float cvm = (v->cell_style == 1) ? 2.0f : 4.0f;
-            float cardx = cx + cm, cardy = cyc + cvm, cardw = cw - 2.0f * cm, cardh = chh - 2.0f * cvm,
-                  cardr = (v->cell_style == 1) ? 7.0f : 8.0f;
-            const int webcard = g_web_ui && v->cell_style != 1;
-            if (webcard) {
-                // Version web : chaque tuile est une CARTE, visible au repos (fond doux, filet) ;
-                // selection = accent doux borde d'accent, survol/focus = filet d'accent.
-                float m2 = 3.0f * g_dpi_scale;
-                cardx += m2; cardy += m2; cardw -= 2.0f * m2; cardh -= 2.0f * m2; cardr = 14.0f * g_dpi_scale;
-                Color bd = is_sel ? th->accent : th->separator;
-                if (!is_sel && (hov || is_focus)) { bd = th->accent; bd.a = hov ? 0.55f : 0.80f; }
-                Color cf = is_sel ? th->accent_dim : hov ? th->panel : th->base;
-                count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh, COL(bd), cardr, clx, cly, clw, clh);
-                count += push_rect(&g_frame_arena, cardx + 1, cardy + 1, cardw - 2, cardh - 2, COL(cf), cardr - 1, clx, cly, clw, clh);
-            } else if (is_sel) {
-                Color fill = { th->accent.r + (1.0f - th->accent.r) * 0.18f,
-                               th->accent.g + (1.0f - th->accent.g) * 0.18f,
-                               th->accent.b + (1.0f - th->accent.b) * 0.18f, 1.0f };
-                Color edge = { fill.r * 0.78f, fill.g * 0.78f, fill.b * 0.78f, 1.0f };
-                count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh, COL(edge), cardr, clx, cly, clw, clh);
-                count += push_rect(&g_frame_arena, cardx + 1, cardy + 1, cardw - 2, cardh - 2, COL(fill), cardr - 1, clx, cly, clw, clh);
-            } else if (hov) {
-                Color fill = theme_hover_fill(th);          // #99DEF8
-                Color hc = th->accent; hc.a = 1.0f;         // contour #00ADEE
-                count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh, COL(hc), cardr, clx, cly, clw, clh);
-                count += push_rect(&g_frame_arena, cardx + 1, cardy + 1, cardw - 2, cardh - 2, COL(fill), cardr - 1, clx, cly, clw, clh);
-            } else if (is_focus) {
-                Color oc = th->accent; oc.a = 0.85f;
-                count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh, COL(oc), cardr, clx, cly, clw, clh);
-                count += push_rect(&g_frame_arena, cardx + 1, cardy + 1, cardw - 2, cardh - 2, COL(th->panel), cardr - 1, clx, cly, clw, clh);
-            }
-            // Marque de couleur, dessinee APRES la carte pour rester visible sur une cellule
-            // selectionnee (dont le nom passe au blanc et perd sa teinte). Deux formes, parce
-            // qu'un filet vertical ne veut pas dire la meme chose selon la disposition : sur une
-            // cellule COMPACTE, large et basse, il longe la ligne comme en mode Details ; sur une
-            // TUILE, haute et etroite, il se lit comme une separation de colonnes. La tuile porte
-            // donc une pastille d'angle -- une etiquette posee sur l'element, pas une bordure.
-            if (glcol) {
-                Color lc2 = labelcolor_to_color(glcol);
-                if (v->cell_style == 1) {
-                    float bw = 3.0f * g_dpi_scale;
-                    count += push_rect(&g_frame_arena, cardx, cardy + 2.0f, bw, cardh - 4.0f,
-                                       COL(lc2), bw * 0.5f, clx, cly, clw, clh);
-                } else {
-                    float ps = 10.0f * g_dpi_scale;
-                    float px = cardx + 7.0f * g_dpi_scale, py = cardy + 7.0f * g_dpi_scale;
-                    count += push_rect(&g_frame_arena, px, py, ps, ps, COL(lc2), ps * 0.5f, clx, cly, clw, clh);
-                    Color po2 = { th->panel.r, th->panel.g, th->panel.b, 0.55f };
-                    count += push_ring4(&g_frame_arena, px, py, ps, ps, po2.r, po2.g, po2.b, po2.a,
-                                        ps * 0.5f, ps * 0.5f, ps * 0.5f, ps * 0.5f, 1.0f, clx, cly, clw, clh);
-                }
-            }
-            float u0, v0, u1, v1;
-            if (e->is_dir || zip_is_archive_name(e->name))   // cellule dossier (ou archive .zip) = cible du drag
-                dnd_reg_rect(cardx, cardy, cardw, cardh, 0, gpath);
-            icons_get_file(gpath, e->name, e->is_dir, gicon > 40.0f, &u0, &v0, &u1, &v1);
-            char disp[256];
-            if (v->cell_style == 1) {
-                // COMPACT (Liste / Colonnes) : icone a gauche, nom a droite, centres verticalement.
-                // Taille NATIVE + position ALIGNEE AU PIXEL -> rendu 1:1 net (pas de flou sous-pixel).
-                float isz = (float)icons_size();
-                float ix  = (float)(int)(cx + 8.0f + 0.5f);
-                float iy  = (float)(int)(cyc + (chh - isz) * 0.5f + 0.5f);
-                count += push_icon(&g_frame_arena, ix, iy, isz, u0, v0, u1, v1, clx, cly, clw, clh);
-                if (!pane->search_mode && cloud_dir_on(pane->dir))
-                    count += emit_cloud_badge(th, e->cloud, ix, iy, isz, clx, cly, clw, clh);
-                float gtw = gtags ? tag_dots_w(&g_font, gtags) + 6.0f * g_dpi_scale : 0.0f;
-                float tx = ix + isz + 8.0f, maxw = (cx + cw - 12.0f) - tx - gtw;
-                if (gtw > 0.0f && maxw < 48.0f * g_dpi_scale) { maxw += gtw; gtw = 0.0f; gtags = 0; }   // le nom d'abord
-                { char dnb1[512];
-                  name_ellide(disp, sizeof(disp), display_name(e, dnb1, (int)sizeof(dnb1)), maxw); }
-                float ty = cyc + (chh - g_font.line_height) * 0.5f;
-                count += font_emit_text(&g_frame_arena, &g_font, disp, tx, ty,
-                                        COL(is_sel ? white : glcol ? labelcolor_to_color(glcol) : th->text),
-                                        clx, cly, clw, clh);
-                if (gtags)
-                    emit_tag_dots(&g_frame_arena, &g_font, th, gtags, tx + font_text_width(&g_font, disp) + 6.0f * g_dpi_scale,
-                                  cyc + chh * 0.5f, is_sel, clx, cly, clw, clh);
-            } else {
-                // GRILLE (Icones) : MINIATURE du contenu si disponible (image/video/pdf,
-                // extraite en asynchrone), sinon icone generique. Centree, nom dessous.
-                float iy = cyc + 12.0f;   // haut de la boite icone/miniature (le nom s'y ancre)
-                float tu0, tv0, tu1, tv1; int thw, thh;
-                if (g_thumbs_on && !e->is_dir && thumbs_get(gpath, e->mtime, &tu0, &tv0, &tu1, &tv1, &thw, &thh)) {
-                    float sc2 = gicon / (float)(thw > thh ? thw : thh);   // aspect garde, boite gicon
-                    float dw2 = (float)thw * sc2, dh2 = (float)thh * sc2;
-                    count += push_thumb(&g_frame_arena, cx + (cw - dw2) * 0.5f, iy + (gicon - dh2) * 0.5f,
-                                        dw2, dh2, tu0, tv0, tu1, tv1, clx, cly, clw, clh);
-                } else {
-                    float ix = cx + (cw - gicon) * 0.5f;
-                    count += push_icon(&g_frame_arena, ix, iy, gicon, u0, v0, u1, v1, clx, cly, clw, clh);
-                }
-                if (!pane->search_mode && cloud_dir_on(pane->dir))
-                    count += emit_cloud_badge(th, e->cloud, cx + (cw - gicon) * 0.5f, iy, gicon, clx, cly, clw, clh);
-                // Etiquettes : dans l'angle haut DROIT de la tuile (le gauche porte la couleur de
-                // reperage), alignees sur sa pastille.
-                if (gtags) {
-                    float d = tag_dot_d();
-                    emit_tag_dots(&g_frame_arena, &g_font, th, gtags, cardx + cardw - 7.0f * g_dpi_scale - tag_dots_w(&g_font, gtags),
-                                  cardy + 7.0f * g_dpi_scale + d * 0.5f, 0, clx, cly, clw, clh);
-                }
-                // Le nom sur deux lignes, centrees : coupe de preference a une espace, un tiret
-                // ou un souligne (utf8_wrap2), la 2e raccourcie si elle deborde encore.
-                char dnb2[512], l1[512];
-                const char *full = display_name(e, dnb2, (int)sizeof(dnb2));
-                float maxw = cw - 12.0f, ny = iy + gicon + 6.0f;
-                int nx2 = 0, cut = utf8_wrap2(full, maxw, grid_name_measure, NULL, &nx2);
-                if (cut > (int)sizeof(l1) - 1) cut = (int)sizeof(l1) - 1;
-                memcpy(l1, full, (size_t)cut); l1[cut] = 0;
-                Color nc = is_sel ? (webcard ? th->accent : white) : glcol ? labelcolor_to_color(glcol) : th->text;
-                float nw = font_text_width(&g_font, l1);
-                count += font_emit_text(&g_frame_arena, &g_font, l1, cx + (cw - nw) * 0.5f, ny,
-                                        COL(nc), clx, cly, clw, clh);
-                if (full[nx2]) {
-                    name_ellide(disp, sizeof(disp), full + nx2, maxw);
-                    nw = font_text_width(&g_font, disp);
-                    count += font_emit_text(&g_frame_arena, &g_font, disp, cx + (cw - nw) * 0.5f,
-                                            ny + g_font.line_height, COL(nc), clx, cly, clw, clh);
-                }
-            }
-        }
-    } else {
-    // En-tetes de colonnes (+ petit chevron sur la colonne triee).
+    #undef BC_WEB_PILL
+    // --- Zone "continuite" : l'espace libre a DROITE du fil d'Ariane est
+    //     cliquable. Survol = longue pastille arrondie ; clic = popup CHEMIN du dossier
+    //     courant (le meme que le clic sur le segment actif). Puis le bouton "...", qui
+    //     ouvre le popup d'options du chemin.
     {
-        float hy = colhead_y + (ROW_H - g_font.line_height) * 0.5f;
-        float tdx = 10.0f * g_dpi_scale;   // titres (SAUF "Nom") decales a droite
-        char lbl[40];
-        // Chevron de tri : TOUJOURS visible sur la colonne triee, en couleur d'accent. Il n'etait
-        // montre qu'au survol de l'en-tete, petit et gris : on ne savait pas, en regardant la liste,
-        // par quoi elle etait rangee. Blanc sur une colonne ENFONCEE (fond accent, PRESSED).
-        // Dessine juste apres le libelle `lbl` de la colonne (SC) en (X), largeur (W).
-        #define SORT_ARROW_W ((4.0f + 14.0f) * g_dpi_scale)   // place prise apres le libelle
-        // Comme dans l'Explorateur, rien tant que la liste est dans l'ordre attendu (nom croissant)
-        // et qu'on n'a pas trie ce panneau. Un ordre different (session, dossier fige,
-        // Telechargements par date) se montre d'emblee : on doit savoir que ce n'est pas l'ordre par defaut.
-        int sort_vis = pane->sort_shown || pane->sort_col != SORT_NAME || pane->sort_desc;
-        #define SORT_ARROW(SC, X, W, PRESSED) do {                                                                         \
-            if (sort_vis && pane->sort_col == (SC))                                                                                  \
-                count += push_sort_chevron((X) + font_text_width(&g_font, lbl) + 4.0f * g_dpi_scale + 7.0f * g_dpi_scale,  \
-                    colhead_y + ROW_H * 0.5f, pane->sort_desc,                                                             \
-                    (PRESSED) ? hdr_press : theme_accent_text(th), (X), colhead_y, (W), ROW_H);                            \
-        } while (0)
+        float dots_w = 20.0f * ds;
+        float dots_x = fb_l - 8.0f * ds - dots_w;
 
-        // Etat "ENFONCE" : tant que le popup d'options de colonne est ouvert, l'en-tete sur
-        // lequel on a fait le clic droit reste marque (fond accent PLEIN + libelle blanc), pour
-        // qu'on voie a quelle colonne le menu s'applique. -1 = aucun.
-        int pressed_id = (g_colpop_open && !pane->search_mode &&
-                          g_colpop_pane == (int)(pane - g_tabs)) ? g_colpop_col : -1;
-        // Meme etat pendant un CLIC MAINTENU sur un titre (avant tout drag) : feedback immediat
-        // "j'ai bien clique", comme une ligne de la liste. Rien ne bouge : la bande
-        // change de couleur, le libelle et l'entonnoir passent en blanc, c'est tout.
-        if (g_hdrag_armed && !g_hdrag_on && !pane->search_mode &&
-            g_hdrag_pane == (int)(pane - g_tabs))
-            pressed_id = g_hdrag_col;
-
-        // Survol d'une colonne : carte + contour, dessinee AVANT la checkbox et les libelles
-        // (la checkbox se dessine PAR-DESSUS). La colonne Nom couvre TOUTE sa largeur, checkbox
-        // comprise. Sur la colonne Nom : si la souris est sur la CHECKBOX -> carte BLANCHE +
-        // contour GRIS (cible = tout selectionner) ; sinon -> carte BLEUE (cible = tri). Les
-        // autres colonnes -> carte bleue.
-        // Barres verticales entre colonnes, dessinees AVANT le survol : le rectangle de survol
-        // (meme extension verticale) recouvre les 2 barres de la colonne survolee -> elles
-        // deviennent ses cotes G/D. Les autres restent grises.
-        if (!pane->search_mode) {
-            // Etait un gris fixe (#C7C7CC opaque), pense pour le seul theme clair : sur un
-            // en-tete sombre il ressortait PLUS que le texte qu'il separe. Cf. th->separator.
-            Color csep = th->separator;
-            // Une barre a gauche de chaque colonne visible SAUF "Fichiers" (Dossiers+Fichiers =
-            // une seule colonne logique, pas de trait entre). Pilote par le modele (ordre reel).
-            for (int j = 1; j < vncol; j++)   // j>=1 : la toute premiere colonne n'a pas de barre
-                count += push_rect(&g_frame_arena, vcol_x[j] + v->vcol_dx[j] - 6.0f, colhead_y + 3.0f, 1.0f * g_dpi_scale, ROW_H - 6.0f,
-                                   COL(csep), 0, v->list_x, colhead_y, v->row_w, ROW_H);
-        } else {
-            // Recherche : Nom | Emplacement | Modifie le | Taille (C2 : date triable).
-            Color csep = th->separator;   // idem, en mode recherche
-            float xs2[3] = { x_type, x_size - c_date_w, x_size };
-            for (int s = 0; s < 3; s++)
-                count += push_rect(&g_frame_arena, xs2[s] - 6.0f, colhead_y + 3.0f, 1.0f * g_dpi_scale, ROW_H - 6.0f,
-                                   COL(csep), 0, v->list_x, colhead_y, v->row_w, ROW_H);
-        }
+        // PASTILLE DE PORTEE, juste apres le dernier segment.
+        //
+        // La vue a plat n'est pas un mode d'affichage de plus : Details, Liste et Icones
+        // disent COMMENT les lignes sont dessinees, la portee dit LESQUELLES existent. Elle
+        // vit donc dans le fil d'Ariane, qui dit deja ou l'on est -- la profondeur a laquelle
+        // on regarde est une propriete de "ou l'on est".
+        //
+        // Et surtout : c'est un etat qu'on ne doit PAS pouvoir oublier. A plat, un Ctrl+A
+        // suivi de Suppr efface une arborescence entiere alors qu'on croyait vider un
+        // dossier. Un bouton range ailleurs se clique et s'oublie ; ici, l'etat est ecrit
+        // au bout du chemin, dans la phrase meme qui dit ce qu'on regarde.
+        float pill_x1 = bcx + 4.0f * ds;
         {
-            float hr = v->list_x + v->inner_w - (v->has_bar ? SBAR_W : 0.0f);   // bord droit utile
-            int in_hdr = !fc_hover_blocked() &&
-                         v->hdrag_j < 0 &&   // pas de survol d'en-tete pendant un drag de titre
-                         !g_colresize_on &&  // ...ni pendant un redimensionnement de colonne
-                         g_mouse_y >= colhead_y && g_mouse_y < colhead_y + ROW_H &&
-                         g_mouse_x >= v->list_x && g_mouse_x < hr;
-            if (in_hdr) {
-                float hx0, hx1; int is_name = 0;
-                // Bornes = positions des BARRES de separation (col - 6) : le survol s'etend d'une
-                // barre a l'autre, donc les barres deviennent ses cotes G/D.
-                if (pane->search_mode) {
-                    float x_sd = x_size - c_date_w;   // colonne "Modifie le" (recherche)
-                    if      (g_mouse_x >= x_size) { hx0 = x_size - 6.0f; hx1 = hr; }
-                    else if (g_mouse_x >= x_sd)   { hx0 = x_sd - 6.0f;   hx1 = x_size - 6.0f; }
-                    else if (g_mouse_x >= x_type) { hx0 = x_type - 6.0f; hx1 = x_sd - 6.0f; }
-                    else                          { hx0 = v->list_x + 3.0f; hx1 = x_type - 6.0f; is_name = 1; }
-                } else {
-                    // Bande = segment d'en-tete sous le curseur (via le modele ; Fichiers absorbe
-                    // par Dossiers). rep = ColId representatif ; COL_NAME si sur la colonne Nom.
-                    int rep = colseg_at(vncol, vcol_id, vcol_x, v->list_x + 3.0f, hr, (float)g_mouse_x, &hx0, &hx1);
-                    if (rep == COL_NAME) is_name = 1;
+            int flat = pane->search_mode;
+            const char *lbl = tr(flat ? STR_SCOPE_FLAT : STR_SCOPE_FOLDER);
+            float lw2 = font_text_width(&g_menu_font, lbl);
+            float pw2 = lw2 + 20.0f * g_dpi_scale;
+            float px2 = bcx + 8.0f * g_dpi_scale;
+            float ph2 = pill_h - 4.0f * ds, py2 = pill_y + 2.0f * ds;
+            if (px2 + pw2 < dots_x - 8.0f * ds) {          // pas la place : la pastille s'efface
+                int phov = g_mouse_x >= (int)px2 && g_mouse_x < (int)(px2 + pw2) &&
+                           g_mouse_y >= (int)py2 && g_mouse_y < (int)(py2 + ph2);
+                // Au repos elle porte un CONTOUR : sans lui, un mot pose dans une barre se lit
+                // comme une etiquette, pas comme une commande. C'est le contour qui dit
+                // "ceci se clique", et le fond ne fait que dire dans quel etat on est.
+                Color pb = flat ? th->accent : (phov ? theme_hover_fill(th) : th->panel);
+                Color pbd = flat ? th->accent : (Color){ th->text_faint.r, th->text_faint.g,
+                                                         th->text_faint.b, phov ? 0.75f : 0.45f };
+                count += push_rect(&g_frame_arena, px2, py2, pw2, ph2, COL(pbd), ph2 * 0.5f,
+                                   bx, tb_y, fb_l - bx, tb_h + 2.0f);
+                count += push_rect(&g_frame_arena, px2 + 1.0f, py2 + 1.0f, pw2 - 2.0f, ph2 - 2.0f,
+                                   COL(pb), ph2 * 0.5f - 1.0f, bx, tb_y, fb_l - bx, tb_h + 2.0f);
+                Color pc = flat ? (Color){ 1, 1, 1, 1 } : (phov ? th->text : th->text_dim);
+                // PAS de "count +=" : count denombre les formes de l'ARENE DE FRAME, et ce
+                // texte-ci vit dans la petite arene, rendue dans une autre passe. Le compter
+                // ici ferait lire au moteur autant de Shape de trop apres la fin du tableau.
+                // Les segments du fil d'Ariane, juste au-dessus, ne le comptent pas non plus.
+                font_emit_text(&g_small_arena, &g_menu_font, lbl,
+                                        px2 + (pw2 - lw2) * 0.5f,
+                                        py2 + (ph2 - g_menu_font.line_height) * 0.5f,
+                                        COL(pc), bx, tb_y, fb_l - bx, tb_h + 2.0f);
+                if (phov) g_hover_link = 1;
+                if (phov && g_click) {
+                    g_search_toggle = (int)(pane - g_tabs);   // meme bascule que le bouton du
+                    g_click = 0; g_dirty = 1;                 // champ : un seul etat, deux portes
                 }
-                int on_cb = is_name && g_mouse_x >= x_name - 2.0f * g_dpi_scale &&
-                                       g_mouse_x < x_name + 18.0f * g_dpi_scale;
-                Color fill, hc;
-                if (on_cb) {                                 // survol checkbox -> blanc + contour gris
-                    fill = th->panel;
-                    hc = th->text_faint; hc.a = 0.40f;
-                } else {                                     // survol titre -> fond #99DEF8 + contour #00ADEE
-                    fill = theme_hover_fill(th);             // #99DEF8 (accent 40% sur panel)
-                    hc = th->accent; hc.a = 1.0f;            // contour = accent plein = #00ADEE
-                }
-                float t = 1.0f, rr = 5.0f;                            // arrondi STYLE, qui DEBORDE au-dela des barres
-                // Partie DROITE des cotes = exactement les barres [colhead_y+3 .. colhead_y+ROW_H-3].
-                // Les coins arrondis ajoutent rr au-dessus ET en-dessous -> rectangle plus haut,
-                // cotes qui epousent les barres, et de jolis arrondis qui depassent.
-                float htop = colhead_y + 3.0f - rr, hhgt = (ROW_H - 6.0f) + 2.0f * rr;
-                float hw = (hx1 - hx0) + 1.0f * g_dpi_scale;          // +1px : couvre AUSSI la barre de droite -> cotes symetriques
-                // clip ELARGI a la taille du rectangle (sinon l'arrondi qui depasse la ligne serait coupe)
-                count += push_rect(&g_frame_arena, hx0, htop, hw, hhgt,                        // pleine largeur : barre a barre
-                                   COL(hc), rr, v->list_x, htop, v->row_w, hhgt);
-                count += push_rect(&g_frame_arena, hx0 + t, htop + t, hw - 2.0f * t, hhgt - 2.0f * t,
-                                   COL(fill), rr - t, v->list_x, htop, v->row_w, hhgt);
+                pill_x1 = px2 + pw2 + 4.0f * ds;
             }
         }
 
-        // Colonne "enfoncee" pendant que le menu est ouvert. Meme geometrie que le survol (barre a
-        // barre, arrondi qui deborde), mais fond ACCENT PLEIN. Le survol, lui, est inactif : la
-        // souris est teleportee hors ecran pendant l'emission tant qu'un popup modal est ouvert.
-        if (pressed_id >= 0) {
-            float hr2 = v->list_x + v->inner_w - (v->has_bar ? SBAR_W : 0.0f);
-            float probe = v->list_x + 4.0f;   // repli : tout a gauche
-            for (int j = 0; j < vncol; j++)   // la colonne visee (Nom compris : elle est dans le tableau)
-                if (vcol_id[j] == pressed_id) { probe = vcol_x[j] + 1.0f; break; }
-            float hx0 = 0.0f, hx1 = 0.0f;
-            colseg_at(vncol, vcol_id, vcol_x, v->list_x + 3.0f, hr2, probe, &hx0, &hx1);
+        float zx0 = pill_x1, zx1 = dots_x - 6.0f * ds;
+        if (zx1 > zx0 + 8.0f * ds) {
+            int zhov = !g_bcpop_open && g_mouse_x >= (int)zx0 && g_mouse_x < (int)zx1 &&
+                       g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h;
+            if (zhov) {
+                count += push_rect(&g_frame_arena, zx0, pill_y, zx1 - zx0, pill_h,
+                                   COL(theme_hover_fill(th)), pill_h * 0.5f, bx, tb_y, fb_l - bx, tb_h + 2.0f);
+                if (g_click) {
+                    bcpop_open_path(pane->dir, bx, tb_y + tb_h + 4.0f * ds);
+                    g_click = 0;
+                }
+            }
+        }
+        // Bouton "..." (3 points VERTICAUX dessines main : nets a cette taille).
+        float dcx = dots_x + dots_w * 0.5f, dcy = tb_y + tb_h * 0.5f;
+        int dhov = !g_bcpop_open && g_mouse_x >= (int)dots_x && g_mouse_x < (int)(dots_x + dots_w) &&
+                   g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h;
+        if (dhov)
+            count += push_rect(&g_frame_arena, dots_x, pill_y, dots_w, pill_h,
+                               COL(theme_hover_fill(th)), 5.0f * ds, bx, tb_y, fb_l - bx, tb_h + 2.0f);
+        Color dc2 = th->text_dim;
+        for (int d = 0; d < 3; d++) {
+            float dy = dcy + ((float)d - 1.0f) * 4.0f * ds;
+            count += push_rect(&g_frame_arena, dcx - 1.0f * ds, dy - 1.0f * ds, 2.0f * ds, 2.0f * ds, COL(dc2), 1.0f * ds,
+                               bx, tb_y, fb_l - bx, tb_h + 2.0f);
+        }
+        if (dhov && g_click) {
+            g_path_anchor_x = bx;                    // meme ancre que l'editeur de chemin
+            g_path_anchor_y = tb_y + tb_h + 4.0f * ds;    // ouvert par un clic dans la barre
+            menu_open_for_path(pane, dots_x, tb_y + tb_h + 4.0f * ds, w, h);
+            g_click = 0;
+        }
+    }
+
+    // --- Champ de filtre/recherche : plat au repos (loupe + placeholder), cadre en
+    //     edition. A droite, un bouton bascule "recherche dans les sous-dossiers". ---
+    int fediting = active && g_filter_editing;
+
+    // Bouton bascule (a droite, dans le champ).
+    float tbtn = fb_h - 8.0f * ds;
+    float tbx  = fb_x + fb_w - tbtn - 4.0f * ds;
+    float tby  = fb_y + (fb_h - tbtn) * 0.5f;
+    int thov = g_mouse_x >= tbx && g_mouse_x < tbx + tbtn &&
+               g_mouse_y >= tby && g_mouse_y < tby + tbtn;
+    // Pas de bouton de filtres ICI : ce champ filtre ce qui est deja a l'ecran, et il n'a
+    // pas la place d'exposer des options sans devenir illisible. Les filtres vivent la ou il
+    // y a de l'espace et ou la recherche est le sujet -- le panneau Aller a, et le popup du
+    // fil d'Ariane. Les mots-cles tapes a la main, eux, marchent partout.
+    float qbx  = tbx;   // le champ s'arrete au meme endroit qu'avant le bouton
+    int   qhov = 0;
+
+    int fhov = g_mouse_x >= fb_x && g_mouse_x < fb_x + fb_w &&
+               g_mouse_y >= fb_y && g_mouse_y < fb_y + fb_h;
+    if (fhov && !thov) g_hover_text = 1;
+    if (thov)          g_hover_link = 1;
+
+    // Contour arrondi : gris clair tres leger au repos, accent + fond net en edition.
+    float fr = 6.0f * ds, bw2 = fediting ? 1.5f : 1.0f;
+    Color border = th->accent, fill = th->base;
+    if (!fediting) {
+        border = th->text_faint; border.a = 0.40f;   // contour discret
+        fill   = th->panel;                          // interieur = fond du panneau (parait vide)
+    }
+    count += push_rect(&g_frame_arena, fb_x, fb_y, fb_w, fb_h, COL(border), fr, clx, cly, clw, clh);
+    count += push_rect(&g_frame_arena, fb_x + bw2, fb_y + bw2, fb_w - 2 * bw2, fb_h - 2 * bw2,
+                       COL(fill), fr - bw2, clx, cly, clw, clh);
+    Color holebg = fediting ? th->base : th->panel;  // fond derriere la loupe
+
+    // Loupe a gauche (glyphe vectoriel net, comme le Go To).
+    (void)holebg;
+    float isz = fb_h * 0.52f, ix = fb_x + 9.0f * ds;
+    count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_M_SEARCH, ix, fb_y, isz + 4.0f * ds, fb_h, isz,
+                                  COL(th->text_faint), clx, cly, clw, clh);
+
+    float ftx = ix + isz + 7.0f * ds;
+    float fcw = (qbx - 6.0f * ds) - ftx;
+    // Texte, selection et curseur. Champ vide : l'invite reste affichee MEME en edition --
+    // c'est elle qui dit le mode, Filtrer ou Rechercher. L'etat d'edition partage
+    // (g_filter_ef) n'appartient qu'au panneau qui edite : les autres montrent le debut de
+    // leur texte.
+    {
+        char fph[64]; const char *phs;
+        if (pane->search_mode) {
+            phs = tr(STR_SEARCH_PLACEHOLDER);
+        } else {                       // "Filtrer N fichiers" : N = total d'elements du dossier
+            snprintf(fph, sizeof(fph), tr(STR_FILTER_PLACEHOLDER), pane->files.count);
+            phs = fph;
+        }
+        EditField idle = { 0 };
+        field_text(&g_small_arena, &g_menu_font, th, fediting ? &g_filter_ef : &idle, pane->filter_input,
+                   phs, ftx, fb_y, fcw, fb_h, fediting ? FIELD_FOCUS : 0, 1.0f, clx, cly, clw, clh, NULL);
+    }
+
+    // Dessin du bouton bascule (fond si actif/survole, icone arborescence).
+    if (pane->search_mode || thov) {
+        Color tb = pane->search_mode ? th->accent_dim : th->hover;
+        count += push_rect(&g_frame_arena, tbx, tby, tbtn, tbtn, COL(tb), 4.0f * ds, clx, cly, clw, clh);
+    }
+    {
+        Color tic = pane->search_mode ? th->accent : th->text_faint;
+        float tisz = tbtn * 0.60f;
+        count += push_tree_icon(&g_frame_arena, tbx + (tbtn - tisz * 0.7f) * 0.5f,
+                                tby + (tbtn - tisz) * 0.5f, tisz, tic, clx, cly, clw, clh);
+    }
+    if (thov && tooltip_hover("filter.subfolders", tbx, tby + tbtn + 4.0f * ds, TT_BELOW)) {
+        char sc[40];   // le raccourci vivant (remappable), comme partout
+        command_shortcut_id("search.subfolders", sc, (int)sizeof(sc));
+        tooltip_cmd("", tr(STR_PATH_SUBFOLDERS), sc, NULL);
+    }
+
+    if (g_click && thov) {                       // bascule du mode : NE focalise PAS le champ
+        g_search_toggle = (int)(pane - g_tabs);  // (placeholder visible = on voit le mode).
+        g_filter_editing = 0;                    // jamais d'edition au clic toggle (placeholder reste visible)
+        g_click = 0;                             // consomme : pas de re-traitement ailleurs
+        g_dirty = 1;                             // DIFFERE : cancel_search ne doit pas tourner
+    } else if (g_dblclick && fhov && !thov && !qhov) {   // double-clic SUR LE CHAMP (jamais sur un bouton :
+        g_filter_editing = 1;                    // un double-clic sur le toggle focalisait le champ par erreur)
+        ef_click_word(&g_filter_ef, &g_menu_font, pane->filter_input, g_mouse_x - ftx);
+    } else if (g_click && fhov && !thov && !qhov) {      // clic SUR LE CHAMP (pas un bouton) -> editer + curseur
+        g_filter_editing = 1;
+        ef_click(&g_filter_ef, &g_menu_font, pane->filter_input, g_mouse_x - ftx);
+    } else if (g_filter_ef.drag && fediting) {   // glissement en cours (bouton maintenu)
+        ef_drag_to(&g_filter_ef, &g_menu_font, pane->filter_input, g_mouse_x - ftx);
+    }
+    return count;
+}
+
+// Vue "Ce PC" : liste des lecteurs (icone + nom + barre de remplissage + espace).
+static int emit_thispc_view(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
+    int count = 0;
+    float clx = v->list_x, cly = v->list_y, clw = v->inner_w, clh = v->list_h;
+    // Largeur de tuile FIXE (icone + nom + barre + texte), pas toute la largeur du panneau :
+    // la zone de survol/clic colle ainsi a l'apparence visuelle (facon natif).
+    const float k = g_dpi_scale;
+    float x = v->list_x + 4.0f * k, tile_w = THISPC_TILE_W, tile_h = THISPC_TILE_H;
+    if (tile_w > v->inner_w - 10.0f * g_dpi_scale) tile_w = v->inner_w - 10.0f * g_dpi_scale;
+    float y = v->list_y + 6.0f * g_dpi_scale - pane->scroll_y;
+    // Titre de section.
+    font_emit_text(&g_small_arena, &g_menu_font, "Périphériques et lecteurs",
+                   x + 8.0f * k, y, COL(th->text_dim), clx, cly, clw, clh);
+    y += g_menu_font.line_height + 10.0f * g_dpi_scale;
+
+    // Barre de defilement, meme traitement que la barre laterale (style CARTE, posee sur les
+    // tuiles). Le pouce commun des listes est court-circuite ici (has_bar = 0).
+    scroll_draw(&g_frame_arena, th, &SCROLL_CARD, &pane->sv, 1.0f, clx, cly, clw, clh, &count);
+
+    int nplaces; const Place *pls = places_list(&nplaces);
+    int di = 0, hit_tile = 0, rclick_done = 0;   // di = rang du lecteur (sert d'indice de selection)
+    for (int i = 0; i < nplaces; i++) {
+        const Place *e = &pls[i];
+        if (!e->is_drive) continue;
+        int hov = g_mouse_x >= x && g_mouse_x < x + tile_w &&
+                  g_mouse_y >= y && g_mouse_y < y + tile_h &&
+                  g_mouse_y >= cly && g_mouse_y < cly + clh &&
+                  !fc_hover_blocked();
+        int is_sel   = (pane->anchor   == di);   // SELECTIONNE -> carte pleine (persiste, comme un fichier)
+        int is_focus = (pane->selected == di);   // FOCUS seul -> anneau (apres un clic dans le vide)
+        if (hov && g_click)    { pane->selected = di; pane->anchor = di; hit_tile = 1; }  // selectionne + focus
+        if (hov && g_rclick)   { pane->selected = di; pane->anchor = di;                  // clic droit -> selectionne + menu du lecteur
+                                 menu_open_for_drive(e->path, 1, w, h); rclick_done = 1; }
+        if (hov && g_dblclick) snprintf(g_nav_path, sizeof(g_nav_path), "%s", e->path);
+        float rr = 8.0f * k;
+        if (is_sel) {                       // carte pleine bleue : plus soutenue que le survol, sans etre agressive
+            float m = 0.45f;                // melange accent -> blanc (0 = accent pur, 1 = blanc)
+            Color fill = { th->accent.r + (1.0f - th->accent.r) * m,
+                           th->accent.g + (1.0f - th->accent.g) * m,
+                           th->accent.b + (1.0f - th->accent.b) * m, 1.0f };
+            Color edge = { th->accent.r, th->accent.g, th->accent.b, 0.55f };  // liseré accent
+            count += push_rect(&g_frame_arena, x, y, tile_w, tile_h, COL(edge), rr, clx, cly, clw, clh);
+            count += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, tile_w - 2.0f, tile_h - 2.0f, COL(fill), rr - 1.0f, clx, cly, clw, clh);
+        } else if (hov) {                   // survol : fond #99DEF8 + contour #00ADEE
+            float t = 1.0f;
+            Color fill = theme_hover_fill(th);
+            Color edge = th->accent; edge.a = 1.0f;
+            count += push_rect(&g_frame_arena, x, y, tile_w, tile_h, COL(edge), rr, clx, cly, clw, clh);
+            count += push_rect(&g_frame_arena, x + t, y + t, tile_w - 2 * t, tile_h - 2 * t, COL(fill), rr - t, clx, cly, clw, clh);
+        } else if (is_focus) {              // focus seul (clic dans le vide) -> anneau accent
+            Color oc = th->accent; oc.a = 0.85f;
+            count += push_rect(&g_frame_arena, x, y, tile_w, tile_h, COL(oc), rr, clx, cly, clw, clh);
+            count += push_rect(&g_frame_arena, x + 1.0f, y + 1.0f, tile_w - 2.0f, tile_h - 2.0f,
+                               COL(th->panel), rr - 1.0f, clx, cly, clw, clh);
+        }
+        // Icone du lecteur.
+        float isz = 28.0f * k, iy = y + (tile_h - isz) * 0.5f;
+        count += push_icon(&g_frame_arena, x + 10.0f * k, iy, isz, e->u0, e->v0, e->u1, e->v1, clx, cly, clw, clh);
+        float tx = x + 10.0f * k + isz + 12.0f * k;
+        // Nom du lecteur : toujours noir.
+        font_emit_text(&g_small_arena, &g_menu_font, e->label, tx, y + 9.0f * k, COL(th->text), clx, cly, clw, clh);
+        // Barre de remplissage (rouge si presque plein, facon Windows).
+        // Largeur FIXE et courte, comme la vue native "Ce PC" (pas pleine largeur).
+        float bx = tx, bw = 160.0f * k, by = y + 26.0f * k, bh = 6.0f * k;
+        Color trk = th->text_faint; trk.a = 0.22f;
+        count += push_rect(&g_frame_arena, bx, by, bw, bh, COL(trk), bh * 0.5f, clx, cly, clw, clh);
+        if (e->fill >= 0.0f) {
+            float fw = bw * e->fill; if (fw < 4.0f * k && e->fill > 0.0f) fw = 4.0f * k;
+            Color barc = (e->fill > 0.9f) ? (Color){ 0.85f, 0.30f, 0.25f, 1.0f } : th->accent;
+            count += push_rect(&g_frame_arena, bx, by, fw, bh, COL(barc), bh * 0.5f, clx, cly, clw, clh);
+        }
+        // Espace libre / total.
+        if (e->total_bytes > 0) {
+            char fb[24], tb[24], ftxt[80];
+            files_format_size(e->free_bytes,  fb, sizeof(fb));
+            files_format_size(e->total_bytes, tb, sizeof(tb));
+            snprintf(ftxt, sizeof(ftxt), "%s libres sur %s", fb, tb);
+            Color szcol = is_sel ? th->text : th->text_faint;   // noir si selectionne, gris sinon
+            font_emit_text(&g_small_arena, &g_menu_font, ftxt, tx, y + 38.0f * k, COL(szcol), clx, cly, clw, clh);
+        }
+        y += tile_h + 8.0f * k;
+        di++;
+    }
+    // Clic dans le vide (zone contenu, hors tuile) : on retire la SELECTION PLEINE (carte)
+    // mais on garde le FOCUS -> il ne reste que l'anneau, exactement comme l'Explorateur.
+    if (g_click && !hit_tile &&
+        g_mouse_x >= clx && g_mouse_x < clx + clw &&
+        g_mouse_y >= cly && g_mouse_y < cly + clh)
+        pane->anchor = -1;
+    // Clic droit dans le vide -> menu de l'objet "Ce PC" (CLSID shell : Gerer, Proprietes systeme...).
+    if (g_rclick && !rclick_done &&
+        g_mouse_x >= clx && g_mouse_x < clx + clw &&
+        g_mouse_y >= cly && g_mouse_y < cly + clh)
+        menu_open_for_drive("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", 0, w, h);
+    return count;
+}
+
+// Vue en GRILLE d'icones (icone centree + nom dessous).
+static int emit_grid_view(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
+    (void)w; (void)h;
+    int count = 0;
+    FileList *fl = pane_list(pane);   // source d'affichage (listing ou resultats)
+    int      *flt = pane_filt(pane);
+    emit_empty_state(th, pane, v);   // rien a montrer : dire POURQUOI
+    float clx = v->list_x, cly = v->list_y, clw = v->inner_w, clh = v->list_h;
+    float gicon = v->icon_w, cw = v->cell_w, chh = v->cell_h;
+    emit_marquee(th, pane, v);       // rectangle de selection (sous les cellules : en
+                                     // grille elles portent icones et vignettes, qu'un
+                                     // voile bleu par-dessus rendrait sales)
+    int   cols = v->grid_cols, gn = pane_fcount(pane);
+    Color white = { 1.0f, 1.0f, 1.0f, 1.0f };
+    for (int k = 0; k < v->vis; k++) {
+        int di = v->first + k;
+        if (di < 0 || di >= gn) continue;
+        int col = di % cols, rr = di / cols;
+        float cx  = v->list_x + (float)col * cw;
+        float cyc = v->list_y - pane->scroll_y + (float)rr * chh;
+        if (cyc + chh < cly || cyc > cly + clh) continue;
+        int ei = flt[di];
+        FileEntry *e = &fl->entries[ei];
+        int is_sel = e->selected;
+        int is_focus = (di == pane->selected);
+        int hov = g_mouse_x >= cx && g_mouse_x < cx + cw &&
+                  g_mouse_x < clx + clw - (v->has_bar ? SBAR_W : 0.0f) &&
+                  g_mouse_y >= cyc && g_mouse_y < cyc + chh &&
+                  g_mouse_y >= cly && g_mouse_y < cly + clh &&
+                  !fc_hover_blocked();
+        char gpath[1024]; entry_abs_path(pane, ei, gpath, sizeof(gpath));
+        unsigned glcol = labelcolor_get(gpath);
+        unsigned long long gtags = col_mask_of(gpath);
+        // Modes compacts : fin separateur horizontal entre elements (facon Details).
+        if (v->cell_style == 1) {
+            Color sline = th->row_rule;
+            count += push_rect(&g_frame_arena, cx, cyc + chh - 1.0f, cw, 1.0f, COL(sline), 0, clx, cly, clw, clh);
+        }
+        // Carte de surbrillance : meme marges qu'en Details pour les compacts (zone identique),
+        // un peu plus inset pour les grandes vignettes.
+        float cm  = (v->cell_style == 1) ? 3.0f : 4.0f;
+        float cvm = (v->cell_style == 1) ? 2.0f : 4.0f;
+        float cardx = cx + cm, cardy = cyc + cvm, cardw = cw - 2.0f * cm, cardh = chh - 2.0f * cvm,
+              cardr = (v->cell_style == 1) ? 7.0f : 8.0f;
+        const int webcard = g_web_ui && v->cell_style != 1;
+        if (webcard) {
+            // Version web : chaque tuile est une CARTE, visible au repos (fond doux, filet) ;
+            // selection = accent doux borde d'accent, survol/focus = filet d'accent.
+            float m2 = 3.0f * g_dpi_scale;
+            cardx += m2; cardy += m2; cardw -= 2.0f * m2; cardh -= 2.0f * m2; cardr = 14.0f * g_dpi_scale;
+            Color bd = is_sel ? th->accent : th->separator;
+            if (!is_sel && (hov || is_focus)) { bd = th->accent; bd.a = hov ? 0.55f : 0.80f; }
+            Color cf = is_sel ? th->accent_dim : hov ? th->panel : th->base;
+            count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh, COL(bd), cardr, clx, cly, clw, clh);
+            count += push_rect(&g_frame_arena, cardx + 1, cardy + 1, cardw - 2, cardh - 2, COL(cf), cardr - 1, clx, cly, clw, clh);
+        } else if (is_sel) {
+            Color fill = { th->accent.r + (1.0f - th->accent.r) * 0.18f,
+                           th->accent.g + (1.0f - th->accent.g) * 0.18f,
+                           th->accent.b + (1.0f - th->accent.b) * 0.18f, 1.0f };
+            Color edge = { fill.r * 0.78f, fill.g * 0.78f, fill.b * 0.78f, 1.0f };
+            count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh, COL(edge), cardr, clx, cly, clw, clh);
+            count += push_rect(&g_frame_arena, cardx + 1, cardy + 1, cardw - 2, cardh - 2, COL(fill), cardr - 1, clx, cly, clw, clh);
+        } else if (hov) {
+            Color fill = theme_hover_fill(th);          // #99DEF8
+            Color hc = th->accent; hc.a = 1.0f;         // contour #00ADEE
+            count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh, COL(hc), cardr, clx, cly, clw, clh);
+            count += push_rect(&g_frame_arena, cardx + 1, cardy + 1, cardw - 2, cardh - 2, COL(fill), cardr - 1, clx, cly, clw, clh);
+        } else if (is_focus) {
+            Color oc = th->accent; oc.a = 0.85f;
+            count += push_rect(&g_frame_arena, cardx, cardy, cardw, cardh, COL(oc), cardr, clx, cly, clw, clh);
+            count += push_rect(&g_frame_arena, cardx + 1, cardy + 1, cardw - 2, cardh - 2, COL(th->panel), cardr - 1, clx, cly, clw, clh);
+        }
+        // Marque de couleur, dessinee APRES la carte pour rester visible sur une cellule
+        // selectionnee (dont le nom passe au blanc et perd sa teinte). Deux formes, parce
+        // qu'un filet vertical ne veut pas dire la meme chose selon la disposition : sur une
+        // cellule COMPACTE, large et basse, il longe la ligne comme en mode Details ; sur une
+        // TUILE, haute et etroite, il se lit comme une separation de colonnes. La tuile porte
+        // donc une pastille d'angle -- une etiquette posee sur l'element, pas une bordure.
+        if (glcol) {
+            Color lc2 = labelcolor_to_color(glcol);
+            if (v->cell_style == 1) {
+                float bw = 3.0f * g_dpi_scale;
+                count += push_rect(&g_frame_arena, cardx, cardy + 2.0f, bw, cardh - 4.0f,
+                                   COL(lc2), bw * 0.5f, clx, cly, clw, clh);
+            } else {
+                float ps = 10.0f * g_dpi_scale;
+                float px = cardx + 7.0f * g_dpi_scale, py = cardy + 7.0f * g_dpi_scale;
+                count += push_rect(&g_frame_arena, px, py, ps, ps, COL(lc2), ps * 0.5f, clx, cly, clw, clh);
+                Color po2 = { th->panel.r, th->panel.g, th->panel.b, 0.55f };
+                count += push_ring4(&g_frame_arena, px, py, ps, ps, po2.r, po2.g, po2.b, po2.a,
+                                    ps * 0.5f, ps * 0.5f, ps * 0.5f, ps * 0.5f, 1.0f, clx, cly, clw, clh);
+            }
+        }
+        float u0, v0, u1, v1;
+        if (e->is_dir || zip_is_archive_name(e->name))   // cellule dossier (ou archive .zip) = cible du drag
+            dnd_reg_rect(cardx, cardy, cardw, cardh, 0, gpath);
+        icons_get_file(gpath, e->name, e->is_dir, gicon > 40.0f, &u0, &v0, &u1, &v1);
+        char disp[256];
+        if (v->cell_style == 1) {
+            // COMPACT (Liste / Colonnes) : icone a gauche, nom a droite, centres verticalement.
+            // Taille NATIVE + position ALIGNEE AU PIXEL -> rendu 1:1 net (pas de flou sous-pixel).
+            float isz = (float)icons_size();
+            float ix  = (float)(int)(cx + 8.0f + 0.5f);
+            float iy  = (float)(int)(cyc + (chh - isz) * 0.5f + 0.5f);
+            count += push_icon(&g_frame_arena, ix, iy, isz, u0, v0, u1, v1, clx, cly, clw, clh);
+            if (!pane->search_mode && cloud_dir_on(pane->dir))
+                count += emit_cloud_badge(th, e->cloud, ix, iy, isz, clx, cly, clw, clh);
+            float gtw = gtags ? tag_dots_w(&g_font, gtags) + 6.0f * g_dpi_scale : 0.0f;
+            float tx = ix + isz + 8.0f, maxw = (cx + cw - 12.0f) - tx - gtw;
+            if (gtw > 0.0f && maxw < 48.0f * g_dpi_scale) { maxw += gtw; gtw = 0.0f; gtags = 0; }   // le nom d'abord
+            { char dnb1[512];
+              name_ellide(disp, sizeof(disp), display_name(e, dnb1, (int)sizeof(dnb1)), maxw); }
+            float ty = cyc + (chh - g_font.line_height) * 0.5f;
+            count += font_emit_text(&g_frame_arena, &g_font, disp, tx, ty,
+                                    COL(is_sel ? white : glcol ? labelcolor_to_color(glcol) : th->text),
+                                    clx, cly, clw, clh);
+            if (gtags)
+                emit_tag_dots(&g_frame_arena, &g_font, th, gtags, tx + font_text_width(&g_font, disp) + 6.0f * g_dpi_scale,
+                              cyc + chh * 0.5f, is_sel, clx, cly, clw, clh);
+        } else {
+            // GRILLE (Icones) : MINIATURE du contenu si disponible (image/video/pdf,
+            // extraite en asynchrone), sinon icone generique. Centree, nom dessous.
+            float iy = cyc + 12.0f;   // haut de la boite icone/miniature (le nom s'y ancre)
+            float tu0, tv0, tu1, tv1; int thw, thh;
+            if (g_thumbs_on && !e->is_dir && thumbs_get(gpath, e->mtime, &tu0, &tv0, &tu1, &tv1, &thw, &thh)) {
+                float sc2 = gicon / (float)(thw > thh ? thw : thh);   // aspect garde, boite gicon
+                float dw2 = (float)thw * sc2, dh2 = (float)thh * sc2;
+                count += push_thumb(&g_frame_arena, cx + (cw - dw2) * 0.5f, iy + (gicon - dh2) * 0.5f,
+                                    dw2, dh2, tu0, tv0, tu1, tv1, clx, cly, clw, clh);
+            } else {
+                float ix = cx + (cw - gicon) * 0.5f;
+                count += push_icon(&g_frame_arena, ix, iy, gicon, u0, v0, u1, v1, clx, cly, clw, clh);
+            }
+            if (!pane->search_mode && cloud_dir_on(pane->dir))
+                count += emit_cloud_badge(th, e->cloud, cx + (cw - gicon) * 0.5f, iy, gicon, clx, cly, clw, clh);
+            // Etiquettes : dans l'angle haut DROIT de la tuile (le gauche porte la couleur de
+            // reperage), alignees sur sa pastille.
+            if (gtags) {
+                float d = tag_dot_d();
+                emit_tag_dots(&g_frame_arena, &g_font, th, gtags, cardx + cardw - 7.0f * g_dpi_scale - tag_dots_w(&g_font, gtags),
+                              cardy + 7.0f * g_dpi_scale + d * 0.5f, 0, clx, cly, clw, clh);
+            }
+            // Le nom sur deux lignes, centrees : coupe de preference a une espace, un tiret
+            // ou un souligne (utf8_wrap2), la 2e raccourcie si elle deborde encore.
+            char dnb2[512], l1[512];
+            const char *full = display_name(e, dnb2, (int)sizeof(dnb2));
+            float maxw = cw - 12.0f, ny = iy + gicon + 6.0f;
+            int nx2 = 0, cut = utf8_wrap2(full, maxw, grid_name_measure, NULL, &nx2);
+            if (cut > (int)sizeof(l1) - 1) cut = (int)sizeof(l1) - 1;
+            memcpy(l1, full, (size_t)cut); l1[cut] = 0;
+            Color nc = is_sel ? (webcard ? th->accent : white) : glcol ? labelcolor_to_color(glcol) : th->text;
+            float nw = font_text_width(&g_font, l1);
+            count += font_emit_text(&g_frame_arena, &g_font, l1, cx + (cw - nw) * 0.5f, ny,
+                                    COL(nc), clx, cly, clw, clh);
+            if (full[nx2]) {
+                name_ellide(disp, sizeof(disp), full + nx2, maxw);
+                nw = font_text_width(&g_font, disp);
+                count += font_emit_text(&g_frame_arena, &g_font, disp, cx + (cw - nw) * 0.5f,
+                                        ny + g_font.line_height, COL(nc), clx, cly, clw, clh);
+            }
+        }
+    }
+    return count;
+}
+
+// En-tetes de colonnes de la vue liste / Details (+ petit chevron sur la colonne triee).
+static int emit_col_headers(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
+    (void)w; (void)h;
+    int count = 0;
+    float x_name = v->x_name;
+    float x_text = v->x_text;
+    float x_type = v->x_type;
+    float x_size = v->x_size;
+    float c_date_w = v->c_date_w;
+    float c_size_w = v->c_size_w;
+    int   vncol = v->vncol;
+    const int   *vcol_id = v->vcol_id;
+    const float *vcol_x  = v->vcol_x;
+    const float *vcol_w  = v->vcol_w;
+    float x_nameend = pane->search_mode ? v->x_type : v->x_cols;   // bord droit de la colonne Nom
+    float colhead_y = v->colhead_y;
+    float hy = colhead_y + (ROW_H - g_font.line_height) * 0.5f;
+    float tdx = 10.0f * g_dpi_scale;   // titres (SAUF "Nom") decales a droite
+    char lbl[40];
+    // Chevron de tri : TOUJOURS visible sur la colonne triee, en couleur d'accent. Il n'etait
+    // montre qu'au survol de l'en-tete, petit et gris : on ne savait pas, en regardant la liste,
+    // par quoi elle etait rangee. Blanc sur une colonne ENFONCEE (fond accent, PRESSED).
+    // Dessine juste apres le libelle `lbl` de la colonne (SC) en (X), largeur (W).
+    #define SORT_ARROW_W ((4.0f + 14.0f) * g_dpi_scale)   // place prise apres le libelle
+    // Comme dans l'Explorateur, rien tant que la liste est dans l'ordre attendu (nom croissant)
+    // et qu'on n'a pas trie ce panneau. Un ordre different (session, dossier fige,
+    // Telechargements par date) se montre d'emblee : on doit savoir que ce n'est pas l'ordre par defaut.
+    int sort_vis = pane->sort_shown || pane->sort_col != SORT_NAME || pane->sort_desc;
+    #define SORT_ARROW(SC, X, W, PRESSED) do {                                                                         \
+        if (sort_vis && pane->sort_col == (SC))                                                                                  \
+            count += push_sort_chevron((X) + font_text_width(&g_font, lbl) + 4.0f * g_dpi_scale + 7.0f * g_dpi_scale,  \
+                colhead_y + ROW_H * 0.5f, pane->sort_desc,                                                             \
+                (PRESSED) ? hdr_press : theme_accent_text(th), (X), colhead_y, (W), ROW_H);                            \
+    } while (0)
+
+    // Etat "ENFONCE" : tant que le popup d'options de colonne est ouvert, l'en-tete sur
+    // lequel on a fait le clic droit reste marque (fond accent PLEIN + libelle blanc), pour
+    // qu'on voie a quelle colonne le menu s'applique. -1 = aucun.
+    int pressed_id = (g_colpop_open && !pane->search_mode &&
+                      g_colpop_pane == (int)(pane - g_tabs)) ? g_colpop_col : -1;
+    // Meme etat pendant un CLIC MAINTENU sur un titre (avant tout drag) : feedback immediat
+    // "j'ai bien clique", comme une ligne de la liste. Rien ne bouge : la bande
+    // change de couleur, le libelle et l'entonnoir passent en blanc, c'est tout.
+    if (g_hdrag_armed && !g_hdrag_on && !pane->search_mode &&
+        g_hdrag_pane == (int)(pane - g_tabs))
+        pressed_id = g_hdrag_col;
+
+    // Survol d'une colonne : carte + contour, dessinee AVANT la checkbox et les libelles
+    // (la checkbox se dessine PAR-DESSUS). La colonne Nom couvre TOUTE sa largeur, checkbox
+    // comprise. Sur la colonne Nom : si la souris est sur la CHECKBOX -> carte BLANCHE +
+    // contour GRIS (cible = tout selectionner) ; sinon -> carte BLEUE (cible = tri). Les
+    // autres colonnes -> carte bleue.
+    // Barres verticales entre colonnes, dessinees AVANT le survol : le rectangle de survol
+    // (meme extension verticale) recouvre les 2 barres de la colonne survolee -> elles
+    // deviennent ses cotes G/D. Les autres restent grises.
+    if (!pane->search_mode) {
+        // Etait un gris fixe (#C7C7CC opaque), pense pour le seul theme clair : sur un
+        // en-tete sombre il ressortait PLUS que le texte qu'il separe. Cf. th->separator.
+        Color csep = th->separator;
+        // Une barre a gauche de chaque colonne visible SAUF "Fichiers" (Dossiers+Fichiers =
+        // une seule colonne logique, pas de trait entre). Pilote par le modele (ordre reel).
+        for (int j = 1; j < vncol; j++)   // j>=1 : la toute premiere colonne n'a pas de barre
+            count += push_rect(&g_frame_arena, vcol_x[j] + v->vcol_dx[j] - 6.0f, colhead_y + 3.0f, 1.0f * g_dpi_scale, ROW_H - 6.0f,
+                               COL(csep), 0, v->list_x, colhead_y, v->row_w, ROW_H);
+    } else {
+        // Recherche : Nom | Emplacement | Modifie le | Taille (C2 : date triable).
+        Color csep = th->separator;   // idem, en mode recherche
+        float xs2[3] = { x_type, x_size - c_date_w, x_size };
+        for (int s = 0; s < 3; s++)
+            count += push_rect(&g_frame_arena, xs2[s] - 6.0f, colhead_y + 3.0f, 1.0f * g_dpi_scale, ROW_H - 6.0f,
+                               COL(csep), 0, v->list_x, colhead_y, v->row_w, ROW_H);
+    }
+    {
+        float hr = v->list_x + v->inner_w - (v->has_bar ? SBAR_W : 0.0f);   // bord droit utile
+        int in_hdr = !fc_hover_blocked() &&
+                     v->hdrag_j < 0 &&   // pas de survol d'en-tete pendant un drag de titre
+                     !g_colresize_on &&  // ...ni pendant un redimensionnement de colonne
+                     g_mouse_y >= colhead_y && g_mouse_y < colhead_y + ROW_H &&
+                     g_mouse_x >= v->list_x && g_mouse_x < hr;
+        if (in_hdr) {
+            float hx0, hx1; int is_name = 0;
+            // Bornes = positions des BARRES de separation (col - 6) : le survol s'etend d'une
+            // barre a l'autre, donc les barres deviennent ses cotes G/D.
+            if (pane->search_mode) {
+                float x_sd = x_size - c_date_w;   // colonne "Modifie le" (recherche)
+                if      (g_mouse_x >= x_size) { hx0 = x_size - 6.0f; hx1 = hr; }
+                else if (g_mouse_x >= x_sd)   { hx0 = x_sd - 6.0f;   hx1 = x_size - 6.0f; }
+                else if (g_mouse_x >= x_type) { hx0 = x_type - 6.0f; hx1 = x_sd - 6.0f; }
+                else                          { hx0 = v->list_x + 3.0f; hx1 = x_type - 6.0f; is_name = 1; }
+            } else {
+                // Bande = segment d'en-tete sous le curseur (via le modele ; Fichiers absorbe
+                // par Dossiers). rep = ColId representatif ; COL_NAME si sur la colonne Nom.
+                int rep = colseg_at(vncol, vcol_id, vcol_x, v->list_x + 3.0f, hr, (float)g_mouse_x, &hx0, &hx1);
+                if (rep == COL_NAME) is_name = 1;
+            }
+            int on_cb = is_name && g_mouse_x >= x_name - 2.0f * g_dpi_scale &&
+                                   g_mouse_x < x_name + 18.0f * g_dpi_scale;
+            Color fill, hc;
+            if (on_cb) {                                 // survol checkbox -> blanc + contour gris
+                fill = th->panel;
+                hc = th->text_faint; hc.a = 0.40f;
+            } else {                                     // survol titre -> fond #99DEF8 + contour #00ADEE
+                fill = theme_hover_fill(th);             // #99DEF8 (accent 40% sur panel)
+                hc = th->accent; hc.a = 1.0f;            // contour = accent plein = #00ADEE
+            }
+            float t = 1.0f, rr = 5.0f;                            // arrondi STYLE, qui DEBORDE au-dela des barres
+            // Partie DROITE des cotes = exactement les barres [colhead_y+3 .. colhead_y+ROW_H-3].
+            // Les coins arrondis ajoutent rr au-dessus ET en-dessous -> rectangle plus haut,
+            // cotes qui epousent les barres, et de jolis arrondis qui depassent.
+            float htop = colhead_y + 3.0f - rr, hhgt = (ROW_H - 6.0f) + 2.0f * rr;
+            float hw = (hx1 - hx0) + 1.0f * g_dpi_scale;          // +1px : couvre AUSSI la barre de droite -> cotes symetriques
+            // clip ELARGI a la taille du rectangle (sinon l'arrondi qui depasse la ligne serait coupe)
+            count += push_rect(&g_frame_arena, hx0, htop, hw, hhgt,                        // pleine largeur : barre a barre
+                               COL(hc), rr, v->list_x, htop, v->row_w, hhgt);
+            count += push_rect(&g_frame_arena, hx0 + t, htop + t, hw - 2.0f * t, hhgt - 2.0f * t,
+                               COL(fill), rr - t, v->list_x, htop, v->row_w, hhgt);
+        }
+    }
+
+    // Colonne "enfoncee" pendant que le menu est ouvert. Meme geometrie que le survol (barre a
+    // barre, arrondi qui deborde), mais fond ACCENT PLEIN. Le survol, lui, est inactif : la
+    // souris est teleportee hors ecran pendant l'emission tant qu'un popup modal est ouvert.
+    if (pressed_id >= 0) {
+        float hr2 = v->list_x + v->inner_w - (v->has_bar ? SBAR_W : 0.0f);
+        float probe = v->list_x + 4.0f;   // repli : tout a gauche
+        for (int j = 0; j < vncol; j++)   // la colonne visee (Nom compris : elle est dans le tableau)
+            if (vcol_id[j] == pressed_id) { probe = vcol_x[j] + 1.0f; break; }
+        float hx0 = 0.0f, hx1 = 0.0f;
+        colseg_at(vncol, vcol_id, vcol_x, v->list_x + 3.0f, hr2, probe, &hx0, &hx1);
+        float rr = 5.0f;
+        float htop = colhead_y + 3.0f - rr, hhgt = (ROW_H - 6.0f) + 2.0f * rr;
+        float hw = (hx1 - hx0) + 1.0f * g_dpi_scale;
+        count += push_rect(&g_frame_arena, hx0, htop, hw, hhgt,
+                           COL(th->accent), rr, v->list_x, htop, v->row_w, hhgt);
+    }
+
+    // Checkbox "tout selectionner / deselectionner" a gauche de "Nom" (cochee si tout est selectionne).
+    {
+        int fcs = pane_fcount(pane); int *pf = pane_filt(pane); FileList *pl2 = pane_list(pane);
+        int allsel = (fcs > 0);
+        for (int i = 0; i < fcs; i++) if (!pl2->entries[pf[i]].selected) { allsel = 0; break; }
+        // (Pas de curseur "main" sur la checkbox : fleche standard.)
+        count += push_checkbox(&g_font, x_name, colhead_y + (ROW_H - 16.0f * g_dpi_scale) * 0.5f,
+                                  16.0f * g_dpi_scale, allsel, th,
+                               v->list_x, colhead_y, v->row_w, ROW_H);
+    }
+    Color hdr_press = { 1.0f, 1.0f, 1.0f, 1.0f };   // libelle sur fond accent (colonne enfoncee)
+    // Titre "Nom" : masque si c'est LUI qu'on draggue (il flotte, comme les autres).
+    int name_dragged = (v->hdrag_j >= 0 && v->hdrag_j < vncol && vcol_id[v->hdrag_j] == COL_NAME);
+    if (!name_dragged) {
+        snprintf(lbl, sizeof(lbl), "%s", tr(STR_COL_NAME));
+        count += font_emit_text(&g_frame_arena, &g_font, lbl, x_text, hy,
+                                COL(pressed_id == COL_NAME ? hdr_press : th->text_dim),
+                                x_text, colhead_y, x_nameend - x_text - COL_GAP, ROW_H);
+        SORT_ARROW(SORT_NAME, x_text, x_nameend - x_text - COL_GAP, pressed_id == COL_NAME);
+    }
+    if (pane->search_mode) {
+        float x_sd2 = x_size - c_date_w;   // "Modifie le" adossee a Taille (C2)
+        count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_LOCATION), x_type + tdx, hy, COL(th->text_dim),
+                                x_type, colhead_y, x_sd2 - x_type - COL_GAP, ROW_H);
+        snprintf(lbl, sizeof(lbl), "%s", tr(STR_COL_MODIFIED));
+        count += font_emit_text(&g_frame_arena, &g_font, lbl, x_sd2 + tdx, hy, COL(th->text_dim),
+                                x_sd2, colhead_y, c_date_w - COL_GAP, ROW_H);
+        SORT_ARROW(SORT_DATE, x_sd2 + tdx, c_date_w - COL_GAP, 0);
+        snprintf(lbl, sizeof(lbl), "%s", tr(STR_COL_SIZE));
+        count += font_emit_text(&g_frame_arena, &g_font, lbl, x_size + tdx, hy, COL(th->text_dim),
+                                x_size, colhead_y, c_size_w, ROW_H);
+        SORT_ARROW(SORT_SIZE, x_size + tdx, c_size_w, 0);
+    } else {
+        // Libelles des colonnes de droite, PILOTES PAR LE MODELE (ordre + visibilite reels).
+        // Chaque colonne dessine son libelle (via col_label), un chevron de tri si elle est la
+        // colonne triable representative, et pour "Type" l'entonnoir de filtre a sa droite.
+        // Calcul de tailles en cours dans ce panneau : une roue suit "Fichiers" et "Taille".
+        int busy = sizes_busy((int)(pane - g_tabs));
+        if (busy) ui_wake_in(40.0);
+        for (int j = 0; j < vncol; j++) {
+            int   id = vcol_id[j];
+            float cx = vcol_x[j] + v->vcol_dx[j], cw = vcol_w[j];   // + offset d'animation (dessin)
+            if (id == COL_NAME) continue;    // le titre "Nom" est dessine plus haut (position via x_text)
+            if (col_is_spacer((ColId)id)) continue;   // ESPACEUR : pas de titre (colonne entierement vide)
+            if (j == v->hdrag_j) continue;   // titre SAISI : sa cellule reste vide, il FLOTTE (dessine apres)
+            int pressed = (pressed_id >= 0) && (id == pressed_id);
+            Color hlbl = pressed ? hdr_press : th->text_dim;
+            if (col_is_split((ColId)id)) {
+                // Colonne COMBINEE : deux sous-titres accoles ("Dossiers" | "Fichiers"), sans
+                // barre entre eux -- c'est UNE colonne pour le modele et le popup ("Total
+                // d'elements"), deux cellules a l'affichage. Pas de chevron de tri : le tri
+                // se fait par POIDS, dont la fleche vit sur la colonne Taille.
+                float half = cw * 0.5f;
+                count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_FOLDERS), cx + tdx, hy,
+                                        COL(hlbl), cx, colhead_y, half - COL_GAP, ROW_H);
+                float fsx = header_spinner_x(cx + half + tdx + font_text_width(&g_font, tr(STR_COL_FILES)), cx + cw);
+                count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_FILES), cx + half + tdx, hy,
+                                        COL(hlbl), cx + half, colhead_y,
+                                        busy ? header_spinner_clip(fsx, cx + half, half - COL_GAP) : half - COL_GAP, ROW_H);
+                if (busy) count += header_spinner(th, fsx, cx, colhead_y, cw);   // calcul en cours
+                continue;   // ni chevron ni entonnoir sur cette colonne
+            }
+            // Dans la corbeille, la colonne de modification porte la date de SUPPRESSION :
+            // c'est celle-la que le listing y met, et l'en-tete doit le dire.
+            if (id == COL_DATEMODIFIED && strcmp(pane->dir, BIN_PATH) == 0)
+                snprintf(lbl, sizeof(lbl), "%s", tr(STR_BIN_DELETED_ON));
+            else
+                snprintf(lbl, sizeof(lbl), "%s", col_label((ColId)id));
+            int sbusy = (id == COL_SIZE && busy);   // calcul en cours : une roue apres "Taille"
+            // Chevron pilote par le MODELE (comme le clic de tri, qui passe deja par
+            // col_sortcol) : une nouvelle colonne triable affiche sa fleche sans rien toucher ici.
+            int csortable = 0;
+            SortCol csc = col_sortcol((ColId)id, &csortable);
+            float arw = (sort_vis && csortable && pane->sort_col == csc) ? SORT_ARROW_W : 0.0f;   // la roue vient APRES lui
+            float ssx = sbusy ? header_spinner_x(cx + tdx + font_text_width(&g_font, lbl) + arw, cx + cw) : 0.0f;
+            float lclip = sbusy ? header_spinner_clip(ssx, cx, cw - COL_GAP) : cw - COL_GAP;
+            // "Type" s'arrete AVANT son entonnoir : dans une colonne etroite, l'icone se posait
+            // sur le mot.
+            if (id == COL_TYPE && !pane->search_mode) {
+                float fnlim = v->fn_x + v->vcol_dx[j] - 4.0f * g_dpi_scale - cx;
+                if (fnlim < lclip) lclip = fnlim > 0.0f ? fnlim : 0.0f;
+            }
+            count += font_emit_text(&g_frame_arena, &g_font, lbl, cx + tdx, hy,
+                                    COL(hlbl), cx, colhead_y, lclip, ROW_H);
+            if (sbusy) count += header_spinner(th, ssx, cx, colhead_y, cw);
+            if (csortable) SORT_ARROW(csc, cx + tdx, lclip, pressed_id == id);
+            if (id == COL_TYPE) {   // entonnoir de filtre par type, a droite de la colonne
+                float fn_w = v->fn_w, fn_x = v->fn_x;   // position calculee UNE fois dans pane_build
+                float fn_y = colhead_y + (ROW_H - fn_w) * 0.5f;
+                // Hit-test sur la position FINALE (fn_x) ; dessin decale par l'animation.
+                int fhov = g_mouse_x >= fn_x - 2.0f && g_mouse_x < fn_x + fn_w + 2.0f &&
+                           g_mouse_y >= colhead_y && g_mouse_y < colhead_y + ROW_H;
+                if (fhov) g_hover_link = 1;
+                Color fc = pressed ? hdr_press
+                         : pane->tfilter_shown_n > 0 ? th->accent : (fhov ? th->text : th->text_faint);
+                count += font_emit_icon(&g_frame_arena, &g_font, ICON_FILTER, fn_x + v->vcol_dx[j], fn_y, fn_w, fn_w,
+                                        COL(fc), cx, colhead_y, cw, ROW_H);
+            }
+        }
+        // Titre FLOTTANT du drag de reordonnancement : bande accent + libelle blanc (le style
+        // "enfonce"), a la position de la souris. Dessine EN DERNIER -> par-dessus les autres
+        // titres. Les colonnes elles-memes n'ont pas bouge : seul le titre suit la souris ;
+        // l'echange reel est decide dans pane_build (regle du milieu).
+        if (v->hdrag_j >= 0 && v->hdrag_j < vncol) {
+            int   did = vcol_id[v->hdrag_j];
+            float dw  = vcol_w[v->hdrag_j];
+            float dx  = v->hdrag_x;
             float rr = 5.0f;
             float htop = colhead_y + 3.0f - rr, hhgt = (ROW_H - 6.0f) + 2.0f * rr;
-            float hw = (hx1 - hx0) + 1.0f * g_dpi_scale;
-            count += push_rect(&g_frame_arena, hx0, htop, hw, hhgt,
+            count += push_rect(&g_frame_arena, dx, htop, dw - COL_GAP, hhgt,
                                COL(th->accent), rr, v->list_x, htop, v->row_w, hhgt);
-        }
-
-        // Checkbox "tout selectionner / deselectionner" a gauche de "Nom" (cochee si tout est selectionne).
-        {
-            int fcs = pane_fcount(pane); int *pf = pane_filt(pane); FileList *pl2 = pane_list(pane);
-            int allsel = (fcs > 0);
-            for (int i = 0; i < fcs; i++) if (!pl2->entries[pf[i]].selected) { allsel = 0; break; }
-            // (Pas de curseur "main" sur la checkbox : fleche standard.)
-            count += push_checkbox(&g_font, x_name, colhead_y + (ROW_H - 16.0f * g_dpi_scale) * 0.5f,
-                                      16.0f * g_dpi_scale, allsel, th,
-                                   v->list_x, colhead_y, v->row_w, ROW_H);
-        }
-        Color hdr_press = { 1.0f, 1.0f, 1.0f, 1.0f };   // libelle sur fond accent (colonne enfoncee)
-        // Titre "Nom" : masque si c'est LUI qu'on draggue (il flotte, comme les autres).
-        int name_dragged = (v->hdrag_j >= 0 && v->hdrag_j < vncol && vcol_id[v->hdrag_j] == COL_NAME);
-        if (!name_dragged) {
-            snprintf(lbl, sizeof(lbl), "%s", tr(STR_COL_NAME));
-            count += font_emit_text(&g_frame_arena, &g_font, lbl, x_text, hy,
-                                    COL(pressed_id == COL_NAME ? hdr_press : th->text_dim),
-                                    x_text, colhead_y, x_nameend - x_text - COL_GAP, ROW_H);
-            SORT_ARROW(SORT_NAME, x_text, x_nameend - x_text - COL_GAP, pressed_id == COL_NAME);
-        }
-        if (pane->search_mode) {
-            float x_sd2 = x_size - c_date_w;   // "Modifie le" adossee a Taille (C2)
-            count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_LOCATION), x_type + tdx, hy, COL(th->text_dim),
-                                    x_type, colhead_y, x_sd2 - x_type - COL_GAP, ROW_H);
-            snprintf(lbl, sizeof(lbl), "%s", tr(STR_COL_MODIFIED));
-            count += font_emit_text(&g_frame_arena, &g_font, lbl, x_sd2 + tdx, hy, COL(th->text_dim),
-                                    x_sd2, colhead_y, c_date_w - COL_GAP, ROW_H);
-            SORT_ARROW(SORT_DATE, x_sd2 + tdx, c_date_w - COL_GAP, 0);
-            snprintf(lbl, sizeof(lbl), "%s", tr(STR_COL_SIZE));
-            count += font_emit_text(&g_frame_arena, &g_font, lbl, x_size + tdx, hy, COL(th->text_dim),
-                                    x_size, colhead_y, c_size_w, ROW_H);
-            SORT_ARROW(SORT_SIZE, x_size + tdx, c_size_w, 0);
-        } else {
-            // Libelles des colonnes de droite, PILOTES PAR LE MODELE (ordre + visibilite reels).
-            // Chaque colonne dessine son libelle (via col_label), un chevron de tri si elle est la
-            // colonne triable representative, et pour "Type" l'entonnoir de filtre a sa droite.
-            // Calcul de tailles en cours dans ce panneau : une roue suit "Fichiers" et "Taille".
-            int busy = sizes_busy((int)(pane - g_tabs));
-            if (busy) ui_wake_in(40.0);
-            for (int j = 0; j < vncol; j++) {
-                int   id = vcol_id[j];
-                float cx = vcol_x[j] + v->vcol_dx[j], cw = vcol_w[j];   // + offset d'animation (dessin)
-                if (id == COL_NAME) continue;    // le titre "Nom" est dessine plus haut (position via x_text)
-                if (col_is_spacer((ColId)id)) continue;   // ESPACEUR : pas de titre (colonne entierement vide)
-                if (j == v->hdrag_j) continue;   // titre SAISI : sa cellule reste vide, il FLOTTE (dessine apres)
-                int pressed = (pressed_id >= 0) && (id == pressed_id);
-                Color hlbl = pressed ? hdr_press : th->text_dim;
-                if (col_is_split((ColId)id)) {
-                    // Colonne COMBINEE : deux sous-titres accoles ("Dossiers" | "Fichiers"), sans
-                    // barre entre eux -- c'est UNE colonne pour le modele et le popup ("Total
-                    // d'elements"), deux cellules a l'affichage. Pas de chevron de tri : le tri
-                    // se fait par POIDS, dont la fleche vit sur la colonne Taille.
-                    float half = cw * 0.5f;
-                    count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_FOLDERS), cx + tdx, hy,
-                                            COL(hlbl), cx, colhead_y, half - COL_GAP, ROW_H);
-                    float fsx = header_spinner_x(cx + half + tdx + font_text_width(&g_font, tr(STR_COL_FILES)), cx + cw);
-                    count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_FILES), cx + half + tdx, hy,
-                                            COL(hlbl), cx + half, colhead_y,
-                                            busy ? header_spinner_clip(fsx, cx + half, half - COL_GAP) : half - COL_GAP, ROW_H);
-                    if (busy) count += header_spinner(th, fsx, cx, colhead_y, cw);   // calcul en cours
-                    continue;   // ni chevron ni entonnoir sur cette colonne
-                }
-                // Dans la corbeille, la colonne de modification porte la date de SUPPRESSION :
-                // c'est celle-la que le listing y met, et l'en-tete doit le dire.
-                if (id == COL_DATEMODIFIED && strcmp(pane->dir, BIN_PATH) == 0)
-                    snprintf(lbl, sizeof(lbl), "%s", tr(STR_BIN_DELETED_ON));
-                else
-                    snprintf(lbl, sizeof(lbl), "%s", col_label((ColId)id));
-                int sbusy = (id == COL_SIZE && busy);   // calcul en cours : une roue apres "Taille"
-                // Chevron pilote par le MODELE (comme le clic de tri, qui passe deja par
-                // col_sortcol) : une nouvelle colonne triable affiche sa fleche sans rien toucher ici.
-                int csortable = 0;
-                SortCol csc = col_sortcol((ColId)id, &csortable);
-                float arw = (sort_vis && csortable && pane->sort_col == csc) ? SORT_ARROW_W : 0.0f;   // la roue vient APRES lui
-                float ssx = sbusy ? header_spinner_x(cx + tdx + font_text_width(&g_font, lbl) + arw, cx + cw) : 0.0f;
-                float lclip = sbusy ? header_spinner_clip(ssx, cx, cw - COL_GAP) : cw - COL_GAP;
-                // "Type" s'arrete AVANT son entonnoir : dans une colonne etroite, l'icone se posait
-                // sur le mot.
-                if (id == COL_TYPE && !pane->search_mode) {
-                    float fnlim = v->fn_x + v->vcol_dx[j] - 4.0f * g_dpi_scale - cx;
-                    if (fnlim < lclip) lclip = fnlim > 0.0f ? fnlim : 0.0f;
-                }
-                count += font_emit_text(&g_frame_arena, &g_font, lbl, cx + tdx, hy,
-                                        COL(hlbl), cx, colhead_y, lclip, ROW_H);
-                if (sbusy) count += header_spinner(th, ssx, cx, colhead_y, cw);
-                if (csortable) SORT_ARROW(csc, cx + tdx, lclip, pressed_id == id);
-                if (id == COL_TYPE) {   // entonnoir de filtre par type, a droite de la colonne
-                    float fn_w = v->fn_w, fn_x = v->fn_x;   // position calculee UNE fois dans pane_build
-                    float fn_y = colhead_y + (ROW_H - fn_w) * 0.5f;
-                    // Hit-test sur la position FINALE (fn_x) ; dessin decale par l'animation.
-                    int fhov = g_mouse_x >= fn_x - 2.0f && g_mouse_x < fn_x + fn_w + 2.0f &&
-                               g_mouse_y >= colhead_y && g_mouse_y < colhead_y + ROW_H;
-                    if (fhov) g_hover_link = 1;
-                    Color fc = pressed ? hdr_press
-                             : pane->tfilter_shown_n > 0 ? th->accent : (fhov ? th->text : th->text_faint);
-                    count += font_emit_icon(&g_frame_arena, &g_font, ICON_FILTER, fn_x + v->vcol_dx[j], fn_y, fn_w, fn_w,
-                                            COL(fc), cx, colhead_y, cw, ROW_H);
-                }
+            if (col_is_split((ColId)did)) {   // combinee : les 2 sous-titres flottent ensemble
+                float half = dw * 0.5f;
+                count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_FOLDERS), dx + tdx, hy,
+                                        COL(hdr_press), dx, colhead_y, half - COL_GAP, ROW_H);
+                count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_FILES), dx + half + tdx, hy,
+                                        COL(hdr_press), dx + half, colhead_y, half - COL_GAP, ROW_H);
+            } else if (!col_is_spacer((ColId)did)) {   // espaceur : pill accent VIDE (pas de libelle)
+                count += font_emit_text(&g_frame_arena, &g_font, col_label((ColId)did), dx + tdx, hy,
+                                        COL(hdr_press), dx, colhead_y, dw - COL_GAP, ROW_H);
             }
-            // Titre FLOTTANT du drag de reordonnancement : bande accent + libelle blanc (le style
-            // "enfonce"), a la position de la souris. Dessine EN DERNIER -> par-dessus les autres
-            // titres. Les colonnes elles-memes n'ont pas bouge : seul le titre suit la souris ;
-            // l'echange reel est decide dans pane_build (regle du milieu).
-            if (v->hdrag_j >= 0 && v->hdrag_j < vncol) {
-                int   did = vcol_id[v->hdrag_j];
-                float dw  = vcol_w[v->hdrag_j];
-                float dx  = v->hdrag_x;
-                float rr = 5.0f;
-                float htop = colhead_y + 3.0f - rr, hhgt = (ROW_H - 6.0f) + 2.0f * rr;
-                count += push_rect(&g_frame_arena, dx, htop, dw - COL_GAP, hhgt,
-                                   COL(th->accent), rr, v->list_x, htop, v->row_w, hhgt);
-                if (col_is_split((ColId)did)) {   // combinee : les 2 sous-titres flottent ensemble
-                    float half = dw * 0.5f;
-                    count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_FOLDERS), dx + tdx, hy,
-                                            COL(hdr_press), dx, colhead_y, half - COL_GAP, ROW_H);
-                    count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_FILES), dx + half + tdx, hy,
-                                            COL(hdr_press), dx + half, colhead_y, half - COL_GAP, ROW_H);
-                } else if (!col_is_spacer((ColId)did)) {   // espaceur : pill accent VIDE (pas de libelle)
-                    count += font_emit_text(&g_frame_arena, &g_font, col_label((ColId)did), dx + tdx, hy,
-                                            COL(hdr_press), dx, colhead_y, dw - COL_GAP, ROW_H);
-                }
-                if (did == COL_TYPE) {   // l'entonnoir FLOTTE avec son titre (sinon il disparaitrait)
-                    float fn_rel = v->fn_x - vcol_x[v->hdrag_j];   // position DANS la colonne
-                    float fn_y = colhead_y + (ROW_H - v->fn_w) * 0.5f;
-                    count += font_emit_icon(&g_frame_arena, &g_font, ICON_FILTER,
-                                            dx + fn_rel, fn_y, v->fn_w, v->fn_w,
-                                            COL(hdr_press), dx, colhead_y, dw - COL_GAP, ROW_H);
-                }
+            if (did == COL_TYPE) {   // l'entonnoir FLOTTE avec son titre (sinon il disparaitrait)
+                float fn_rel = v->fn_x - vcol_x[v->hdrag_j];   // position DANS la colonne
+                float fn_y = colhead_y + (ROW_H - v->fn_w) * 0.5f;
+                count += font_emit_icon(&g_frame_arena, &g_font, ICON_FILTER,
+                                        dx + fn_rel, fn_y, v->fn_w, v->fn_w,
+                                        COL(hdr_press), dx, colhead_y, dw - COL_GAP, ROW_H);
             }
         }
-        #undef SORT_ARROW
-        #undef SORT_ARROW_W
     }
+    #undef SORT_ARROW
+    #undef SORT_ARROW_W
+    return count;
+}
 
+// Lignes de la vue liste / Details : chaque texte clippe a SA cellule.
+static int emit_list_rows(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
+    (void)w; (void)h;
+    int count = 0;
+    float x_name = v->x_name;
+    float x_text = v->x_text;
+    float x_type = v->x_type;
+    float x_size = v->x_size;
+    float c_date_w = v->c_date_w;
+    float c_size_w = v->c_size_w;
+    int   vncol = v->vncol;
+    const int   *vcol_id = v->vcol_id;
+    const float *vcol_x  = v->vcol_x;
+    const float *vcol_w  = v->vcol_w;
+    float x_nameend = pane->search_mode ? v->x_type : v->x_cols;   // bord droit de la colonne Nom
+    float ICON_W = v->icon_w;
+    float row_h  = v->row_h;   // hauteur de ligne (pilotee par le zoom de CE panneau)
+    int   first = v->first;
+    int   vis = v->vis;
+    int   active = v->active;
+    FileList *fl = pane_list(pane);   // source d'affichage (listing ou resultats)
+    int      *flt = pane_filt(pane);
     // (Les barres verticales entre colonnes sont desormais dessinees plus HAUT, juste avant le
     //  survol des titres, pour que ce dernier s'etende jusqu'a elles -- voir ce bloc.)
 
@@ -9863,7 +9869,42 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
                       COL(veil), 0.0f, row->clip_x, row->clip_y, row->clip_w, row->clip_h);
         }
     }
-    }   // fin else (mode liste/colonnes)
+    return count;
+}
+
+// Emet (par-dessus les fonds deja emis par ui_emit_shapes) le contenu d'UN panneau : barre
+// d'outils, puis SA vue (cascade, treemap, Ce PC, grille, ou liste / Details), la barre de
+// defilement, l'indicateur d'indexation et le voile des panneaux inactifs. Nb de shapes.
+static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
+    // Champs du renommage multiple : seuls ceux dessines CETTE frame recevront un clic -- une ligne
+    // sortie de la vue garderait sinon un rectangle perime, par-dessus une autre.
+    if (pane == P) for (int i = 0; i < g_mr_n; i++) g_mr_info[i].gw = 0.0f;
+    int count = 0;
+
+    count += emit_pane_toolbar(th, pane, v, w, h);   // precedent / suivant, fil d'Ariane, filtre
+
+    // ===== VUE EN CASCADE : colonnes successives a la place de la liste =====
+    if (v->is_miller) {
+        count += emit_miller(th, pane, v, w, h);
+        return count;
+    }
+
+    // ===== VUE TREEMAP : mosaique des tailles a la place de la liste =====
+    if (v->is_treemap) {
+        count += emit_treemap(th, pane, v, w, h);
+        return count;
+    }
+
+    // ===== VUE "Ce PC" : liste des lecteurs =====
+    if (v->is_thispc) return count + emit_thispc_view(th, pane, v, w, h);
+
+    // ===== Grille d'icones, ou liste / Details (en-tetes de colonnes + lignes) =====
+    if (v->is_grid) {
+        count += emit_grid_view(th, pane, v, w, h);
+    } else {
+        count += emit_col_headers(th, pane, v, w, h);
+        count += emit_list_rows(th, pane, v, w, h);
+    }
 
     // Barre de scroll a droite de la liste (piste + curseur).
     if (v->has_bar)

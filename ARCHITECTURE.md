@@ -443,6 +443,14 @@ near `now_ms()`.
   includes pruned by compiling each file alone. One latent bug surfaced: `g_font_name` was
   declared `extern char g_font_name[]` in `app.h`, so `sizeof` was 0 outside `main.c` — now
   declared with its size. `main.c` is now ~15 500 lines.
+- **`pane_emit` cut into functions (2026-11-28)** — 1 665 lines → a 75-line dispatcher:
+  `emit_pane_toolbar` (back / forward, breadcrumb, filter field), then ONE view —
+  `emit_miller` / `emit_treemap` (already separate), `emit_thispc_view`, `emit_grid_view`, or
+  `emit_col_headers` + `emit_list_rows` — then the shared tail (scrollbar, indexing overlay,
+  inactive-pane veil). Each function recomputes from `PaneView` only the locals it reads; none
+  of them was ever written inside the old body, so the flow is unchanged. Still in `main.c`
+  (engine). Next candidates, which need a context struct rather than a move: the toolbar's four
+  parts (they hand a running x position to each other) and the per-row body of `emit_list_rows`.
 
 ## What stays in `main.c`, and why
 
