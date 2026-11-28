@@ -62,4 +62,14 @@
 #define ICON_I_VOL2   0xE994  //               niveau moyen
 #define ICON_I_VOL3   0xE995  //               niveau haut
 
+// --- Barre laterale, marque-pages, Aller a ---
+#define ICON_THISPC     0xE977   // "Ce PC" (tour + ecran)
+#define ICON_BOOKMARK      0xE734   // etoile contour : marque-page INACTIF (page non epinglee)
+#define ICON_BOOKMARK_FILL 0xE735   // etoile pleine : marque-page ACTIF (page epinglee)
+#define ICON_TRASH         0xE74D   // poubelle : retirer un marque-page
+#define ICON_SB_QUICKACCESS 0xE8B7  // dossier : en-tete "Acces rapide" dans la sidebar
+#define ICON_STORAGE       0xEDA2   // disque dur : en-tete "Stockage" du popup Go To
+#define ICON_CLOCK         0xE81C   // horloge/historique : en-tete "Recents" du popup Go To
+#define ICON_TAG           0xE8EC   // etiquette : les collections, vues comme des etiquettes
+
 #endif // GLYPHS_H

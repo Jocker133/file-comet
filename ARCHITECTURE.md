@@ -427,6 +427,22 @@ near `now_ms()`.
   request flags (`g_nav_into`, `g_tree_open_path`/`is_dir`) joined `ui_state.h` — they are written
   by WndProc keyboard input, read by the renderer, and used here. `main.c` is now ~4350 lines
   (from ~7480 at the start of the split).
+- **popups (2026-11-28)** — `main.c` had grown back to ~19 860 lines. Six popup subsystems
+  moved out, each as state + model + drawing, with their **keyboard still in WndProc** (it reads
+  the state through the module header, like `tfpop.h`):
+  - `app/grepop_ui.c` — drawing of the content-search popup (model already in `grepop.c`).
+  - `app/palkit.c` — drawing helpers shared by the palettes: field, typed-letter highlight,
+    filter pills.
+  - `app/gotopop.c` — Go To: state, the sectioned list (`goto_build`), drawing. `GotoRow` lives
+    in its header (the breadcrumb list reuses it).
+  - `app/cmdpal.c` — command palette: category and command tables, mouse-gesture assignment,
+    drawing. `cmd_run` (the action executor) stays in `main.c`: it drives the whole app state.
+  - `app/options.c` — Options: the settings table, reading/writing each setting, drawing.
+  - `app/bcpop.c` — breadcrumb drop-down: async listing, path completion, drawing.
+  Moved mechanically (by parsed top-level item, comments attached, never retyped); unused
+  includes pruned by compiling each file alone. One latent bug surfaced: `g_font_name` was
+  declared `extern char g_font_name[]` in `app.h`, so `sizeof` was 0 outside `main.c` — now
+  declared with its size. `main.c` is now ~15 500 lines.
 
 ## What stays in `main.c`, and why
 

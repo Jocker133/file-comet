@@ -32,9 +32,18 @@ extern char  g_path_req_dir[1024];
 // cours est justement en train de parcourir.
 extern int   g_order_req;
 
+extern int   g_lbtn_held;              // bouton gauche tenu (etat "appuye" des controles)
+
 // --- Demandes differees consommees en fin de frame ---
 extern int   g_nav_into;                // index (dans P->files) du dossier ou entrer (-1 = aucun)
 extern char  g_tree_open_path[1024];    // entree (arbre) a ouvrir/naviguer ("" = aucune)
 extern int   g_tree_open_is_dir;        // l'entree a ouvrir est-elle un dossier ?
+
+extern int g_nav_up;  // demande de remonter au parent
+extern int g_nav_back;  // demande "precedent" (historique)
+extern int g_nav_forward;  // demande "suivant" (historique)
+
+extern char g_ta_buf[64];
+extern int g_font_rebuild_pending;  // rebuild de police DIFFERE en debut de frame (jamais
 
 #endif // UI_STATE_H

@@ -322,7 +322,7 @@ extern int       g_hover_select;        // pointer pour selectionner
 extern int       g_inspector_layout;    // disposition par defaut de l'inspecteur
 extern int       g_newtab_show;         // dossier d'ouverture d'un nouvel onglet
 extern int       g_breadcrumbs;         // fil d'Ariane du chemin (sous-dossiers visites)
-extern char      g_font_name[];         // famille de police de l'interface ("" = defaut)
+extern char      g_font_name[FONT_FAMILY_MAX];         // famille de police de l'interface ("" = defaut)
 // Que charger au demarrage. Valeurs PERSISTEES : ne jamais renumeroter.
 enum { STARTUP_LAST_SESSION = 0, STARTUP_HOME, STARTUP_THISPC };
 extern int       g_startup;             // cf. STARTUP_*
@@ -332,6 +332,10 @@ extern int       g_sb_follow;           // l'arbre de la barre laterale suit le 
 extern int       g_sys_scheme;          // suivre le mode clair/sombre de Windows
 extern int       g_scheme_light;        // palette quand le systeme est clair
 extern int       g_scheme_dark;         // palette quand le systeme est sombre
+
+// Tailles "de design" des deux polices (en px a 96 DPI) ; rasterisees a (design * g_dpi_scale).
+#define FONT_MAIN_PX 14
+#define FONT_MENU_PX 12
 
 // Primitives du pool de l'arbre/onglets (definies dans main.c), partagees avec les modules.
 PaneNode *node_alloc(void);
@@ -389,5 +393,17 @@ extern char g_rename_path[1024];        // chemin absolu de l'element renomme (i
 extern char g_rename_start_path[1024];  // demande de renommage differee, par chemin
 void start_rename_path(const char *abs_path);
 extern float g_sidebar_w;   // largeur LOGIQUE de la barre laterale (persistee)
+
+// Utilitaires definis dans main.c pour les popups extraits
+const char *recent_label(int i, char *buf, int cap);
+int recent_hint(int i, char *hint, int cap);
+void open_file_reported(const char *path);
+
+// Reglages et fonctions de main.c utilises par le popup Options
+extern int g_elevated;  // processus lance en administrateur (jeton eleve)
+extern int g_startmenu;
+extern int g_longpaths;
+void row_h_recompute(void);
+void apply_system_scheme(void);
 
 #endif // APP_H
