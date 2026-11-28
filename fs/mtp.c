@@ -952,7 +952,8 @@ static int job_start(int kind, const char *dest, const char *const *srcs, int n,
     j->kind = kind;
     snprintf(j->dest, sizeof(j->dest), "%s", dest);
     j->src = (char **)calloc((size_t)n, sizeof(char *));
-    for (int i = 0; j->src && i < n; i++) if (mtp_is_path(srcs[i])) j->src[j->n++] = _strdup(srcs[i]);
+    for (int i = 0; j->src && i < n; i++)
+        if (mtp_is_path(srcs[i]) && (j->src[j->n] = _strdup(srcs[i])) != NULL) j->n++;
     if (!j->n) { job_free(j); return 0; }
     {   // le nom de l'appareil, pour les messages
         const char *nm = j->src[0] + MTP_PFX_LEN, *bs = strchr(nm, '\\');
@@ -1124,7 +1125,8 @@ void mtp_clip_set(const char *const *paths, int n) {
     free(s_clip);
     s_clip = NULL; s_clip_n = 0;
     s_clip = (char **)calloc((size_t)(n > 0 ? n : 1), sizeof(char *));
-    for (int i = 0; s_clip && i < n; i++) if (mtp_is_path(paths[i])) s_clip[s_clip_n++] = _strdup(paths[i]);
+    for (int i = 0; s_clip && i < n; i++)
+        if (mtp_is_path(paths[i]) && (s_clip[s_clip_n] = _strdup(paths[i])) != NULL) s_clip_n++;
     if (OpenClipboard(s_hwnd)) { EmptyClipboard(); CloseClipboard(); }
     s_clip_seq = GetClipboardSequenceNumber();
 }

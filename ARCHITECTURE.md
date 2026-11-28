@@ -33,6 +33,20 @@ and ubsan.bat) every block from `arena_push` is filled with 0xCD and everything 
 `arena_reset` / `arena_pop_to` with 0xDD, so a forgotten field or a read after reset shows up
 instead of working by luck. No cost in the shipped build.
 
+**Heap allocations (the rule).** Long-lived or variable-size data (listings handed between
+threads, archive buffers, copy plans...) lives on the heap. Two cases:
+- **The failure can be handled** — an operation that can give up (open an archive, extract a
+  file, copy a batch, read a PDF): plain `malloc` / `calloc` / `realloc` / `_strdup`, and the
+  result is **tested** where it is used; the operation fails cleanly (error shown, nothing half
+  done). This is most of the code.
+- **The failure cannot be handled** — there is no sensible way to continue without the block:
+  `xmalloc` / `xcalloc` / `xrealloc` / `xstrdup` (ui/arena.c), which never return NULL: a
+  refused allocation writes a crash report and ends the process, instead of a NULL dereference
+  somewhere later.
+An untested plain allocation is a bug either way. Audit of 2026-11-28: 476 plain allocations,
+all tested or handled but three (copy engine conflict names, device path lists, virtual-file
+drop bookkeeping), fixed. `realloc` is always assigned to a temporary first.
+
 ### c) Batched GPU rendering: (almost) a single draw call
 We don't draw element by element. We **accumulate all the frame's shapes** (rounded
 rectangles, text glyphs) into an array, then send them to the GPU in **one

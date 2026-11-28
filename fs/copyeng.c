@@ -552,6 +552,7 @@ CeStatus copyeng_run(const CopyReq *r, CopyResult *res) {
                 if (make_dst(r, i, nm, dp) && !exists_w(dp, d) && nametab_take(&taken, dp)) break;
             }
             rename[i] = _wcsdup(nm);
+            if (!rename[i]) { res->st = CE_ERROR; res->err = ERROR_NOT_ENOUGH_MEMORY; goto out; }   // sinon : le nom d'origine
         } else if (GetFileAttributesW(d) != INVALID_FILE_ATTRIBUTES) {
             DWORD da = GetFileAttributesW(d);
             conf[i] = (da & FILE_ATTRIBUTE_DIRECTORY) ? 2 : 1;
@@ -565,6 +566,7 @@ CeStatus copyeng_run(const CopyReq *r, CopyResult *res) {
                 if (make_dst(r, i, nm, dp) && !exists_w(dp, d) && nametab_take(&taken, dp)) break;
             }
             rename[i] = _wcsdup(nm);
+            if (!rename[i]) { res->st = CE_ERROR; res->err = ERROR_NOT_ENOUGH_MEMORY; goto out; }   // sinon : le nom d'origine
         }
         plan[i] = PLAN_COPY;
         // Deplacement sur le meme volume : un simple renommage.
@@ -599,6 +601,7 @@ CeStatus copyeng_run(const CopyReq *r, CopyResult *res) {
             if (make_dst(r, i, nm, dp) && !exists_w(dp, d) && nametab_take(&taken, dp)) break;
         }
         rename[i] = _wcsdup(nm);
+        if (!rename[i]) { res->st = CE_ERROR; res->err = ERROR_NOT_ENOUGH_MEMORY; goto out; }   // sinon : le nom d'origine
     }
 
     // 3) Releve des tailles (copies seulement : un renommage ne deplace aucun octet).
@@ -641,7 +644,7 @@ CeStatus copyeng_run(const CopyReq *r, CopyResult *res) {
         res->at = i;
         if (!ce_gate(pr)) { res->st = CE_CANCELED; goto out; }
         const wchar_t *src = r->src[i];
-        make_dst(r, i, rename[i] ? rename[i] : base_name(r, i), dp);
+        make_dst(r, i, rename[i] ? rename[i] : base_name(r, i), dp);   // rename[i] nul = pas de conflit
         int sl = ext_w(src, s, CE_CAP), dl = ext_w(dp, d, CE_CAP);
         set_cur(pr, src);
         int merge = act[i] == CE_ACT_REPLACE && isdir[i] && conf[i] == 2;

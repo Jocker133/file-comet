@@ -404,12 +404,14 @@ static void virt_write(VirtJob *j) {
         }
         if (v->stm) { v->stm->lpVtbl->Release(v->stm); v->stm = NULL; }
         free(v->mem); v->mem = NULL;
+        // Le chemin ecrit est GARDE : une annulation doit pouvoir le retirer. Sans trace, on le
+        // retire tout de suite -- un fichier qu'on ne pourrait plus defaire n'est pas livre.
+        if (ok && (v->out = _wcsdup(got)) == NULL) { DeleteFileW(got); ok = 0; }
         if (ok) {
             if (!j->written) {
                 const wchar_t *lf = wcsrchr(got, L'\\');
                 WideCharToMultiByte(CP_UTF8, 0, lf ? lf + 1 : got, -1, j->first, sizeof(j->first), NULL, NULL);
             }
-            v->out = _wcsdup(got);
             j->written++;
         } else if (!VIRT_STOP(j)) j->failed++;
     }
