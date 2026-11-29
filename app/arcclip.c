@@ -35,7 +35,7 @@
 #define FD_UNICODE 0x80000000
 #endif
 
-static CLIPFORMAT s_cf_fgd, s_cf_contents, s_cf_pref, s_cf_priv, s_cf_pasted;
+static CLIPFORMAT s_cf_fgd, s_cf_contents, s_cf_pref, s_cf_priv, s_cf_pasted, s_cf_performed;
 
 static void ac_formats(void) {
     if (s_cf_fgd) return;
@@ -44,6 +44,7 @@ static void ac_formats(void) {
     s_cf_pref     = (CLIPFORMAT)RegisterClipboardFormatW(L"Preferred DropEffect");
     s_cf_priv     = (CLIPFORMAT)RegisterClipboardFormatW(FOP_CF_ARCHIVE_ITEMS);
     s_cf_pasted   = (CLIPFORMAT)RegisterClipboardFormatW(L"Paste Succeeded");
+    s_cf_performed = (CLIPFORMAT)RegisterClipboardFormatW(L"Performed DropEffect");
 }
 
 // ============================== L'archive, partagee par les flux ==============================
@@ -658,7 +659,14 @@ static HRESULT STDMETHODCALLTYPE ao_SetData(IDataObject *self, FORMATETC *f, STG
     AcObj *o = AO(self);
     if (!f || !m) return E_POINTER;
     // La cible a colle un COUPER sans pouvoir deplacer (fichiers virtuels) : a nous de retirer.
-    if (f->cfFormat == s_cf_pasted && m->tymed == TYMED_HGLOBAL && o->cut && s_nmoves < 8) {
+    // Deux facons de le dire. "Paste Succeeded" = DEPLACER (suppression au collage). Mais
+    // l'Explorateur ne l'envoie pas pour des fichiers virtuels : il pose seulement "Performed
+    // DropEffect" = DEPLACER -- un deplacement NON optimise, fait par copie, dont la source doit
+    // retirer l'original (mesure : TargetCLSID, Performed et Logical Performed DropEffect, jamais
+    // Paste Succeeded). Seul un objet COUPE est concerne : un glisser a son propre objet, sans
+    // couper, et le premier des deux signaux remet o->cut a 0 -- jamais deux retraits.
+    if ((f->cfFormat == s_cf_pasted || f->cfFormat == s_cf_performed) &&
+        m->tymed == TYMED_HGLOBAL && o->cut && s_nmoves < 8) {
         DWORD *e = (DWORD *)GlobalLock(m->hGlobal);
         if (e && (*e & DROPEFFECT_MOVE) && o->paths.n) {
             AcMove *mv = &s_moves[s_nmoves];
@@ -666,6 +674,8 @@ static HRESULT STDMETHODCALLTYPE ao_SetData(IDataObject *self, FORMATETC *f, STG
             memset(mv, 0, sizeof(*mv));
             if (strlist_add_all(&mv->paths, (const char *const *)o->paths.v, o->paths.n)) {
                 s_nmoves++; o->cut = 0; g_dirty = 1;   // une seule fois par couper
+                LOG("arcclip : couper colle ailleurs (%d element(s)) -> retrait de l'archive", mv->paths.n);
+                if (g_hwnd) PostMessageW(g_hwnd, WM_APP, 0, 0);   // reveiller : arcclip_pump retire
             } else strlist_free(&mv->paths);
         }
         if (e) GlobalUnlock(m->hGlobal);
