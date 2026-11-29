@@ -549,14 +549,15 @@ void menu_action(int action) {
             // d'archive dans le presse-papier : c'est nous qui les extrayons (Couper = deplacer).
             {
                 char zp_[1024], zi_[1024];
-                char **cp = NULL;
-                int cmove = 0, cn = fileops_clipboard_get(g_hwnd, &cp, &cmove);
+                StrList cl;
+                int cmove = 0, cn = fileops_clipboard_get(g_hwnd, &cl, &cmove);
+                char **cp = cl.v;
                 int virt = 0;
                 for (int i = 0; i < cn && !virt; i++) virt = zipops_item(cp[i], zp_, sizeof(zp_), zi_, sizeof(zi_));
                 int into = cn > 0 && zipops_split(dst, zp_, sizeof(zp_), zi_, sizeof(zi_));
                 if (into)      zipops_add(dst, (const char *const *)cp, cn, cmove);
                 else if (virt) zipops_extract(dst, (const char *const *)cp, cn, cmove);
-                fileops_paths_free(cp, cn);
+                strlist_free(&cl);
                 if (into || virt) break;
             }
             // Fichiers VIRTUELS (copies dans une session Bureau a distance, RustDesk, une piece

@@ -477,8 +477,8 @@ typedef struct {
     volatile LONG refs;
     ArcSrc       *arc;          // l'archive des elements (une par lot)
     AcList        l;
-    char        **paths;        // chemins publies (format prive, suites d'un couper)
-    int           np, cut;
+    StrList       paths;        // chemins publies (format prive, suites d'un couper)
+    int           cut;
     AcStored     *st;           // formats poses par d'autres (image du fantome du glisser...)
     int           nst;
 } AcObj;
@@ -518,7 +518,7 @@ static HGLOBAL ao_descriptor(const AcObj *o) {
 // Format prive : la meme forme qu'un CF_HDROP (DROPFILES + chemins), relu par fileops_clipboard_get.
 static HGLOBAL ao_private(const AcObj *o) {
     size_t total = 1;
-    for (int i = 0; i < o->np; i++) total += (size_t)MultiByteToWideChar(CP_UTF8, 0, o->paths[i], -1, NULL, 0);
+    for (int i = 0; i < o->paths.n; i++) total += (size_t)MultiByteToWideChar(CP_UTF8, 0, o->paths.v[i], -1, NULL, 0);
     HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + total * sizeof(wchar_t));
     BYTE *p = h ? (BYTE *)GlobalLock(h) : NULL;
     if (!p) { if (h) GlobalFree(h); return NULL; }
@@ -527,7 +527,7 @@ static HGLOBAL ao_private(const AcObj *o) {
     df->fWide = TRUE;
     wchar_t *w = (wchar_t *)(p + sizeof(DROPFILES));
     size_t at = 0;
-    for (int i = 0; i < o->np; i++) at += (size_t)MultiByteToWideChar(CP_UTF8, 0, o->paths[i], -1, w + at, (int)(total - at));
+    for (int i = 0; i < o->paths.n; i++) at += (size_t)MultiByteToWideChar(CP_UTF8, 0, o->paths.v[i], -1, w + at, (int)(total - at));
     GlobalUnlock(h);
     return h;
 }
@@ -584,7 +584,7 @@ static ULONG STDMETHODCALLTYPE ao_Release(IDataObject *self) {
     if (r) return (ULONG)r;
     for (int i = 0; i < o->nst; i++) ReleaseStgMedium(&o->st[i].sm);
     free(o->st);
-    fileops_paths_free(o->paths, o->np);
+    strlist_free(&o->paths);
     ac_free(&o->l);
     arcsrc_unref(o->arc);
     free(o);
@@ -650,7 +650,7 @@ static HRESULT STDMETHODCALLTYPE ao_GetCanonicalFormatEtc(IDataObject *self, FOR
     return E_NOTIMPL;
 }
 
-typedef struct { char **paths; int n; } AcMove;
+typedef struct { StrList paths; } AcMove;   // originaux a retirer apres un couper colle
 static AcMove s_moves[8];
 static int    s_nmoves;
 
@@ -660,12 +660,13 @@ static HRESULT STDMETHODCALLTYPE ao_SetData(IDataObject *self, FORMATETC *f, STG
     // La cible a colle un COUPER sans pouvoir deplacer (fichiers virtuels) : a nous de retirer.
     if (f->cfFormat == s_cf_pasted && m->tymed == TYMED_HGLOBAL && o->cut && s_nmoves < 8) {
         DWORD *e = (DWORD *)GlobalLock(m->hGlobal);
-        if (e && (*e & DROPEFFECT_MOVE) && o->np) {
+        if (e && (*e & DROPEFFECT_MOVE) && o->paths.n) {
             AcMove *mv = &s_moves[s_nmoves];
-            mv->paths = (char **)calloc((size_t)o->np, sizeof(char *));
-            for (int i = 0; mv->paths && i < o->np; i++) if ((mv->paths[mv->n] = _strdup(o->paths[i])) != NULL) mv->n++;
-            if (mv->n) { s_nmoves++; o->cut = 0; g_dirty = 1; }   // une seule fois par couper
-            else free(mv->paths);
+            // Tout ou rien : sans la liste entiere, on ne retire rien (le couper devient une copie).
+            memset(mv, 0, sizeof(*mv));
+            if (strlist_add_all(&mv->paths, (const char *const *)o->paths.v, o->paths.n)) {
+                s_nmoves++; o->cut = 0; g_dirty = 1;   // une seule fois par couper
+            } else strlist_free(&mv->paths);
         }
         if (e) GlobalUnlock(m->hGlobal);
     }
@@ -736,8 +737,7 @@ static AcObj *ao_new(const char *const *paths, int n, int cut) {
     char zp[1024], in[1024];
     ZipArchive za;
     int zopen = 0, other = 0;
-    o->paths = (char **)calloc((size_t)n, sizeof(char *));
-    for (int i = 0; o->paths && i < n; i++) {
+    for (int i = 0; i < n; i++) {
         if (zipops_item(paths[i], zp, sizeof(zp), in, sizeof(in))) {
             // Un lot vient d'UNE archive (celle du premier element), comme partout ailleurs.
             if (!o->arc) { o->arc = arcsrc_new(zp); zopen = o->arc && zip_open(zp, &za); }
@@ -748,7 +748,7 @@ static AcObj *ao_new(const char *const *paths, int n, int cut) {
             if (MultiByteToWideChar(CP_UTF8, 0, ac_leaf(paths[i]), -1, rel, MAX_PATH) <= 0) { o->l.skipped++; continue; }
             ac_from_disk(&o->l, paths[i], rel, 0);
         }
-        if ((o->paths[o->np] = _strdup(paths[i])) != NULL) o->np++;
+        strlist_add(&o->paths, paths[i]);   // refuse : l'element n'est pas publie (rien ne sera retire)
     }
     if (zopen) zip_close(&za);
     if (other && o->arc) app_toast(tr(STR_ZIP_MULTI), other, ac_leaf(o->arc->zip));
@@ -778,10 +778,11 @@ void arcclip_pump(void) {
         AcMove mv = s_moves[--s_nmoves];
         char zp[1024], in[1024];
         int nv = 0, nd = 0;
-        char **v = (char **)calloc((size_t)mv.n, sizeof(char *)), **d = (char **)calloc((size_t)mv.n, sizeof(char *));
-        for (int i = 0; v && d && i < mv.n; i++) {
-            if (zipops_item(mv.paths[i], zp, sizeof(zp), in, sizeof(in))) v[nv++] = mv.paths[i];
-            else d[nd++] = mv.paths[i];
+        int mn = mv.paths.n;
+        char **v = (char **)calloc((size_t)mn, sizeof(char *)), **d = (char **)calloc((size_t)mn, sizeof(char *));
+        for (int i = 0; v && d && i < mn; i++) {
+            if (zipops_item(mv.paths.v[i], zp, sizeof(zp), in, sizeof(in))) v[nv++] = mv.paths.v[i];
+            else d[nd++] = mv.paths.v[i];
         }
         if (nv) zipops_delete((const char *const *)v, nv);   // annulable, comme tout retrait d'archive
         if (nd) {
@@ -791,7 +792,7 @@ void arcclip_pump(void) {
             fileops_delete((const char *const *)d, nd, g_hwnd, &c, NULL, 0);   // a la Corbeille
         }
         free(v); free(d);
-        fileops_paths_free(mv.paths, mv.n);
+        strlist_free(&mv.paths);
         // Un couper ne se colle qu'une fois : le presse-papier ne garde pas ce qui est parti.
         if (s_clip && OleIsCurrentClipboard(&s_clip->ido) == S_OK) OleSetClipboard(NULL);
     }

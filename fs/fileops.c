@@ -1670,33 +1670,14 @@ int fileops_busy(void) {
 
 // ============================== Archives zip ==============================
 
-int fileops_strs_add(FopStrs *s, const char *str) {
-    if (s->n == s->cap) {
-        int nc = s->cap ? s->cap * 2 : 8;
-        char **nv = (char **)realloc(s->v, sizeof(char *) * (size_t)nc);
-        if (!nv) return 0;
-        s->v = nv; s->cap = nc;
-    }
-    char *c = NULL;
-    if (str && !(c = _strdup(str))) return 0;
-    s->v[s->n++] = c;
-    return 1;
-}
-
-static void strs_free(FopStrs *s) {
-    for (int i = 0; i < s->n; i++) free(s->v[i]);
-    free(s->v);
-    memset(s, 0, sizeof(*s));
-}
-
 FopZip *fileops_zip_new(void) { return (FopZip *)calloc(1, sizeof(FopZip)); }
 
 void fileops_zip_free(FopZip *z) {
     if (!z) return;
-    strs_free(&z->add_src); strs_free(&z->add_dest); strs_free(&z->del);
-    strs_free(&z->ren_from); strs_free(&z->ren_to); strs_free(&z->move_src);
-    strs_free(&z->ex_src); strs_free(&z->ex_dest); strs_free(&z->ex_replace); strs_free(&z->ex_done);
-    strs_free(&z->x_from); strs_free(&z->x_to);
+    strlist_free(&z->add_src); strlist_free(&z->add_dest); strlist_free(&z->del);
+    strlist_free(&z->ren_from); strlist_free(&z->ren_to); strlist_free(&z->move_src);
+    strlist_free(&z->ex_src); strlist_free(&z->ex_dest); strlist_free(&z->ex_replace); strlist_free(&z->ex_done);
+    strlist_free(&z->x_from); strlist_free(&z->x_to);
     free(z);
 }
 
@@ -1822,12 +1803,12 @@ static int fop_zip_extract(FopZip *z, HWND owner) {
     SetFileAttributesW(ws, FILE_ATTRIBUTE_HIDDEN);
     // Dans le dossier de passage, chaque element porte son NUMERO : son vrai nom ne sert qu'a
     // l'arrivee, et deux elements de meme nom (venus de dossiers differents) ne s'y heurtent pas.
-    FopStrs outs;
+    StrList outs;
     memset(&outs, 0, sizeof(outs));
     for (int i = 0; i < n; i++) {
         char o[1200];
         snprintf(o, sizeof(o), "%s\\%d", stage, i);
-        fileops_strs_add(&outs, o);
+        strlist_add(&outs, o);
     }
     ZipExtract x;
     memset(&x, 0, sizeof(x));
@@ -1870,9 +1851,9 @@ static int fop_zip_extract(FopZip *z, HWND owner) {
             ok = 0;
             break;
         }
-        fileops_strs_add(&z->ex_done, fin);
+        strlist_add(&z->ex_done, fin);
     }
-    strs_free(&outs);
+    strlist_free(&outs);
     fop_tree_drop(stage);
     if (!ok) return 0;
     // DEPLACEMENT : les elements quittent l'archive, maintenant qu'ils sont sur le disque. Si
@@ -1999,8 +1980,8 @@ void fileops_zip_cleanup(int at_exit) {
     FindClose(fh);
 }
 
-int fileops_clipboard_get(HWND owner, char ***paths, int *move) {
-    *paths = NULL; *move = 0;
+int fileops_clipboard_get(HWND owner, StrList *out, int *move) {
+    memset(out, 0, sizeof(*out)); *move = 0;
     if (!OpenClipboard(owner)) return 0;
     HDROP drop = (HDROP)GetClipboardData(CF_HDROP);
     if (!drop) drop = (HDROP)GetClipboardData(RegisterClipboardFormatW(FOP_CF_ARCHIVE_ITEMS));
@@ -2011,25 +1992,14 @@ int fileops_clipboard_get(HWND owner, char ***paths, int *move) {
         DWORD *pe = (DWORD *)GlobalLock(he);
         if (pe) { *move = (*pe & FOP_DROPEFFECT_MOVE) != 0; GlobalUnlock(he); }
     }
-    char **v = (char **)calloc(n, sizeof(char *));
-    int k = 0;
-    for (UINT i = 0; v && i < n; i++) {
+    // Tout ou rien : coller une partie de ce qui a ete copie, sans le dire, serait pire que rien.
+    for (UINT i = 0; i < n; i++) {
         UINT len = DragQueryFileW(drop, i, NULL, 0);
         wchar_t *w = (wchar_t *)malloc((size_t)(len + 1) * sizeof(wchar_t));
-        if (!w) continue;
-        DragQueryFileW(drop, i, w, len + 1);
-        int need = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
-        char *u = need > 0 ? (char *)malloc((size_t)need) : NULL;
-        if (u) { WideCharToMultiByte(CP_UTF8, 0, w, -1, u, need, NULL, NULL); v[k++] = u; }
+        int ok = w && DragQueryFileW(drop, i, w, len + 1) && strlist_add_w(out, w);
         free(w);
+        if (!ok) { strlist_free(out); break; }
     }
     CloseClipboard();
-    *paths = v;
-    return k;
-}
-
-void fileops_paths_free(char **paths, int n) {
-    if (!paths) return;
-    for (int i = 0; i < n; i++) free(paths[i]);
-    free(paths);
+    return out->n;
 }

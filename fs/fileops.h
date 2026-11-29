@@ -2,6 +2,7 @@
 #define FILEOPS_H
 
 #define WIN32_LEAN_AND_MEAN
+#include "strlist.h"
 #include <windows.h>
 
 // Construit, a partir de `count` chemins UTF-8, le tampon "double-null" UTF-16
@@ -94,36 +95,36 @@ int fileops_busy(void);
 // hors du fil d'interface, resultat par FopDone (kind 9, FopDone.zip). L'appelant remplit un
 // FopZip alloue par fileops_zip_new ; la file en prend possession et le rend avec le resultat
 // (a liberer par fileops_zip_free).
-typedef struct { char **v; int n, cap; } FopStrs;
-int fileops_strs_add(FopStrs *s, const char *str);   // copie ; `str` NULL est garde tel quel
+// Les listes de chemins d'un FopZip sont des StrList (core/strlist.h) : strlist_add copie (NULL
+// garde tel quel), fileops_zip_free libere tout.
 
 typedef struct FopZip {
     char    zip[1024];          // archive visee
     int     create;             // 1 = nouvelle archive
     int     restore;            // 1 = annulation : remettre `backup` a la place de `zip`
-    FopStrs add_src, add_dest;  // ajouts : chemin disque (NULL = dossier vide) -> chemin interne
-    FopStrs del;                // chemins internes retires
-    FopStrs ren_from, ren_to;   // renommages internes
-    FopStrs move_src;           // "couper-coller" : originaux a envoyer a la Corbeille apres reussite
+    StrList add_src, add_dest;  // ajouts : chemin disque (NULL = dossier vide) -> chemin interne
+    StrList del;                // chemins internes retires
+    StrList ren_from, ren_to;   // renommages internes
+    StrList move_src;           // "couper-coller" : originaux a envoyer a la Corbeille apres reussite
     // D'ARCHIVE A ARCHIVE : elements de `xzip` (une autre archive, ou `zip` elle-meme) recopies
     // bruts sous les noms `x_to`. xmove = 1 (archive differente) : ils sont ensuite retires de
     // `xzip`, dont l'ancienne version est gardee dans `backup2`.
     char    xzip[1024];
-    FopStrs x_from, x_to;
+    StrList x_from, x_to;
     int     xmove;
     char    rename_dir[1024];   // apres reussite : ouvrir l'edition du nom `rename_name` dans ce
     char    rename_name[768];   //   dossier (nouveau dossier, archive tout juste creee)
     // EXTRACTION (extract = 1) : des elements de `zip` vers le disque. Un DEPLACEMENT les retire
     // ensuite de l'archive : ils sont alors aussi dans `del`, et `backup` garde l'ancienne version.
     int     extract;
-    FopStrs ex_src, ex_dest;    // chemin interne -> chemin disque d'arrivee (dossier commun)
-    FopStrs ex_replace;         // "Remplacer" : elements deja presents, envoyes a la Corbeille
+    StrList ex_src, ex_dest;    // chemin interne -> chemin disque d'arrivee (dossier commun)
+    StrList ex_replace;         // "Remplacer" : elements deja presents, envoyes a la Corbeille
                                 //   seulement une fois l'extraction reussie
     // Resultat
     char    backup[1024];       // ancienne version, gardee pour l'annulation ("" = aucune)
     int     err;                // ZW_* (fs/zipwrite.h)
     char    errpath[512];       // fichier en cause, s'il y en a un
-    FopStrs ex_done;            // extraction : chemins REELLEMENT poses (journal d'annulation)
+    StrList ex_done;            // extraction : chemins REELLEMENT poses (journal d'annulation)
     int     ex_skipped;         // extraction : entrees ecartees pour leur nom dangereux
     int     ex_binned;          // extraction : `ex_replace` est bien parti a la Corbeille
     int     ex_kept;            // deplacement : extrait (ou copie dans l'autre archive), mais
@@ -171,13 +172,12 @@ int fileops_clipboard_set(const char *const *paths, int count, int cut, HWND own
 // SUITE (le differer verrait ce que l'utilisateur aura copie entre-temps), l'operation part au
 // worker. 1 = accepte, 0 = rien a coller.
 int fileops_paste(const char *dest_dir, HWND owner, const FopCtx *ctx);
-// Lit les fichiers du presse-papier SANS rien coller : *paths = tableau de chemins UTF-8
-// (tout est a liberer par fileops_paths_free), *move = 1 pour un "couper". Renvoie le nombre.
+// Lit les fichiers du presse-papier SANS rien coller : `out` recoit les chemins UTF-8 (a liberer
+// par strlist_free), *move = 1 pour un "couper". Renvoie le nombre.
 // Des elements d'archive copies par nous (app/arcclip.c) se relisent aussi : leurs chemins
 // voyagent dans un format prive, de la meme forme qu'un CF_HDROP.
-int  fileops_clipboard_get(HWND owner, char ***paths, int *move);
+int  fileops_clipboard_get(HWND owner, StrList *out, int *move);
 #define FOP_CF_ARCHIVE_ITEMS L"FileComet Archive Items"
-void fileops_paths_free(char **paths, int n);
 
 // Ramene depuis la CORBEILLE les elements dont le chemin d'ORIGINE est donne. Le shell est
 // seul a savoir le faire : dans la corbeille, l'element porte un nom interne et son chemin

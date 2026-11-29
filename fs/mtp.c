@@ -789,8 +789,7 @@ typedef struct { wchar_t *id; char *rel; int is_dir; ULONGLONG size, mtime; } JI
 typedef struct MtpJob {
     int   kind;                      // 0 copie vers le PC, 1 ouverture (copie temporaire)
     char  dest[1024];
-    char **src;
-    int   n;
+    StrList src;                     // chemins des elements a copier (sur l'appareil)
     char  dev[128];
     char  label[400];
     volatile LONG cancel;
@@ -891,13 +890,13 @@ static DWORD WINAPI job_thread(LPVOID arg) {
     MtpJob *j = (MtpJob *)arg;
     int co = com_enter();
     DevRef d;
-    int have = dev_ref(j->src[0], &d, NULL);
+    int have = dev_ref(j->src.v[0], &d, NULL);
     // 1) Ce qu'il y a a copier, et combien (le total sert la barre d'avancement).
-    for (int i = 0; have && i < j->n && !j->cancel; i++) {
+    for (int i = 0; have && i < j->src.n && !j->cancel; i++) {
         wchar_t id[512];
         ObjInfo o;
         IPortableDeviceKeyCollection *keys = obj_keys();
-        int got = keys && resolve(&d, j->src[i], id, 512) && obj_info(&d, keys, id, &o);
+        int got = keys && resolve(&d, j->src.v[i], id, 512) && obj_info(&d, keys, id, &o);
         if (keys) IPortableDeviceKeyCollection_Release(keys);
         if (!got) { j->failed++; continue; }
         char top[600];
@@ -909,7 +908,7 @@ static DWORD WINAPI job_thread(LPVOID arg) {
             if (again) fileops_copy_name(top, (int)sizeof(top), o.name, k + 2);
         }
         job_push(j, id, top, &o);
-        if (o.is_dir) walk_dir(j, &d, id, j->src[i], top);
+        if (o.is_dir) walk_dir(j, &d, id, j->src.v[i], top);
     }
     // 2) La copie elle-meme : un dossier passe toujours avant son contenu (ordre du parcours).
     for (int i = 0; i < j->nit && !j->cancel; i++) {
@@ -930,7 +929,7 @@ static DWORD WINAPI job_thread(LPVOID arg) {
             LOG("mtp: copie echouee -- \"%s\"", x->rel);
         }
     }
-    if (!have) j->failed = j->n;
+    if (!have) j->failed = j->src.n;
     com_leave(co);
     InterlockedExchange(&j->finished, 1);
     if (s_hwnd) PostMessageW(s_hwnd, WM_APP, 0, 0);
@@ -938,8 +937,7 @@ static DWORD WINAPI job_thread(LPVOID arg) {
 }
 
 static void job_free(MtpJob *j) {
-    for (int i = 0; i < j->n; i++) free(j->src[i]);
-    free(j->src);
+    strlist_free(&j->src);
     for (int i = 0; i < j->nit; i++) { free(j->it[i].id); free(j->it[i].rel); }
     free(j->it);
     free(j);
@@ -951,12 +949,12 @@ static int job_start(int kind, const char *dest, const char *const *srcs, int n,
     if (!j) return 0;
     j->kind = kind;
     snprintf(j->dest, sizeof(j->dest), "%s", dest);
-    j->src = (char **)calloc((size_t)n, sizeof(char *));
-    for (int i = 0; j->src && i < n; i++)
-        if (mtp_is_path(srcs[i]) && (j->src[j->n] = _strdup(srcs[i])) != NULL) j->n++;
-    if (!j->n) { job_free(j); return 0; }
+    // Tout ou rien : une copie ne part pas avec une partie du lot en moins.
+    for (int i = 0; i < n; i++)
+        if (mtp_is_path(srcs[i]) && !strlist_add(&j->src, srcs[i])) { job_free(j); return 0; }
+    if (!j->src.n) { job_free(j); return 0; }
     {   // le nom de l'appareil, pour les messages
-        const char *nm = j->src[0] + MTP_PFX_LEN, *bs = strchr(nm, '\\');
+        const char *nm = j->src.v[0] + MTP_PFX_LEN, *bs = strchr(nm, '\\');
         size_t nl = bs ? (size_t)(bs - nm) : strlen(nm);
         if (nl >= sizeof(j->dev)) nl = sizeof(j->dev) - 1;
         memcpy(j->dev, nm, nl); j->dev[nl] = 0;
@@ -1116,24 +1114,20 @@ int mtp_preview_take(char *path, int cap) {
 // contenu d'avant. Ctrl+V dans un dossier du PC le copie depuis l'appareil -- tant que le
 // presse-papier du systeme n'a pas change depuis.
 
-static char **s_clip;
-static int    s_clip_n;
+static StrList s_clip;
 static DWORD  s_clip_seq;
 
 void mtp_clip_set(const char *const *paths, int n) {
-    for (int i = 0; i < s_clip_n; i++) free(s_clip[i]);
-    free(s_clip);
-    s_clip = NULL; s_clip_n = 0;
-    s_clip = (char **)calloc((size_t)(n > 0 ? n : 1), sizeof(char *));
-    for (int i = 0; s_clip && i < n; i++)
-        if (mtp_is_path(paths[i]) && (s_clip[s_clip_n] = _strdup(paths[i])) != NULL) s_clip_n++;
+    strlist_free(&s_clip);
+    for (int i = 0; i < n; i++)   // tout ou rien, comme une copie
+        if (mtp_is_path(paths[i]) && !strlist_add(&s_clip, paths[i])) { strlist_free(&s_clip); break; }
     if (OpenClipboard(s_hwnd)) { EmptyClipboard(); CloseClipboard(); }
     s_clip_seq = GetClipboardSequenceNumber();
 }
 
 int mtp_clip_paste(const char *dest_dir) {
-    if (!s_clip_n || GetClipboardSequenceNumber() != s_clip_seq) return 0;
-    return mtp_extract(dest_dir, (const char *const *)s_clip, s_clip_n, 0);
+    if (!s_clip.n || GetClipboardSequenceNumber() != s_clip_seq) return 0;
+    return mtp_extract(dest_dir, (const char *const *)s_clip.v, s_clip.n, 0);
 }
 
 // ============================== Fil UI ==============================

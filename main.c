@@ -993,8 +993,7 @@ static int  g_recents_collapsed = 0;   // section "Recents" repliee dans la side
 // La question se pose HORS frame. Une boite modale ouverte pendant l'emission pomperait des
 // messages, donc des frames, et l'arene serait recyclee sous les chemins qu'on tient -- exactement
 // le piege du glisser sortant. D'ou la copie hors arene, et le traitement en fin de boucle.
-static char **g_dp_paths = NULL;
-static int    g_dp_n = 0;
+static StrList g_dp_list;              // les chemins (copies hors arene)
 static int    g_dp_reason = 0;
 static int   *g_dp_sel = NULL;
 static int    g_dp_sel_n = 0;
@@ -1002,8 +1001,7 @@ static int    g_dp_pane = -1, g_dp_gen = 0;
 static char   g_dp_dir[1024] = "";
 
 static void delperm_clear(void) {
-    for (int i = 0; i < g_dp_n; i++) free(g_dp_paths[i]);
-    free(g_dp_paths); g_dp_paths = NULL; g_dp_n = 0;
+    strlist_free(&g_dp_list);
     free(g_dp_sel);   g_dp_sel = NULL;   g_dp_sel_n = 0;
 }
 
@@ -1011,14 +1009,10 @@ void delperm_request(const char *const *paths, int n, int reason,
                      const int *sel, int sel_n) {
     if (n <= 0 || !paths) return;
     delperm_clear();                       // une demande chasse l'autre : jamais deux en vol
-    g_dp_paths = (char **)calloc((size_t)n, sizeof(char *));
-    if (!g_dp_paths) return;
-    for (int i = 0; i < n; i++) {
-        if (!paths[i]) continue;
-        size_t len = strlen(paths[i]) + 1;
-        g_dp_paths[g_dp_n] = (char *)malloc(len);
-        if (g_dp_paths[g_dp_n]) { memcpy(g_dp_paths[g_dp_n], paths[i], len); g_dp_n++; }
-    }
+    // Tout ou rien : un effacement sans retour ne porte jamais sur une liste a laquelle il
+    // manquerait des chemins -- ni sur une selection (`sel`) decalee par un trou.
+    for (int i = 0; i < n; i++)
+        if (paths[i] && !strlist_add(&g_dp_list, paths[i])) { delperm_clear(); return; }
     if (sel && sel_n > 0) {
         g_dp_sel = (int *)malloc(sizeof(int) * (size_t)sel_n);
         if (g_dp_sel) { memcpy(g_dp_sel, sel, sizeof(int) * (size_t)sel_n); g_dp_sel_n = sel_n; }
@@ -1031,14 +1025,15 @@ void delperm_request(const char *const *paths, int n, int reason,
 
 // Pose la question et, si oui, soumet. Appelee depuis la boucle, JAMAIS pendant une frame.
 static void delperm_flush(HWND hwnd) {
-    if (g_dp_n <= 0) return;
+    if (g_dp_list.n <= 0) return;
     // On prend la liste et on la vide TOUT DE SUITE : la boite pompe, une frame peut passer, et
     // une demande qui survivrait a sa propre question se reposerait indefiniment.
-    char **paths = g_dp_paths; int n = g_dp_n;
+    StrList pl = strlist_take(&g_dp_list);
+    char **paths = pl.v; int n = pl.n;
     int   *sel   = g_dp_sel;   int sel_n = g_dp_sel_n;
     int reason = g_dp_reason, pane = g_dp_pane, gen = g_dp_gen;
     char dir[1024]; snprintf(dir, sizeof(dir), "%s", g_dp_dir);
-    g_dp_paths = NULL; g_dp_n = 0; g_dp_sel = NULL; g_dp_sel_n = 0;
+    g_dp_sel = NULL; g_dp_sel_n = 0;
 
     wchar_t msg[1024], title[128];
     char body[512];
@@ -1066,8 +1061,7 @@ static void delperm_flush(HWND hwnd) {
         snprintf(c.dir, sizeof(c.dir), "%s", dir);
         fileops_delete_permanent((const char *const *)paths, n, hwnd, &c, sel, sel_n);
     }
-    for (int i = 0; i < n; i++) free(paths[i]);
-    free(paths); free(sel);
+    strlist_free(&pl); free(sel);
     g_dirty = 1;
 }
 
@@ -1781,24 +1775,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     if (fn > 0) {
                         // Copies STABLES : collect_selected_paths alloue dans l'ARENE DE FRAME,
                         // recyclee a chaque rendu -- or DoDragDrop pompe des messages (rendus).
-                        char **stable = (char **)calloc((size_t)fn, sizeof(char *));
-                        int sn = 0;
-                        if (stable) {
-                            for (int i = 0; i < fn; i++) {
-                                size_t l = strlen(fp[i]) + 1;
-                                stable[sn] = (char *)malloc(l);
-                                if (!stable[sn]) break;
-                                memcpy(stable[sn], fp[i], l);
-                                sn++;
-                            }
-                            if (sn > 0) {
-                                g_activate_pending = 0;   // un glissement : la fenetre reste ou elle est
-                                dragdrop_begin((const char *const *)stable, sn, hwnd);   // BLOQUE jusqu'au lacher
-                                g_refresh_pending = 1;   // un deplacement a pu vider la vue source
-                            }
-                            for (int i = 0; i < sn; i++) free(stable[i]);
-                            free(stable);
+                        StrList stable = {0};
+                        // Tout ou rien : glisser une selection amputee serait pire que ne rien glisser.
+                        if (strlist_add_all(&stable, fp, fn)) {
+                            g_activate_pending = 0;   // un glissement : la fenetre reste ou elle est
+                            dragdrop_begin((const char *const *)stable.v, stable.n, hwnd);   // BLOQUE jusqu'au lacher
+                            g_refresh_pending = 1;   // un deplacement a pu vider la vue source
                         }
+                        strlist_free(&stable);
                         g_dirty = 1;
                         if (g_ready) render_frame(hwnd);
                         return 0;
@@ -1813,24 +1797,14 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                     const char **fp = NULL;
                     int fn = collect_selected_paths(&fp);
                     if (fn > 0) {
-                        char **stable = (char **)calloc((size_t)fn, sizeof(char *));   // copies hors arene (DoDragDrop pompe)
-                        int sn = 0;
-                        if (stable) {
-                            for (int i = 0; i < fn; i++) {
-                                size_t l = strlen(fp[i]) + 1;
-                                stable[sn] = (char *)malloc(l);
-                                if (!stable[sn]) break;
-                                memcpy(stable[sn], fp[i], l);
-                                sn++;
-                            }
-                            if (sn > 0) {
-                                g_activate_pending = 0;   // idem : un glissement n'active pas
-                                dragdrop_begin_right((const char *const *)stable, sn, hwnd);   // BLOQUE jusqu'au lacher
-                                g_refresh_pending = 1;
-                            }
-                            for (int i = 0; i < sn; i++) free(stable[i]);
-                            free(stable);
+                        StrList stable = {0};   // copies hors arene (DoDragDrop pompe)
+                        // Tout ou rien : glisser une selection amputee serait pire que ne rien glisser.
+                        if (strlist_add_all(&stable, fp, fn)) {
+                            g_activate_pending = 0;   // idem : un glissement n'active pas
+                            dragdrop_begin_right((const char *const *)stable.v, stable.n, hwnd);   // BLOQUE jusqu'au lacher
+                            g_refresh_pending = 1;
                         }
+                        strlist_free(&stable);
                         g_dirty = 1;
                         if (g_ready) render_frame(hwnd);
                         return 0;

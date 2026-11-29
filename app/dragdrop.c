@@ -91,8 +91,7 @@ static void dd_wheel_hook_set(int on) {
 }
 
 // --- Drop par BOUTON DROIT : l'operation attend le choix du user (menu dans main.c) ---
-static char **g_rdrop_paths = NULL;   // chemins UTF-8 (malloc), possession ici
-static int    g_rdrop_n = 0;
+static StrList g_rdrop;               // chemins UTF-8, possession ici
 static char   g_rdrop_dest[1024] = "";
 int   g_rdrop_pending = 0;
 float g_rdrop_x = 0.0f, g_rdrop_y = 0.0f;
@@ -103,11 +102,11 @@ int   g_rdrop_move_default = 0;
 void dnd_rdrop_finish(int action) {
     // DETACHER d'abord : fileops_copy_move bloque (dialogues shell) et pompe des rendus
     // re-entrants -- ils doivent voir pending=0 (menu ferme, pas de re-execution possible).
-    char **paths = g_rdrop_paths;
-    int    n     = g_rdrop_n;
-    char   dest[1024];
+    StrList pl   = strlist_take(&g_rdrop);
+    char  **paths = pl.v;
+    int     n     = pl.n;
+    char    dest[1024];
     snprintf(dest, sizeof(dest), "%s", g_rdrop_dest);
-    g_rdrop_paths = NULL; g_rdrop_n = 0;
     g_rdrop_pending = 0; g_rdrop_dest[0] = 0;
 
     if (action > 0 && n > 0 && dest[0] && (zipops_add(dest, (const char *const *)paths, n, action == 2) ||
@@ -137,8 +136,7 @@ void dnd_rdrop_finish(int action) {
             dnd_after_drop(dest);
         }
     }
-    for (int i = 0; i < n; i++) free(paths[i]);
-    free(paths);
+    strlist_free(&pl);
 }
 
 // --- Utilitaires ---
@@ -601,7 +599,7 @@ void dragdrop_pump(void) {
         } else if (j->zipdest[0]) {
             // Depot dans une ARCHIVE : ce qui est ecrit (au premier niveau du dossier temporaire)
             // y entre par le chemin ordinaire, carte de conflit comprise.
-            FopStrs got;
+            StrList got;
             memset(&got, 0, sizeof(got));
             wchar_t pat[1100];
             _snwprintf_s(pat, 1100, _TRUNCATE, L"%ls\\*", j->wdest);
@@ -613,14 +611,13 @@ void dragdrop_pump(void) {
                     char n8[800], full[1200];
                     if (WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, n8, sizeof(n8), NULL, NULL) <= 0) continue;
                     snprintf(full, sizeof(full), "%s\\%s", j->dest, n8);
-                    fileops_strs_add(&got, full);
+                    strlist_add(&got, full);
                 } while (FindNextFileW(fh, &fd));
                 FindClose(fh);
             }
             if (got.n) zipops_add_staged(j->zipdest, (const char *const *)got.v, got.n, j->dest);
             else fileops_tree_drop(j->dest);
-            for (int k = 0; k < got.n; k++) free(got.v[k]);
-            free(got.v);
+            strlist_free(&got);
             if (j->failed + j->refused > 0) app_toast(trn(STR_DROP_FAILED, j->failed + j->refused), j->failed + j->refused);
         } else if (j->failed + j->refused > 0) app_toast(trn(STR_DROP_FAILED, j->failed + j->refused), j->failed + j->refused);
         else if (j->ms >= 1000) {
@@ -812,16 +809,16 @@ static HRESULT STDMETHODCALLTYPE dt_Drop(IDropTarget *self, IDataObject *dobj, D
         if (dt->right_drag) {
             // Bouton droit : meme menu "Copier ici / Deplacer ici" que pour des fichiers.
             dnd_rdrop_finish(0);
-            char **cp = (char **)calloc((size_t)g_src_n, sizeof(char *));
-            int k = 0;
-            for (int i = 0; cp && i < g_src_n; i++) if ((cp[k] = _strdup(g_src_paths[i])) != NULL) k++;
-            if (k) {
-                g_rdrop_paths = cp; g_rdrop_n = k;
+            StrList cp = {0};
+            for (int i = 0; i < g_src_n; i++) strlist_add(&cp, g_src_paths[i]);
+            if (cp.n) {
+                g_rdrop = strlist_take(&cp);
                 snprintf(g_rdrop_dest, sizeof(g_rdrop_dest), "%s", dest);
                 g_rdrop_x = g_dnd_px; g_rdrop_y = g_dnd_py;
                 g_rdrop_move_default = move;
                 g_rdrop_pending = 1;
-            } else free(cp);
+            }
+            strlist_free(&cp);   // ce qui n'a pas ete transmis
             dnd_drag_end(1);
             dnd_repaint();
             return S_OK;
@@ -871,20 +868,16 @@ static HRESULT STDMETHODCALLTYPE dt_Drop(IDropTarget *self, IDataObject *dobj, D
     }
     UINT n = DragQueryFileW(hd, 0xFFFFFFFF, NULL, 0);
     if (n > 0) {
-        // Chemins UTF-8 (tableau + buffers), passes a fileops_copy_move.
-        char **paths = (char **)calloc(n, sizeof(char *));
-        UINT ok = 0;
-        if (paths) {
+        // Chemins UTF-8, passes a fileops_copy_move.
+        StrList pl = {0};
+        {
             for (UINT i = 0; i < n; i++) {
                 wchar_t w[1024];
                 if (!DragQueryFileW(hd, i, w, 1024)) continue;
-                int need = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
-                if (need <= 0) continue;
-                paths[ok] = (char *)malloc((size_t)need);
-                if (!paths[ok]) break;
-                WideCharToMultiByte(CP_UTF8, 0, w, -1, paths[ok], need, NULL, NULL);
-                ok++;
+                if (!strlist_add_w(&pl, w)) break;
             }
+            char **paths = pl.v;
+            UINT   ok    = (UINT)pl.n;
             if (ok > 0) {
                 if (col_path_id(dest) >= 0 || strcmp(dest, "::col:new") == 0) {
                     // COLLECTION : on range, quel que soit le bouton. Pas de menu "copier /
@@ -901,13 +894,13 @@ static HRESULT STDMETHODCALLTYPE dt_Drop(IDropTarget *self, IDataObject *dobj, D
                     // BOUTON DROIT : on DIFFERE -- main.c affiche "Copier ici / Deplacer ici /
                     // Annuler" au point du lacher et rappelle dnd_rdrop_finish avec le choix.
                     dnd_rdrop_finish(0);                    // purge une eventuelle attente
-                    g_rdrop_paths = paths; g_rdrop_n = (int)ok;
+                    g_rdrop = strlist_take(&pl);
                     snprintf(g_rdrop_dest, sizeof(g_rdrop_dest), "%s", dest);
                     g_rdrop_x = g_dnd_px; g_rdrop_y = g_dnd_py;
                     g_rdrop_move_default = (*eff == DROPEFFECT_MOVE);
                     g_rdrop_pending = 1;
                     *eff = DROPEFFECT_COPY;   // jamais MOVE ici : la source ne doit rien supprimer
-                    paths = NULL;             // possession transferee a l'attente
+                    // (possession transferee a l'attente : pl est vide)
                 } else if (zipops_add(dest, (const char *const *)paths, (int)ok, *eff == DROPEFFECT_MOVE)) {
                     // ARCHIVE : c'est nous qui ecrivons. On annonce COPIER a la source meme pour un
                     // deplacement : sinon elle supprimerait les originaux tout de suite, avant que
@@ -921,10 +914,7 @@ static HRESULT STDMETHODCALLTYPE dt_Drop(IDropTarget *self, IDataObject *dobj, D
                                       *eff == DROPEFFECT_MOVE, dt->hwnd, &c);
                 }
             }
-            if (paths) {
-                for (UINT i = 0; i < ok; i++) free(paths[i]);
-                free(paths);
-            }
+            strlist_free(&pl);
         }
     }
     ReleaseStgMedium(&med);

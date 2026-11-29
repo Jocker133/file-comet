@@ -43,6 +43,12 @@ threads, archive buffers, copy plans...) lives on the heap. Two cases:
   `xmalloc` / `xcalloc` / `xrealloc` / `xstrdup` (ui/arena.c), which never return NULL: a
   refused allocation writes a crash report and ends the process, instead of a NULL dereference
   somewhere later.
+- **A list of strings born and freed together** (paths of a batch, dropped files, clipboard
+  content): `StrList` (core/strlist.c) — strings bump-allocated in heap blocks, one
+  `strlist_free`, no per-string `_strdup` or free loop. An add refused returns 0 (the operation
+  can give up); `strlist_add_all` adds a whole batch or nothing, for lists that only make sense
+  whole (a selection to delete, drag or cut). Not an `Arena`: those stop the process on failure
+  and have a fixed reservation, while a user selection has no predictable size.
 An untested plain allocation is a bug either way. Audit of 2026-11-28: 476 plain allocations,
 all tested or handled but three (copy engine conflict names, device path lists, virtual-file
 drop bookkeeping), fixed. `realloc` is always assigned to a temporary first.
@@ -486,6 +492,12 @@ near `now_ms()`.
   `%APPDATA%\FileComet`), no longer in the process's current directory, which depended on how
   the app was launched. Wide paths throughout; the old size cache is read once if the new one is
   missing.
+- **StrList (2026-11-28)** — `core/strlist.c` replaces `FopStrs` (archive operation lists) and
+  the hand-made `char **` path lists: drag and drop (pending right-drop, Explorer drop), outgoing
+  drags, the deferred permanent delete, device (MTP) copies and clipboard, clipboard reading
+  (`fileops_clipboard_get`, `fileops_paths_free` removed), archive items cut to other apps.
+  Batches that must be whole (delete, drag, cut, device copy) are now all-or-nothing: a refused
+  allocation used to drop one path silently.
 
 ## What stays in `main.c`, and why
 

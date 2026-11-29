@@ -29,6 +29,7 @@
 #include "pool.h"
 #include "animframes.h"
 #include "json.h"
+#include "strlist.h"
 #include "tgadec.h"
 #include <stdint.h>
 #include <stdlib.h>    // atoi
@@ -2083,6 +2084,59 @@ static size_t tga_hdr(unsigned char *b, int type, int w, int h, int bpp, int des
 static int tga_px(const unsigned char *o, int w, int x, int y, int b, int g, int r, int a) {
     const unsigned char *p = o + ((size_t)y * w + x) * 4;
     return p[0] == b && p[1] == g && p[2] == r && p[3] == a;
+}
+
+// --- StrList : liste de chaines a liberation groupee (core/strlist.c) ---
+static void test_strlist(void) {
+    StrList l = {0};
+    CHECK(strlist_add(&l, "C:\\un"));
+    CHECK(strlist_add(&l, NULL));                    // NULL garde tel quel
+    CHECK(strlist_add(&l, ""));
+    CHECK(strlist_add_n(&l, "abcdef", 3));
+    CHECK_EQ(l.n, 4);
+    CHECK_STR(l.v[0], "C:\\un");
+    CHECK(l.v[1] == NULL);
+    CHECK_STR(l.v[2], "");
+    CHECK_STR(l.v[3], "abc");
+    // UTF-16 -> UTF-8 : accent, caractere hors BMP (paire), moitie de paire isolee -> U+FFFD.
+    const wchar_t w1[] = { L'\x00E9', L't', L'\x00E9', 0 };
+    const wchar_t w2[] = { 0xD83D, 0xDE00, L'!', 0 };
+    const wchar_t w3[] = { L'a', 0xD800, L'b', 0 };
+    CHECK(strlist_add_w(&l, w1));
+    CHECK(strlist_add_w(&l, w2));
+    CHECK(strlist_add_w(&l, w3));
+    CHECK_STR(l.v[4], "\xC3\xA9t\xC3\xA9");
+    CHECK_STR(l.v[5], "\xF0\x9F\x98\x80!");
+    CHECK_STR(l.v[6], "a\xEF\xBF\xBD" "b");
+    // Une chaine plus longue qu'un bloc, puis des milliers de petites : rien ne se recouvre.
+    static char big[40000];
+    memset(big, 'x', sizeof(big) - 1); big[sizeof(big) - 1] = 0;
+    CHECK(strlist_add(&l, big));
+    char tmp[32];
+    int added = 1;
+    for (int i = 0; i < 5000; i++) { snprintf(tmp, sizeof(tmp), "chemin-%d", i); added &= strlist_add(&l, tmp); }
+    CHECK(added);
+    CHECK_EQ(l.n, 7 + 1 + 5000);
+    CHECK(strlen(l.v[7]) == sizeof(big) - 1 && l.v[7][0] == 'x');
+    int bad = 0;
+    for (int i = 0; i < 5000; i++) { snprintf(tmp, sizeof(tmp), "chemin-%d", i); if (strcmp(l.v[8 + i], tmp) != 0) bad++; }
+    CHECK_EQ(bad, 0);
+    CHECK_STR(l.v[0], "C:\\un");                     // les premieres n'ont pas bouge
+    // Transmission : la possession passe, la source est vide.
+    StrList m = strlist_take(&l);
+    CHECK_EQ(l.n, 0); CHECK(l.v == NULL && l.blk == NULL);
+    CHECK_EQ(m.n, 5008);
+    strlist_free(&m);
+    CHECK_EQ(m.n, 0); CHECK(m.v == NULL && m.blk == NULL);
+    // Reutilisable apres liberation.
+    CHECK(strlist_add(&m, "encore"));
+    CHECK_STR(m.v[0], "encore");
+    // Un lot entier.
+    const char *lot[3] = { "a", NULL, "c" };
+    CHECK(strlist_add_all(&m, lot, 3));
+    CHECK_EQ(m.n, 4);
+    CHECK_STR(m.v[1], "a"); CHECK(m.v[2] == NULL); CHECK_STR(m.v[3], "c");
+    strlist_free(&m);
 }
 
 static void test_tga_decode(void) {
@@ -5678,6 +5732,7 @@ int main(int argc, char **argv) {
 
     RUN_TEST(test_json_bom);
     RUN_TEST(test_tga_decode);
+    RUN_TEST(test_strlist);
     RUN_TEST(test_viewsite);
     RUN_TEST(test_ctxlayout);
     RUN_TEST(test_i18n_basic);
