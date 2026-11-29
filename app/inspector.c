@@ -1974,7 +1974,7 @@ static int draw_selection_summary(const Theme *th, float ax, float ay, float aw,
 // font_emit_icon_sized ne sait que REDUIRE un glyphe, jamais l'agrandir, donc un caractere
 // plafonne a la taille de la police -- et a cette taille ces deux-la etaient illisibles. L'etat
 // ensuite : un fond bleu qui reste allume ne dit pas CE QUE fait le bouton. Un symbole BARRE,
-// si. Le trace maison donne les deux, et le projet le fait deja ailleurs (cadenas, marque-page).
+// si. Le trace maison donne les deux, et le projet le fait deja ailleurs (marque-page).
 //
 // `r` = demi-etendue du symbole. `on` = fonction active ; sinon on la barre.
 static void toggle_glyph(float cx, float cy, float r, int kind, int on, Color c,

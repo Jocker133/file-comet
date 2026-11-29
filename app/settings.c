@@ -18,7 +18,7 @@
 #include "i18n.h"
 #include "sizes.h"
 #include "bookmarks.h"
-#include "folderview.h"   // dossiers verrouilles (reglages de vue figes)
+#include "folderview.h"   // vue retenue par dossier
 #include "labelcolor.h"   // couleurs de reperage posees sur des elements
 #include "collections.h"  // ensembles nommes d'elements ranges par l'utilisateur
 #include "itemorder.h"    // ordre manuel des dossiers ranges a la main
@@ -621,7 +621,7 @@ void settings_load(void) {
             g_root = load_node_json(json_obj_get(g_sroot, "layout"));
 
         // Marque-pages (liste vide au demarrage -> bookmark_toggle ajoute).
-        // Dossiers verrouilles. Relus AVANT que le premier scan ne s'applique, sans quoi un
+        // Vues retenues par dossier. Relues AVANT que le premier scan ne s'applique, sans quoi un
         // onglet restaure atterrirait avec les reglages courants au lieu des siens.
         JsonValue *lv = json_obj_get(g_sroot, "lockedviews");
         for (int i = 0, c = json_arr_count(lv); i < c; i++) {
@@ -661,7 +661,7 @@ void settings_load(void) {
             }
         }
 
-        // Ordres manuels. Relus AVANT le premier scan, comme les dossiers verrouilles : un onglet
+        // Ordres manuels. Relus AVANT le premier scan, comme les vues retenues : un onglet
         // restaure doit s'afficher range du premier coup, pas se reordonner sous les yeux.
         JsonValue *io = json_obj_get(g_sroot, "itemorders");
         for (int i = 0, c = json_arr_count(io); i < c; i++) {
@@ -913,8 +913,8 @@ int settings_save_json(HWND hwnd) {
         json_w_obj_end(&w);
     }
 
-    // Dossiers VERROUILLES : leurs reglages de vue figes. Un par dossier, en entier -- la
-    // demande est que l'etat d'un dossier verrouille soit parfaitement retrouve au redemarrage.
+    // Vue retenue de chaque dossier (cle "lockedviews" : nom historique, garde pour relire les
+    // fichiers existants). Un par dossier, en entier : l'etat doit etre retrouve tel quel.
     json_w_key(&w, "lockedviews");
     json_w_arr_begin(&w);
     for (int i = 0; i < g_fv_n; i++) {
@@ -987,10 +987,9 @@ int settings_save_json(HWND hwnd) {
     }
     json_w_arr_end(&w);
 
-    // Ordre manuel des dossiers ranges a la main. Persiste pour TOUT dossier qui en a un, sans
-    // demander le cadenas : ces entrees n'existent que parce que l'utilisateur a deplace quelque
-    // chose, et un arrangement perdu au redemarrage serait un travail perdu. (Le cadenas, lui,
-    // continue de gouverner les REGLAGES de vue, qui sont des preferences, pas du contenu.)
+    // Ordre manuel des dossiers ranges a la main. Persiste pour TOUT dossier qui en a un : ces
+    // entrees n'existent que parce que l'utilisateur a deplace quelque chose, et un arrangement
+    // perdu au redemarrage serait un travail perdu.
     json_w_key(&w, "itemorders");
     json_w_arr_begin(&w);
     for (int i = 0; i < itemorder_dirs(); i++) {

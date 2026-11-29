@@ -94,8 +94,7 @@ typedef struct Pane {
     // si. "" = rien a reposer.
     char     focus_after[1024];
     int      is_thispc;           // 1 = vue virtuelle "Ce PC" (liste des lecteurs)
-    // (plus de champ `locked` : le verrou est une propriete du DOSSIER, pas du panneau --
-    //  voir app/folderview.h. Un panneau est verrouille ssi son dossier a une entree la-bas.)
+    // (la vue retenue est une propriete du DOSSIER, pas du panneau -- voir app/folderview.h)
     char     crumb[1024];         // fil d'Ariane PERSISTANT : chemin le plus profond affiche (,
                                   // remonter grise les segments au lieu de les retirer)
     char     crumb_dead[1024];    // segment du trail dont on sait qu'il a DISPARU. La coupe est
@@ -225,7 +224,7 @@ extern float g_dpi_scale;
 // la TETE du panneau ; sa liste commence dessous. Celle du panneau du coin haut-gauche s'etend
 // au-dessus de la barre laterale : barre laterale et liste demarrent ainsi au meme niveau.
 extern int g_web_ui;
-#define PANE_TB_H   ((g_web_ui ? 50.0f : 36.0f) * g_dpi_scale)
+#define PANE_TB_H   ((g_web_ui ? 50.0f : 42.0f) * g_dpi_scale)
 #define LEAF_HEAD_H (LEAF_TAB_H + PANE_TB_H)
 #define MAX_NODES (2 * MAX_TABS)    // un arbre a N feuilles a 2N-1 noeuds
 typedef enum { NODE_LEAF, NODE_SPLIT } NodeKind;

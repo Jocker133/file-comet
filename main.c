@@ -28,7 +28,7 @@
 #include "i18n.h"
 #include "shellmenu.h"
 #include "bookmarks.h"
-#include "folderview.h" // reglages de vue figes par dossier (le cadenas)
+#include "folderview.h" // memoire de la vue par dossier
 #include "labelcolor.h"
 #include "collections.h"   // ensembles nommes d'elements ranges par l'utilisateur
 #include "startmenu.h"     // raccourci du menu Demarrer + Win+R
@@ -699,16 +699,6 @@ static void dnd_reg_view(Pane *pane, float x, float y, float w, float h) {
 }
 static int   g_hampop_open = 0; // popup du hamburger (menu d'application) ouvert ?
 
-// ============================ Popup du CADENAS ============================================
-// Le cadenas ne bascule plus : il ouvre ce choix. Verrouiller n'est pas un oui/non -- figer les
-// reglages d'UN dossier et les figer pour toute une arborescence sont deux gestes differents,
-// et un bouton a deux etats ne pouvait en exprimer qu'un. Les trois premieres lignes sont donc
-// exclusives (la portee), la derniere est une ACTION, d'ou son allure de bouton.
-//
-// C'est aussi ce qui retire le message fugitif d'autrefois : l'etat se lit dans le popup, il
-// n'a plus besoin d'etre annonce.
-enum { LKP_NONE = 0, LKP_FOLDER, LKP_TREE, LKP_DEFAULT, LKP_CLEARDEF, LKP_ROWS };
-
 // Panneau d'HISTORIQUE, ouvert par la ligne de derniere action. Le journal existait deja et ne
 // se montrait a personne ; ce panneau est sa fenetre. Il ne s'invente aucun pouvoir : seule la
 // plus recente peut etre annulee, comme Ctrl+Z. Les autres menent a leur dossier, ce dont on a
@@ -775,21 +765,6 @@ static void colname_commit(void) {
     if (g_colname_buf[0]) { col_set_name(g_colname_id, g_colname_buf); settings_mark_dirty(); }
     g_colname_id = -1;
     g_dirty = 1;
-}
-
-static int   g_lockpop_open = 0;
-// Derniere ligne DESIGNEE, qui n'est pas la derniere ligne survolee : le curseur qui ressort du
-// popup ne desdesigne rien. Sinon la barre revenait a la ligne courante des qu'on effleurait le
-// bord, et le menu clignotait entre deux etats pendant qu'on visait.
-static int   g_lockpop_hov  = -1;
-static float g_lockpop_x, g_lockpop_y, g_lockpop_w, g_lockpop_h;
-// Rectangle du bouton cadenas, releve au dessin : le popup s'y accroche, et un clic dessus ne
-// doit pas compter comme un clic "dehors" -- le bouton le referme deja lui-meme.
-static float g_lockbtn_x, g_lockbtn_y, g_lockbtn_w, g_lockbtn_h;
-
-static int mouse_over_lockpop(void) {
-    return g_lockpop_open && g_mouse_x >= g_lockpop_x && g_mouse_x < g_lockpop_x + g_lockpop_w &&
-           g_mouse_y >= g_lockpop_y && g_mouse_y < g_lockpop_y + g_lockpop_h;
 }
 
 // Popup SELECTEUR D'ONGLET (4e bouton) : etat + dessin extraits dans app/tabsw.c (voir tabsw.h,
@@ -3832,11 +3807,10 @@ static const char *display_name(const FileEntry *e, char *buf, int cap) {
     return buf;
 }
 
-// --- Cadenas : reglages de vue figes par dossier --------------------------------------------
-// Le verrou appartient au DOSSIER (cf. app/folderview.h) : un panneau est verrouille ssi son
-// dossier a une entree. Quitter le dossier puis y revenir retrouve donc l'etat, et deux panneaux
-// ouverts sur le meme dossier s'accordent sans avoir a se parler.
-static int pane_locked(const Pane *p) { return folderview_effective(p->dir) >= 0; }
+// --- Memoire de la vue par dossier ----------------------------------------------------------
+// La vue appartient au DOSSIER (cf. app/folderview.h) : quitter un dossier puis y revenir
+// retrouve son tri, son affichage et sa taille, et deux panneaux ouverts sur le meme dossier
+// s'accordent sans avoir a se parler. Rien a demander : changer la vue d'un dossier suffit.
 
 // Etat de vue COURANT d'un panneau, sous la forme rangee dans le store.
 static void fv_from_pane(const Pane *p, FolderView *v) {
@@ -3869,11 +3843,16 @@ static int fv_same(const FolderView *a, const FolderView *b) {
            a->treemap == b->treemap && a->miller == b->miller;
 }
 
-// Un dossier verrouille garde ce qu'on lui fait. Plutot que de brancher chaque endroit qui
-// change un reglage -- clic sur un titre de colonne, popup de taille, bouton d'ordre,
-// chronologie, treemap --, on RECONCILIE une fois par frame : si l'etat affiche differe de
-// l'etat range, c'est le range qui suit. Un seul point, et aucun reglage a venir ne pourra
-// oublier de s'y brancher.
+// Etat de vue de chaque panneau a l'ARRIVEE dans son dossier (path = ce dossier). La memoire ne
+// retient que ce qu'on CHANGE ensuite : un dossier traverse sans y toucher ne laisse rien, et
+// continue de suivre la vue du panneau (ou la vue par defaut).
+static FolderView g_fv_arrived[MAX_TABS];
+
+// Un dossier garde ce qu'on lui fait. Plutot que de brancher chaque endroit qui change un
+// reglage -- clic sur un titre de colonne, popup de taille, bouton d'ordre, chronologie,
+// treemap --, on RECONCILIE une fois par frame : si l'etat affiche differe de l'etat range (ou,
+// faute d'entree, de l'etat a l'arrivee), c'est le range qui suit. Un seul point, et aucun
+// reglage a venir ne pourra oublier de s'y brancher.
 static void folderview_reconcile(void) {
     for (int i = 0; i < MAX_TABS; i++) {
         if (!g_tab_used[i]) continue;
@@ -3883,10 +3862,18 @@ static void folderview_reconcile(void) {
         // QUITTER comme etant ceux du dossier verrouille. Constate : revenir dans un dossier
         // verrouille par date le retrouvait trie par nom, et le store avait ete ecrase.
         if (g_tabs[i].scanning) continue;
-        int fi = folderview_find(g_tabs[i].dir);
-        if (fi < 0) continue;
+        // Resultats de recherche : leur tri n'est pas celui du dossier ou l'on cherche.
+        if (g_tabs[i].search_mode) continue;
         FolderView cur; fv_from_pane(&g_tabs[i], &cur);
-        if (fv_same(&cur, &g_fv[fi])) continue;
+        int fi = folderview_find(g_tabs[i].dir);
+        if (fi >= 0) {
+            if (fv_same(&cur, &g_fv[fi])) continue;
+            cur.scope = g_fv[fi].scope;   // la PORTEE n'est pas un reglage du panneau : on la garde
+        } else {
+            const FolderView *arr = &g_fv_arrived[i];
+            if (!arr->path[0] || _stricmp(arr->path, g_tabs[i].dir) != 0 || fv_same(&cur, arr)) continue;
+            cur.scope = FV_SCOPE_FOLDER;   // premier changement : le dossier commence a se souvenir
+        }
         folderview_set(g_tabs[i].dir, &cur);
         settings_mark_dirty();
     }
@@ -3967,15 +3954,20 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
               pane->group_date = pane->dl_group_date;
           }
           if (in_dl) { pane->sort_col = SORT_DATE; pane->sort_desc = 1; pane->group_date = 1; } }
-        // Dossier VERROUILLE : ses reglages figes reprennent la main. Applique APRES le cas
-        // Telechargements, qui n'est qu'un defaut -- un choix explicite de l'utilisateur passe
-        // avant une convention. Avant reset_view_to_all, qui trie d'apres ces valeurs.
+        // Dossier dont la vue est MEMORISEE : elle reprend la main. Appliquee APRES le cas
+        // Telechargements, qui n'est qu'un defaut -- un choix de l'utilisateur passe avant une
+        // convention. Avant reset_view_to_all, qui trie d'apres ces valeurs.
         // Reglages figes du dossier, ou de l'ancetre qui les etend a sa descendance ; a defaut,
         // les reglages par defaut s'il y en a. Un dossier qui n'est vise par rien garde la vue
         // du panneau, comme avant.
         { int fi = folderview_effective(pane->dir);
           if (fi >= 0)             fv_to_pane(pane, &g_fv[fi]);
           else if (g_fv_default_on) fv_to_pane(pane, &g_fv_default); }
+        // Etat a l'ARRIVEE, pour la memoire automatique (cf. folderview_reconcile). Et un dossier
+        // qu'on revisite redevient le plus recent : l'eviction oublie d'abord les moins visites.
+        fv_from_pane(pane, &g_fv_arrived[idx]);
+        snprintf(g_fv_arrived[idx].path, sizeof(g_fv_arrived[idx].path), "%s", pane->dir);
+        folderview_touch(pane->dir);
         reset_view_to_all(pane);
         // Restaurer l'etat de vue. Priorite : remontee vers le parent -> re-selectionner le
         // sous-dossier qu'on vient de quitter (scroll vers lui). Sinon : cache par dossier
@@ -4342,9 +4334,24 @@ static int viewpop_nearest(int zoom) {
 #define VIEWPOP_TRACK (250.0f * g_dpi_scale)   // hauteur de la piste du slider (0% en bas .. 100% en haut)
 #define VIEWPOP_PAD   (18.0f * g_dpi_scale)    // marge haut/bas (les boutons aux extremes doivent tenir)
 #define VIEWPOP_BTNH  (20.0f * g_dpi_scale)    // hauteur (fine) d'un bouton
-// Sous le curseur, une ligne a part pour la CASCADE : ce n'est pas un cran de taille.
-#define VIEWPOP_EXTRA (VIEWPOP_BTNH + 14.0f * g_dpi_scale)
+// Sous le curseur, une ligne a part pour la CASCADE : ce n'est pas un cran de taille. Puis la
+// MEMOIRE de la vue : ce dossier et ses sous-dossiers, vue par defaut, effacer le defaut (cette
+// derniere seulement s'il y en a un).
+#define VIEWPOP_CASCADE_H (VIEWPOP_BTNH + 14.0f * g_dpi_scale)
+#define VIEWPOP_MEMROW_H  (VIEWPOP_BTNH + 6.0f * g_dpi_scale)
+static int   viewpop_mem_rows(void) { return g_fv_default_on ? 3 : 2; }
+static float viewpop_extra(void) {
+    return VIEWPOP_CASCADE_H + 4.0f * g_dpi_scale + (float)viewpop_mem_rows() * VIEWPOP_MEMROW_H;
+}
+#define VIEWPOP_EXTRA viewpop_extra()
 static float viewpop_total_h(void) { return VIEWPOP_TRACK + 2.0f * VIEWPOP_PAD + VIEWPOP_EXTRA; }
+static const int VIEWMEM_STR[3] = { STR_VIEWMEM_TREE, STR_VIEWMEM_DEFAULT, STR_VIEWMEM_CLEARDEF };
+// Largeur que demandent les lignes de la memoire (la popup s'elargit si une langue l'exige).
+static float viewpop_mem_w(void) {
+    float wmax = 0.0f;
+    for (int r = 0; r < 3; r++) { float t = font_text_width(&g_font, tr(VIEWMEM_STR[r])); if (t > wmax) wmax = t; }
+    return 6.0f + 6.0f + 28.0f + wmax + 18.0f * g_dpi_scale;
+}
 static int   g_viewpop_show = 0;                              // visible cette frame ?
 static float g_viewpop_rx, g_viewpop_ry, g_viewpop_rw, g_viewpop_rh;
 static float g_viewbtn_x, g_viewbtn_y, g_viewbtn_w, g_viewbtn_h;   // rect du bouton "taille d'affichage"
@@ -6172,112 +6179,12 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
 
 // =============================== § pane_emit ==================================
 
-// Cadenas dessine maison (le glyphe Segoe a 12px rendait
-// pale et flou). 10x12 ancre au pixel entier : corps 10x8 a traits nets, trou de serrure 2x3,
-// anse en poly-arc. `locked` : arc complet + 2 montants ; sinon l'arc s'arrete a 45 degres
-// cote droit (anse OUVERTE) et seul le montant gauche plonge dans le corps.
-// Cadenas. `locked` : anse fermee ou ouverte. `sub` : ajoute la fleche de descendance, qui
-// fait partie du dessin -- accrocher un chevron a cote depuis l'appelant donnait une virgule
-// posee contre le cadenas, pas une icone.
 // Intersection de deux rectangles de decoupe (x, y, w, h) ; le resultat remplace le premier.
 static void clip_isect(float *x, float *y, float *w, float *h, float cx, float cy, float cw, float ch) {
     float x0 = *x > cx ? *x : cx, y0 = *y > cy ? *y : cy;
     float x1 = (*x + *w < cx + cw) ? *x + *w : cx + cw;
     float y1 = (*y + *h < cy + ch) ? *y + *h : cy + ch;
     *x = x0; *y = y0; *w = x1 > x0 ? x1 - x0 : 0.0f; *h = y1 > y0 ? y1 - y0 : 0.0f;
-}
-
-static int draw_lock_icon(float ccx, float ccy, int locked, int sub, Color ink,
-                          float clx, float cly, float clw, float clh) {
-    int count = 0;
-    // Traits FINS : a 0.7/0.8 le dessin etait deux fois trop epais,
-    // et c'est ce qui l'alourdissait le plus.
-    // Toutes les LONGUEURS suivent l'echelle de l'ecran (k) ; a k = 1, le dessin d'origine.
-    const float k = g_dpi_scale;
-    float iw = 10.0f * k, ih = 12.0f * k, t = 0.5f * k, ta = 0.55f * k;
-    float ix = (float)(int)(ccx - iw * 0.5f + 0.5f);
-    float iy = (float)(int)(ccy - ih * 0.5f + 0.5f);
-    float cx0 = ix - 4.0f * k, cy0 = iy - 4.0f * k, cw0 = iw + 9.0f * k, ch0 = ih + 8.0f * k;   // clip large (AA libre)
-    clip_isect(&cx0, &cy0, &cw0, &ch0, clx, cly, clw, clh);   // ... et JAMAIS hors de celui de l'appelant
-    float by0 = iy + 4.0f * k, byB = iy + ih;            // corps : 10 x 8
-    float ncx = ix + iw * 0.5f;
-
-    // Corps : rectangle a coins ARRONDIS, en un seul trace. Quatre segments droits donnaient
-    // quatre angles vifs, la ou l'icone doit paraitre adoucie.
-    count += push_ring4(&g_frame_arena, ix, by0, iw, byB - by0, ink.r, ink.g, ink.b, ink.a,
-                        1.8f * k, 1.8f * k, 1.8f * k, 1.8f * k, t, cx0, cy0, cw0, ch0);
-    // Trou de serrure : un POINT rond. Le pave 2x3 d'avant faisait une tache carree de plus
-    // dans un dessin qui n'en manquait pas.
-    float kd = 2.4f * k;
-    count += push_rect(&g_frame_arena, ncx - kd * 0.5f, (by0 + byB) * 0.5f - kd * 0.5f,
-                       kd, kd, COL(ink), kd * 0.5f, cx0, cy0, cw0, ch0);
-
-    // Anse : arc aplati en cordes. OUVERTE, elle est portee plus HAUT et son extremite droite
-    // s'arrete au sommet du virage : l'ouverture fait alors toute la hauteur de l'anse, au lieu
-    // de l'encoche de 2 px qu'on lisait comme un cadenas ferme mal dessine.
-    float lift = locked ? 0.0f : 1.2f * k;
-    float ax = 3.2f * k;
-    float ayb = by0 - 2.6f * k - lift;
-    float apex = by0 - 4.8f * k - lift;
-    float p0[2] = { ncx - ax, ayb },        p1[2] = { ncx - 2.3f * k, apex + 0.4f * k };
-    float p2[2] = { ncx, apex },            p3[2] = { ncx + 2.3f * k, apex + 0.4f * k };
-    float p4[2] = { ncx + ax, ayb };
-    count += push_line(&g_frame_arena, p0[0], p0[1], p1[0], p1[1], ta, COL(ink), cx0, cy0, cw0, ch0);
-    count += push_line(&g_frame_arena, p1[0], p1[1], p2[0], p2[1], ta, COL(ink), cx0, cy0, cw0, ch0);
-    count += push_line(&g_frame_arena, p2[0], p2[1], p3[0], p3[1], ta, COL(ink), cx0, cy0, cw0, ch0);
-    count += push_line(&g_frame_arena, p0[0], p0[1], p0[0], by0 + 0.4f * k, ta, COL(ink), cx0, cy0, cw0, ch0);
-    if (locked) {   // FERME : l'arc redescend et le flanc droit plonge dans le corps.
-        count += push_line(&g_frame_arena, p3[0], p3[1], p4[0], p4[1], ta, COL(ink), cx0, cy0, cw0, ch0);
-        count += push_line(&g_frame_arena, p4[0], p4[1], p4[0], by0 + 0.4f * k, ta, COL(ink), cx0, cy0, cw0, ch0);
-    }
-
-    // Fleche de DESCENDANCE, au coin bas-droit du corps : hampe + pointe en V. Dessinee ici,
-    // elle partage l'encre et l'alignement du cadenas.
-    if (sub) {
-        float axc = ix + iw + 1.6f * k, ay0 = byB - 3.4f * k, ay1 = byB + 1.4f * k;
-        count += push_line(&g_frame_arena, axc, ay0, axc, ay1, ta, COL(ink), cx0, cy0, cw0, ch0);
-        count += push_line(&g_frame_arena, axc - 1.7f * k, ay1 - 1.8f * k, axc, ay1, ta, COL(ink), cx0, cy0, cw0, ch0);
-        count += push_line(&g_frame_arena, axc + 1.7f * k, ay1 - 1.8f * k, axc, ay1, ta, COL(ink), cx0, cy0, cw0, ch0);
-    }
-    return count;
-}
-
-// Ligne cochee actuellement : l'entree PROPRE du dossier, jamais celle dont il herite -- cocher
-// "ce dossier" sur un dossier qui ne fait qu'heriter serait un mensonge.
-static int lockpop_current(void) {
-    int fi = folderview_find(P->dir);
-    if (fi < 0) return LKP_NONE;
-    return (g_fv[fi].scope == FV_SCOPE_TREE) ? LKP_TREE : LKP_FOLDER;
-}
-
-static int lockpop_label(int row) {
-    switch (row) {
-        case LKP_NONE:   return STR_LOCKPOP_NONE;
-        case LKP_FOLDER: return STR_LOCKPOP_FOLDER;
-        case LKP_TREE:   return STR_LOCKPOP_TREE;
-        case LKP_DEFAULT:return STR_LOCKPOP_DEFAULT;
-        default:         return STR_LOCKPOP_CLEARDEF;
-    }
-}
-
-static void lockpop_choose(int row) {
-    if (row == LKP_CLEARDEF) {
-        // Retirer le defaut n'est pas "revenir a Details" : c'est retirer la REGLE. Sans elle,
-        // un dossier que rien ne reclame garde la vue du panneau au lieu d'en reprendre une.
-        g_fv_default_on = 0;
-    } else if (row == LKP_DEFAULT) {
-        fv_from_pane(P, &g_fv_default);
-        g_fv_default.scope = FV_SCOPE_FOLDER;
-        g_fv_default_on = 1;
-    } else if (row == LKP_NONE) {
-        folderview_clear(P->dir);
-    } else {
-        FolderView v;
-        fv_from_pane(P, &v);
-        v.scope = (row == LKP_TREE) ? FV_SCOPE_TREE : FV_SCOPE_FOLDER;
-        folderview_set(P->dir, &v);
-    }
-    settings_mark_dirty();
 }
 
 // Le panneau. Meme grammaire que les autres : carte, liste, pied de raccourcis.
@@ -6476,142 +6383,6 @@ static int draw_histpop(const Theme *th, int w, int h) {
         count += push_rect(&g_frame_arena, px + 1.0f, fy, pw - 2.0f, 1.0f, COL(sl), 0, px, py, pw, ph);
         count += font_emit_text(&g_frame_arena, &g_font, tr(STR_HIST_FOOT), px + pad + 2.0f * dpi,
                                 fy + (footh - lh) * 0.5f, COL(th->text_faint), px, py, pw, ph); }
-    return count;
-}
-
-static int draw_lockpop(const Theme *th, int w, int h) {
-    if (!g_lockpop_open) return 0;
-    int   count = 0;
-    float dpi   = g_dpi_scale;
-    float pad   = UI_PAD_CARD * dpi;
-    float rowh  = UI_H_MENU_ROW * dpi;   // resserre : 30 px pour une ligne d'une seule ligne de texte respirait trop
-    // En-tete PLUS HAUT dans sa boite et plus d'air en dessous : 14 px
-    // au-dessus du titre, 10 en-dessous ; on avait 17 et 5, d'ou un titre qui semblait colle
-    // a la premiere ligne.
-    float hdrh  = 30.0f * dpi;
-    float seph  = UI_H_MENU_SEP * dpi;
-
-    // Largeur MESUREE sur le contenu : "Ce dossier et ses sous-dossiers" ne tient pas dans la
-    // meme place que "This folder and subfolders", et une largeur fixe collerait le libelle a
-    // la pastille dans une langue sur deux.
-    {
-        float lab = font_text_width(&g_font, tr(STR_LOCKPOP_TITLE));
-        for (int r = LKP_NONE; r <= LKP_CLEARDEF; r++) {
-            float ww = font_text_width(&g_font, tr(lockpop_label(r)));
-            if (ww > lab) lab = ww;
-        }
-        g_lockpop_w = pad + 26.0f * dpi + lab + 12.0f * dpi + 13.0f * dpi + 4.0f * dpi + pad;
-        if (g_lockpop_w < 210.0f * dpi) g_lockpop_w = 210.0f * dpi;
-    }
-    // La ligne "effacer" n'apparait que s'il y a un defaut : proposer d'effacer ce qui n'existe
-    // pas encombrerait le popup en permanence pour un cas qui, lui, est rare.
-    int show_clear = g_fv_default_on;
-    g_lockpop_h = pad + hdrh + 3.0f * rowh + seph + rowh + (show_clear ? rowh : 0.0f) + pad;
-    // Ouvre VERS LE HAUT, bord droit aligne sur le cadenas : il vit en bas de fenetre, un popup
-    // vers le bas sortirait de l'ecran.
-    g_lockpop_x = g_lockbtn_x + g_lockbtn_w - g_lockpop_w;
-    g_lockpop_y = g_lockbtn_y - g_lockpop_h - 4.0f * dpi;
-    popup_place(&g_lockpop_x, &g_lockpop_y, g_lockpop_w, g_lockpop_h, (float)w, (float)h, -1.0f);
-
-    float px = g_lockpop_x, py = g_lockpop_y, pw = g_lockpop_w, ph = g_lockpop_h;
-    count += push_card(&g_frame_arena, th, &CARD_DIALOG, px, py, pw, ph, th->menu_bg, 1.0f,
-                       0, 0, (float)w, (float)h);
-
-    float y = py + pad;
-    count += font_emit_text(&g_frame_arena, &g_font, tr(STR_LOCKPOP_TITLE), px + pad + 2.0f * dpi,
-                            y + (hdrh - g_font.line_height) * 0.5f - 3.0f * dpi,
-                            COL(th->text_faint), px, py, pw, ph);
-    y += hdrh;
-
-    int cur = lockpop_current();
-
-    // Quelle ligne est sous le curseur ? Il faut le savoir AVANT de dessiner la premiere : la
-    // barre suit le curseur, et ne se pose sur la ligne courante que tant qu'il n'a designe
-    // personne. Peindre les deux en meme temps -- ce qu'on faisait -- donnait deux barres bleues
-    // dans un menu de quatre lignes, et on ne savait plus laquelle etait designee.
-    int hit_row = -1;
-    {
-        float ty = y;
-        for (int r = LKP_NONE; r <= LKP_CLEARDEF; r++) {
-            if (r == LKP_CLEARDEF && !show_clear) continue;
-            if (r == LKP_DEFAULT) ty += seph;
-            if (menu_row_hover(px, pw, ty, rowh)) { hit_row = r; break; }
-            ty += rowh;
-        }
-    }
-    // La designation TIENT : elle ne se defait pas quand le curseur sort, seulement quand il se
-    // pose ailleurs. Le clic, lui, reste sur ce qui est reellement sous le curseur.
-    if (hit_row >= 0) g_lockpop_hov = hit_row;
-    int hov_row = g_lockpop_hov;
-
-    for (int r = LKP_NONE; r <= LKP_CLEARDEF; r++) {
-        if (r == LKP_CLEARDEF && !show_clear) continue;
-        if (r == LKP_DEFAULT) {
-            // Separateur : ce qui suit n'est plus un choix de portee mais une action.
-            // Presque invisible : le separateur doit se sentir, pas se voir. A 0.25 il coupait
-            // le panneau en deux d'un trait aussi marque que la bordure. (Ecart DELIBERE au
-            // separateur de menu commun, menu_sep : ce popup est une carte de dialogue titree.)
-            Color sep = th->text_faint; sep.a = 0.07f;
-            count += push_rect(&g_frame_arena, px + pad, y + seph * 0.5f, pw - 2.0f * pad, 1.0f,
-                               COL(sep), 0, px, py, pw, ph);
-            y += seph;
-        }
-        int hov   = (r == hit_row);
-        int paint = (hov_row >= 0) ? (r == hov_row) : (r < LKP_DEFAULT && cur == r);
-        Color ink = menu_row(&g_frame_arena, th, px, pw, y, rowh, paint ? MENU_LIT : 0, 1.0f,
-                             px, py, pw, ph, &count);
-        // Cellule d'icone commune : le cadenas dessine et les glyphes y sont centres.
-        float icx = menu_icon_x(px) + (UI_MENU_ICON_W * dpi - 14.0f * dpi) * 0.5f;
-        // Une icone par ligne, et distincte. Le meme cadenas ferme sur "ce dossier" et sur "ce
-        // dossier et ses sous-dossiers" ne disait pas ce qui les separe ; la fleche vers le bas
-        // dit la descendance. Les deux actions en ont une aussi : une ligne sans icone au milieu
-        // de lignes qui en ont a l'air inachevee.
-        if (r < LKP_DEFAULT) {
-            count += draw_lock_icon(icx + 7.0f * dpi, y + rowh * 0.5f, r != LKP_NONE,
-                                    r == LKP_TREE, ink, px, py, pw, ph);
-        } else {
-            count += font_emit_icon_sized(&g_frame_arena, &g_font,
-                                          r == LKP_DEFAULT ? ICON_MONITOR : ICON_CANCEL,
-                                          icx, y, 14.0f * dpi, rowh, 14.0f * dpi, COL(ink),
-                                          px, py, pw, ph);
-        }
-        // Libelle a 24 px de l'icone, et non a menu_label_x : ce popup est en GRANDE police et ses
-        // cadenas debordent la cellule commune -- a 32 px, le texte touchait l'icone.
-        count += font_emit_text(&g_frame_arena, &g_font, tr(lockpop_label(r)),
-                                icx + 24.0f * dpi, y + (rowh - g_font.line_height) * 0.5f,
-                                COL(ink), px, py, pw, ph);
-
-        // PASTILLE radio : seulement pour les trois portees. Les lignes du bas AGISSENT, elles
-        // ne decrivent pas un etat -- leur mettre une pastille laisserait croire le contraire.
-        if (r < LKP_DEFAULT) {
-            // Reculee du bord : a 6 px du cote interieur elle frolait l'arrondi du coin et
-            // durcissait l'angle.
-            float rs = 13.0f * dpi, rx = px + pw - pad - 4.0f * dpi - rs, ry = y + (rowh - rs) * 0.5f;
-            // COURANTE et pas designee : c'est l'ANNEAU entre le point et le contour qui se
-            // remplit. Le point blanc ne bouge pas et le contour reste : la pastille garde sa
-            // forme, elle change seulement de charge. Un disque uniformement bleu, qu'on avait
-            // essaye, effacait le point et faisait un autre objet.
-            if (cur == r && !paint)
-                count += push_rect(&g_frame_arena, rx, ry, rs, rs, COL(th->accent),
-                                   rs * 0.5f, px, py, pw, ph);
-            Color ring = paint ? (Color){ 1.0f, 1.0f, 1.0f, 0.95f } : th->text_faint;
-            count += push_ring4(&g_frame_arena, rx, ry, rs, rs, ring.r, ring.g, ring.b, ring.a,
-                                rs * 0.5f, rs * 0.5f, rs * 0.5f, rs * 0.5f, 1.0f, px, py, pw, ph);
-            if (cur == r) {
-                float ds = rs * 0.46f;
-                count += push_rect(&g_frame_arena, rx + (rs - ds) * 0.5f, ry + (rs - ds) * 0.5f,
-                                   ds, ds, 1.0f, 1.0f, 1.0f, 1.0f, ds * 0.5f, px, py, pw, ph);
-            }
-        }
-
-        if (hov && (g_click || g_dblclick)) {
-            lockpop_choose(r);
-            g_click = g_dblclick = 0;
-            g_lockpop_open = 0;
-            g_dirty = 1;
-        }
-        y += rowh;
-    }
     return count;
 }
 
@@ -11340,7 +11111,6 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     // (un en-tete de section qu'on repliait restait ouvert).
     if (g_bcpop_open || g_goto_open || g_cmd_open || g_opt_open || g_dnd_active || g_grepop_open ||
         (g_colpop_open && mouse_over_colmenu()) ||
-        (g_lockpop_open && mouse_over_lockpop()) ||
         (g_histpop_open && mouse_over_histpop()) ||
         (g_colrm_open && mouse_over_colrm()) ||
         (g_webnew_open && webui_new_over())) { g_mouse_x = -10000; g_mouse_y = -10000; }   // menu Nouveau (version web)
@@ -12627,9 +12397,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         float wf = ICN + GN + font_text_width(&g_font, nfs);
         float wl = ICN + GN + font_text_width(&g_font, nls);
         float wv = ICN + GN + font_text_width(&g_font, vlbl);
-        float wlk = ICN;                                                // cadenas (colle au mode de vue)
         float wp = font_text_width(&g_font, zs) + 2.0f * BPAD;          // bouton gris "0%" (plus large)
-        float group_w = wf + GG + wl + GG + wv + GG + wlk + GG + wp;   // TOUT dans un seul encadre
+        float group_w = wf + GG + wl + GG + wv + GG + wp;   // TOUT dans un seul encadre
         // Panneau ETROIT (grande echelle, apercu ouvert) : des elements cedent leur place plutot
         // que de pousser le bloc hors du panneau, sur la barre laterale -- d'abord le groupe de
         // selection, puis le bouton du zoom. Les compteurs et les reglages de vue restent : ils
@@ -12742,33 +12511,6 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                                     COL(vhov ? th->text : th->text_dim), 0, cby, (float)w, CLH);
             cx += wv + GG;
         }
-        // CADENAS : fige les reglages de vue du dossier courant. Il est ICI, colle au libelle du
-        // mode ("Details"), et non dans la barre de navigation : une icone ne dit pas de quoi
-        // elle parle, ses VOISINS le disent. A cote du mot qui nomme la vue, un cadenas se lit.
-        {
-            int lk = pane_locked(P);
-            int lhov = g_mouse_x >= cx - 5 * sk && g_mouse_x < cx + ICN + 5 * sk &&
-                       g_mouse_y >= cby && g_mouse_y < cby + CLH;
-            // Le bouton reste ALLUME tant que son popup vit : c'est ce qui rattache le panneau
-            // flottant a l'endroit d'ou il sort. Eteint pendant qu'on parcourt les lignes, il
-            // laissait un panneau pose au hasard au-dessus de la barre.
-            int lpaint = lhov || g_lockpop_open;
-            if (lpaint)
-                count += push_rect(&g_frame_arena, cx - 5 * sk, cby + 4 * sk, ICN + 10 * sk, CLH - 8 * sk,
-                                   COL(th->hover), 6 * sk, 0, 0, (float)w, (float)h);
-            count += draw_lock_icon(cx + ICN * 0.5f, cby + CLH * 0.5f, lk, 0,
-                                    lk ? th->accent : (lpaint ? th->text : th->text_dim),
-                                    0, cby, (float)w, CLH);
-            g_lockbtn_x = cx - 5 * sk; g_lockbtn_y = cby;
-            g_lockbtn_w = ICN + 10 * sk; g_lockbtn_h = CLH;
-            if (lhov && (g_click || g_dblclick)) {
-                g_lockpop_open = !g_lockpop_open;
-                g_lockpop_hov  = -1;   // chaque ouverture repart sans ligne designee
-                g_click = g_dblclick = 0;
-                g_dirty = 1;
-            }
-            cx += wlk + GG;
-        }
         // bouton "%" (futur zoom) : ZONE GRISE plus grande, "0%" en gris (meme couleur que "Details")
         float pctx0 = cx;
         int phov = show_zoom && g_mouse_x >= pctx0 - 2 * sk && g_mouse_x < box_x + box_w &&
@@ -12818,6 +12560,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         }
         // Popup : COLLE TOUT A DROITE (bord droit aligne sur l'encadre) ; ouvre via Details OU "%".
         g_viewpop_rw = 240.0f * g_dpi_scale;
+        if (viewpop_mem_w() > g_viewpop_rw) g_viewpop_rw = viewpop_mem_w();
         g_viewpop_rh = viewpop_total_h();
         g_viewpop_rx = (box_x + box_w) - g_viewpop_rw;
         g_viewpop_ry = cby - g_viewpop_rh;
@@ -13126,6 +12869,46 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                                     ry + (VIEWPOP_BTNH - g_font.line_height) * 0.5f, COL(th->text), px, py, pw, ph);
         }
 
+        // --- MEMOIRE de la vue (la vue de chaque dossier est retenue d'elle-meme) ---
+        //   ce dossier et ses sous-dossiers : interrupteur (sa vue vaut pour toute la descendance)
+        //   par defaut : la vue courante devient celle des dossiers qui n'en ont pas
+        //   effacer le defaut : seulement s'il y en a un
+        {
+            float mrw = (px + pw - 6.0f) - rowx;
+            float y0  = py + ph - VIEWPOP_EXTRA + 4.0f * g_dpi_scale + VIEWPOP_CASCADE_H;
+            count += push_rect(&g_frame_arena, rowx, y0 - 6.0f * g_dpi_scale, mrw, 1.0f, COL(th->separator), 0, px, py, pw, ph);
+            int own = folderview_find(P->dir);
+            FolderView cur; fv_from_pane(P, &cur);
+            for (int r = 0; r < viewpop_mem_rows(); r++) {
+                float ry = y0 + (float)r * VIEWPOP_MEMROW_H;
+                int on = (r == 0) ? (own >= 0 && g_fv[own].scope == FV_SCOPE_TREE)
+                       : (r == 1) ? (g_fv_default_on && fv_same(&cur, &g_fv_default)) : 0;
+                int rh = g_mouse_x >= rowx && g_mouse_x < rowx + mrw && g_mouse_y >= ry && g_mouse_y < ry + VIEWPOP_BTNH;
+                if (on)
+                    count += push_rect_outlined(&g_frame_arena, rowx, ry, mrw, VIEWPOP_BTNH, hovedge, hovfill, 6, 0, 0, (float)w, (float)h);
+                else if (rh)
+                    count += push_rect(&g_frame_arena, rowx, ry, mrw, VIEWPOP_BTNH, COL(th->hover), 6, 0, 0, (float)w, (float)h);
+                if (rh && (g_click || g_dblclick)) {
+                    if (r == 0) {          // la portee bascule ; la vue retenue reste celle du dossier
+                        cur.scope = on ? FV_SCOPE_FOLDER : FV_SCOPE_TREE;
+                        folderview_set(P->dir, &cur);
+                    } else if (r == 1) {   // la vue courante devient la vue par defaut
+                        g_fv_default = cur; g_fv_default.scope = FV_SCOPE_FOLDER; g_fv_default_on = 1;
+                    } else {               // retirer la REGLE, pas "revenir a Details"
+                        g_fv_default_on = 0;
+                    }
+                    settings_mark_dirty();
+                    g_click = 0; g_dblclick = 0; g_dirty = 1;
+                }
+                float icx = rowx + 6.0f;
+                unsigned ic = (r == 0) ? ICON_BFOLDER : (r == 1) ? ICON_MONITOR : ICON_CANCEL;
+                count += font_emit_icon_sized(&g_frame_arena, &g_font, ic, icx, ry, 20.0f, VIEWPOP_BTNH, 16.0f,
+                                              COL(th->text_dim), px, py, pw, ph);
+                count += font_emit_text(&g_frame_arena, &g_font, tr(VIEWMEM_STR[r]), icx + 28.0f,
+                                        ry + (VIEWPOP_BTNH - g_font.line_height) * 0.5f, COL(th->text), px, py, pw, ph);
+            }
+        }
+
         // --- Slider : piste EPAISSE + jauge bleue sous le rond + GROS rond glissant ---
         {
             float tw = 8.0f;
@@ -13209,9 +12992,6 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
     g_mouse_x = save_mx; g_mouse_y = save_my;   // les popups (ci-dessous) voient la vraie souris
 
-    // Popup du cadenas : APRES la restauration de la souris, comme tout popup -- avant, il ne
-    // verrait qu'un curseur teleporte hors ecran et ne reagirait a rien.
-    count += draw_lockpop(th, w, h);
     count += draw_histpop(th, w, h);
     count += draw_grepop(th, w, h);
 
@@ -14530,7 +14310,6 @@ static Popup g_popups[] = {
     { &g_rdrop_pending,   mouse_over_rdmenu,   fc_rdrop_close,      POPUP_SIMPLE },
     { &g_hampop_open,     mouse_over_hampop,   NULL,                POPUP_SIMPLE },
     { &g_histpop_open,    mouse_over_histpop,  NULL,                POPUP_SIMPLE },
-    { &g_lockpop_open,    mouse_over_lockpop,  NULL,                POPUP_SIMPLE },
     { &g_colrm_open,      mouse_over_colrm,    NULL,                POPUP_SIMPLE },
     { &g_tabsw_open,      mouse_over_tabsw,    NULL,                0 },
     { &g_tfpop_open,      mouse_over_tfpop,    NULL,                0 },
