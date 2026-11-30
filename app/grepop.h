@@ -46,10 +46,15 @@ enum { GREPOP_DIRS = 0, GREPOP_TYPES = 1 };
 extern const GrepChoice *const g_grepop_pick_tab[2];   // par famille (GREPOP_DIRS, GREPOP_TYPES)
 extern const int      g_grepop_pick_n[2];
 extern unsigned       g_grepop_pick[2];      // bit i = le choix i est coche (persiste)
-extern int            g_grepop_pick_open;    // la liste deroulee : -1 = aucune, sinon sa famille
-// Rects poses par le dessin, relus par lui a l'image suivante (clic hors de la liste = la fermer).
-extern float g_grepop_pick_bx[2], g_grepop_pick_by[2], g_grepop_pick_bw[2], g_grepop_pick_bh[2];   // les boutons
-extern float g_grepop_pick_lx, g_grepop_pick_ly, g_grepop_pick_lw, g_grepop_pick_lh;               // la liste
+// Deux PASTILLES sous la phrase, chacune deroule son menu : les FILTRES (masque de noms, types
+// lus, dossiers ecartes -- une seule pastille, la ligne reste courte quand l'apercu prend la
+// moitie de la largeur) et la PORTEE (ce dossier, ses sous-dossiers, la selection, un autre
+// dossier).
+enum { GREPOP_MENU_FILTERS = 0, GREPOP_MENU_SCOPE = 1 };
+extern int            g_grepop_pick_open;    // le menu deroule : -1 = aucun, sinon GREPOP_MENU_*
+// Rects poses par le dessin, relus par lui a l'image suivante (clic hors du menu = le fermer).
+extern float g_grepop_pick_bx[2], g_grepop_pick_by[2], g_grepop_pick_bw[2], g_grepop_pick_bh[2];   // les pastilles
+extern float g_grepop_pick_lx, g_grepop_pick_ly, g_grepop_pick_lw, g_grepop_pick_lh;               // le menu
 unsigned    grepop_pick_default(int fam);    // les choix coches par defaut, d'apres la table
 // Types coches d'apres l'ancien masque unique d'exclusion (dossiers puis types ecartes).
 unsigned    grepop_types_from_v1(unsigned excl);
@@ -93,6 +98,9 @@ extern int       g_grepop_reveal;      // la selection a bouge au clavier : l'am
 // raccourci la rouvre telle quelle), ou l'on passe au suivant sans la rouvrir (F8).
 extern GrepResults g_grepop_res;
 extern GrepNeedle  g_grepop_needle;    // celle des resultats affiches (surlignage de l'apercu)
+// Change a chaque remise a zero des resultats. Entre deux, la liste ne fait que s'allonger par le
+// bas : ce qui en est tire (le regroupement par fichier du dessin) se complete au lieu de se refaire.
+extern int         g_grepop_res_gen;
 
 // --- Historique des phrases cherchees (persiste), la plus recente en tete ---
 #define GREPOP_HIST_N 20
@@ -106,6 +114,9 @@ void grepop_hist_pick(int i);          // reprend la phrase i : elle part tout d
 // --- Reglages (persistes) ---
 extern int   g_grepop_max_mb;          // fichiers plus gros : sautes (Mo)
 extern float g_grepop_split;           // part de la liste dans liste + apercu (separateur)
+// L'APERCU s'ouvre a droite de la liste (dessous si la fenetre est etroite) au premier clic sur
+// une correspondance, et se referme par Echap ou son bouton. Le popup le rouvre comme on l'a laisse.
+extern int   g_grepop_pv_open;
 #define GREPOP_MAX_MB_DEFAULT 8
 // Pas du reglage, en Mo : de quoi viser un journal sans relire un disque de videos.
 extern const int g_grepop_max_mb_steps[];

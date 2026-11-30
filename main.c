@@ -2664,7 +2664,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 // Place APRES les glissements en cours : ceux-la gardent leur curseur, un drag
                 // demarre ne pouvant de toute facon pas coexister avec un popup.
                 // Le separateur liste / apercu du popup de recherche dans le contenu : il se saisit.
-                if (grepop_split_hot(pt.x, pt.y)) { SetCursor(LoadCursor(NULL, IDC_SIZENS)); return TRUE; }
+                {   int gs = grepop_split_hot(pt.x, pt.y);
+                    if (gs) { SetCursor(LoadCursor(NULL, gs == 2 ? IDC_SIZEWE : IDC_SIZENS)); return TRUE; } }
                 if (popup_any_open() || g_netadd_open) {
                     // Une exception : le CHAMP DE SAISIE du popup lui-meme (ui_modal_field), qui
                     // garde son I-beam. Hit-teste a `pt`, position REELLE lue plus haut.
@@ -12993,7 +12994,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
     g_mouse_x = save_mx; g_mouse_y = save_my;   // les popups (ci-dessous) voient la vraie souris
 
     count += draw_histpop(th, w, h);
-    count += draw_grepop(th, w, h);
+    draw_grepop(th, w, h);   // bande petite police, comptee a part (comme la palette)
 
     // Dropdown du fil d'Ariane : bande petite police, au-dessus du contenu.
     draw_bcpop(th, w, h);

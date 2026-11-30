@@ -23,7 +23,7 @@ scal = {
     'show_ext': 0, 'row_spacing': 8, 'inactive_opacity': 80, 'round_corners': 0, 'cleartype': 1,
     'calc_sizes': 1, 'calc_ssd': 0, 'calc_hdd': 0, 'calc_net': 1, 'single_click': 1,
     'single_click_dirs': 1, 'hover_select': 1, 'grep_exclude': 5, 'grep_types': 7, 'grep_case': 1,
-    'grep_word': 1, 'grep_scope': 2, 'grep_mask': '*.txt', 'grep_split': 600, 'grep_max_mb': 16,
+    'grep_word': 1, 'grep_scope': 2, 'grep_mask': '*.txt', 'grep_split': 600, 'grep_preview': 1, 'grep_max_mb': 16,
     'inspector_layout': 1, 'insp_sel_sort': 1, 'newtab_show': 1, 'breadcrumbs': 0,
     'font_name': 'Consolas', 'startup': 0, 'charkey': 1, 'compact_paths': 1, 'sidebar_follow': 1,
     'sys_scheme': 1, 'scheme_light': 2, 'scheme_dark': 3,

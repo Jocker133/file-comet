@@ -153,6 +153,7 @@ int       g_grepop_reveal = 0;
 
 GrepResults g_grepop_res;
 GrepNeedle  g_grepop_needle;
+int         g_grepop_res_gen = 0;
 
 char g_grepop_go_dir[1024] = "";
 char g_grepop_go_name[520] = "";
@@ -160,7 +161,8 @@ int  g_grepop_go_line = 0;
 static char s_last_dest[1024];   // ou le popup nous a envoyes en dernier (cf. grepop_activate)
 
 int   g_grepop_max_mb = GREPOP_MAX_MB_DEFAULT;
-float g_grepop_split  = 0.55f;
+float g_grepop_split  = 0.5f;
+int   g_grepop_pv_open = 0;
 const int g_grepop_max_mb_steps[] = { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512 };
 const int g_grepop_max_mb_nsteps  = (int)(sizeof(g_grepop_max_mb_steps) / sizeof(g_grepop_max_mb_steps[0]));
 
@@ -347,6 +349,7 @@ static double   s_seen_t;
 
 static void results_clear(void) {
     memset(&g_grepop_res, 0, sizeof(g_grepop_res));
+    g_grepop_res_gen++;
     if (s_hits_arena.base) arena_reset(&s_hits_arena);
     if (s_idx_arena.base)  arena_reset(&s_idx_arena);
     g_grepop_sel = -1; g_grepop_scroll = 0.0f;

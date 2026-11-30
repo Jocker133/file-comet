@@ -47,6 +47,7 @@
   "grep_scope": 2,
   "grep_mask": "*.txt",
   "grep_split": 600,
+  "grep_preview": 1,
   "grep_max_mb": 16,
   "grep_history": [
     "alpha",

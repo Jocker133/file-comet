@@ -472,10 +472,11 @@ void settings_load(void) {
         g_grepop_scope      = json_get_int(g_sroot, "grep_scope", GREPOP_SCOPE_TREE);
         if (g_grepop_scope < 0 || g_grepop_scope > GREPOP_SCOPE_SEL) g_grepop_scope = GREPOP_SCOPE_TREE;
         snprintf(g_grepop_mask, sizeof(g_grepop_mask), "%s", json_get_str(g_sroot, "grep_mask", ""));
-        {   int sp = json_get_int(g_sroot, "grep_split", 550);   // pour mille
-            if (sp < 150 || sp > 850) sp = 550;
+        {   int sp = json_get_int(g_sroot, "grep_split", 500);   // pour mille
+            if (sp < 150 || sp > 850) sp = 500;
             g_grepop_split = (float)sp / 1000.0f;
         }
+        g_grepop_pv_open    = json_get_int(g_sroot, "grep_preview", 0) != 0;
         {   // Hors de l'echelle (fichier edite a la main) : le pas juste au-dessus.
             int mb = json_get_int(g_sroot, "grep_max_mb", GREPOP_MAX_MB_DEFAULT), k = 0;
             while (k < g_grepop_max_mb_nsteps - 1 && g_grepop_max_mb_steps[k] < mb) k++;
@@ -864,6 +865,7 @@ int settings_save_json(HWND hwnd) {
     json_w_kv_int(&w, "grep_scope", g_grepop_scope);
     json_w_kv_str(&w, "grep_mask", g_grepop_mask);
     json_w_kv_int(&w, "grep_split", (int)(g_grepop_split * 1000.0f + 0.5f));
+    json_w_kv_int(&w, "grep_preview", g_grepop_pv_open);
     json_w_kv_int(&w, "grep_max_mb", g_grepop_max_mb);
     json_w_key(&w, "grep_history");
     json_w_arr_begin(&w);
