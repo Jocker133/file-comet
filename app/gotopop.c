@@ -715,12 +715,13 @@ int draw_goto_popup(const Theme *th, int w, int h) {
     { Color sl = th->text_faint; sl.a = 0.22f;   // ligne de separation au-dessus du pied
       cnt += push_rect(&g_small_arena, px + 1.0f, footy0, pw - 2.0f, 1.0f, COL(goa(sl, ao)), 0, px, py, pw, ph); }
 
+    char k_cent[64]; snprintf(k_cent, sizeof(k_cent), "%s+%s", tr(STR_KEY_CTRL), tr(STR_KEY_ENTER));
     struct { int cap; const char *s; float gap; } toks[] = {
-        { 1, "Haut", 5.0f * dpi }, { 1, "Bas", 8.0f * dpi }, { 0, "naviguer", 18.0f * dpi },
-        { 1, "Entrée", 8.0f * dpi }, { 0, "utiliser", 18.0f * dpi },
-        { 1, "Tab", 8.0f * dpi }, { 0, "déplier", 18.0f * dpi },
-        { 1, "Ctrl+Entrée", 8.0f * dpi }, { 0, "ouvrir dans le panneau", 18.0f * dpi },
-        { 1, "Échap", 8.0f * dpi }, { 0, "fermer", 0.0f },
+        { 1, tr(STR_KEY_UP), 5.0f * dpi }, { 1, tr(STR_KEY_DOWN), 8.0f * dpi }, { 0, tr(STR_K_NAV), 18.0f * dpi },
+        { 1, tr(STR_KEY_ENTER), 8.0f * dpi }, { 0, tr(STR_K_USE), 18.0f * dpi },
+        { 1, tr(STR_KEY_TAB), 8.0f * dpi }, { 0, tr(STR_K_EXPAND), 18.0f * dpi },
+        { 1, k_cent, 8.0f * dpi }, { 0, tr(STR_K_NEWTAB), 18.0f * dpi },   // Ctrl+Entree ouvre un dossier dans un nouvel onglet
+        { 1, tr(STR_KEY_ESC), 8.0f * dpi }, { 0, tr(STR_K_CLOSE), 0.0f },
     };
     int ntok = (int)(sizeof(toks) / sizeof(toks[0]));
     float capvpad = 12.0f * dpi, caph = lh + 4.0f * dpi;

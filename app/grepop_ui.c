@@ -1550,12 +1550,12 @@ void draw_grepop(const Theme *th, int w, int h) {
         enum { KG_NAV, KG_OPEN, KG_PV, KG_TAG, KG_ESC };
         KeyTok t[12]; int nt = 0;
         t[nt++] = (KeyTok){ tr(STR_KEY_UP), 1, KG_NAV };   t[nt++] = (KeyTok){ tr(STR_KEY_DOWN), 1, KG_NAV };
-        t[nt++] = (KeyTok){ tr(STR_GREP_K_NAV), 0, KG_NAV };
+        t[nt++] = (KeyTok){ tr(STR_K_NAV), 0, KG_NAV };
         t[nt++] = (KeyTok){ tr(STR_KEY_ENTER), 1, KG_OPEN }; t[nt++] = (KeyTok){ tr(STR_GREP_K_OPEN), 0, KG_OPEN };
         if (!pvon) { t[nt++] = (KeyTok){ k_csp, 1, KG_PV }; t[nt++] = (KeyTok){ tr(STR_GREP_K_PREVIEW), 0, KG_PV }; }
         if (n > 0) { t[nt++] = (KeyTok){ k_cent, 1, KG_TAG }; t[nt++] = (KeyTok){ tr(STR_GREP_K_TAG), 0, KG_TAG }; }
         t[nt++] = (KeyTok){ tr(STR_KEY_ESC), 1, KG_ESC };
-        t[nt++] = (KeyTok){ tr(pvon ? STR_GREP_K_CLOSEPV : STR_GREP_K_CLOSE), 0, KG_ESC };
+        t[nt++] = (KeyTok){ tr(pvon ? STR_GREP_K_CLOSEPV : STR_K_CLOSE), 0, KG_ESC };
         float capvpad = 12.0f * d, caph = lh + 4.0f * d;
         // Trop large (popup etroit, langue bavarde) : la navigation d'abord, qui se devine, puis
         // l'apercu, qui a son bouton.
