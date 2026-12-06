@@ -145,6 +145,10 @@ int button_frame(Arena *a, const Theme *th, const ButtonStyle *st,
         if (st->fill == BTN_FILL_ACCENT) {
             fill = th->accent;
             if (hov) { fill.r *= 0.92f; fill.g *= 0.92f; fill.b *= 0.92f; }
+            // Indisponible : le bouton QUITTE l'accent (fond neutre, comme Windows) -- un texte
+            // estompe sur l'accent plein ne se lisait plus, et un accent estompe change de sens
+            // d'un theme a l'autre (bleu pale sur blanc).
+            if (disabled) { fill = th->text_faint; fill.a = 0.14f; }
         } else {
             fill = hov ? th->hover : th->text_faint;
             if (!hov) fill.a = 0.16f;
@@ -165,7 +169,8 @@ int button_frame(Arena *a, const Theme *th, const ButtonStyle *st,
         // Indisponible : gris clair et transparent. Adouci au repos : gris a peine plus fonce que
         // l'indisponible (cliquable, mais discret) -- jamais noir avant le survol.
         Color c;
-        if (disabled)                                   { c = th->text_faint; c.a = 0.45f; }
+        if (disabled && st->fill == BTN_FILL_ACCENT)    c = th->text_faint;   // sur le fond neutre : lisible
+        else if (disabled)                              { c = th->text_faint; c.a = 0.45f; }
         else if ((hov && st->hover == BTN_HOVER_DANGER) || st->fill == BTN_FILL_ACCENT)
                                                         c = (Color){ 1.0f, 1.0f, 1.0f, 1.0f };
         else if (hov || active || !st->quiet)           c = th->text;
@@ -596,6 +601,55 @@ int push_tree_icon(Arena *a, float x, float y, float sz, Color c,
     n += push_rect(a, nx, by1 - ns * 0.5f + t * 0.5f, ns, ns, COL(c), 1.5f, cx, cy, cw, ch);
     n += push_rect(a, nx, by2 - ns * 0.5f + t * 0.5f, ns, ns, COL(c), 1.5f, cx, cy, cw, ch);
     return n;
+}
+
+float dialog_header_h(Font *f) {
+    float tile = 30.0f * g_dpi_scale, textw = 2.0f * f->line_height + 2.0f * g_dpi_scale;
+    return tile > textw ? tile : textw;
+}
+
+int dialog_buttons(Arena *a, Font *f, const Theme *th, float rx, float y, float bh,
+                   const char *primary, int primary_flags, const char *secondary,
+                   float clx, float cly, float clw, float clh, int *cnt, float *left) {
+    float s = g_dpi_scale;
+    float pw = font_text_width(f, primary) + 32.0f * s;
+    if (pw < 104.0f * s) pw = 104.0f * s;
+    float sw = font_text_width(f, secondary) + 32.0f * s;
+    if (sw < 92.0f * s) sw = 92.0f * s;
+    float px = rx - pw, sx = px - 8.0f * s - sw;
+    int r1 = button_text(a, f, th, &BTN_PRIMARY, px, y, pw, bh, primary, primary_flags, 1.0f,
+                         clx, cly, clw, clh, cnt, 0);
+    int r2 = button_text(a, f, th, &BTN_SECONDARY, sx, y, sw, bh, secondary, 0, 1.0f,
+                         clx, cly, clw, clh, cnt, 0);
+    if (left) *left = sx;
+    return (r1 & BTN_CLICKED) ? 1 : (r2 & BTN_CLICKED) ? 2 : 0;
+}
+
+float dialog_header(Arena *a, Font *f, const Theme *th, float x, float y, float w, unsigned int icon,
+                    const char *title, const char *sub,
+                    float clx, float cly, float clw, float clh, int *cnt) {
+    float s = g_dpi_scale, lh = f->line_height;
+    float tile = 30.0f * s, gap = 12.0f * s;
+    float textw = 2.0f * lh + 2.0f * s;
+    float hh = dialog_header_h(f);
+    // Pastille : l'accent en voile leger, le glyphe a l'accent plein -- de quoi reconnaitre le
+    // dialogue d'un coup d'oeil sans qu'il crie.
+    Color tint = th->accent; tint.a = 0.18f;
+    float ty0 = y + (hh - tile) * 0.5f;
+    int n = push_rect(a, x, ty0, tile, tile, COL(tint), 8.0f * s * theme_round(th), clx, cly, clw, clh);
+    n += font_emit_icon_sized(a, f, icon, x, ty0, tile, tile, 18.0f * s, COL(th->accent), clx, cly, clw, clh);
+    float tx = x + tile + gap, tw = w - tile - gap;
+    char buf[400];
+    float yy = y + (hh - textw) * 0.5f;
+    if (!sub || !sub[0]) yy = y + (hh - lh) * 0.5f;
+    text_ellide(f, buf, (int)sizeof(buf), title, tw);
+    n += font_emit_text(a, f, buf, tx, yy, COL(th->text), clx, cly, clw, clh);
+    if (sub && sub[0]) {
+        text_ellide(f, buf, (int)sizeof(buf), sub, tw);
+        n += font_emit_text(a, f, buf, tx, yy + lh + 2.0f * s, COL(th->text_faint), clx, cly, clw, clh);
+    }
+    if (cnt) *cnt += n;
+    return hh;
 }
 
 // Spinner anime facon "chase dots" : 8 points en cercle dont la luminosite tourne avec

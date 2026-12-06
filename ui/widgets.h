@@ -224,6 +224,22 @@ int draw_nav_arrow(Arena *a, float cx, float cy, int dir, Color ink,
 int draw_cross_icon(Arena *a, float cx, float cy, Color ink,
                     float clx, float cly, float clw, float clh);
 
+// --- DIALOGUE ---
+// En-tete d'un dialogue : pastille d'icone a gauche (accent adouci, glyphe a l'accent), titre et
+// sous-titre a cote, tronques a la largeur `w`. Tout dans la police `f`, sur l'arene `a` (celle
+// de sa passe). Renvoie la hauteur occupee.
+float dialog_header(Arena *a, Font *f, const Theme *th, float x, float y, float w, unsigned int icon,
+                    const char *title, const char *sub,
+                    float clx, float cly, float clw, float clh, int *cnt);
+float dialog_header_h(Font *f);   // sa hauteur, connue avant de dessiner (taille de la carte)
+
+// Pied d'un dialogue : l'action principale contre le bord droit `rx`, la secondaire a sa gauche.
+// `primary_flags` : BTN_DISABLED tant que l'action n'a pas de sens. *left recoit le bord gauche du
+// groupe (ce qui reste a gauche est a l'appelant). Renvoie 1 = principale cliquee, 2 = secondaire.
+int dialog_buttons(Arena *a, Font *f, const Theme *th, float rx, float y, float bh,
+                   const char *primary, int primary_flags, const char *secondary,
+                   float clx, float cly, float clw, float clh, int *cnt, float *left);
+
 // Spinner anime "chase dots" (8 points tournants). `tick` = millisecondes. Renvoie le nb de shapes.
 int push_spinner(Arena *a, float cx_, float cy_, float radius, Color c, unsigned tick,
                  float clx, float cly, float clw, float clh);

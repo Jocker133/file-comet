@@ -297,13 +297,14 @@ static void append_network(void) {
         // Toujours sans I/O -- une machine injoignable ferait pendre le thread UI (cf. icons.h).
         icons_get_thispc(&p->u0, &p->v0, &p->u1, &p->v1);
     }
-    // Ligne d'ajout, TOUJOURS presente : sans elle, une machine sans aucun lecteur reseau
-    // n'offrirait aucun moyen de saisir une adresse -- exactement le cas ou on en a besoin.
+    // Ligne d'ajout, TOUJOURS presente et toujours VISIBLE, section repliee comprise (le rendu
+    // l'excepte du repli) : sans elle, une machine sans aucun lecteur reseau n'offrirait aucun
+    // moyen de saisir une adresse -- exactement le cas ou on en a besoin. Derniere de la
+    // section : depliee, elle descend sous les emplacements.
     // Chemin SENTINELLE parce que add_entry refuse une entree sans chemin, et que cette ligne
     // ne navigue nulle part : le rendu l'intercepte sur is_netadd.
-    // Plus de ligne d'ajout PERMANENTE ici : elle occupait une place fixe pour une action
-    // rare. L'ajout se fait desormais par clic droit sur "Ce PC", comme dans l'Explorateur --
-    // la ou on va deja quand on cherche a monter quelque chose.
+    Place *a = add_entry_ex(tr(STR_NET_ADD), NETADD_PATH, 0);
+    if (a) a->is_netadd = 1;
 }
 
 void places_network_refresh(void) {

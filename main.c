@@ -82,6 +82,9 @@
 #include "ctxedit.h"    // editeur du menu d'un element (burger -> Personnaliser le menu contextuel)
 #include "webui.h"      // version web de l'interface (barre d'application, palette, bascule)
 #include "unc.h"        // unc_split (decoupage "\\serveur\partage")
+#include "neterr.h"     // cause precise d'un chemin reseau qui ne se lit pas
+#include "netlogin.h"   // carte de connexion a un serveur (identifiant)
+#include "netadd.h"     // carte d'ajout d'un emplacement reseau
 #include "settings.h"   // persistance registre (theme/langue/fenetre/layout) (app/settings.c)
 #include "mtp.h"        // telephones et appareils photo (WPD), en lecture seule (fs/mtp.c)
 #include "gitstat.h"    // statut Git des fichiers, sans lancer git (fs/gitstat.c)
@@ -579,26 +582,6 @@ static int   g_drop_tab     = -1;  // depot a appliquer (differe)
 static int   g_drop_x = 0, g_drop_y = 0;
 // g_hover_link / g_hover_text : etat de frame du kit (ui/ui_frame.c).
 static int   g_filter_editing = 0; // le champ de filtre du panneau focus a-t-il le focus clavier ?
-// --- Saisie d'un emplacement reseau ("Ajouter un emplacement..." dans la barre laterale) ---
-// L'enumeration ne trouve que les serveurs deja connus par une lettre montee ; une adresse que
-// l'utilisateur est seul a connaitre ne peut arriver que par la saisie.
-static int       g_netadd_open  = 0;
-static char      g_netadd_buf[1024] = "";
-static EditField g_netadd_ef = {0};
-static int       g_netadd_err = 0;   // 0 = aucune, sinon STR_NET_ADD_BAD / STR_NET_ADD_DUP
-
-// Carte centree en haut du contenu : assez large pour un chemin UNC realiste sans couvrir la
-// fenetre.
-static void netadd_geom(int w, int h, float *px, float *py, float *pw, float *ph) {
-    (void)h;
-    float cw = 520.0f * g_dpi_scale;
-    if (cw > (float)w - 60.0f) cw = (float)w - 60.0f;
-    *pw = cw;
-    *ph = 132.0f * g_dpi_scale;
-    *px = ((float)w - cw) * 0.5f;
-    *py = 120.0f * g_dpi_scale;
-}
-
 static EditField g_filter_ef = {0}; // curseur + selection + glissement du champ de filtre (buffer = P->filter_input)
 
 // Ctrl+C / Ctrl+X / Ctrl+V dans un champ EditField. Renvoie 1 si la touche a ete CONSOMMEE
@@ -2666,7 +2649,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 // Le separateur liste / apercu du popup de recherche dans le contenu : il se saisit.
                 {   int gs = grepop_split_hot(pt.x, pt.y);
                     if (gs) { SetCursor(LoadCursor(NULL, gs == 2 ? IDC_SIZEWE : IDC_SIZENS)); return TRUE; } }
-                if (popup_any_open() || g_netadd_open) {
+                if (popup_any_open()) {
                     // Une exception : le CHAMP DE SAISIE du popup lui-meme (ui_modal_field), qui
                     // garde son I-beam. Hit-teste a `pt`, position REELLE lue plus haut.
                     appwin_modal_cursor(pt.x, pt.y);
@@ -2830,6 +2813,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (foldercmp_key((unsigned)wparam)) { if (g_ready) render_frame(hwnd); return 0; }
             // Editeur du menu d'un element : carte modale, elle prend TOUT le clavier.
             if (ctxedit_key((unsigned)wparam)) { if (g_ready) render_frame(hwnd); return 0; }
+            // Connexion a un serveur : carte modale, elle prend TOUT le clavier.
+            if (netlogin_key((unsigned)wparam, (GetKeyState(VK_CONTROL) & 0x8000) != 0,
+                             (GetKeyState(VK_SHIFT) & 0x8000) != 0, hwnd)) {
+                if (g_ready) render_frame(hwnd);
+                return 0;
+            }
             // Renommage multiple securise : carte modale, elle prend TOUT le clavier.
             if (saferename_key((unsigned)wparam, (GetKeyState(VK_CONTROL) & 0x8000) != 0,
                                (GetKeyState(VK_SHIFT) & 0x8000) != 0, hwnd)) {
@@ -2870,39 +2859,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 else if (wparam == VK_ESCAPE) g_icongrid = 0;
                 g_dirty = 1; if (g_ready) render_frame(hwnd); return 0;
             }
-            // Saisie d'un emplacement reseau : deplacements, selection, presse-papiers.
-            // Le collage compte plus qu'ailleurs ici : une adresse UNC se recopie depuis un
-            // courriel ou une note bien plus souvent qu'elle ne se retape.
-            if (g_netadd_open) {
-                int nctrl  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-                int nshift = (GetKeyState(VK_SHIFT)   & 0x8000) != 0;
-                switch (wparam) {
-                    case VK_ESCAPE: g_netadd_open = 0; break;
-                    case VK_RETURN: {
-                        char norm[1024];
-                        netloc_normalize(g_netadd_buf, norm, sizeof(norm));
-                        if (!netloc_path_valid(norm))    g_netadd_err = STR_NET_ADD_BAD;
-                        else if (netloc_find(norm) >= 0) g_netadd_err = STR_NET_ADD_DUP;
-                        else if (netloc_add(norm)) {
-                            places_network_refresh(); settings_mark_dirty();
-                            g_netadd_open = 0;
-                        }
-                        break;
-                    }
-                    case VK_LEFT:   ef_left  (&g_netadd_ef, g_netadd_buf, nctrl, nshift); break;
-                    case VK_RIGHT:  ef_right (&g_netadd_ef, g_netadd_buf, nctrl, nshift); break;
-                    case VK_HOME:   ef_home  (&g_netadd_ef, nshift); break;
-                    case VK_END:    ef_end   (&g_netadd_ef, g_netadd_buf, nshift); break;
-                    case VK_DELETE: ef_delete(&g_netadd_ef, g_netadd_buf); g_netadd_err = 0; break;
-                    case 'A':       if (nctrl) ef_select_all(&g_netadd_ef, g_netadd_buf); break;
-                    case 'C': case 'X': case 'V':
-                        // Champ de CHEMIN -> guillemets retires d'une adresse collee.
-                        if (ef_clipboard_key(&g_netadd_ef, g_netadd_buf, (int)sizeof(g_netadd_buf),
-                                             (unsigned)wparam, nctrl, 1, hwnd)) g_netadd_err = 0;
-                        break;
-                    default: break;
-                }
-                g_dirty = 1; if (g_ready) render_frame(hwnd);
+            // Saisie d'un emplacement reseau : carte modale, elle prend TOUT le clavier.
+            if (netadd_key((unsigned)wparam, (GetKeyState(VK_CONTROL) & 0x8000) != 0,
+                           (GetKeyState(VK_SHIFT) & 0x8000) != 0, hwnd)) {
+                if (g_ready) render_frame(hwnd);
                 return 0;
             }
             // (Menu des onglets, d'en-tete de colonne, historique, cadenas, menu d'application,
@@ -3455,6 +3415,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             s_hi = 0;   // toujours oublier un haut en attente (bas isole / caractere normal)
             if (g_fcp_open) return 0;   // popup de comparaison : ses touches sont prises en WM_KEYDOWN
             if (ctxedit_char(c)) return 0;   // editeur du menu d'un element : rien ne passe derriere
+            if (netlogin_char(c)) { if (g_ready) render_frame(hwnd); return 0; }
             if (saferename_char(c)) { g_dirty = 1; if (g_ready) render_frame(hwnd); return 0; }
             if (g_zc_open || g_cq_open) return 0;   // cartes de conflit : leurs touches sont prises en WM_KEYDOWN
 
@@ -3504,19 +3465,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 return 0;
             }
 
-            // Saisie d'un emplacement reseau : capte tout le clavier tant qu'elle est ouverte.
-            // Toute frappe efface le message d'erreur -- le laisser affiche pendant que
-            // l'utilisateur corrige donnerait l'impression que sa correction ne prend pas.
-            if (g_netadd_open) {
-                if (c == '\b') { ef_backspace(&g_netadd_ef, g_netadd_buf); g_netadd_err = 0; }
-                else if (c == 27) g_netadd_open = 0;
-                else if (c >= 32 && c != 127 && (c < 0xD800 || c > 0xDFFF)) {
-                    ef_insert_cp(&g_netadd_ef, g_netadd_buf, (int)sizeof(g_netadd_buf), c);
-                    g_netadd_err = 0;
-                }
-                g_dirty = 1; if (g_ready) render_frame(hwnd);
-                return 0;
-            }
+            // Saisie d'un emplacement reseau : capte toute la frappe tant qu'elle est ouverte.
+            if (netadd_char(c)) { if (g_ready) render_frame(hwnd); return 0; }
 
             // Dropdown du fil d'Ariane : la frappe alimente son champ de filtre.
             if (g_bcpop_open) {
@@ -4805,6 +4755,14 @@ static float grid_icon_sz(int zoom) {
 // (name_ellide -> ui/widgets.c)
 
 // Largeur des `n` premiers octets de `s` dans la police de la grille (cf. utf8_wrap2).
+// Meme mesure, police donnee par `ud` (Font *).
+static float font_measure_ud(void *ud, const char *s, int n) {
+    char tmp[520];
+    if (n > (int)sizeof(tmp) - 1) n = (int)sizeof(tmp) - 1;
+    memcpy(tmp, s, (size_t)n); tmp[n] = 0;
+    return font_text_width((Font *)ud, tmp);
+}
+
 static float grid_name_measure(void *ud, const char *s, int n) {
     (void)ud;
     char tmp[520];
@@ -6979,6 +6937,53 @@ static EmptyKind empty_kind_of(Pane *pane) {
     return EMPTY_DIR;
 }
 
+// Chemin RESEAU qui ne se lit pas : le constat et l'explication tires du code Windows, a la place
+// de la categorie ("injoignable", "n'existe plus"). Un NAS qui refuse l'invite, exige SMB1 ou
+// veut un identifiant donnait le meme ecran -- et l'Explorateur ne dit pas mieux : la cause est
+// pourtant dans le code, il suffit de la lire. 0 = rien a dire de plus que la categorie.
+// *login = 1 : un identifiant du serveur leverait le blocage (identifiant attendu, invite refuse,
+// signature exigee -- une connexion avec compte est signee) ; l'ecran propose de se connecter.
+static int net_explain(const Pane *pane, EmptyKind k, char *msg, int mcap, char *hint, int hcap,
+                       int *login) {
+    *login = 0;
+    unsigned long err = pane->files.err;
+    if (!err || pane->dir[0] != '\\' || pane->dir[1] != '\\') return 0;
+    if (k != EMPTY_GONE && k != EMPTY_DENIED && k != EMPTY_UNAVAIL) return 0;
+    StrId t = 0, h = 0;
+    switch (neterr_kind(err)) {
+        case NETERR_GUEST:    t = STR_NETERR_GUEST;    h = STR_NETERR_GUEST_HINT;    *login = 1; break;
+        case NETERR_SIGNING:  t = STR_NETERR_SIGNING;  h = STR_NETERR_SIGNING_HINT;  *login = 1; break;
+        case NETERR_SMB1:     t = STR_NETERR_SMB1;     h = STR_NETERR_SMB1_HINT;     break;
+        case NETERR_LOGIN:    t = STR_NETERR_LOGIN;    h = STR_NETERR_LOGIN_HINT;    *login = 1; break;
+        case NETERR_CONFLICT: t = STR_NETERR_CONFLICT; h = STR_NETERR_CONFLICT_HINT; break;
+        case NETERR_NOHOST:   t = STR_NETERR_NOHOST;   h = STR_NETERR_NOHOST_HINT;   break;
+        case NETERR_NOSHARE:  t = STR_NETERR_NOSHARE;  h = STR_NETERR_NOSHARE_HINT;  break;
+        case NETERR_DROPPED:  t = STR_NETERR_DROPPED;  h = STR_NETERR_DROPPED_HINT;  break;
+        case NETERR_DENIED:
+            // Au niveau d'un serveur ou d'un partage, le refus vise la PERSONNE : il faut un
+            // identifiant. Plus bas, il vise ce dossier -- "acces refuse" dit deja tout.
+            if (!unc_is_root(pane->dir)) return 0;
+            t = STR_NETERR_LOGIN; h = STR_NETERR_LOGIN_HINT; *login = 1;
+            break;
+        case NETERR_OTHER: {
+            // Cause que l'application ne nomme pas : seule la categorie VAGUE ("injoignable")
+            // gagne a montrer le code et le texte de Windows. "N'existe plus" ou "acces refuse"
+            // sont exacts tels quels.
+            if (k != EMPTY_UNAVAIL) return 0;
+            snprintf(msg, (size_t)mcap, "%s", tr(STR_EMPTY_UNAVAIL_NET));
+            char code[64], sys[400];
+            snprintf(code, sizeof(code), tr(STR_NETERR_CODE), err);
+            if (neterr_system_text(err, sys, (int)sizeof(sys))) snprintf(hint, (size_t)hcap, "%s \xE2\x80\x94 %s", code, sys);
+            else                                                snprintf(hint, (size_t)hcap, "%s", code);
+            return 1;
+        }
+        default: return 0;
+    }
+    snprintf(msg, (size_t)mcap, "%s", tr(t));
+    snprintf(hint, (size_t)hcap, "%s", tr(h));
+    return 1;
+}
+
 // Le message, CENTRE dans la zone de liste. L'en-tete de colonnes reste en place au-dessus :
 // on est dans un listing qui n'a rien a montrer, pas sur une page d'erreur -- le tri et le menu
 // de colonnes restent utilisables.
@@ -7073,18 +7078,77 @@ static void emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
             break;
     }
 
+    // Chemin reseau : la cause precise remplace la categorie, et l'issue est de reessayer --
+    // remonter d'un cran ne repare ni un identifiant ni un reglage de Windows. Quand un compte du
+    // serveur leverait le blocage, se connecter passe en tete, reessayer reste a cote (pour qui a
+    // change le reglage de Windows ou du serveur).
+    char hint[768], act2[128]; hint[0] = 0; act2[0] = 0;
+    int login = 0;
+    int net = net_explain(pane, k, msg, (int)sizeof(msg), hint, (int)sizeof(hint), &login);
+    if (net) {
+        icon = ICON_CANCEL;
+        if (login) {
+            snprintf(act,  sizeof(act),  "%s", tr(STR_NETLOGIN_ACT));
+            snprintf(act2, sizeof(act2), "%s", tr(STR_EMPTY_RETRY));
+        } else snprintf(act, sizeof(act), "%s", tr(STR_EMPTY_RETRY));
+    }
+
     Font *f = &g_menu_font;
     float clx = v->list_x, cly = v->list_y, clw = v->inner_w, clh = v->list_h;
     float avail = clw - 24.0f * g_dpi_scale;
-    char  msgs[512], acts[256];
-    ellide_menu(msgs, sizeof(msgs), msg, avail);
+    // Le constat tient sur DEUX lignes au besoin : dans un panneau etroit, l'ellipse en mangeait
+    // justement la fin ("Ce serveur demande un identi..."). Au-dela de deux, l'ellipse revient.
+    char  msgs[512], msg2[512], acts[256];
+    msg2[0] = 0;
+    {
+        int nx = 0, cut = utf8_wrap2(msg, avail, font_measure_ud, &g_menu_font, &nx);
+        if (msg[nx] && cut < (int)sizeof(msgs)) {
+            memcpy(msgs, msg, (size_t)cut); msgs[cut] = 0;
+            ellide_menu(msg2, sizeof(msg2), msg + nx, avail);
+        } else ellide_menu(msgs, sizeof(msgs), msg, avail);
+    }
     if (act[0]) ellide_menu(acts, sizeof(acts), act, avail); else acts[0] = 0;
+    char acts2[128]; acts2[0] = 0;
+    if (acts[0] && act2[0]) ellide_menu(acts2, sizeof(acts2), act2, avail);
 
     float lh   = f->line_height;
     float isz  = lh * 1.8f;                    // l'icone se dimensionne sur le texte, pas sur un px choisi
     float gap  = 10.0f * g_dpi_scale;
     float gap2 = 6.0f * g_dpi_scale;
-    float need_txt = lh + (acts[0] ? gap2 + lh : 0.0f);
+    float msg_h = msg2[0] ? 2.0f * lh : lh;
+    // Les liens d'action : cote a cote s'ils tiennent, sinon l'un sous l'autre.
+    float lgap = 24.0f * g_dpi_scale;
+    float aw1 = acts[0]  ? font_text_width(f, acts)  : 0.0f;
+    float aw2 = acts2[0] ? font_text_width(f, acts2) : 0.0f;
+    int   act_rows = !acts[0] ? 0 : (!acts2[0] || aw1 + lgap + aw2 <= avail) ? 1 : 2;
+    float act_h = act_rows ? gap2 + (float)act_rows * lh : 0.0f;
+
+    // L'explication, en PARAGRAPHE sous le constat : une colonne de lecture (pas toute la largeur
+    // d'un panneau large), lignes coupees aux espaces. Elle cede des lignes avant le constat et
+    // l'action quand la hauteur manque -- la derniere gardee finit alors par une ellipse.
+    enum { HINT_MAX = 6 };
+    char  hl[HINT_MAX][256];
+    int   nhl = 0;
+    if (hint[0]) {
+        float hw = 460.0f * g_dpi_scale;
+        if (hw > avail) hw = avail;
+        int room = (int)((clh - (msg_h + act_h) - gap2) / lh);
+        if (room > HINT_MAX) room = HINT_MAX;
+        const char *s = hint;
+        while (*s && nhl < room) {
+            int nx = 0, cut = utf8_wrap2(s, hw, font_measure_ud, f, &nx);
+            if (nhl == room - 1 && s[nx]) {   // derniere ligne permise, et il en reste : ellipse
+                ellide_menu(hl[nhl], (int)sizeof(hl[0]), s, hw);
+                nhl++;
+                break;
+            }
+            if (cut > (int)sizeof(hl[0]) - 1) cut = (int)sizeof(hl[0]) - 1;
+            memcpy(hl[nhl], s, (size_t)cut); hl[nhl][cut] = 0;
+            nhl++;
+            s += nx;
+        }
+    }
+    float need_txt = msg_h + (nhl ? gap2 + (float)nhl * lh : 0.0f) + act_h;
     // L'icone tombe quand la zone ne peut plus porter la pile entiere. Le seuil vient de la
     // hauteur REELLEMENT disponible : rien a re-regler si les polices ou le zoom changent.
     int   show_icon = (isz + gap + need_txt) <= clh;
@@ -7098,23 +7162,57 @@ static void emit_empty_state(const Theme *th, Pane *pane, const PaneView *v) {
         y += isz + gap;
     }
     float mw = font_text_width(f, msgs);
+    // Avec une explication dessous, le constat passe en couleur de TEXTE : c'est le titre du
+    // paragraphe, il doit se detacher de ce qui l'explique.
     font_emit_text(&g_small_arena, f, msgs, cx - mw * 0.5f, y,
-                   COL(th->text_faint), clx, cly, clw, clh);
+                   COL(nhl ? th->text : th->text_faint), clx, cly, clw, clh);
     y += lh;
+    if (msg2[0]) {
+        float mw2 = font_text_width(f, msg2);
+        font_emit_text(&g_small_arena, f, msg2, cx - mw2 * 0.5f, y,
+                       COL(nhl ? th->text : th->text_faint), clx, cly, clw, clh);
+        y += lh;
+    }
 
-    if (acts[0]) {
+    if (nhl) {
         y += gap2;
-        float aw = font_text_width(f, acts);
-        float ax = cx - aw * 0.5f;
-        int hov = g_mouse_x >= ax && g_mouse_x < ax + aw && g_mouse_y >= y && g_mouse_y < y + lh &&
-                  !fc_hover_blocked();
-        font_emit_text(&g_small_arena, f, acts, ax, y, COL(th->accent), clx, cly, clw, clh);
-        if (hov)   // un lien doit se signaler AVANT le clic : soulignement au survol
-            push_rect(&g_small_arena, ax, y + lh - 1.0f * g_dpi_scale, aw,
-                      1.0f * g_dpi_scale, COL(th->accent), 0, clx, cly, clw, clh);
-        if (g_click && hov) {
+        for (int i = 0; i < nhl; i++) {
+            float hwi = font_text_width(f, hl[i]);
+            font_emit_text(&g_small_arena, f, hl[i], cx - hwi * 0.5f, y,
+                           COL(th->text_faint), clx, cly, clw, clh);
+            y += lh;
+        }
+    }
+
+    if (act_rows) {
+        y += gap2;
+        // Position de chaque lien : une ligne centree pour les deux, ou une ligne chacun.
+        const char *lt[2] = { acts, acts2 };
+        float lw[2] = { aw1, aw2 }, lx[2], ly[2];
+        if (act_rows == 1 && acts2[0]) {
+            lx[0] = cx - (aw1 + lgap + aw2) * 0.5f; lx[1] = lx[0] + aw1 + lgap;
+            ly[0] = ly[1] = y;
+        } else {
+            lx[0] = cx - aw1 * 0.5f; lx[1] = cx - aw2 * 0.5f;
+            ly[0] = y; ly[1] = y + lh;
+        }
+        int hit = -1;
+        for (int i = 0; i < 2 && lt[i][0]; i++) {
+            int hov = g_mouse_x >= lx[i] && g_mouse_x < lx[i] + lw[i] && g_mouse_y >= ly[i] &&
+                      g_mouse_y < ly[i] + lh && !fc_hover_blocked();
+            font_emit_text(&g_small_arena, f, lt[i], lx[i], ly[i], COL(th->accent), clx, cly, clw, clh);
+            if (hov)   // un lien doit se signaler AVANT le clic : soulignement au survol
+                push_rect(&g_small_arena, lx[i], ly[i] + lh - 1.0f * g_dpi_scale, lw[i],
+                          1.0f * g_dpi_scale, COL(th->accent), 0, clx, cly, clw, clh);
+            if (hov) hit = i;
+        }
+        if (g_click && hit >= 0) {
             int idx = (int)(pane - g_tabs);
-            switch (k) {
+            // Echec reseau explique : se connecter (si un compte y peut quelque chose), sinon
+            // reessayer -- quelle que soit sa categorie.
+            if (net && login && hit == 0) netlogin_open(pane->dir);
+            else if (net) refresh_pane(idx);
+            else switch (k) {
                 case EMPTY_GONE:    if (idx == g_active) g_nav_up = 1; break;
                 case EMPTY_UNAVAIL: refresh_pane(idx); break;
                 case EMPTY_FILTER:
@@ -12049,7 +12147,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 }
                 sy += hrh;
             } else {
-                if (hdr_idx >= 0 && hdr_idx < 8 && g_sb_collapsed[hdr_idx]) continue;  // section repliee
+                // Section repliee : ses lignes disparaissent, SAUF la ligne d'ajout du reseau --
+                // ajouter une adresse ne doit pas demander de deplier (et donc d'interroger les
+                // serveurs) d'abord.
+                if (hdr_idx >= 0 && hdr_idx < 8 && g_sb_collapsed[hdr_idx] && !e->is_netadd) continue;
                 if ((e->is_drive || e->is_device) && g_thispc_collapsed) continue;   // "Ce PC" replie -> lecteurs masques
 
                 // Un lecteur a la hauteur des autres lignes : sa jauge de remplissage a quitte la
@@ -12109,6 +12210,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 if (hov && e->is_netloc)
                     count += sb_trash(th, nl_trx, sy, row_h, on_nltrash, white_t, scx, scy, scw, sch);
                 if (on_chevron && (g_click || g_dblclick)) { /* deja traite */ }
+                else if (hov && g_click && e->is_netadd) netadd_open();
                 else if (hov && troot && !on_nltrash) sbt_click(e->path, on_dchev, dhas);
                 else if (hov && g_click && on_nltrash) {
                     netloc_remove(e->netloc_idx);
@@ -12130,7 +12232,10 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                         if (e->is_thispc)              g_thispc_collapsed = !g_thispc_collapsed;
                         else if (troot && dhas) { sbt_toggle(e->path); settings_mark_dirty(); }
                     }
-                    if (pkf & SBK_OPEN) sbk_open_path(e->path);
+                    if (pkf & SBK_OPEN) {
+                        if (e->is_netadd) netadd_open();   // Entree : la saisie, pas une navigation
+                        else              sbk_open_path(e->path);
+                    }
                 }
                 // Ni cible de glissement ni infobulle pour la ligne d'ajout : elle ne designe
                 // aucun emplacement, y deposer des fichiers n'aurait pas de sens.
@@ -12148,13 +12253,17 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 if (e->is_thispc) {   // icone shell NATIVE de "Ce PC" (celle de l'Explorateur)
                     float tu0, tv0, tu1, tv1; icons_get_thispc(&tu0, &tv0, &tu1, &tv1);
                     if (tu1 > tu0) count += push_icon(&g_frame_arena, tx, iy, ic, tu0, tv0, tu1, tv1, scx, scy, scw, sch);
-                } else
+                } else if (e->is_netadd)   // une ACTION : le "+" et le gris de "Nouvelle etiquette..."
+                    count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_ADD, tx, sy, ic, row_h, ic * 0.8f,
+                                                  COL((hov && !selected) ? white_t : th->text_dim), scx, scy, scw, sch);
+                else
                     count += push_icon(&g_frame_arena, tx, iy, ic, e->u0, e->v0, e->u1, e->v1, scx, scy, scw, sch);
                 float ly = sy + (row_h - g_menu_font.line_height) * 0.5f;
                 char plb[256];
                 const char *pshown = sb_label(plb, sizeof(plb), e->label, tx + ic + 6, sx + sw, res_p);
                 font_emit_text(&g_small_arena, &g_menu_font, pshown, tx + ic + 6, ly,
-                               COL((hov && !selected) ? white_t : th->text), scx, scy, scw, sch);   // blanc au survol (fond bleu fort)
+                               COL((hov && !selected) ? white_t : e->is_netadd ? th->text_dim : th->text),
+                               scx, scy, scw, sch);   // blanc au survol (fond bleu fort)
                 // Nom TRONQUE : l'infobulle le rend en entier. C'est la seule facon de lire un
                 // libelle abrege sans elargir la barre -- et elle n'apparait que quand il l'est,
                 // pour ne pas repeter ce qui est deja lisible.
@@ -12608,43 +12717,11 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         g_menu_shape_n = count - g_menu_shape_start;
     }
 
+    count += netadd_draw(th, w, h);   // saisie d'un emplacement reseau
+
     // 5a-bis) Popup "retirer ce marque-page ?" (au-dessus de tout) : question + Oui / Annuler.
-    // --- Carte de saisie d'un emplacement reseau ---
-    if (g_netadd_open) {
-        float px, py, pw, ph;
-        netadd_geom(w, h, &px, &py, &pw, &ph);
-        count += push_card(&g_frame_arena, th, &CARD_POPUP, px, py, pw, ph, th->menu_bg, 1.0f,
-                           0, 0, (float)w, (float)h);
-
-        // TOUT passe par l'arene de frame avec la GRANDE police, et chaque emission cumule
-        // dans `count` : a ce stade de la frame la passe petite police est deja emise, un
-        // texte pousse dans g_small_arena n'irait nulle part (invariant de l'arene de frame).
-        Font *nf = &g_font;
-        float nlh = nf->line_height;
-        float pad = UI_PAD_CARD * g_dpi_scale;
-        float tx  = px + pad, ty = py + pad;
-        count += font_emit_text(&g_frame_arena, nf, tr(STR_NET_ADD_TITLE), tx, ty,
-                                COL(th->text), px, py, pw, ph);
-        ty += nlh + 10.0f * g_dpi_scale;
-
-        // Champ : cadre accent -- il a le focus par construction, la carte capte le clavier.
-        float fh = 30.0f * g_dpi_scale, fw = pw - pad * 2.0f;
-        field_frame(&g_frame_arena, th, tx, ty, fw, fh, 1, 1.0f, px, py, pw, ph, &count);
-        ui_modal_field(tx, ty, fw, fh);   // -> I-beam au survol
-        float qx = tx + UI_FIELD_PAD_X * g_dpi_scale;
-        field_text(&g_frame_arena, nf, th, &g_netadd_ef, g_netadd_buf, NULL, qx, ty,
-                   tx + fw - UI_FIELD_PAD_X * g_dpi_scale - qx, fh, FIELD_FOCUS, 1.0f, px, py, pw, ph, &count);
-        ty += fh + 9.0f * g_dpi_scale;
-
-        // Sous le champ : l'aide, ou le motif du refus. Jamais les deux -- l'erreur REMPLACE
-        // l'aide, sinon le message utile se noie dans celui qu'on vient de lire.
-        Color hint = th->text_faint;
-        const char *msg = tr(STR_NET_ADD_HINT);
-        if (g_netadd_err) { msg = tr(g_netadd_err); hint = (Color){ 0.85f, 0.30f, 0.25f, 1.0f }; }
-        count += font_emit_text(&g_frame_arena, nf, msg, tx, ty, COL(hint), px, py, pw, ph);
-    }
-
     count += saferename_draw(th, w, h);
+    count += netlogin_draw(th, w, h);
     count += foldercmp_tray_draw(th, w, h);   // dossiers retenus pour une comparaison
     count += foldercmp_draw(th, w, h);        // ... et leur comparaison
     count += zipops_progress_draw(th, w, h);   // sous la carte de conflit : une question passe devant
@@ -13622,6 +13699,20 @@ static void render_frame(HWND hwnd) {
     if (mtp_pump()) { places_init(); g_dirty = 1; }   // telephone branche/debranche ; fin de copie
     { char pv[1024]; if (mtp_preview_take(pv, (int)sizeof(pv))) inspector_content_ready(pv); }   // apercu arrive
     gitstat_pump();  // statuts Git recalcules -> adoptes avant toute lecture de la frame
+    {   // Connexion etablie par la carte : tout panneau pose sur ce serveur se relit -- pas
+        // seulement celui d'ou elle est partie, la connexion vaut pour la session entiere.
+        char nh[300];
+        if (netlogin_pump(nh, (int)sizeof(nh))) {
+            size_t hn = strlen(nh);
+            for (int t = 0; t < MAX_TABS; t++) {
+                if (!g_tab_used[t] || g_tabs[t].search_mode) continue;
+                const char *d = g_tabs[t].dir;
+                if (d[0] == '\\' && d[1] == '\\' && _strnicmp(d + 2, nh, hn) == 0 &&
+                    (d[2 + hn] == 0 || d[2 + hn] == '\\'))
+                    refresh_pane(t);
+            }
+        }
+    }
     nameindex_collect();   // generation d'index delaissee : ICI, avant toute lecture de la frame
 
     // On rend a la taille du BACKBUFFER (g_surf_w/h), maintenue au fil de l'eau par
@@ -14320,7 +14411,9 @@ static Popup g_popups[] = {
     { &g_opt_open,        options_over,        options_close,       POPUP_MODAL },
     { &g_grepop_open,     mouse_over_grepop,   grepop_close,        POPUP_MODAL },
     { &g_bm_confirm,      fc_over_bm_confirm,  fc_bm_confirm_close, POPUP_MODAL },
+    { &g_netadd_open,     netadd_over,         netadd_close_request, POPUP_MODAL },
     { &g_sr_open,         saferename_over,     saferename_close_request, POPUP_MODAL },
+    { &g_nl_open,         netlogin_over,       netlogin_close_request,   POPUP_MODAL },
     { &g_cme_open,        ctxedit_over,        ctxedit_close_request,    POPUP_MODAL },
     { &g_fcp_open,        foldercmp_over,      foldercmp_click_outside,  POPUP_MODAL },
     { &g_zc_open,         zipops_card_over,    zipops_card_close,   POPUP_MODAL },
@@ -14591,7 +14684,10 @@ int main(int argc, char **argv) {
         // prend tel quel ; s'il ne repond pas, l'onglet le dira (son listage part en fond).
         // GetDriveType ne touche pas le reseau : il lit la table locale des lettres.
         char root[4] = { arg[0], ':', '\\', 0 };
-        int remote = path_on_share(arg) || (arg[0] && arg[1] == ':' && GetDriveTypeA(root) == DRIVE_REMOTE);
+        // Un SERVEUR seul ("\\nas") aussi : GetFileAttributes y echoue toujours (ce n'est pas un
+        // dossier), et l'argument etait ignore -- alors que l'onglet sait lister ses partages.
+        int remote = path_on_share(arg) || unc_is_server(arg) ||
+                     (arg[0] && arg[1] == ':' && GetDriveTypeA(root) == DRIVE_REMOTE);
         wchar_t warg[1024];
         DWORD att = remote ? FILE_ATTRIBUTE_DIRECTORY
                   : MultiByteToWideChar(CP_UTF8, 0, arg, -1, warg, 1024) ? GetFileAttributesW(warg)

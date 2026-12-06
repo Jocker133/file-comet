@@ -94,7 +94,7 @@ static void CALLBACK bcpop_scan_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_
     size_t dl = strlen(s->dir);
     snprintf(pat, sizeof(pat), (dl && s->dir[dl - 1] == '\\') ? "%s*" : "%s\\*", s->dir);
     // "\\wsl.localhost\" : un serveur ne se liste pas par l'API fichier (cf. files_server_children).
-    if (unc_is_server(s->dir)) files_server_children(s->dir, bcpop_server_push, s);
+    if (unc_is_server(s->dir)) files_server_children(s->dir, bcpop_server_push, s, NULL);
     else if (MultiByteToWideChar(CP_UTF8, 0, pat, -1, wq, 1024) > 0) {
         WIN32_FIND_DATAW fd;
         HANDLE h = FindFirstFileW(wq, &fd);

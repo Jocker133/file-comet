@@ -70,6 +70,8 @@
 #define ICON_SB_QUICKACCESS 0xE8B7  // dossier : en-tete "Acces rapide" dans la sidebar
 #define ICON_STORAGE       0xEDA2   // disque dur : en-tete "Stockage" du popup Go To
 #define ICON_CLOCK         0xE81C   // horloge/historique : en-tete "Recents" du popup Go To
-#define ICON_TAG           0xE8EC   // etiquette : les collections, vues comme des etiquettes
+#define ICON_NETWORK       0xE968   // reseau : dialogue d'ajout d'un emplacement reseau
+#define ICON_LOCK          0xE72E   // cadenas : dialogue de connexion a un serveur
+#define ICON_TAG          0xE8EC   // etiquette : les collections, vues comme des etiquettes
 
 #endif // GLYPHS_H

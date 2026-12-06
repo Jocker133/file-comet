@@ -21,6 +21,7 @@
 #include "binview.h"
 #include "i18n.h"
 #include "unc.h"
+#include "neterr.h"
 #include "shares.h"
 #include "netloc.h"
 #include "labelcolor.h"
@@ -2931,6 +2932,56 @@ static void test_unc_split(void) {
     char tiny[6];
     CHECK(unc_split("\\\\serveur-tres-long\\p", tiny, sizeof(tiny), &sh) == 1);
     CHECK(strlen(tiny) == 5 && strcmp(tiny, "\\\\ser") == 0);
+
+    // unc_is_root : serveur seul ou racine d'un partage -- la ou un refus veut dire "identifiant
+    // attendu". Un dossier plus profond n'en est pas une, ni les prefixes \\?\ et \\.\.
+    CHECK(unc_is_root("\\\\nas"));
+    CHECK(unc_is_root("\\\\nas\\"));
+    CHECK(unc_is_root("\\\\nas\\photos"));
+    CHECK(unc_is_root("\\\\nas\\photos\\"));
+    CHECK(!unc_is_root("\\\\nas\\photos\\2026"));
+    CHECK(!unc_is_root("\\\\?\\C:\\x"));
+    CHECK(!unc_is_root("\\\\.\\pipe"));
+    CHECK(!unc_is_root("C:\\"));
+    CHECK(!unc_is_root(""));
+
+    // Cible de connexion : racine du partage, ou IPC$ pour un serveur seul ; nom nu du serveur.
+    {
+        char t[64], hst[32];
+        CHECK(unc_connect_target("\\\\nas", t, 64, hst, 32));
+        CHECK(strcmp(t, "\\\\nas\\IPC$") == 0 && strcmp(hst, "nas") == 0);
+        CHECK(unc_connect_target("\\\\nas\\", t, 64, hst, 32));
+        CHECK(strcmp(t, "\\\\nas\\IPC$") == 0);
+        CHECK(unc_connect_target("\\\\nas\\photos", t, 64, hst, 32));
+        CHECK(strcmp(t, "\\\\nas\\photos") == 0 && strcmp(hst, "nas") == 0);
+        CHECK(unc_connect_target("\\\\nas\\photos\\2026\\juin", t, 64, hst, 32));
+        CHECK(strcmp(t, "\\\\nas\\photos") == 0);
+        CHECK(!unc_connect_target("\\\\?\\C:\\x", t, 64, hst, 32) && t[0] == 0 && hst[0] == 0);
+        CHECK(!unc_connect_target("\\\\.\\pipe", t, 64, hst, 32));
+        CHECK(!unc_connect_target("C:\\", t, 64, hst, 32));
+        CHECK(!unc_connect_target("\\\\", t, 64, hst, 32));
+        CHECK(!unc_connect_target("\\\\nas\\photos", t, 8, hst, 32) && t[0] == 0);   // trop long : refuse
+    }
+}
+
+// neterr_kind : un code Windows -> la cause qu'on explique. Les codes sont ceux RELEVES sur une
+// vraie machine (cf. neterr.h). Le piege : un code inconnu n'est pas "rien" -- c'est un echec
+// sans nom, que l'ecran doit encore montrer (NETERR_OTHER) ; seul 0 veut dire "pas d'erreur".
+static void test_neterr_kind(void) {
+    CHECK_EQ((int)neterr_kind(0),            (int)NETERR_NONE);
+    CHECK_EQ((int)neterr_kind(1272),         (int)NETERR_GUEST);     // invite bloque
+    CHECK_EQ((int)neterr_kind(0x80090006UL), (int)NETERR_SIGNING);   // "Signature non valide"
+    CHECK_EQ((int)neterr_kind(0xC000A000UL), (int)NETERR_SIGNING);   // le meme, en NTSTATUS
+    CHECK_EQ((int)neterr_kind(384),          (int)NETERR_SMB1);
+    CHECK_EQ((int)neterr_kind(5),            (int)NETERR_DENIED);    // serveur qui veut un identifiant
+    CHECK_EQ((int)neterr_kind(1326),         (int)NETERR_LOGIN);     // identifiant refuse
+    CHECK_EQ((int)neterr_kind(1219),         (int)NETERR_CONFLICT);
+    CHECK_EQ((int)neterr_kind(1203),         (int)NETERR_NOHOST);    // serveur inexistant (WNet)
+    CHECK_EQ((int)neterr_kind(53),           (int)NETERR_NOHOST);    // ... (chemin)
+    CHECK_EQ((int)neterr_kind(67),           (int)NETERR_NOSHARE);
+    CHECK_EQ((int)neterr_kind(64),           (int)NETERR_DROPPED);
+    CHECK_EQ((int)neterr_kind(3),            (int)NETERR_OTHER);     // chemin absent : sans nom ici
+    CHECK_EQ((int)neterr_kind(123456),       (int)NETERR_OTHER);
 }
 
 // share_is_folder : ce qu'on retient de l'enumeration d'un serveur. Le piege est que le type
@@ -5767,6 +5818,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_zip_scan);
 
     RUN_TEST(test_unc_split);
+    RUN_TEST(test_neterr_kind);
     RUN_TEST(test_share_is_folder);
     RUN_TEST(test_netloc_normalize);
     RUN_TEST(test_netloc_valid);

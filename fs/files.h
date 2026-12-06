@@ -59,6 +59,10 @@ typedef struct FileList {
     int        count;
     ScanStatus status;    // voyage avec la liste jusqu'au panneau (apply_scan_result copie
                           // la FileList entiere) : ni la mailbox ni Pane n'ont a la relayer
+    // Code d'erreur Windows de l'echec (0 si la lecture a abouti). Le statut dit la CATEGORIE ;
+    // le code dit la cause precise, la seule qui permette d'expliquer un partage reseau muet
+    // (acces invite bloque, signature exigee, identifiant attendu... cf. neterr.h).
+    unsigned long err;
     // Dossier PARENT de chaque entree, ou NULL quand elles partagent toutes celui du panneau --
     // ce qui est le cas de tout listing venu d'un dossier ou d'une archive. Une COLLECTION, elle,
     // rassemble des elements pris un peu partout : son listing ne peut plus reconstruire un
@@ -84,8 +88,10 @@ FileList files_scan(Arena *entries_arena, Arena *str_arena, const char *dir_path
 
 // Enfants d'un SERVEUR seul ("\\serveur", cf. unc_is_server) : ses partages, ou les
 // distributions de "\\wsl.localhost". Appelle `cb` avec chaque NOM (sans le serveur), rend leur
-// nombre, ou -1 si le serveur ne repond pas. BLOQUANT (reseau) : jamais sur le thread UI.
-int files_server_children(const char *server, void (*cb)(const char *name, void *ctx), void *ctx);
+// nombre, ou -1 si le serveur ne repond pas -- *err (si non NULL) recoit alors le code Windows de
+// l'echec, 0 sinon. BLOQUANT (reseau) : jamais sur le thread UI.
+int files_server_children(const char *server, void (*cb)(const char *name, void *ctx), void *ctx,
+                          unsigned long *err);
 
 // Ce dossier a-t-il ete SUPPRIME (1), ou est-il seulement injoignable (0) ? Le code d'erreur
 // de Windows ne les separe pas : un dossier efface sur le disque systeme et une cle USB retiree

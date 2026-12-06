@@ -824,7 +824,7 @@ static void sbt_share_cb(const char *name, void *ctx) {
 static void sbt_scan(const char *path, SbtRaws *a, int *noprobe) {
     char zp[1024], zin[1024];
     if (unc_is_server(path)) {   // "\serveur" seul : ses partages (ou les distributions WSL)
-        files_server_children(path, sbt_share_cb, a);
+        files_server_children(path, sbt_share_cb, a, NULL);
         return;
     }
     if (zip_split_path(path, zp, sizeof(zp), zin, sizeof(zin))) {   // une archive : son contenu

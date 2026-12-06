@@ -1,6 +1,7 @@
 #include "files.h"
 #include "i18n.h"
 #include "unc.h"        // unc_is_server
+#include "neterr.h"     // cause d'un echec reseau (files_diagnose n'a pas a la reverifier)
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -573,6 +574,14 @@ int files_crumb_cut(const char *crumb, const char *dead, const char *dir) {
 // meme code que pour un chemin absent. Sans lui, une cle USB fraichement formatee serait
 // annoncee comme un dossier supprime.
 static ScanStatus files_diagnose(const char *dir_path, DWORD err) {
+    // Chemin RESEAU dont l'echec porte deja une cause nommee (partage ou serveur introuvable,
+    // invite bloque, identifiant refuse...) : la reverifier interroge encore le reseau, pour une
+    // reponse qu'on a deja. Mesure : la lecture rend "partage introuvable" en 0,3 s, le test
+    // d'existence qui suivait attendait 22 s de plus avant de dire la meme chose.
+    if (dir_path[0] == '\\' && dir_path[1] == '\\') {
+        NetErr ne = neterr_kind(err);
+        if (ne != NETERR_NONE && ne != NETERR_OTHER && ne != NETERR_DENIED) return SCAN_UNAVAILABLE;
+    }
     if (files_dir_exists(dir_path))   // le dossier repond : il n'a pas disparu
         return (err == ERROR_FILE_NOT_FOUND || err == ERROR_NO_MORE_FILES) ? SCAN_OK : SCAN_DENIED;
     if (err == ERROR_ACCESS_DENIED || err == ERROR_SHARING_VIOLATION) return SCAN_DENIED;
@@ -589,7 +598,17 @@ static ScanStatus files_diagnose(const char *dir_path, DWORD err) {
 // Windows : le reseau Microsoft (SMB) y rend les partages, le fournisseur Plan 9 de WSL les
 // distributions de "\\wsl.localhost". WNetOpenEnum les interroge tous ; NetShareEnum ne parle
 // que SMB, et laisserait "\\wsl.localhost" vide.
-int files_server_children(const char *server, void (*cb)(const char *name, void *ctx), void *ctx) {
+// Code d'un echec WNet. ERROR_EXTENDED_ERROR ne dit rien par lui-meme : la cause est chez le
+// FOURNISSEUR (le reseau Microsoft rend la sienne, ex. 1272 pour un invite bloque).
+static unsigned long wnet_err(DWORD r) {
+    if (r != ERROR_EXTENDED_ERROR) return r;
+    DWORD pe = 0; wchar_t eb[8], pn[8];
+    return (WNetGetLastErrorW(&pe, eb, 8, pn, 8) == NO_ERROR && pe) ? pe : r;
+}
+
+int files_server_children(const char *server, void (*cb)(const char *name, void *ctx), void *ctx,
+                          unsigned long *err) {
+    if (err) *err = 0;
     wchar_t ws[512];
     if (!server || !cb || MultiByteToWideChar(CP_UTF8, 0, server, -1, ws, 512) <= 0) return -1;
     size_t wl = wcslen(ws);
@@ -602,7 +621,8 @@ int files_server_children(const char *server, void (*cb)(const char *name, void 
     nr.dwUsage      = RESOURCEUSAGE_CONTAINER;
     nr.lpRemoteName = ws;
     HANDLE he = NULL;
-    if (WNetOpenEnumW(RESOURCE_GLOBALNET, RESOURCETYPE_DISK, 0, &nr, &he) != NO_ERROR) return -1;
+    DWORD ro = WNetOpenEnumW(RESOURCE_GLOBALNET, RESOURCETYPE_DISK, 0, &nr, &he);
+    if (ro != NO_ERROR) { if (err) *err = wnet_err(ro); return -1; }
 
     DWORD cap = 16384;   // la taille que conseille la documentation
     void *buf = malloc(cap);
@@ -617,7 +637,17 @@ int files_server_children(const char *server, void (*cb)(const char *name, void 
             buf = nb; cap = sz;
             continue;
         }
-        if (r != NO_ERROR && r != ERROR_MORE_DATA) break;   // ERROR_NO_MORE_ITEMS, ou serveur parti
+        if (r != NO_ERROR && r != ERROR_MORE_DATA) {   // ERROR_NO_MORE_ITEMS, ou serveur parti
+            // Un serveur qui refuse ou se tait AVANT la premiere entree n'est pas un serveur
+            // sans partage : c'est un echec, et sa cause doit remonter.
+            if (r != ERROR_NO_MORE_ITEMS && n == 0) {
+                free(buf);
+                WNetCloseEnum(he);
+                if (err) *err = wnet_err(r);
+                return -1;
+            }
+            break;
+        }
         if (cnt == 0 || cnt == (DWORD)-1) break;
         const NETRESOURCEW *rs = (const NETRESOURCEW *)buf;
         for (DWORD i = 0; i < cnt; i++) {
@@ -659,14 +689,19 @@ FileList files_scan(Arena *ea, Arena *sa, const char *dir_path) {
     if (unc_is_server(dir_path)) {
         ServerScan s = { ea, sa, NULL, 0 };
         // Serveur muet : injoignable, jamais "supprime" -- il n'a pas d'ancetre qui puisse le dire.
-        if (files_server_children(dir_path, server_scan_push, &s) < 0) list.status = SCAN_UNAVAILABLE;
+        if (files_server_children(dir_path, server_scan_push, &s, &list.err) < 0) list.status = SCAN_UNAVAILABLE;
         list.entries = s.first;
         list.count   = s.count;
         return list;
     }
 
     HANDLE h = files_open_dir(dir_path, &fd);
-    if (h == INVALID_HANDLE_VALUE) { list.status = files_diagnose(dir_path, GetLastError()); return list; }
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        list.status = files_diagnose(dir_path, e);
+        if (list.status != SCAN_OK) list.err = e;   // volume vide : pas un echec, pas de code
+        return list;
+    }
 
     FileEntry *first = NULL;
     int count = 0;
