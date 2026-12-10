@@ -25,6 +25,9 @@ static UINT             g_msg;
 static char g_want[WATCH_MAX][1024];   // ensemble voulu (ecrit par l'UI)
 static int  g_want_n;
 static char g_changed[WATCH_MAX][1024];// dossiers ayant change (lus par l'UI)
+// ...et si ce changement touche la STRUCTURE (ajout, suppression, renommage, ou detail illisible) :
+// sinon, que des modifications d'elements existants -- que l'UI peut reporter sans tout relire.
+static unsigned char g_changed_struct[WATCH_MAX];
 static char g_chfile[WATCH_FILES_MAX][1024];  // FICHIERS touches, chemin complet
 static int  g_chfile_n;
 static int  g_chfile_lost;             // detail non fiable (debordement) -> invalider large
@@ -205,9 +208,14 @@ static DWORD WINAPI watcher_proc(LPVOID arg) {
             GetOverlappedResult(ent[i].handle, &ent[i].ov, &n, FALSE);
             // Le DOSSIER, comme avant : c'est lui que le re-scan et l'index attendent.
             EnterCriticalSection(&g_lock);
-            int dup = 0;
-            for (int c = 0; c < g_changed_n; c++) if (strcmp(g_changed[c], ent[i].dir) == 0) { dup = 1; break; }
-            if (!dup && g_changed_n < WATCH_MAX) snprintf(g_changed[g_changed_n++], 1024, "%s", ent[i].dir);
+            int ci = -1;
+            for (int c = 0; c < g_changed_n; c++) if (strcmp(g_changed[c], ent[i].dir) == 0) { ci = c; break; }
+            if (ci < 0 && g_changed_n < WATCH_MAX) {
+                ci = g_changed_n++;
+                snprintf(g_changed[ci], 1024, "%s", ent[i].dir);
+                g_changed_struct[ci] = 0;
+            }
+            int structural = (n == 0);   // debordement : on ne sait pas quoi -> tout relire
 
             // Et maintenant le DETAIL, que l'on jetait. `n == 0` = tampon deborde : Windows ne
             // dit plus quoi a change, seulement que quelque chose a change. On le signale plutot
@@ -224,11 +232,12 @@ static DWORD WINAPI watcher_proc(LPVOID arg) {
                     // le flux. Avec sizeof, un nom de neuf caracteres depassait la fin du tampon
                     // et tout le detail partait a la poubelle.
                     const DWORD FNI_HDR = (DWORD)offsetof(FILE_NOTIFY_INFORMATION, FileName);
-                    if (off + FNI_HDR > n) { g_chfile_lost = 1; break; }
+                    if (off + FNI_HDR > n) { g_chfile_lost = 1; structural = 1; break; }
                     const FILE_NOTIFY_INFORMATION *fni =
                         (const FILE_NOTIFY_INFORMATION *)(const void *)(base + off);
                     DWORD nl = fni->FileNameLength;                 // en OCTETS, pas en caracteres
-                    if (off + FNI_HDR + nl > n) { g_chfile_lost = 1; break; }
+                    if (off + FNI_HDR + nl > n) { g_chfile_lost = 1; structural = 1; break; }
+                    if (fni->Action != FILE_ACTION_MODIFIED) structural = 1;   // ajout, suppression, renommage
                     wchar_t wrel[512];
                     int wn2 = (int)(nl / sizeof(WCHAR));
                     if (wn2 > 0 && wn2 < (int)(sizeof(wrel) / sizeof(wrel[0]))) {
@@ -246,13 +255,15 @@ static DWORD WINAPI watcher_proc(LPVOID arg) {
                                 for (int c = 0; c < g_chfile_n; c++)
                                     if (_stricmp(g_chfile[c], g_chfile[g_chfile_n]) == 0) { fdup = 1; break; }
                                 if (!fdup) g_chfile_n++;
-                            } else g_chfile_lost = 1;   // plus de place : le detail devient partiel
-                        }
-                    } else if (wn2 > 0) g_chfile_lost = 1;   // nom plus long que notre tampon
+                            } else { g_chfile_lost = 1; structural = 1; }   // plus de place : detail partiel
+                        } else structural = 1;   // nom non convertible : on ne saura pas lequel
+                    } else if (wn2 > 0) { g_chfile_lost = 1; structural = 1; }   // nom plus long que notre tampon
                     if (fni->NextEntryOffset == 0) break;
                     off += fni->NextEntryOffset;
                 }
             }
+            if (ci >= 0 && structural) g_changed_struct[ci] = 1;
+            else if (ci < 0) g_chfile_lost = 1;   // dossier non retenu (liste pleine) : rien de fiable
             LeaveCriticalSection(&g_lock);
             PostMessageW(g_hwnd, g_msg, 0, 0);
             ent[i].armed = 0;   // sera re-armee au tour suivant
@@ -299,10 +310,13 @@ int watcher_take_files(char (*out)[1024], int max, int *lost) {
     return n;
 }
 
-int watcher_take_changes(char (*out)[1024], int max) {
+int watcher_take_changes(char (*out)[1024], unsigned char *structural, int max) {
     EnterCriticalSection(&g_lock);
     int n = g_changed_n < max ? g_changed_n : max;
-    for (int i = 0; i < n; i++) snprintf(out[i], 1024, "%s", g_changed[i]);
+    for (int i = 0; i < n; i++) {
+        snprintf(out[i], 1024, "%s", g_changed[i]);
+        if (structural) structural[i] = g_changed_struct[i];
+    }
     g_changed_n = 0;
     LeaveCriticalSection(&g_lock);
     return n;

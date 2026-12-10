@@ -2836,6 +2836,106 @@ static void test_refocus_volume(void) {
     CHECK(files_refocus(old_, N, 500, none, 1) == -1);
 }
 
+// files_sort_indices_ex (sans etat partage, utilise par le fil de lecture) doit rendre EXACTEMENT
+// l'ordre de files_sort_indices : l'ordre calcule en fond remplace un tri de l'interface, il ne
+// peut pas en differer d'une ligne.
+static void test_sort_ex_same(void) {
+    enum { N = 60 };
+    static char nb[N][24];
+    static FileEntry fe[N];
+    static const char *stem[] = { "photo", "Photo", "été", "Zèbre", "a10", "a9", "_tmp", "readme" };
+    for (int i = 0; i < N; i++) {
+        snprintf(nb[i], sizeof(nb[i]), "%s %d", stem[i % 8], (i * 37) % 23);
+        memset(&fe[i], 0, sizeof(fe[i]));
+        fe[i].name = nb[i]; fe[i].is_dir = (i % 5 == 0);
+        fe[i].mtime = (unsigned long long)((i * 7919) % 13); fe[i].size = (unsigned long long)((i * 104729) % 17);
+        fe[i].ctime = fe[i].mtime; fe[i].atime = fe[i].mtime;
+    }
+    FileList fl = { fe, N, 0, 0, NULL };
+    const SortCol cols[] = { SORT_NAME, SORT_DATE, SORT_SIZE, SORT_DATECREATED };
+    int same = 1;
+    for (int c = 0; c < 4; c++)
+        for (int desc = 0; desc < 2; desc++) {
+            int a[N], b[N];
+            for (int i = 0; i < N; i++) a[i] = b[i] = i;
+            int dord = files_dir_order_for(cols[c], desc);
+            files_set_dir_order(dord);
+            files_sort_indices(&fl, a, N, cols[c], desc);
+            files_sort_indices_ex(&fl, b, N, cols[c], desc, dord);
+            same &= memcmp(a, b, sizeof(a)) == 0;
+        }
+    CHECK(same);
+    files_set_dir_order(0);
+}
+
+// FileNameMap : retrouver une entree par son nom en temps constant (report des modifications).
+static void test_namemap(void) {
+    FileEntry ent[4];
+    memset(ent, 0, sizeof(ent));
+    const char *nm[4] = { "a.txt", "B.TXT", "dossier", "zz" };
+    for (int i = 0; i < 4; i++) ent[i].name = nm[i];
+    FileList fl = { ent, 4, 0, 0, NULL };
+    FileNameMap m;
+    memset(&m, 0, sizeof(m));
+    CHECK(files_namemap_build(&m, &fl));
+    CHECK(files_namemap_find(&m, "a.txt") == 0);
+    CHECK(files_namemap_find(&m, "zz") == 3);
+    CHECK(files_namemap_find(&m, "b.txt") == -1);   // exacte : la casse compte
+    CHECK(files_namemap_find(&m, "absent") == -1);
+    CHECK(m.entries == ent && m.count == 4);
+    files_namemap_free(&m);
+    CHECK(files_namemap_find(&m, "a.txt") == -1);   // liberee : plus rien
+    FileList vide = { NULL, 0, 0, 0, NULL };
+    CHECK(files_namemap_build(&m, &vide));
+    CHECK(files_namemap_find(&m, "a.txt") == -1);
+
+    enum { N = 30000 };
+    static char vb[N][16];
+    static FileEntry ve[N];
+    for (int i = 0; i < N; i++) { snprintf(vb[i], sizeof(vb[i]), "n%05d", i); memset(&ve[i], 0, sizeof(ve[i])); ve[i].name = vb[i]; }
+    FileList vl = { ve, N, 0, 0, NULL };
+    CHECK(files_namemap_build(&m, &vl));
+    int ok = 1;
+    for (int i = 0; i < N; i += 97) ok &= files_namemap_find(&m, vb[i]) == i;
+    CHECK(ok);
+    files_namemap_free(&m);
+}
+
+// files_select_names : la selection d'avant un refresh, retrouvee par nom en un passage.
+static void test_select_names(void) {
+    FileEntry ent[5];
+    memset(ent, 0, sizeof(ent));
+    const char *nm[5] = { "a.txt", "b.txt", "c.txt", "d.txt", "e.txt" };
+    for (int i = 0; i < 5; i++) ent[i].name = nm[i];
+    FileList fl = { ent, 5, 0, 0, NULL };
+
+    const char *want[] = { "d.txt", "zz.txt", "a.txt" };      // un absent : ignore
+    CHECK(files_select_names(&fl, want, 3) == 2);
+    CHECK(ent[0].selected && !ent[1].selected && !ent[2].selected && ent[3].selected && !ent[4].selected);
+    CHECK(files_select_names(&fl, want, 3) == 0);              // deja marques : rien de neuf
+    CHECK(ent[0].selected && ent[3].selected);                 // et rien d'efface
+    const char *casse[] = { "B.TXT" };                         // comparaison EXACTE, comme le focus
+    CHECK(files_select_names(&fl, casse, 1) == 0);
+    CHECK(files_select_names(&fl, want, 0) == 0);
+    CHECK(files_select_names(NULL, want, 3) == 0);
+
+    // Volume : tout selectionne dans une grande liste -- le cas qui etait quadratique.
+    enum { N = 20000 };
+    static char       vb[N][16];
+    static FileEntry  ve[N];
+    static const char *vn[N];
+    for (int i = 0; i < N; i++) {
+        snprintf(vb[i], sizeof(vb[i]), "f%05d", i);
+        memset(&ve[i], 0, sizeof(ve[i])); ve[i].name = vb[i];
+        vn[N - 1 - i] = vb[i];                                 // ordre inverse : l'ordre ne compte pas
+    }
+    FileList vl = { ve, N, 0, 0, NULL };
+    CHECK(files_select_names(&vl, vn, N) == N);
+    int all = 1;
+    for (int i = 0; i < N; i++) all &= ve[i].selected;
+    CHECK(all);
+}
+
 static void test_prof_frame(void) {
     prof_reset();
     CHECK(prof_frames() == 0);
@@ -5834,6 +5934,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_extension_nulle);
     RUN_TEST(test_refocus);
     RUN_TEST(test_refocus_volume);
+    RUN_TEST(test_select_names);
+    RUN_TEST(test_sort_ex_same);
+    RUN_TEST(test_namemap);
     RUN_TEST(test_prof_frame);
     RUN_TEST(test_prof_window);
     RUN_TEST(test_prof_coverage);

@@ -126,6 +126,12 @@ int files_crumb_cut(const char *crumb, const char *dead, const char *dir);
 // `col` ; `desc` inverse l'ordre a l'interieur. N'ordonne PAS list lui-meme.
 void files_sort_indices(const FileList *list, int *indices, int count, SortCol col, int desc);
 
+// Meme tri, avec l'ordre des dossiers EXPLICITE (cf. files_set_dir_order) et sans aucun etat
+// partage : appelable depuis n'importe quel fil, en meme temps que d'autres tris. Seule reserve,
+// SORT_TYPE : les libelles de type passent par un cache du fil de l'interface (a n'y trier que la).
+void files_sort_indices_ex(const FileList *list, int *indices, int count, SortCol col, int desc,
+                           int dirorder);
+
 // Trie par NOM via des cles binaires DEJA calculees (memcmp, instantane). `keyp[i]`
 // (indexe par index d'entree) pointe vers un enregistrement [int longueur][octets cle]
 // (cle = LCMapStringW/LCMAP_SORTKEY). Dossiers d'abord, `desc` inverse l'ordre.
@@ -211,5 +217,26 @@ int files_long_wpath(const char *utf8_dir, wchar_t *out, int out_cap);
 // Pure (testable sans disque).
 int files_refocus(const char *const *oldnames, int oldn, int oldsel,
                   const char *const *newnames, int newn);
+
+// SELECTION survivante a un refresh : marque selected = 1 sur chaque entree de `list` dont le
+// nom figure dans names[0..n) (comparaison exacte, comme le focus), et rend le nombre
+// d'entrees marquees. Ne remet PAS les autres a zero. Lineaire, par la meme table que
+// files_refocus : chercher chaque nom en balayant la liste etait quadratique -- 20 000 elements
+// selectionnes figeaient l'interface 0,4 s a chaque rafraichissement, et 100 000 l'auraient
+// figee une dizaine de secondes. Pure (testable sans disque).
+int files_select_names(FileList *list, const char *const *names, int n);
+
+// TABLE nom -> entree d'un listing (comparaison exacte), pour retrouver en temps constant les
+// elements qu'un changement designe par leur nom. Construite en un passage ; elle se rapporte a
+// `entries`/`count` du listing d'origine, et ne vaut plus des qu'il est remplace.
+typedef struct FileNameMap {
+    const FileEntry *entries;   // listing indexe (NULL = table vide)
+    int              count;
+    int             *slot;      // index d'entree + 1 ; 0 = case libre
+    unsigned         mask;
+} FileNameMap;
+int  files_namemap_build(FileNameMap *m, const FileList *list);   // 0 si la memoire manque
+int  files_namemap_find(const FileNameMap *m, const char *name);  // index d'entree, ou -1
+void files_namemap_free(FileNameMap *m);
 
 #endif // FILES_H

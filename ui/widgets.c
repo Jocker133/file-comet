@@ -54,7 +54,9 @@ int push_card(Arena *a, const Theme *th, const CardStyle *st,
 
 // Les styles. Chacun reprend les valeurs de la majorite de ses boutons : les pastilles des cartes
 // mesuraient 24 a 29 px de haut selon le champ, pour des retraits de 2 ou 4 px choisis au cas par cas.
-const ButtonStyle BTN_TOOLBAR    = { 0.0f, 0.0f, 4.0f, BTN_HOVER_ACCENT,  0 };
+// Barre d'outils : agit au RELACHEMENT, comme les boutons de la fenetre (precedent, suivant,
+// parent...) -- appuyer, se raviser et glisser ailleurs ne fait rien.
+const ButtonStyle BTN_TOOLBAR    = { 0.0f, 0.0f, 4.0f, BTN_HOVER_ACCENT,  0, BTN_FILL_NONE, 1 };
 // Pastille EN RETRAIT : elle flotte dans sa cellule au lieu de toucher le cadre du groupe, c'est
 // ce qui donne a la rangee son air ; pleine hauteur, collee au cadre, elle l'etouffe.
 const ButtonStyle BTN_SEGMENT    = { 3.0f, 2.0f, 4.0f, BTN_HOVER_ACCENT,  0 };
@@ -277,13 +279,14 @@ float menu_right_x(float x, float w)   { return x + w - UI_MENU_PAD_R * g_dpi_sc
 
 // Dessine un bouton de barre d'outils (fond + glyphe centre). Ajoute ses shapes a
 // *pcount et renvoie 1 s'il est clique cette frame (seulement s'il est actif).
-// Fleches de navigation FINES (tige ~11px epaisse de 2px,
-// tete en chevron de ~4.5px a 45 deg). dir : 0 = gauche, 1 = droite, 2 = haut.
+// Fleches de navigation FINES (tige ~11px, tete en chevron de ~4.5px a 45 deg). Trait de la
+// tete = celui de la croix fine (draw_cross_icon) : les deux glyphes voisinent dans les memes
+// barres. dir : 0 = gauche, 1 = droite, 2 = haut.
 int draw_nav_arrow(Arena *a, float cx, float cy, int dir, Color ink,
                    float clx, float cly, float clw, float clh) {
     int n = 0;
     float s = g_dpi_scale;
-    float half = 5.5f * s, head = 4.5f * s, ts = 1.5f * s, th2 = 0.9f * s;
+    float half = 5.5f * s, head = 4.5f * s, ts = 1.0f * s, th2 = 0.75f * s;
     cx = (float)(int)(cx + 0.5f); cy = (float)(int)(cy + 0.5f);   // ancre au pixel : tige 2px nette
     if (dir == 2) {   // haut
         n += push_line(a, cx, cy - half, cx, cy + half, ts, ink.r, ink.g, ink.b, ink.a, clx, cly, clw, clh);

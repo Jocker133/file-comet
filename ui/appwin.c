@@ -27,6 +27,26 @@ static AppWin s_app;
 static int    s_mouse_tracking = 0;   // TrackMouseEvent arme (WM_MOUSELEAVE le consomme)
 static int    s_down_double    = 0;   // le WM_LBUTTONDOWN courant complete un double-clic
 static int    s_down_count     = 1;   // son rang dans une rafale d'appuis (1, 2, 3 = triple-clic...)
+// ARRIVEE du pointeur sur la fenetre (cf. appwin_pointer_deliberate) : quand, ou, et s'il a
+// vraiment bouge depuis.
+static DWORD  s_enter_t = 0;
+static int    s_enter_x = 0, s_enter_y = 0, s_moved = 0;
+
+// Tolerance du double-clic au DPI de la fenetre, en pixels physiques (demi-rectangle).
+static void dblclk_tol(HWND hwnd, int *cx, int *cy) {
+    UINT ddpi = GetDpiForWindow(hwnd);
+    if (!ddpi) ddpi = 96;
+    *cx = GetSystemMetricsForDpi(SM_CXDOUBLECLK, ddpi) / 2;
+    *cy = GetSystemMetricsForDpi(SM_CYDOUBLECLK, ddpi) / 2;
+}
+
+// Le pointeur vient d'arriver sur la fenetre (premier evenement souris depuis qu'il l'a
+// quittee, ou qu'une autre fenetre la couvrait).
+static void pointer_enter(int x, int y) {
+    s_enter_t = (DWORD)GetMessageTime();
+    s_enter_x = x; s_enter_y = y;
+    s_moved   = 0;
+}
 
 // Echelle FORCEE pour les essais : variable d'environnement UI_SCALE (ex. 1.5). L'interface se
 // dessine a cette echelle quel que soit l'ecran -- c'est ce qui permet de verifier un rendu a
@@ -89,6 +109,12 @@ static LRESULT CALLBACK appwin_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         case WM_MOUSEMOVE:
             g_mouse_x = (int)(short)LOWORD(lparam);
             g_mouse_y = (int)(short)HIWORD(lparam);
+            if (!s_mouse_tracking) pointer_enter(g_mouse_x, g_mouse_y);
+            else if (!s_moved) {
+                int cx, cy; dblclk_tol(hwnd, &cx, &cy);
+                if (g_mouse_x - s_enter_x < -cx || g_mouse_x - s_enter_x > cx ||
+                    g_mouse_y - s_enter_y < -cy || g_mouse_y - s_enter_y > cy) s_moved = 1;
+            }
             if (!s_mouse_tracking) {   // (re)arme WM_MOUSELEAVE pour cette visite de la souris
                 TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hwnd, 0 };
                 if (TrackMouseEvent(&tme)) s_mouse_tracking = 1;
@@ -105,12 +131,12 @@ static LRESULT CALLBACK appwin_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         case WM_LBUTTONDOWN: {
             g_mouse_x = (int)(short)LOWORD(lparam);
             g_mouse_y = (int)(short)HIWORD(lparam);
+            // Appui sans aucun mouvement prealable sur nous : le pointeur ARRIVE avec lui.
+            if (!s_mouse_tracking) pointer_enter(g_mouse_x, g_mouse_y);
             static DWORD s_last_t = 0; static int s_last_x = 0, s_last_y = 0;
             DWORD now = (DWORD)GetMessageTime();
             // Tolerance du double-clic au DPI de CETTE fenetre (en pixels physiques, comme la souris).
-            UINT ddpi = GetDpiForWindow(hwnd);
-            if (!ddpi) ddpi = 96;
-            int cx = GetSystemMetricsForDpi(SM_CXDOUBLECLK, ddpi) / 2, cy = GetSystemMetricsForDpi(SM_CYDOUBLECLK, ddpi) / 2;
+            int cx, cy; dblclk_tol(hwnd, &cx, &cy);
             s_down_double = 0;
             if (s_last_t && (now - s_last_t) <= GetDoubleClickTime() &&
                 g_mouse_x - s_last_x >= -cx && g_mouse_x - s_last_x <= cx &&
@@ -232,6 +258,15 @@ static LRESULT CALLBACK appwin_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         }
     }
     return s_app.proc ? s_app.proc(hwnd, msg, wparam, lparam) : DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+int appwin_pointer_deliberate(void) {
+    if (s_moved) return 1;
+    // Toucher ou stylet : le pointeur saute droit a l'endroit touche, sans trajet. Un appui qui
+    // "arrive" ainsi est le geste normal, pas la suite d'un clic dans une autre fenetre. Windows
+    // le signe dans l'info du message (MI_WP_SIGNATURE).
+    if (((ULONG_PTR)GetMessageExtraInfo() & 0xFFFFFF00) == 0xFF515700) return 1;
+    return (DWORD)GetMessageTime() - s_enter_t > GetDoubleClickTime();
 }
 
 int appwin_down_is_double(void) { return s_down_double; }

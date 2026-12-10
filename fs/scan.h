@@ -23,12 +23,21 @@ typedef struct ScanRequest {
     char **items;   // membres de la collection (blocs du tas), ou NULL
     int    items_n;
     unsigned long long t_submit;   // GetTickCount64 a la soumission (temps passe en file)
+    // Tri a faire SUR PLACE, par le fil qui lit (cf. Pane.presort) : le tri que le dossier aura a
+    // l'arrivee, predit a la soumission. 0 = rien a trier ici (type, taille, ordre manuel).
+    int    presort;
+    SortCol sort_col;
+    int    sort_desc;
 } ScanRequest;
 
 // "Boite aux lettres" worker -> UI : UNE par panneau (resultat de scan en attente), protegees
 // par un verrou. Chaque resultat est etiquete par son panneau + sa generation. Definies dans
 // scan.c ; le verrou est Initialize/Delete dans main() (cycle de vie de l'app).
-typedef struct ScanSlot { int full; int gen; Arena arena; Arena arena_s; FileList list; } ScanSlot;
+// `order` : TOUTES les entrees, triees par le fil de lecture (dans `arena`), ou NULL.
+typedef struct ScanSlot {
+    int full; int gen; Arena arena; Arena arena_s; FileList list;
+    int *order; SortCol order_col; int order_desc;
+} ScanSlot;
 extern CRITICAL_SECTION g_mailbox_lock;
 extern ScanSlot g_mailbox[MAX_TABS];
 

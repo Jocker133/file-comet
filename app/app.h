@@ -103,11 +103,43 @@ typedef struct Pane {
                                   // different de celui du listing. Applique des qu'on en sort.
     ViewState viewcache[VIEWCACHE_CAP];   // etat de vue par dossier ; ring buffer
     int       viewcache_n;
-    // Affichage aplati (tree view, mode Details hors recherche). Reconstruit chaque frame.
+    // Affichage aplati (tree view, mode Details hors recherche). Reconstruit seulement quand ce
+    // qui le produit change (cf. disp_needs_rebuild dans main.c) : le refaire a chaque image
+    // coutait 15 a 23 ms dans un dossier de 100 000 elements -- deux chemins assembles et une
+    // copie par element, pour en afficher une quarantaine.
     DispRow *disp;
     int      disp_count;
     int      disp_active;         // 1 si l'affichage passe par `disp`
     Arena    disp_arena;          // arene de `disp` + des chemins (survit entre frames)
+    // ORDRE TRIE de tout le listing, calcule par le fil qui l'a lu (cf. scan_work) : tant que le
+    // tri demande est celui-la, trier `filtered` n'est plus qu'un passage dans cet ordre --
+    // lineaire, au lieu de 50 a 60 ms de tri sur le fil de l'interface pour 100 000 elements.
+    // Vit dans data_arena, avec le listing ; remis a NULL a chaque nouveau listing.
+    const int       *presort;
+    const FileEntry *presort_entries;   // listing auquel il se rapporte
+    int              presort_n;
+    int              presort_col, presort_desc;
+    // Nom -> entree du listing, pour reporter une modification signalee par le veilleur sans
+    // relire le dossier (cf. pane_patch_modified). Refaite quand le listing change.
+    FileNameMap namemap;
+    // Fichiers MODIFIES signales pendant qu'une relecture etait en vol : on ne relance pas une
+    // relecture pour eux (elle s'entretenait toute seule, une a chaque lot), on les reporte sur
+    // le listing qui arrive. Tas, alloue a la premiere attente ; PATCHQ_MAX chemins au plus.
+    char   (*patchq)[1024];
+    int      patchq_n;
+    // Le prochain rafraichissement vient d'un F5 : TOUTES les tailles de dossiers sont a
+    // recalculer. Sans lui (veilleur), seules celles des sous-dossiers qui ont change le sont.
+    int      size_full_next;
+    int      disp_stale;          // a refaire : arbre deplie/replie, tri, regroupement change
+    // EMPREINTE de ce qui a produit `disp` la derniere fois ; un ecart = a refaire.
+    unsigned         disp_k_gen;      // g_view_gen
+    const FileEntry *disp_k_entries;  // listing (une nouvelle liste = un autre pointeur)
+    int              disp_k_count;
+    const int       *disp_k_filt;     // liste filtree et triee
+    int              disp_k_fc;
+    unsigned         disp_k_filter;   // empreinte du texte du filtre
+    int              disp_k_tfn;      // types montres (filtre par type)
+    int              disp_k_group;    // regroupement (aucun, date, type, taille)
     TreeDir *tree_head;           // dossiers deplies (liste chainee), NULL = aucun
     // Filtre par type (popup entonnoir) : libelles de type a AFFICHER pour CE dossier.
     char     tfilter_shown[64][48];
@@ -381,6 +413,13 @@ extern int g_rename_batch;
 // main.c, hors emission : creer, y ranger, ouvrir le panneau et poser le curseur dans le nom.
 extern int g_col_new_from_sel;
 extern unsigned g_sel_gen;                  // version de la selection (cf. app/pane.c)
+// Version de la VUE : avance a chaque geste discret de l'utilisateur (touche, clic). Un geste
+// peut changer bien des choses qui decident des lignes affichees (filtre, types, reglages) ;
+// plutot que de les traquer une a une, la liste aplatie se refait apres chacun. Survoler,
+// defiler, animer ne la font pas avancer : ce sont eux qui comptent les images.
+extern unsigned g_view_gen;
+// La liste aplatie de ce panneau est a refaire (arbre, tri, regroupement). Cf. Pane.disp_stale.
+static inline void pane_disp_invalidate(Pane *p) { if (p) p->disp_stale = 1; }
 void      selection_clear(Pane *p);         // deselectionne toutes les entrees affichees
 void      selection_all(Pane *p, int on);   // (de)selectionne toutes les entrees affichees
 int       selection_count_visible(Pane *p); // selectionnes VISIBLES (les masques ne comptent pas)

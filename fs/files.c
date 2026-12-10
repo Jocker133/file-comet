@@ -118,12 +118,22 @@ void files_type_label(const FileEntry *e, char *out, int out_size) {
     else             snprintf(out, (size_t)out_size, "%s", ext);
 }
 
-// Contexte de tri (qsort ne passe pas d'argument : on utilise des statics ; le tri
-// se fait toujours sur le thread UI, donc pas de souci de concurrence).
-static const FileList *g_sort_list;
-static SortCol         g_sort_key;
-static int             g_sort_desc;
-static int             g_sort_dirorder;   // 0=dossiers d'abord (defaut), 1=en dernier, 2=melanges
+// Contexte de tri, passe au comparateur par qsort_s. Plus de statics : le tri d'un listing tourne
+// aussi sur le fil qui l'a lu (cf. scan_work), en meme temps que d'autres tris sur le fil de
+// l'interface -- des variables partagees s'y melangeraient.
+typedef struct SortCtx {
+    const FileList *list;
+    SortCol         key;
+    int             desc;
+    int             dirorder;   // 0=dossiers d'abord (defaut), 1=en dernier, 2=melanges
+    unsigned char  *sk_blob;    // tri par nom : toutes les cles concatenees
+    size_t         *sk_off;     // ...offset de la cle, par index d'entree
+    int            *sk_len;     // ...longueur de la cle, par index d'entree
+    const unsigned char *const *pk;   // tri par cles deja calculees (recherche)
+} SortCtx;
+
+// Ordre des dossiers des tris du fil de l'interface (les appelants le posent juste avant).
+static int g_sort_dirorder;
 
 void files_set_dir_order(int order) { g_sort_dirorder = order; }
 
@@ -134,23 +144,24 @@ int files_dir_order_for(SortCol col, int desc) {
 
 // Regroupement dossiers/fichiers : renvoie l'ordre relatif (-1/+1), ou 0 si aucune
 // separation (meme nature, ou mode "melanges") -> on enchaine alors sur la colonne.
-static inline int dir_group(int adir, int bdir) {
-    if (g_sort_dirorder == 2 || adir == bdir) return 0;
-    if (g_sort_dirorder == 1) return adir ? 1 : -1;   // dossiers en dernier
-    return adir ? -1 : 1;                             // dossiers d'abord
+static inline int dir_group(const SortCtx *s, int adir, int bdir) {
+    if (s->dirorder == 2 || adir == bdir) return 0;
+    if (s->dirorder == 1) return adir ? 1 : -1;   // dossiers en dernier
+    return adir ? -1 : 1;                         // dossiers d'abord
 }
 
 static int cmp_u64(unsigned long long x, unsigned long long y) {
     return (x < y) ? -1 : (x > y) ? 1 : 0;
 }
 
-static int index_cmp(const void *pa, const void *pb) {
-    const FileEntry *a = &g_sort_list->entries[*(const int *)pa];
-    const FileEntry *b = &g_sort_list->entries[*(const int *)pb];
-    { int dg = dir_group(a->is_dir, b->is_dir); if (dg) return dg; }   // regroupement dossiers/fichiers
+static int __cdecl index_cmp(void *ctx, const void *pa, const void *pb) {
+    const SortCtx *s = (const SortCtx *)ctx;
+    const FileEntry *a = &s->list->entries[*(const int *)pa];
+    const FileEntry *b = &s->list->entries[*(const int *)pb];
+    { int dg = dir_group(s, a->is_dir, b->is_dir); if (dg) return dg; }   // regroupement dossiers/fichiers
 
     int c = 0;
-    switch (g_sort_key) {
+    switch (s->key) {
         case SORT_NAME: c = name_cmp(a->name, b->name); break;
         case SORT_TYPE: {
             char ta[80], tb[80];
@@ -168,8 +179,8 @@ static int index_cmp(const void *pa, const void *pb) {
     // Departage par NOM des ex aequo : sans ca, qsort n'etant pas stable, deux entrees de meme
     // valeur sortaient dans un ordre arbitraire. C'est tres visible sur "Accede le", ou Windows
     // donne la MEME date a presque tout : la liste paraissait melangee au hasard.
-    if (c == 0 && g_sort_key != SORT_NAME) c = name_cmp(a->name, b->name);
-    return g_sort_desc ? -c : c;
+    if (c == 0 && s->key != SORT_NAME) c = name_cmp(a->name, b->name);
+    return s->desc ? -c : c;
 }
 
 // --- Tri par nom : par CLES ---
@@ -178,31 +189,28 @@ static int index_cmp(const void *pa, const void *pb) {
 // Mesure, nombres compares par valeur : 1,7 ms contre 3,9 sur les 4969 noms de System32,
 // 46 ms contre 210 sur 100 000 noms -- plus rapide, meme, qu'une comparaison naturelle ecrite
 // a la main en ASCII (2,5 et 150 ms). D'ou les cles pour TOUTE liste, sans seuil de taille.
-static unsigned char *g_sk_blob;   // toutes les cles concatenees
-static size_t        *g_sk_off;    // offset (dans g_sk_blob) de la cle, par index d'entree
-static int           *g_sk_len;    // longueur (octets) de la cle, par index d'entree
-
-static int sortkey_cmp(const void *pa, const void *pb) {
+static int __cdecl sortkey_cmp(void *ctx, const void *pa, const void *pb) {
+    const SortCtx *s = (const SortCtx *)ctx;
     int ia = *(const int *)pa, ib = *(const int *)pb;
-    const FileEntry *a = &g_sort_list->entries[ia];
-    const FileEntry *b = &g_sort_list->entries[ib];
-    { int dg = dir_group(a->is_dir, b->is_dir); if (dg) return dg; }   // regroupement dossiers/fichiers
-    int la = g_sk_len[ia], lb = g_sk_len[ib];
+    const FileEntry *a = &s->list->entries[ia];
+    const FileEntry *b = &s->list->entries[ib];
+    { int dg = dir_group(s, a->is_dir, b->is_dir); if (dg) return dg; }   // regroupement dossiers/fichiers
+    int la = s->sk_len[ia], lb = s->sk_len[ib];
     int m = la < lb ? la : lb;
-    int c = memcmp(g_sk_blob + g_sk_off[ia], g_sk_blob + g_sk_off[ib], (size_t)m);
+    int c = memcmp(s->sk_blob + s->sk_off[ia], s->sk_blob + s->sk_off[ib], (size_t)m);
     if (c == 0) c = la - lb;
-    return g_sort_desc ? -c : c;
+    return s->desc ? -c : c;
 }
 
 // Tri par nom via cles precalculees. Renvoie 1 si OK, 0 si echec d'allocation (-> fallback).
-static int sort_by_name_keys(const FileList *list, int *indices, int count, int desc) {
-    g_sk_off = (size_t *)malloc((size_t)list->count * sizeof(size_t));
-    g_sk_len = (int *)   malloc((size_t)list->count * sizeof(int));
+static int sort_by_name_keys(SortCtx *s, int *indices, int count) {
+    const FileList *list = s->list;
+    s->sk_off = (size_t *)malloc((size_t)list->count * sizeof(size_t));
+    s->sk_len = (int *)   malloc((size_t)list->count * sizeof(int));
     size_t cap = (size_t)count * 48 + 64, pos = 0;
-    g_sk_blob = (unsigned char *)malloc(cap);
-    if (!g_sk_off || !g_sk_len || !g_sk_blob) {
-        free(g_sk_off); free(g_sk_len); free(g_sk_blob);
-        g_sk_off = NULL; g_sk_len = NULL; g_sk_blob = NULL;
+    s->sk_blob = (unsigned char *)malloc(cap);
+    if (!s->sk_off || !s->sk_len || !s->sk_blob) {
+        free(s->sk_off); free(s->sk_len); free(s->sk_blob);
         return 0;
     }
     wchar_t wname[768];
@@ -216,58 +224,60 @@ static int sort_by_name_keys(const FileList *list, int *indices, int count, int 
         if (pos + (size_t)klen > cap) {
             size_t ncap = cap * 2;
             while (pos + (size_t)klen > ncap) ncap *= 2;
-            unsigned char *nb = (unsigned char *)realloc(g_sk_blob, ncap);
-            if (!nb) { free(g_sk_blob); free(g_sk_off); free(g_sk_len);
-                       g_sk_blob = NULL; g_sk_off = NULL; g_sk_len = NULL; return 0; }
-            g_sk_blob = nb; cap = ncap;
+            unsigned char *nb = (unsigned char *)realloc(s->sk_blob, ncap);
+            if (!nb) { free(s->sk_blob); free(s->sk_off); free(s->sk_len); return 0; }
+            s->sk_blob = nb; cap = ncap;
         }
         LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_SORTKEY | FILES_NAME_COLLATE, wname, -1,
-                     (wchar_t *)(g_sk_blob + pos), klen);
-        g_sk_off[i] = pos; g_sk_len[i] = klen; pos += (size_t)klen;
+                     (wchar_t *)(s->sk_blob + pos), klen);
+        s->sk_off[i] = pos; s->sk_len[i] = klen; pos += (size_t)klen;
     }
-    g_sort_list = list; g_sort_desc = desc;
-    qsort(indices, (size_t)count, sizeof(int), sortkey_cmp);
-    free(g_sk_blob); free(g_sk_off); free(g_sk_len);
-    g_sk_blob = NULL; g_sk_off = NULL; g_sk_len = NULL;
+    qsort_s(indices, (size_t)count, sizeof(int), sortkey_cmp, s);
+    free(s->sk_blob); free(s->sk_off); free(s->sk_len);
     return 1;
 }
 
-void files_sort_indices(const FileList *list, int *indices, int count, SortCol col, int desc) {
+void files_sort_indices_ex(const FileList *list, int *indices, int count, SortCol col, int desc,
+                           int dirorder) {
+    SortCtx s;
+    memset(&s, 0, sizeof(s));
+    s.list = list; s.key = col; s.desc = desc; s.dirorder = dirorder;
     // Par nom : les cles, quelle que soit la taille. La comparaison directe (index_cmp) ne sert
     // plus qu'en repli si l'allocation des cles echoue, et a departager les ex aequo des autres
     // colonnes.
-    if (col == SORT_NAME && count > 1 && sort_by_name_keys(list, indices, count, desc))
+    if (col == SORT_NAME && count > 1 && sort_by_name_keys(&s, indices, count))
         return;
-    g_sort_list = list;
-    g_sort_key  = col;
-    g_sort_desc = desc;
-    qsort(indices, (size_t)count, sizeof(int), index_cmp);
+    qsort_s(indices, (size_t)count, sizeof(int), index_cmp, &s);
+}
+
+void files_sort_indices(const FileList *list, int *indices, int count, SortCol col, int desc) {
+    files_sort_indices_ex(list, indices, count, col, desc, g_sort_dirorder);
 }
 
 // Tri par cles DEJA calculees : aucune construction ici (juste des memcmp) -> instantane,
 // utilise pour la recherche dont les cles sont baties au fil de l'eau (pas de gel a la fin).
-static const unsigned char *const *g_pk;
-static int prekey_cmp(const void *pa, const void *pb) {
+static int __cdecl prekey_cmp(void *ctx, const void *pa, const void *pb) {
+    const SortCtx *s = (const SortCtx *)ctx;
     int ia = *(const int *)pa, ib = *(const int *)pb;
-    const FileEntry *a = &g_sort_list->entries[ia];
-    const FileEntry *b = &g_sort_list->entries[ib];
-    { int dg = dir_group(a->is_dir, b->is_dir); if (dg) return dg; }   // regroupement dossiers/fichiers
-    const unsigned char *ra = g_pk[ia], *rb = g_pk[ib];
+    const FileEntry *a = &s->list->entries[ia];
+    const FileEntry *b = &s->list->entries[ib];
+    { int dg = dir_group(s, a->is_dir, b->is_dir); if (dg) return dg; }   // regroupement dossiers/fichiers
+    const unsigned char *ra = s->pk[ia], *rb = s->pk[ib];
     int la, lb;
     memcpy(&la, ra, sizeof(int));
     memcpy(&lb, rb, sizeof(int));
     int m = la < lb ? la : lb;
     int c = memcmp(ra + sizeof(int), rb + sizeof(int), (size_t)m);
     if (c == 0) c = la - lb;
-    return g_sort_desc ? -c : c;
+    return s->desc ? -c : c;
 }
 
 void files_sort_prekeyed(const FileList *list, int *indices, int count, int desc,
                          const unsigned char *const *keyp) {
-    g_sort_list = list;
-    g_sort_desc = desc;
-    g_pk        = keyp;
-    qsort(indices, (size_t)count, sizeof(int), prekey_cmp);
+    SortCtx s;
+    memset(&s, 0, sizeof(s));
+    s.list = list; s.desc = desc; s.dirorder = g_sort_dirorder; s.pk = keyp;
+    qsort_s(indices, (size_t)count, sizeof(int), prekey_cmp, &s);
 }
 
 void files_format_time(unsigned long long filetime, char *out, int out_size) {
@@ -759,6 +769,80 @@ static unsigned refocus_hash(const char *s) {
 }
 
 typedef struct { const char *name; int idx; } RefocusSlot;
+
+int files_namemap_build(FileNameMap *m, const FileList *list) {
+    files_namemap_free(m);
+    if (!list || list->count <= 0) return 1;
+    int cap = 16;
+    while (cap < list->count * 2) cap <<= 1;   // toujours une case libre : les sondages s'arretent
+    m->slot = (int *)calloc((size_t)cap, sizeof(int));
+    if (!m->slot) return 0;
+    m->mask = (unsigned)(cap - 1);
+    for (int i = 0; i < list->count; i++) {
+        unsigned p = refocus_hash(list->entries[i].name) & m->mask;
+        while (m->slot[p]) p = (p + 1) & m->mask;
+        m->slot[p] = i + 1;
+    }
+    m->entries = list->entries;
+    m->count   = list->count;
+    return 1;
+}
+
+int files_namemap_find(const FileNameMap *m, const char *name) {
+    if (!m || !m->slot || !name) return -1;
+    unsigned p = refocus_hash(name) & m->mask;
+    while (m->slot[p]) {
+        int i = m->slot[p] - 1;
+        if (strcmp(m->entries[i].name, name) == 0) return i;
+        p = (p + 1) & m->mask;
+    }
+    return -1;
+}
+
+void files_namemap_free(FileNameMap *m) {
+    if (!m) return;
+    free(m->slot);
+    memset(m, 0, sizeof(*m));
+}
+
+int files_select_names(FileList *list, const char *const *names, int n) {
+    if (!list || n <= 0 || list->count <= 0) return 0;
+    int marked = 0;
+    // Table des noms CHERCHES (souvent bien moins nombreux que la liste) ; puis un seul passage
+    // sur la liste. Au moins deux fois plus de cases que de noms : il reste toujours une case
+    // libre, les sondages s'arretent.
+    int cap = 16;
+    while (cap < n * 2) cap <<= 1;
+    RefocusSlot *tab = (RefocusSlot *)calloc((size_t)cap, sizeof(RefocusSlot));
+    if (!tab) {   // repli : meme resultat, quadratique -- lent plutot que faux
+        for (int k = 0; k < n; k++)
+            for (int i = 0; i < list->count; i++)
+                if (strcmp(list->entries[i].name, names[k]) == 0) {
+                    if (!list->entries[i].selected) { list->entries[i].selected = 1; marked++; }
+                    break;
+                }
+        return marked;
+    }
+    unsigned mask = (unsigned)(cap - 1);
+    for (int k = 0; k < n; k++) {
+        unsigned p = refocus_hash(names[k]) & mask;
+        while (tab[p].name) p = (p + 1) & mask;
+        tab[p].name = names[k];
+    }
+    for (int i = 0; i < list->count; i++) {
+        const char *nm = list->entries[i].name;
+        unsigned p = refocus_hash(nm) & mask;
+        while (tab[p].name) {
+            if (strcmp(tab[p].name, nm) == 0) {
+                if (!list->entries[i].selected) { list->entries[i].selected = 1; marked++; }
+                break;
+            }
+            p = (p + 1) & mask;
+        }
+    }
+    free(tab);
+    return marked;
+}
 
 // Balayage direct, sans table : meme resultat, seulement quadratique. Sert de repli quand
 // l'allocation echoue -- un rafraichissement lent vaut mieux qu'un focus perdu.

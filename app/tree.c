@@ -78,6 +78,7 @@ void tree_free_all(Pane *p) {
     TreeDir *t = p->tree_head;
     while (t) { TreeDir *nx = t->next; tree_dir_free(t); t = nx; }
     p->tree_head = NULL;
+    pane_disp_invalidate(p);   // disp pointait dans les branches liberees
 }
 
 // `path` est-il `parent` lui-meme ou un de ses descendants (parent\\...) ?
@@ -89,6 +90,7 @@ static int path_under(const char *path, const char *parent) {
 
 // Replie `path` ET tous ses descendants deplies (sinon ils resteraient en memoire, orphelins).
 static void tree_collapse(Pane *p, const char *path) {
+    pane_disp_invalidate(p);   // des lignes disparaissent (et disp pointait dans leurs branches)
     TreeDir **pp = &p->tree_head;
     while (*pp) {
         TreeDir *t = *pp;
@@ -101,6 +103,7 @@ static void tree_collapse(Pane *p, const char *path) {
 static void tree_expand(Pane *p, const char *path) {
     TreeDir *t = (TreeDir *)calloc(1, sizeof(TreeDir));
     if (!t) return;
+    pane_disp_invalidate(p);   // des lignes apparaissent
     snprintf(t->path, sizeof(t->path), "%s", path);
     t->arena     = arena_create(256 * 1024 * 1024);
     t->str_arena = arena_create(256 * 1024 * 1024);
@@ -480,6 +483,7 @@ static int grp_type_is_collapsed(const Pane *p, unsigned h) {
 }
 
 void group_header_toggle(Pane *p, int id) {
+    pane_disp_invalidate(p);   // une section se plie ou se deplie : ses lignes partent ou reviennent
     if (p->group_date != GROUP_TYPE) {
         if (id >= 0 && id < 32) p->tl_collapsed ^= (1u << id);
         return;
@@ -538,6 +542,7 @@ static int grp_cmp_type(const void *a, const void *b) {
 
 void group_set_mode(Pane *p, int mode) {
     if (mode == p->group_date) return;
+    pane_disp_invalidate(p);
     if (p->disp_active && p->selected >= 0 && p->selected < p->disp_count &&
         !p->disp[p->selected].is_header && p->disp[p->selected].path)
         snprintf(p->focus_after, sizeof(p->focus_after), "%s", p->disp[p->selected].path);

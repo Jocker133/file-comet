@@ -166,3 +166,12 @@ Color theme_hover_fill(const Theme *th) {
                 th->panel.b * (1.0f - a) + th->accent.b * a, 1.0f };
     return c;
 }
+
+Color theme_hover_ink(const Theme *th) {
+    Color f = theme_hover_fill(th);
+    float lum = 0.299f * f.r + 0.587f * f.g + 0.114f * f.b;
+    if (lum < 0.5f) return th->text;
+    // Nominal FONCE : l'anticrenelage d'un petit glyphe l'eclaircit a l'ecran.
+    Color c = { th->accent.r * 0.33f, th->accent.g * 0.33f, th->accent.b * 0.33f, 1.0f };
+    return c;
+}

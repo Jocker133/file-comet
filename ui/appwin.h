@@ -62,6 +62,14 @@ int  appwin_run(HWND hwnd);
 // Pendant WM_LBUTTONDOWN : cet appui complete-t-il un double-clic (meme delai et meme
 // tolerance de position que le systeme) ? Un 3e appui repart a zero.
 int  appwin_down_is_double(void);
+
+// Pendant WM_LBUTTONDOWN : l'appui vise-t-il VRAIMENT notre fenetre ? Faux quand elle vient
+// d'apparaitre sous un pointeur immobile -- la fenetre qui la couvrait s'est fermee au clic
+// precedent, et celui-ci est la suite du meme geste (double-clic sur une croix, clic de trop) :
+// l'utilisateur ne voyait pas ce qu'il y avait dessous. Vrai des que le pointeur a bouge sur
+// nous (au-dela de la tolerance du double-clic), ou qu'il y est arrive depuis plus d'un delai
+// de double-clic.
+int  appwin_pointer_deliberate(void);
 // Pendant WM_LBUTTONDOWN : le rang de cet appui dans sa rafale (1 = isole, 2 = double, 3 =
 // triple...). Contrairement a la paire ci-dessus, la rafale ne repart pas a zero au 3e appui.
 int  appwin_down_count(void);

@@ -9,7 +9,15 @@
 
 #include "app.h"   // Pane
 
-void kick_size_jobs(Pane *pane, int pane_idx, int force);  // lance les jobs de taille du panneau
+// Lance les jobs de taille du panneau. `force` :
+//   SIZES_NAV   (0) navigation : valeurs du cache affichees tout de suite, puis tout recalcule ;
+//   SIZES_FORCE (1) F5 : tout recalcule, sans montrer le cache ;
+//   SIZES_KEEP  (2) rafraichissement du veilleur : les dossiers dont la taille a ete reportee du
+//                   listing precedent (size_ready) sont laisses tels quels, les autres recalcules.
+//                   Le veilleur ne voit que les enfants directs : un sous-dossier dont le contenu
+//                   change voit sa date changer, c'est ce qui le designe.
+enum { SIZES_NAV = 0, SIZES_FORCE = 1, SIZES_KEEP = 2 };
+void kick_size_jobs(Pane *pane, int pane_idx, int force);
 // Calcul coupe (reglage ou support) : calcule quand meme CE dossier, sur demande (un clic sur
 // sa case "--"). Le dossier reste demande pour la session : un rafraichissement le recalcule.
 void size_demand(Pane *pane, int pane_idx, int index);

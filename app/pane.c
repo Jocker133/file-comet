@@ -58,6 +58,7 @@ int pane_action_row(Pane *p) {
 // ce compteur elle-meme. L'oublier ne casse rien de visible sur le coup -- le recapitulatif
 // reste simplement perime, ce qui est ensuite difficile a relier a sa cause.
 unsigned g_sel_gen = 0;
+unsigned g_view_gen = 0;   // cf. app.h
 
 // Vide la selection de toutes les entrees affichees d'un panneau.
 void selection_clear(Pane *p) {

@@ -25,6 +25,7 @@
 #include "foldercmp.h"   // anciennes adresses de comparaison (onglets enregistres)
 #include "arena.h"
 #include "mtp.h"       // appareils portables (telephones) : un cinquieme producteur
+#include "folderview.h" // vue retenue d'un dossier (prediction du tri, cf. scan_predict_sort)
 
 // --- Boite aux lettres worker -> UI (verrou Initialize/Delete dans main()) ---
 CRITICAL_SECTION g_mailbox_lock;
@@ -48,7 +49,55 @@ void crumb_note_dead(Pane *pane, const char *dead) {
     crumb_apply_dead(pane);
 }
 
+#ifndef SORT_LOG_MS
+#define SORT_LOG_MS 20.0   // seuil du releve ci-dessous (0 = tout journaliser, pour une mesure)
+#endif
+
+static int presort_allowed(SortCol col, const char *dir);   // (plus bas, avec kick_scan)
+
+// L'ordre trie par le fil de lecture (Pane.presort) vaut-il pour le tri DEMANDE maintenant ?
+// Meme listing (pointeur ET taille : un listing vide en attente garde l'ancien pointeur), meme
+// colonne, meme sens, et toujours un tri qu'on a le droit de garder.
+static int presort_usable(const Pane *pane) {
+    return pane->presort && pane->presort_entries == pane->files.entries &&
+           pane->presort_n == pane->files.count &&
+           pane->presort_col == (int)pane->sort_col && pane->presort_desc == pane->sort_desc &&
+           presort_allowed(pane->sort_col, pane->dir);
+}
+
+// Range `filtered` dans l'ordre garde : on marque ce que le filtre laisse passer, puis on le
+// relit dans l'ordre trie. Lineaire. 0 si la memoire manque (l'appelant trie alors lui-meme).
+static int presort_apply(Pane *pane) {
+    int n = pane->files.count, fc = pane->filtered_count;
+    unsigned char *in  = (unsigned char *)calloc((size_t)(n > 0 ? n : 1), 1);
+    int           *out = (int *)malloc(sizeof(int) * (size_t)(fc > 0 ? fc : 1));
+    if (!in || !out) { free(in); free(out); return 0; }
+    for (int k = 0; k < fc; k++) {
+        int i = pane->filtered[k];
+        if (i >= 0 && i < n) in[i] = 1;
+    }
+    int w = 0;
+    for (int j = 0; j < n && w < fc; j++) {
+        int i = pane->presort[j];
+        if (in[i]) out[w++] = i;
+    }
+    // Toujours le compte exact (des indices uniques, tous dans l'ordre garde). S'il ne l'etait
+    // pas, `filtered` n'a pas ete touche et l'appelant trie lui-meme.
+    int ok = (w == fc);
+    if (ok) memcpy(pane->filtered, out, sizeof(int) * (size_t)fc);
+    free(in); free(out);
+    return ok;
+}
+
 void sort_listing(Pane *pane) {
+    double t0 = now_ms();
+    pane_disp_invalidate(pane);   // l'ordre change sur place : meme tableau, autres lignes
+    if (presort_usable(pane) && presort_apply(pane)) {
+        double ms0 = now_ms() - t0;
+        if (ms0 >= SORT_LOG_MS)
+            LOG("tri: \"%s\" -- %d elements en %.1f ms (ordre deja trie)", pane->dir, pane->filtered_count, ms0);
+        return;
+    }
     files_set_dir_order(files_dir_order_for(pane->sort_col, pane->sort_desc));
     if (itemorder_has(pane->dir))
         itemorder_sort(pane->dir, &pane->files, pane->filtered, pane->filtered_count,
@@ -56,6 +105,11 @@ void sort_listing(Pane *pane) {
     else
         files_sort_indices(&pane->files, pane->filtered, pane->filtered_count,
                            pane->sort_col, pane->sort_desc);
+    // Le tri tourne sur le fil de l'INTERFACE : au-dela de quelques ms, il se voit (la fenetre
+    // ne repond plus pendant ce temps). Le dire, avec la taille du dossier.
+    double ms = now_ms() - t0;
+    if (ms >= SORT_LOG_MS)
+        LOG("tri: \"%s\" -- %d elements en %.1f ms (fil de l'interface)", pane->dir, pane->filtered_count, ms);
 }
 
 void sort_current_view(Pane *pane) {
@@ -214,8 +268,6 @@ void CALLBACK scan_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
         else
             list = files_scan(&arena, &arena_s, req->path);
     }
-    // (le tri se fait cote UI, sur les indices d'affichage)
-
     // Un dossier qui tarde a s'afficher : dire OU est passe le temps. L'attente en file (le
     // travail est reste derriere d'autres taches du pool) et la lecture elle-meme (disque lent,
     // partage reseau) ne se soignent pas de la meme facon.
@@ -224,6 +276,22 @@ void CALLBACK scan_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
         if (waited + read >= SCAN_LOG_MS)
             LOG("scan: \"%s\" -- %llu ms en file, %llu ms de lecture (%d entrees)",
                 req->path, waited, read, list.count);
+    }
+
+    // Le TRI, ici aussi : 50 a 60 ms pour 100 000 elements, qui figeaient l'interface a chaque
+    // ouverture et a chaque rafraichissement. On trie TOUT le listing (le filtre, lui, est un
+    // etat de l'interface) ; elle n'aura plus qu'a garder, dans cet ordre, ce que son filtre
+    // laisse passer. Tri sans etat partage (files_sort_indices_ex), dans l'arene de ce travail.
+    int *order = NULL;
+    if (req->presort && list.count > 0) {
+        double t0 = now_ms();
+        order = arena_push_array(&arena, int, list.count);
+        for (int i = 0; i < list.count; i++) order[i] = i;
+        files_sort_indices_ex(&list, order, list.count, req->sort_col, req->sort_desc,
+                              files_dir_order_for(req->sort_col, req->sort_desc));
+        double ms = now_ms() - t0;
+        if (ms >= SORT_LOG_MS)
+            LOG("tri: \"%s\" -- %d elements en %.1f ms (fil de lecture)", req->path, list.count, ms);
     }
 
     EnterCriticalSection(&g_mailbox_lock);
@@ -242,6 +310,9 @@ void CALLBACK scan_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
     slot->arena_s = arena_s;
     slot->list    = list;
     slot->gen     = req->gen;
+    slot->order      = order;
+    slot->order_col  = req->sort_col;
+    slot->order_desc = req->sort_desc;
     slot->full    = 1;
     LeaveCriticalSection(&g_mailbox_lock);
 
@@ -279,6 +350,30 @@ ViewState *viewstate_find(Pane *pane, const char *path) {
 
 // Lance un scan en arriere-plan pour le panneau `pane` (index `idx` dans g_tabs),
 // SANS toucher au focus ni au watcher. `path` ne doit pas aliaser pane->dir.
+// Le tri que `dir` aura en ARRIVANT dans le panneau : memes regles, dans le meme ordre, que
+// l'application du listing (apply_scan_result_body, branche navigation) -- vue retenue du dossier
+// ou de son ancetre, sinon vue par defaut, sinon Telechargements par date, sinon celle du
+// panneau. Une prediction fausse ne coute que le tri d'avant (fait par l'interface), jamais un
+// ordre faux : l'ordre calcule n'est employe que s'il correspond au tri effectif.
+static void scan_predict_sort(const Pane *pane, const char *dir, int *col, int *desc) {
+    int refresh = pane->files.count > 0 && strcmp(pane->dir, dir) == 0;
+    *col = (int)pane->sort_col; *desc = pane->sort_desc;
+    if (refresh) return;                                  // la vue reste ce qu'elle est
+    int fi = folderview_effective(dir);
+    if (fi >= 0)                { *col = g_fv[fi].sort_col; *desc = g_fv[fi].sort_desc; return; }
+    if (g_fv_default_on)        { *col = g_fv_default.sort_col; *desc = g_fv_default.sort_desc; return; }
+    const char *dl = places_downloads();
+    if (dl[0] && _stricmp(dir, dl) == 0) { *col = SORT_DATE; *desc = 1; return; }
+    if (pane->dl_saved)         { *col = pane->dl_sort_col; *desc = pane->dl_sort_desc; }   // on quitte Telechargements
+}
+
+// Ce tri peut-il etre fait par le fil de lecture, et son resultat garde ? Pas par TYPE (les
+// libelles passent par un cache du fil de l'interface), pas par TAILLE (celle des dossiers arrive
+// apres coup et le change), pas dans un dossier a ordre MANUEL (il ne suit aucune colonne).
+static int presort_allowed(SortCol col, const char *dir) {
+    return col != SORT_TYPE && col != SORT_SIZE && !itemorder_has(dir);
+}
+
 void kick_scan(Pane *pane, int idx, const char *path) {
     // Toute navigation passe ici : le chemin y prend sa forme canonique (cf. files_path_normalize).
     char norm[1024];
@@ -337,6 +432,7 @@ void kick_scan(Pane *pane, int idx, const char *path) {
     if (!pane->preserve_next) {
         viewstate_save(pane);    // memorise selection+scroll du dossier qu'on quitte
         tree_free_all(pane);     // navigation reelle : on replie tout l'arbre
+        pane->patchq_n = 0;      // modifications en attente : elles visaient le dossier quitte
         // La liste du dossier QUITTE ne reste pas affichee sous le nom du suivant. Un chargement
         // lent (partage reseau, disque qui se reveille) la laissait a l'ecran, cliquable, sa
         // selection active -- et chaque action sur une ligne construit son chemin avec le dossier
@@ -396,6 +492,12 @@ void kick_scan(Pane *pane, int idx, const char *path) {
     req->gen  = pane->scan_gen;
     req->pane = idx;          // ce scan appartient a cet onglet
     req->t_submit = GetTickCount64();
+    {   int col, desc;
+        scan_predict_sort(pane, pane->dir, &col, &desc);
+        req->sort_col  = (SortCol)col;
+        req->sort_desc = desc;
+        req->presort   = presort_allowed((SortCol)col, pane->dir);
+    }
     pool_submit_interactive(scan_work, req);   // un geste : jamais derriere le travail de fond
 }
 

@@ -484,9 +484,13 @@ void kick_size_jobs(Pane *pane, int pane_idx, int force) {
             pane->files.entries[i].size_wanted = 1;
         }
 
+        // Mode SIZES_KEEP : la taille a ete reportee du listing precedent (sous-dossier dont la
+        // date n'a pas bouge) -- rien a recalculer. Les autres ont change : recalcul, sans cache.
+        if (force == SIZES_KEEP && pane->files.entries[i].size_ready) continue;
+
         // Cache hit (et pas de recalcul force) -> on AFFICHE la valeur en cache IMMEDIATEMENT
         // (pas de "...", meme apres fermeture/reouverture grace a la persistance disque)...
-        if (!force) {
+        if (force == SIZES_NAV) {
             int cs = size_cache_find(fpath);
             if (cs >= 0) {
                 pane->files.entries[i].size       = g_size_cache[cs].size;

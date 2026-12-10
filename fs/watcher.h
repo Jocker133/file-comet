@@ -21,8 +21,11 @@ void watcher_start(HWND hwnd, UINT notify_msg);
 void watcher_set_dirs(const char *const *dirs, int n);
 
 // Recupere (et vide) la liste des dossiers ayant change depuis le dernier appel.
-// Copie jusqu'a `max` chemins dans `out` ; renvoie le nombre copie.
-int  watcher_take_changes(char (*out)[1024], int max);
+// Copie jusqu'a `max` chemins dans `out` ; renvoie le nombre copie. `structural` (ou NULL) recoit,
+// par dossier, 1 si sa STRUCTURE a change -- un element ajoute, supprime ou renomme, ou un detail
+// que Windows n'a pas pu livrer en entier -- et 0 si seuls des elements existants ont ete modifies
+// (taille, dates, attributs) : ceux-la se reportent sans relire le dossier.
+int  watcher_take_changes(char (*out)[1024], unsigned char *structural, int max);
 
 // Chemins COMPLETS des fichiers touches depuis le dernier appel. Le veilleur signalait jusqu'ici
 // le seul DOSSIER, en jetant le detail que Windows lui donnait pourtant. Consequence : ecrire un

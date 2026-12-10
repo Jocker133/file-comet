@@ -578,6 +578,16 @@ static void marq_end(void) {
     free(g_marq_snap); g_marq_snap = NULL; g_marq_snap_n = 0;
     g_marq_on = 0; g_marq_pane = -1; g_marq_add = 0; g_marq_moved = 0;
 }
+
+// Appui sur un element DEJA selectionne : c'est peut-etre le debut d'un glisser de toute la
+// selection. Ramener la selection a ce seul element des l'appui (ou le deselectionner, avec
+// Ctrl) amputerait ce qu'on s'apprete a emporter. Le choix attend donc le relachement : s'il
+// arrive sans glisser, il s'applique ; si le glisser part, il est abandonne.
+static int      g_selpress_pane = -1;   // -1 = rien en attente
+static int      g_selpress_di   = -1;
+static int      g_selpress_ctrl = 0;
+static unsigned g_selpress_gen  = 0;    // g_sel_gen a l'appui : si la selection a change depuis, le choix est perime
+static void selpress_release(void);     // (definie avec press_select, avant pane_build)
 static int   g_drop_tab     = -1;  // depot a appliquer (differe)
 static int   g_drop_x = 0, g_drop_y = 0;
 // g_hover_link / g_hover_text : etat de frame du kit (ui/ui_frame.c).
@@ -786,6 +796,7 @@ static unsigned long long tag_name_bit(const char *name) {
 static float g_histbtn_x0 = 0.0f, g_histbtn_x1 = 0.0f, g_histbtn_y0 = 0.0f, g_histbtn_y1 = 0.0f;
 
 static void  refresh_pane(int idx);
+static void  pane_patch_flush(int idx);   // modifications en attente d'une relecture (cf. watcher_drain)
 
 static void  hist_phrase(const UndoInfo *u, char *out, int cap);
 static void  hist_when(double when, char *out, int cap);
@@ -1649,6 +1660,18 @@ static int s_sys_alt = 0, s_sys_ate = 0;
 static int s_cmd_ate = 0;
 
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
+    // Geste discret de l'utilisateur : la vue a pu changer (cf. g_view_gen). Pas WM_APP : il
+    // sert aussi de simple reveil (tailles de dossiers...), et un listing qui arrive change de
+    // toute facon l'empreinte de la liste aplatie (nouvelle liste, nouveau pointeur).
+    switch (msg) {
+        case WM_KEYDOWN: case WM_SYSKEYDOWN: case WM_CHAR:
+        case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_RBUTTONDOWN: case WM_RBUTTONUP:
+        case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_XBUTTONDOWN: case WM_XBUTTONUP:
+        case WM_COPYDATA:
+            g_view_gen++;
+            break;
+        default: break;
+    }
     switch (msg) {
         case WM_CLOSE:   settings_save(hwnd); DestroyWindow(hwnd); return 0;
 
@@ -1725,9 +1748,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 }
             }
             if (g_fdrag_arm) {   // drag SORTANT arme sur une ligne : demarre apres ~5px
-                if (!(wparam & MK_LBUTTON)) g_fdrag_arm = 0;
+                // Bouton relache hors de nous : pas de relachement a honorer, le choix differe
+                // (press_select) tombe avec le geste.
+                if (!(wparam & MK_LBUTTON)) { g_fdrag_arm = 0; g_selpress_pane = -1; }
                 else if (abs(g_mouse_x - g_fdrag_x0) > 5 || abs(g_mouse_y - g_fdrag_y0) > 5) {
                     g_fdrag_arm = 0;
+                    g_selpress_pane = -1;   // on emporte la selection ENTIERE : le clic differe n'a plus lieu
                     const char **fp = NULL;
                     int fn = collect_selected_paths(&fp);
                     if (fn > 0) {
@@ -2003,6 +2029,15 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (g_mouse_y < (int)top_band_h() && g_mouse_x >= (int)((float)g_surf_w - WINBTN_CLUSTER)) {
                 int fri = (int)(((float)g_surf_w - (float)g_mouse_x) / WINBTN_W);
                 if (fri > 3) fri = 3;
+                // Fenetre tout juste DECOUVERTE sous un pointeur immobile : une autre fenetre
+                // (une image ouverte dans la visionneuse, par exemple) vient de se fermer au clic
+                // precedent, et cet appui est la suite du meme geste. Ses boutons tombent souvent
+                // pile sur les notres : sans ce garde-fou, fermer l'image reduisait (ou fermait)
+                // File Comet, que l'utilisateur ne voyait meme pas.
+                if (!appwin_pointer_deliberate()) {
+                    LOG("bouton fenetre %d : appui ignore (fenetre decouverte sous le pointeur)", 3 - fri);
+                    return 0;
+                }
                 g_winbtn_armed = 3 - fri;   // fr: 0=fermer..3=chevron -> index de dessin 0=chevron..3=fermer
                 SetCapture(hwnd);
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
@@ -2294,6 +2329,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             if (g_activate_pending == WM_LBUTTONDOWN) { g_activate_pending = 0; SetForegroundWindow(hwnd); }
             fc_popup_title_resolve(hwnd);   // appui dans la bande de titre qui n'a pas pris la fenetre (onglets)
             g_fdrag_arm = 0;   // press sur une ligne relache sans mouvement : simple clic
+            selpress_release();   // ...qui applique enfin le choix differe par press_select
             if (g_btn_armed) {   // bouton du kit arme (croix d'une carte) : il n'agit que lache DESSUS
                 g_mouse_x = (int)(short)LOWORD(lparam);   // position exacte du relachement
                 g_mouse_y = (int)(short)HIWORD(lparam);
@@ -2364,7 +2400,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 if (inside) {
                     if      (armed == 3) PostMessageA(hwnd, WM_CLOSE, 0, 0);
                     else if (armed == 2) ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
-                    else if (armed == 1) ShowWindow(hwnd, SW_MINIMIZE);
+                    else if (armed == 1) { LOG("reduite par son bouton"); ShowWindow(hwnd, SW_MINIMIZE); }
                     else { g_tabsw_open = !g_tabsw_open; g_tabsw_query[0] = 0; g_tabsw_sel = 0; ef_reset(&g_tabsw_ef); }  // chevron
                 }
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
@@ -3734,6 +3770,55 @@ void apply_system_scheme(void) {
 // simple clic n'ouvre que si le reglage est actif -- et, en option, seulement les dossiers.
 // Ctrl et Maj sont exclus : meme en mode simple clic, ils servent a etendre la selection,
 // jamais a ouvrir (sans quoi toute selection multiple deviendrait impossible).
+// Appui gauche sur l'element `di` (cf. g_selpress_*). Un element deja selectionne garde la
+// selection telle quelle jusqu'au relachement ; seul le focus le suit tout de suite. Maj et le
+// double-clic s'appliquent toujours sur-le-champ : ni l'un ni l'autre n'amorce un glisser.
+static void press_select(Pane *pane, int di, int ctrl, int shift) {
+    g_selpress_pane = -1;
+    FileEntry *e = pane_disp_entry(pane, di);
+    if (e && e->selected && !shift && !g_dblclick) {
+        pane->selected  = di;
+        g_sb_sel_path[0] = 0;   // comme apply_selection : la sidebar perd son entree courante
+        g_selpress_pane = (int)(pane - g_tabs);
+        g_selpress_di   = di;
+        g_selpress_ctrl = ctrl;
+        g_selpress_gen  = g_sel_gen;
+        return;
+    }
+    apply_selection(pane, di, ctrl, shift);
+}
+
+// Relachement : le choix mis en attente par press_select s'applique, sauf si la selection a
+// bouge entre-temps (nouveau listage, raccourci clavier...) -- l'indice ne designerait plus
+// forcement le meme element.
+static void selpress_release(void) {
+    int p = g_selpress_pane;
+    g_selpress_pane = -1;
+    if (p < 0 || !g_tab_used[p] || g_sel_gen != g_selpress_gen) return;
+    apply_selection(&g_tabs[p], g_selpress_di, g_selpress_ctrl, 0);
+    g_dirty = 1;
+}
+
+// Arme le rectangle de selection a la position du pointeur, sur un appui dans le VIDE. La
+// selection a deja ete remise a zero par l'appelant (sauf avec Ctrl) : la photo prise ici est
+// donc vide sans Ctrl -- sortir du rectangle deselectionne -- et pleine avec Ctrl -- sortir la
+// restitue, le geste AJOUTE.
+static void marq_begin(Pane *pane, float list_x, float list_y) {
+    marq_end();                                   // un geste precedent mal termine ne traine pas
+    g_marq_on    = 1;
+    g_marq_pane  = (int)(pane - g_tabs);
+    g_marq_add   = g_click_ctrl;
+    g_marq_moved = 0;
+    g_marq_d0    = 0; g_marq_d1 = -1;
+    g_marq_ax    = (float)g_mouse_x - list_x;
+    g_marq_ay    = (float)g_mouse_y - list_y + pane->scroll_y;
+    g_marq_bx    = g_marq_ax; g_marq_by = g_marq_ay;
+    int n = pane_disp_count(pane);
+    if (n > 0) g_marq_snap = (unsigned char *)malloc((size_t)n);
+    if (g_marq_snap) g_marq_snap_n = selection_snapshot(pane, g_marq_snap, n);
+    SetCapture(g_hwnd);                           // le relachement doit nous revenir hors fenetre
+}
+
 static int gesture_opens(int is_dir) {
     if (g_dblclick) return 1;
     if (!g_single_click || !g_click) return 0;
@@ -3830,7 +3915,26 @@ static void folderview_reconcile(void) {
     }
 }
 
+static void apply_scan_result_body(Pane *pane, Arena na, Arena na_s, FileList nl);
+
+#ifndef APPLY_LOG_MS
+#define APPLY_LOG_MS 20.0   // seuil du releve ci-dessous (0 = tout journaliser, pour une mesure)
+#endif
+
+// Installe un listing neuf dans son panneau, sur le fil de l'INTERFACE : filtrer, trier,
+// retrouver la selection, relancer les tailles. Tout ce temps-la, la fenetre ne repond pas --
+// d'ou le releve, qui dit aussi s'il s'agissait d'une ouverture ou d'un rafraichissement.
 static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
+    double t0 = now_ms();
+    int refresh = pane->preserve_next, n = nl.count;
+    apply_scan_result_body(pane, na, na_s, nl);
+    double ms = now_ms() - t0;
+    if (ms >= APPLY_LOG_MS)
+        LOG("scan applique: \"%s\" -- %d entrees (%s) en %.1f ms (fil de l'interface)",
+            pane->dir, n, refresh ? "rafraichissement" : "ouverture", ms);
+}
+
+static void apply_scan_result_body(Pane *pane, Arena na, Arena na_s, FileList nl) {
     int idx = (int)(pane - g_tabs);   // l'index du panneau = position dans le tableau
 
     // Un scan REUSSI est la verite sur le contenu du dossier : ce qui n'y figure plus a disparu,
@@ -3988,11 +4092,26 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
                        ? pane->rename_to : (nm))
     g_sel_gen++;   // ecriture directe sur une liste neuve : cf. l'invariant de g_sel_gen
     for (int i = 0; i < nl.count; i++) nl.entries[i].selected = 0;
-    for (int oi = 0; oi < old.count; oi++) {
-        if (!old.entries[oi].selected) continue;
-        const char *nm = XLATE(old.entries[oi].name);
-        for (int i = 0; i < nl.count; i++)
-            if (strcmp(nl.entries[i].name, nm) == 0) { nl.entries[i].selected = 1; break; }
+    {   // Noms selectionnes d'avant, puis UN passage sur la liste neuve (cf. files_select_names).
+        int ns = 0;
+        for (int oi = 0; oi < old.count; oi++) ns += old.entries[oi].selected ? 1 : 0;
+        if (ns > 0) {
+            const char **sn = (const char **)malloc(sizeof(char *) * (size_t)ns);
+            if (sn) {
+                int k = 0;
+                for (int oi = 0; oi < old.count; oi++)
+                    if (old.entries[oi].selected) sn[k++] = XLATE(old.entries[oi].name);
+                files_select_names(&pane->files, sn, k);
+                free(sn);
+            } else {   // memoire refusee : l'ancien parcours, lent plutot que faux
+                for (int oi = 0; oi < old.count; oi++) {
+                    if (!old.entries[oi].selected) continue;
+                    const char *nm = XLATE(old.entries[oi].name);
+                    for (int i = 0; i < nl.count; i++)
+                        if (strcmp(nl.entries[i].name, nm) == 0) { nl.entries[i].selected = 1; break; }
+                }
+            }
+        }
     }
     // Le focus/scroll affiches appartiennent a la vue de recherche quand elle est active :
     // ne les touchons pas dans ce cas (on rafraichit juste le listing normal cache).
@@ -4017,9 +4136,34 @@ static void apply_scan_result(Pane *pane, Arena na, Arena na_s, FileList nl) {
     #undef XLATE
     pane->rename_from[0] = pane->rename_to[0] = 0;   // traduction consommee : elle ne vaut que
                                                      // pour CE rafraichissement
+    // Tailles des sous-dossiers. Un F5 les recalcule toutes. Le veilleur, lui, rafraichissait
+    // jusqu'a quatre fois par seconde pendant qu'un fichier s'ecrit -- et chaque fois, les 300
+    // sous-dossiers d'un gros dossier repassaient a "..." et repartaient en calcul. Un
+    // sous-dossier dont la DATE n'a pas bouge n'a pas vu ses enfants changer : sa taille d'avant
+    // est reportee telle quelle, seuls les autres sont recalcules.
+    int full = pane->size_full_next;
+    pane->size_full_next = 0;
+    int kept = 0;
+    if (!full) {
+        FileNameMap om = {0};
+        if (files_namemap_build(&om, &old)) {
+            for (int i = 0; i < nl.count; i++) {
+                FileEntry *e = &nl.entries[i];
+                if (!e->is_dir) continue;
+                int oi = files_namemap_find(&om, e->name);
+                if (oi < 0) continue;
+                const FileEntry *o = &old.entries[oi];
+                if (!o->is_dir || !o->size_ready || o->mtime != e->mtime) continue;
+                e->size = o->size; e->nfolders = o->nfolders; e->nfiles = o->nfiles;
+                e->size_ready = 1; e->size_wanted = o->size_wanted;
+            }
+            files_namemap_free(&om);
+            kept = 1;
+        }
+    }
     arena_destroy(&old_arena);   // maintenant qu'on a fini de lire l'ancienne liste
     arena_destroy(&old_str);     // (et ses noms)
-    kick_size_jobs(pane, idx, 1);   // refresh (F5 / watcher) -> recalcul force (contenu change)
+    kick_size_jobs(pane, idx, kept ? SIZES_KEEP : SIZES_FORCE);
 }
 
 // Sur le thread UI : recupere les resultats de scan prets, routes vers leur panneau.
@@ -4028,19 +4172,27 @@ static void consume_scan_result(void) {
         int have = 0, gen = 0;
         Arena na = {0}, na_s = {0};
         FileList nl = {0};
+        int *order = NULL; SortCol ocol = SORT_NAME; int odesc = 0;
 
         EnterCriticalSection(&g_mailbox_lock);
         if (g_mailbox[i].full) {
             have = 1;
             na = g_mailbox[i].arena; na_s = g_mailbox[i].arena_s; nl = g_mailbox[i].list; gen = g_mailbox[i].gen;
+            order = g_mailbox[i].order; ocol = g_mailbox[i].order_col; odesc = g_mailbox[i].order_desc;
             g_mailbox[i].full = 0;
         }
         LeaveCriticalSection(&g_mailbox_lock);
         if (!have) continue;
 
         if (g_tab_used[i] && gen == g_tabs[i].scan_gen) {
-            apply_scan_result(&g_tabs[i], na, na_s, nl);
+            // L'ordre trie par le fil de lecture accompagne SON listing (il vit dans `na`) ; sans
+            // lui, plus d'ordre garde du tout -- celui du listing precedent ne vaut plus rien.
+            Pane *tp = &g_tabs[i];
+            tp->presort = order; tp->presort_entries = nl.entries; tp->presort_n = nl.count;
+            tp->presort_col = (int)ocol; tp->presort_desc = odesc;
+            apply_scan_result(tp, na, na_s, nl);
             g_tabs[i].scanning = 0;
+            pane_patch_flush(i);   // modifications arrivees pendant la relecture
 
             // Renommage apres creation : seulement pour l'onglet ACTIF (etat UI actif).
             if (i == g_active && g_rename_pending[0] &&
@@ -4582,6 +4734,7 @@ void command_app_action(int what) {
                 request_search(P, g_active);
             } else {
                 g_op_request = ACT_REFRESH;
+                P->size_full_next = 1;                // F5 : toutes les tailles de dossiers aussi
                 thumbs_invalidate_dir(P->dir);        // F5 force AUSSI la re-extraction des
                 icons_invalidate_dir(P->dir);         // miniatures + icones par-fichier, et le
                 inspector_file_changed(P->dir);       // rechargement de la preview
@@ -4770,6 +4923,156 @@ static float grid_name_measure(void *ud, const char *s, int n) {
     memcpy(tmp, s, (size_t)n); tmp[n] = 0;
     return font_text_width(&g_font, tmp);
 }
+
+// ---- Noms ENTIERS dans les vues a cellules ----
+// Un nom s'affiche en entier, quelle que soit sa longueur. En Icones, il passe sur autant de
+// lignes qu'il lui faut : coupe a deux lignes, un nom long perdait sa fin, et des fichiers
+// voisins aux debuts identiques ("Episode 1 - ...", "Episode 2 - ...") devenaient
+// indiscernables. Une RANGEE prend donc la hauteur de son nom le plus long (deux lignes au
+// moins : les rangees de noms courts gardent le gabarit habituel). En Colonnes, c'est la
+// largeur des colonnes qui suit le nom le plus long.
+//
+// Mesurer coute cher -- la coupure essaie chaque debut de nom -- et la largeur des cellules
+// change a chaque pixel quand on redimensionne. Les mesures sont donc gardees PAR ELEMENT, avec
+// ce qui les a produites : le pointeur du nom (il vit dans une arene, un nom qui change change
+// de pointeur) et la largeur offerte. Un nom qui tient sur une ligne le dit une fois pour
+// toutes, sa largeur suffit a trancher ; seuls les noms plus longs que la cellule se
+// remesurent quand elle change.
+typedef struct GridRows {
+    const float *ry;   // haut de chaque rangee (coordonnees de contenu) ; ry[n] = hauteur totale
+    float h;           // hauteur uniforme, quand ry est NULL (compacts, ou memoire refusee)
+    int   n;           // nombre de rangees
+} GridRows;
+
+typedef struct GridNameCache {
+    const FileEntry *entries;     // listing mesure : une autre liste, et tout est a refaire
+    int    cap;                   // taille des tableaux par element
+    int    ext;                   // g_show_ext a la mesure (il change le texte affiche)
+    float  lh;                    // hauteur de ligne de la police a la mesure (DPI, police)
+    const char    **name;         // par element : nom mesure
+    float          *full_w;       // ...sa largeur sur une seule ligne
+    float          *at_w;         // ...la largeur offerte pour laquelle `lines` vaut
+    unsigned short *lines;        // ...son nombre de lignes a cette largeur
+    float *ry;                    // cf. GridRows.ry
+    int    rcap;
+} GridNameCache;
+static GridNameCache g_gnc[MAX_TABS];
+
+// Nombre de lignes de `s` coupe a `maxw` (memes coupures que le dessin, cf. utf8_wrap2).
+static int name_wrap_lines(const char *s, float maxw) {
+    int n = 0;
+    while (*s && n < 0xFFFF) {
+        int nx = 0;
+        utf8_wrap2(s, maxw, grid_name_measure, NULL, &nx);
+        n++;
+        if (nx <= 0 || !s[nx]) break;
+        s += nx;
+    }
+    return n > 0 ? n : 1;
+}
+
+// Met a jour les mesures des `gn` elements affiches par `pane`. `wrap_w` > 0 : compte aussi
+// leurs lignes a cette largeur. Rend le cache, ou NULL si la memoire manque (l'appelant
+// retombe alors sur la disposition d'avant : deux lignes, colonnes fixes).
+static GridNameCache *gnc_measure(Pane *pane, int gn, float wrap_w) {
+    GridNameCache *c = &g_gnc[pane - g_tabs];
+    FileList *fl = pane_list(pane);
+    int      *flt = pane_filt(pane);
+    float     lh = g_font.line_height;
+    if (fl->count > c->cap) {
+        // On grandit en GARDANT les mesures : un listing qui arrive par morceaux (parcours en
+        // cours) ne remesure que ses nouveaux elements.
+        int ncap = fl->count + fl->count / 2 + 64;
+        const char    **nn = (const char **)realloc((void *)c->name, (size_t)ncap * sizeof(*nn));
+        if (nn) c->name = nn;
+        float          *nf = (float *)realloc(c->full_w, (size_t)ncap * sizeof(*nf));
+        if (nf) c->full_w = nf;
+        float          *na = (float *)realloc(c->at_w, (size_t)ncap * sizeof(*na));
+        if (na) c->at_w = na;
+        unsigned short *nl = (unsigned short *)realloc(c->lines, (size_t)ncap * sizeof(*nl));
+        if (nl) c->lines = nl;
+        if (!nn || !nf || !na || !nl) return NULL;
+        memset((void *)(c->name + c->cap), 0, (size_t)(ncap - c->cap) * sizeof(*c->name));
+        c->cap = ncap;
+    }
+    if (c->entries != fl->entries || c->ext != g_show_ext || c->lh != lh) {
+        if (c->cap > 0) memset((void *)c->name, 0, (size_t)c->cap * sizeof(*c->name));
+        c->entries = fl->entries; c->ext = g_show_ext; c->lh = lh;
+    }
+    for (int di = 0; di < gn; di++) {
+        int ei = flt[di];
+        if (ei < 0 || ei >= fl->count) continue;
+        const FileEntry *e = &fl->entries[ei];
+        char dnb[512];
+        const char *s = NULL;
+        if (c->name[ei] != e->name) {
+            s = display_name(e, dnb, (int)sizeof(dnb));
+            c->name[ei]   = e->name;
+            c->full_w[ei] = font_text_width(&g_font, s);
+            c->at_w[ei]   = -1.0f;
+        }
+        if (wrap_w <= 0.0f || c->at_w[ei] == wrap_w) continue;
+        if (c->full_w[ei] <= wrap_w) c->lines[ei] = 1;
+        else {
+            if (!s) s = display_name(e, dnb, (int)sizeof(dnb));
+            c->lines[ei] = (unsigned short)name_wrap_lines(s, wrap_w);
+        }
+        c->at_w[ei] = wrap_w;
+    }
+    return c;
+}
+
+// Disposition verticale des rangees de la grille. `text_h` > 0 : chaque rangee mesure `base_h`
+// plus `text_h` par ligne de nom AU-DELA de la deuxieme (la hauteur de base en compte deux).
+// Sans mesures (`c` NULL, ou rangees compactes), rangees uniformes de `base_h`.
+static GridRows grid_rows(Pane *pane, GridNameCache *c, int gn, int cols, float base_h, float text_h) {
+    GridRows g = { NULL, base_h, cols > 0 ? (gn + cols - 1) / cols : 0 };
+    if (!c || text_h <= 0.0f) return g;
+    if (g.n + 1 > c->rcap) {
+        int ncap = g.n + 1 + 64;
+        float *nr = (float *)realloc(c->ry, (size_t)ncap * sizeof(*nr));
+        if (!nr) return g;
+        c->ry = nr; c->rcap = ncap;
+    }
+    int *flt = pane_filt(pane);
+    float y = 0.0f;
+    for (int r = 0; r < g.n; r++) {
+        c->ry[r] = y;
+        int most = 2;
+        for (int k = r * cols; k < (r + 1) * cols && k < gn; k++) {
+            int l = c->lines[flt[k]];
+            if (l > most) most = l;
+        }
+        y += base_h + (float)(most - 2) * text_h;
+    }
+    c->ry[g.n] = y;
+    g.ry = c->ry;
+    return g;
+}
+
+// Haut de la rangee `r` (bornee a [0, n] : r = n donne la hauteur totale).
+static float grows_top(const GridRows *g, int r) {
+    if (r < 0) r = 0;
+    if (r > g->n) r = g->n;
+    return g->ry ? g->ry[r] : (float)r * g->h;
+}
+
+// Rangee qui contient l'ordonnee `y` (contenu) : -1 avant la premiere, n apres la derniere.
+static int grows_at(const GridRows *g, float y) {
+    if (y < 0.0f) return -1;
+    if (!g->ry) {
+        if (g->h <= 0.0f) return g->n;
+        float r = floorf(y / g->h);
+        return r >= (float)g->n ? g->n : (int)r;
+    }
+    if (y >= g->ry[g->n]) return g->n;
+    int lo = 0, hi = g->n - 1;            // plus grande rangee dont le haut est <= y
+    while (lo < hi) {
+        int mid = (lo + hi + 1) / 2;
+        if (g->ry[mid] <= y) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+}
 #define PAD       (8.0f * g_dpi_scale)   // marge interieure du panneau de contenu
 // Version web : la carte du contenu d'un panneau (cf. web_card_rect).
 #define WEB_CARD_M   (10.0f * g_dpi_scale)   // marge laterale et basse
@@ -4816,7 +5119,8 @@ struct PaneView {
     int    is_grid;       // 1 = disposition 2D (cellules), 0 = table (Details)
     int    cell_style;    // 0 = grille (icone haut + nom dessous) ; 1 = compact (icone gauche + nom droite)
     int    grid_cols;     // nb de colonnes
-    float  cell_w, cell_h;// dimensions d'une cellule
+    float  cell_w, cell_h;// dimensions d'une cellule (cell_h : hauteur MINIMALE d'une rangee)
+    GridRows grows;       // haut de chaque rangee : en Icones, une rangee suit son nom le plus long
     float  colhead_y, list_y, list_h;
     Box  **rows;          // les Box de lignes visibles (pour y replacer le texte)
     int    first, vis;    // plage de lignes visibles (virtualisation)
@@ -4938,6 +5242,40 @@ static int colseg_at(int n, const int *ids, const float *xs,
 // =============================== § Tree view (deplacee) =======================
 // Pliage/depliage de dossiers en place : extrait dans app/tree.c (voir tree.h).
 
+// Empreinte du texte du filtre applique (FNV-1a).
+static unsigned disp_filter_key(const Pane *p) {
+    unsigned h = 2166136261u;
+    for (const char *s = p->filter; *s; s++) h = (h ^ (unsigned char)*s) * 16777619u;
+    return h;
+}
+
+// La liste aplatie (Pane.disp) doit-elle etre refaite ? Oui si quelque chose qui la produit a
+// change depuis : le listing ou sa liste filtree (pointeur, taille), le filtre, les types
+// montres, le regroupement ; ou si un geste de l'utilisateur est passe (g_view_gen) ; ou si
+// l'arbre, le tri ou une section ont bouge (disp_stale) ; ou si un focus attend d'y etre pose.
+// Tout ce qui ne figure pas ici ne change pas les lignes : survol, defilement, animations --
+// c'est-a-dire l'immense majorite des images.
+static int disp_needs_rebuild(const Pane *p) {
+    return p->disp_stale || p->focus_after[0] ||
+           (p->disp_count == 0 && p->files.count > 0) ||
+           p->disp_k_gen     != g_view_gen        ||
+           p->disp_k_entries != p->files.entries  || p->disp_k_count != p->files.count ||
+           p->disp_k_filt    != p->filtered       || p->disp_k_fc    != p->filtered_count ||
+           p->disp_k_filter  != disp_filter_key(p) ||
+           p->disp_k_tfn     != p->tfilter_shown_n ||
+           p->disp_k_group   != p->group_date;
+}
+
+static void disp_remember(Pane *p) {
+    p->disp_stale     = 0;
+    p->disp_k_gen     = g_view_gen;
+    p->disp_k_entries = p->files.entries;  p->disp_k_count = p->files.count;
+    p->disp_k_filt    = p->filtered;       p->disp_k_fc    = p->filtered_count;
+    p->disp_k_filter  = disp_filter_key(p);
+    p->disp_k_tfn     = p->tfilter_shown_n;
+    p->disp_k_group   = p->group_date;
+}
+
 // Construit l'arbre de Box du contenu d'UN panneau dans le rectangle (cx,cy,cw,ch).
 // Fait tout le hit-testing (tri, selection, navigation, menu) sur CE panneau, et
 // remplit *v avec la geometrie que pane_emit reutilisera. `active` = panneau focus.
@@ -4985,16 +5323,20 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     float c_size_w = inner_w * 0.11f;
     float x_name = list_x + 6.0f + WEB_TILE_PAD;   // ou commence l'icone
     float x_text = x_name + ICON_W + ICON_GAP;  // ou commence le TEXTE du nom
-    // Le bloc de colonnes de droite s'arrete AVANT la barre de scroll (+ un gap), pour que
-    // la valeur Taille (alignee a droite) ne colle pas la barre. La colonne Nom (flexible)
-    // absorbe le decalage.
-    float cols_right_pad = SBAR_W + 8.0f;
+    // Le bloc de colonnes de droite s'arrete AVANT la barre de scroll, et la LIGNE avec lui
+    // (a row_tail pres : sa carte deborde un peu la derniere colonne, pour ne pas rogner la
+    // valeur Taille alignee a droite). Le reste, jusqu'a la barre, est une marge VIDE : une
+    // ligne est un element qu'on emporte d'ou qu'on la saisisse, et dans une liste pleine ce
+    // vide est le seul endroit d'ou partir pour un rectangle de selection. La colonne Nom
+    // (flexible) absorbe le decalage.
+    const float row_tail = 8.0f * g_dpi_scale;
+    float cols_right_pad = SBAR_W + row_tail + 20.0f * g_dpi_scale;
     float x_type = list_x + inner_w - cols_right_pad - (c_type_w + c_date_w + c_fold_w + c_file_w + c_size_w);
     float x_date = x_type + c_type_w;
     float x_fold = x_date + c_date_w;
     float x_file = x_fold + c_fold_w;
     float x_size = x_file + c_file_w;
-    float row_w = inner_w;
+    float row_w = inner_w - cols_right_pad + row_tail;
 
     // --- Disposition des colonnes de DROITE pilotee par le modele (mode NORMAL). Bloc cale a
     // DROITE (avant la barre de scroll) ; chaque colonne visible prend frac*inner_w ; la colonne
@@ -5341,24 +5683,42 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         int   cell_style;                  // 0 = grille (icone haut, nom dessous) ; 1 = compact (icone gauche, nom droite)
         float gicon, cell_h, cell_w;
         int   cols;
+        GridNameCache *gnc = NULL;         // mesures des noms (cf. gnc_measure)
         if (view_pct <= 20) {
             cell_style = 1;
             gicon  = (float)icons_size();   // petite icone NATIVE (nette : dessinee 1:1, alignee pixel)
             cell_h = ROW_H;                 // MEME hauteur qu'une ligne Details (zone de survol identique)
             if (view_pct <= 10) cols = 1;                                  // Liste : 1 colonne pleine largeur
-            else { cols = (int)(inner_w / (240.0f * g_dpi_scale)); if (cols < 1) cols = 1; } // Colonnes : plusieurs
+            else {
+                // Colonnes : plusieurs, assez larges pour le PLUS LONG nom (icone, marges et nom :
+                // cf. le dessin compact). Un nom plus long que le panneau lui-meme reste seul a
+                // devoir se raccourcir -- il n'a nulle part ou aller sur une ligne.
+                float colw = 240.0f * g_dpi_scale;
+                gnc = gnc_measure(pane, gn, 0.0f);
+                if (gnc) {
+                    int *gflt = pane_filt(pane);
+                    float widest = 0.0f;
+                    for (int k = 0; k < gn; k++) { float fw = gnc->full_w[gflt[k]]; if (fw > widest) widest = fw; }
+                    float need = widest + gicon + 28.0f + 4.0f * g_dpi_scale;
+                    if (need > colw) colw = need;
+                }
+                cols = (int)(inner_w / colw); if (cols < 1) cols = 1;
+            }
             cell_w = inner_w / (float)cols;
         } else {
             cell_style = 0;
             gicon  = grid_icon_sz(pane->view_zoom);
             if (g_thumbs_on) thumbs_need(gicon);   // l'atlas suit la plus grande vignette affichee
-            // Le nom a DEUX lignes : coupe sur une seule, un nom long ne laissait voir que son
-            // debut, et des fichiers voisins aux debuts identiques devenaient indiscernables.
+            // Hauteur MINIMALE : deux lignes de nom. Une rangee dont un nom en demande plus
+            // grandit d'autant (cf. grid_rows).
             cell_h = 12.0f + gicon + 6.0f + 2.0f * g_font.line_height + 10.0f;
             float min_cw = gicon + 28.0f; if (min_cw < 96.0f) min_cw = 96.0f;
             cols = (int)(inner_w / min_cw); if (cols < 1) cols = 1;
             cell_w = inner_w / (float)cols;
+            gnc = gnc_measure(pane, gn, cell_w - 12.0f);   // meme largeur que le dessin du nom
         }
+        GridRows gr = grid_rows(pane, gnc, gn, cols, cell_h,
+                                cell_style == 0 ? g_font.line_height : 0.0f);
 
         float list_y = content->y + PANE_TOP_H;             // demarre la ou serait l'en-tete (qu'on n'a pas)
         float bottom_reserve = ((content->y + content->h) >= g_panes_bottom - 1.0f) ? PANE_FOOTER : PAD;
@@ -5366,20 +5726,27 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         if (list_h < 0.0f) list_h = 0.0f;
         dnd_reg_view(pane, list_x, list_y, inner_w, list_h);   // auto-scroll pendant un drag
 
-        int grows = cols > 0 ? (gn + cols - 1) / cols : gn;
-        if (active) { g_grid_cols = cols; g_page_rows = ((int)(list_h / cell_h)) * cols; }
+        int grows = gr.n;
+        float content_h = grows_top(&gr, grows);
+        // Page Haut/Bas : autant de rangees qu'en tient la vue, a leur hauteur MOYENNE (elles
+        // n'ont pas toutes la meme en Icones).
+        float avg_h = grows > 0 ? content_h / (float)grows : cell_h;
+        if (avg_h <= 0.0f) avg_h = cell_h;
+        if (active) { g_grid_cols = cols; g_page_rows = ((int)(list_h / avg_h)) * cols; }
         if (active && g_scroll_to_sel && pane->selected >= 0) {
-            pane->scroll_y = ui_scroll_to_reveal(pane->scroll_y, list_h, cell_h, pane->selected / cols);
+            int sr = pane->selected / cols;
+            float top = grows_top(&gr, sr), bot = grows_top(&gr, sr + 1);
+            if (top < pane->scroll_y)                 pane->scroll_y = top;            // au-dessus -> remonter
+            else if (bot > pane->scroll_y + list_h)   pane->scroll_y = bot - list_h;   // en-dessous -> descendre
             g_scroll_to_sel = 0;
         }
 
         // Scroll + barre (meme logique que le mode liste).
-        float content_h = (float)grows * cell_h;
         float overscroll = (content_h > list_h - 0.5f) ? LIST_BOTTOM_PAD : 0.0f;
         // Reglage "Defiler au-dela du dernier" : la marge passe a presque un viewport entier,
         // de sorte que la derniere rangee peut remonter jusqu'en haut de la liste.
         if (g_overscroll && content_h > list_h - 0.5f) {
-            float deep = list_h - cell_h;
+            float deep = list_h - (content_h - grows_top(&gr, grows - 1));
             if (deep > overscroll) overscroll = deep;
         }
         float eff_content_h = content_h + overscroll;
@@ -5416,9 +5783,9 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
                 float xhi = g_marq_ax < g_marq_bx ? g_marq_bx : g_marq_ax;
                 float ylo = g_marq_ay < g_marq_by ? g_marq_ay : g_marq_by;
                 float yhi = g_marq_ay < g_marq_by ? g_marq_by : g_marq_ay;
-                int gmax = (gn + cols - 1) / cols;                 // nombre de rangees occupees
+                int gmax = gr.n;                                   // nombre de rangees occupees
                 int c0 = (int)floorf(xlo / cell_w), c1 = (int)floorf(xhi / cell_w);
-                int r0 = (int)floorf(ylo / cell_h), r1 = (int)floorf(yhi / cell_h);
+                int r0 = grows_at(&gr, ylo), r1 = grows_at(&gr, yhi);
                 if (c0 < 0) c0 = 0;  if (c1 > cols - 1) c1 = cols - 1;
                 if (r0 < 0) r0 = 0;  if (r1 > gmax - 1) r1 = gmax - 1;
                 int empty = (xhi < 0.0f || yhi < 0.0f || c0 > c1 || r0 > r1);
@@ -5450,9 +5817,10 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
             }
         }
 
-        int first_row = (int)(pane->scroll_y / cell_h); if (first_row < 0) first_row = 0;
+        int first_row = grows_at(&gr, pane->scroll_y); if (first_row < 0) first_row = 0;
+        int last_row  = grows_at(&gr, pane->scroll_y + list_h);   // (n au-dela : borne par gn)
         int first = first_row * cols;
-        int vis = ((int)(list_h / cell_h) + 2) * cols;
+        int vis = (last_row - first_row + 1) * cols;
         if (first + vis > gn) vis = gn - first; if (vis < 0) vis = 0;
         pane->vis_first = first; pane->vis_n = vis;
 
@@ -5465,11 +5833,11 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
             FileList *gfl = pane_list(pane); int *gflt = pane_filt(pane);
             float relx = (float)g_mouse_x - list_x;
             float rely = (float)g_mouse_y - list_y + pane->scroll_y;
-            int col = (int)(relx / cell_w), rr = (int)(rely / cell_h);
+            int col = (int)(relx / cell_w), rr = grows_at(&gr, rely);
             int di = rr * cols + col;
             if (col >= 0 && col < cols && di >= 0 && di < gn) {
                 int ei = gflt[di];
-                if (g_click)  { apply_selection(pane, di, g_click_ctrl, g_click_shift); gclick_on = 1;
+                if (g_click)  { press_select(pane, di, g_click_ctrl, g_click_shift); gclick_on = 1;
                                 g_fdrag_arm = 1; g_fdrag_x0 = g_mouse_x; g_fdrag_y0 = g_mouse_y; }
                 if (g_rpress) { if (!gfl->entries[ei].selected) apply_selection(pane, di, 0, 0);   // press droit :
                                 g_rdrag_arm = 1; g_rdrag_x0 = g_mouse_x; g_rdrag_y0 = g_mouse_y;   // arme le drag droit
@@ -5491,37 +5859,30 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
             g_menu_tree = 0;
             entry_abs_path(pane, aei, g_menu_path, sizeof(g_menu_path));
             menu_open_for_item(aei, w, h);
+            int mr = pane->selected / cols;
+            float mtop = grows_top(&gr, mr), mh = grows_top(&gr, mr + 1) - mtop;
             menu_place(list_x + (float)(pane->selected % cols) * cell_w + cell_w * 0.5f,
-                       list_y - pane->scroll_y + (float)(pane->selected / cols) * cell_h + cell_h * 0.7f, w, h);
+                       list_y - pane->scroll_y + mtop + mh * 0.7f, w, h);
         }
         ui_pop(ui);   // content (pousse en haut de pane_build)
-        if (g_click && !gclick_on && mouse_in && !g_click_ctrl && !g_click_shift) {
+        // Le vide inclut les marges du panneau (cf. le mode liste). Zone distincte de mouse_in :
+        // celle-ci decide aussi quelle CELLULE est visee, et un x negatif y tomberait sur la
+        // premiere colonne (la division tronque vers zero).
+        int mouse_in_void = (g_mouse_x >= content->x && g_mouse_x < list_x + inner_w + PAD && !on_bar &&
+                             g_mouse_y >= list_y && g_mouse_y < list_y + list_h && !fc_hover_blocked());
+        if (g_click && !gclick_on && mouse_in_void && !g_click_ctrl && !g_click_shift) {
             selection_clear(pane);
             if (pane->selected >= 0) pane->anchor = pane->selected;
         }
-        // ...et ce meme press arme le rectangle (photo prise APRES la remise a zero ci-dessus :
-        // vide sans Ctrl, donc sortir deselectionne ; pleine avec Ctrl, donc le geste ajoute).
-        if (g_click && !gclick_on && mouse_in && !g_click_shift && !g_dblclick) {
-            marq_end();
-            g_marq_on    = 1;
-            g_marq_pane  = (int)(pane - g_tabs);
-            g_marq_add   = g_click_ctrl;
-            g_marq_moved = 0;
-            g_marq_d0    = 0; g_marq_d1 = -1;
-            g_marq_ax    = (float)g_mouse_x - list_x;
-            g_marq_ay    = (float)g_mouse_y - list_y + pane->scroll_y;
-            g_marq_bx    = g_marq_ax; g_marq_by = g_marq_ay;
-            int nrows_ = pane_disp_count(pane);
-            if (nrows_ > 0) g_marq_snap = (unsigned char *)malloc((size_t)nrows_);
-            if (g_marq_snap) g_marq_snap_n = selection_snapshot(pane, g_marq_snap, nrows_);
-            SetCapture(g_hwnd);
-        }
+        // ...et ce meme press arme le rectangle (photo prise APRES la remise a zero, cf. marq_begin).
+        if (g_click && !gclick_on && mouse_in_void && !g_click_shift && !g_dblclick)
+            marq_begin(pane, list_x, list_y);
         if (g_rclick && !grclick_on && mouse_in) menu_open_for_bg(w, h);
 
         v->content = content; v->header = header;
         v->list_x = list_x; v->inner_w = inner_w; v->row_w = inner_w;
         v->icon_w = gicon; v->row_h = cell_h;
-        v->is_grid = 1; v->grid_cols = cols; v->cell_w = cell_w; v->cell_h = cell_h;
+        v->is_grid = 1; v->grid_cols = cols; v->cell_w = cell_w; v->cell_h = cell_h; v->grows = gr;
         v->cell_style = cell_style;
         v->colhead_y = list_y; v->list_y = list_y; v->list_h = list_h;
         v->rows = NULL; v->first = first; v->vis = vis; v->active = active;
@@ -5751,9 +6112,28 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
 
     // Mode Details (table) : hors recherche, l'affichage passe par la liste aplatie (disp) --
     // arbre (dossiers deplies en place) OU chronologie (sections par date), au choix.
-    if (!pane->search_mode) {
+    // (disp_active vient d'etre remis a 0 en tete de pane_build : une liste gardee doit etre
+    //  re-declaree active, l'aplatissement le faisait jusqu'ici a chaque image.)
+    if (!pane->search_mode && !disp_needs_rebuild(pane)) pane->disp_active = 1;
+    else if (!pane->search_mode) {
+#ifdef FC_PERF_TRACE
+        double _tf0 = now_ms();
+        LOG("perf: raison stale=%d foc=%d vide=%d gen=%d ent=%d cnt=%d filt=%d fc=%d flt=%d tfn=%d grp=%d",
+            pane->disp_stale, pane->focus_after[0] != 0,
+            pane->disp_count == 0 && pane->files.count > 0, pane->disp_k_gen != g_view_gen,
+            pane->disp_k_entries != pane->files.entries, pane->disp_k_count != pane->files.count,
+            pane->disp_k_filt != pane->filtered, pane->disp_k_fc != pane->filtered_count,
+            pane->disp_k_filter != disp_filter_key(pane), pane->disp_k_tfn != pane->tfilter_shown_n,
+            pane->disp_k_group != pane->group_date);
+#endif
         if (pane->group_date) group_flatten(pane);
         else                  tree_flatten(pane);
+        disp_remember(pane);
+#ifdef FC_PERF_TRACE
+        // Variante de MESURE seulement (cf. measure.bat) : trop bavard pour le journal ordinaire.
+        LOG("perf: aplatissement \"%s\" -- %d lignes en %.1f ms (gen %u)", pane->dir, pane->disp_count,
+            now_ms() - _tf0, g_view_gen);
+#endif
     }
 
     int n = pane_disp_count(pane);
@@ -5885,7 +6265,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         // selection/menu/drag -- ce n'est pas un fichier. La Box de ligne est quand meme
         // creee (pane_emit lit v->rows[k] pour toutes les lignes visibles).
         if (pane->disp_active && pane->disp[di].is_header) {
-            int hh = mouse_in_list && g_mouse_y >= ry && g_mouse_y < ry + row_h;
+            int hh = mouse_in_list && g_mouse_x < list_x + row_w && g_mouse_y >= ry && g_mouse_y < ry + row_h;
             if (hh && (g_click || g_dblclick)) {
                 group_header_toggle(pane, pane->disp[di].depth);
                 click_on_row = 1;
@@ -5981,11 +6361,13 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
                 g_click = 0; g_dblclick = 0;
             }
             if (g_click) {
+                // TOUTE la ligne est l'element : on l'emporte d'ou qu'on la saisisse. Le
+                // rectangle de selection, lui, ne part que du vide (sous la liste, marges).
                 if (on_chevron) {                    // clic sur la fleche : plier/deplier (pas de selection)
                     snprintf(g_tree_toggle_path, sizeof(g_tree_toggle_path), "%s", r_path);
                     click_on_row = 1;
                 } else {
-                    apply_selection(pane, di, g_click_ctrl, g_click_shift); click_on_row = 1;
+                    press_select(pane, di, g_click_ctrl, g_click_shift); click_on_row = 1;
                     g_fdrag_arm = 1; g_fdrag_x0 = g_mouse_x; g_fdrag_y0 = g_mouse_y;   // drag sortant possible
                 }
             }
@@ -5993,7 +6375,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
             // Uniquement sur le panneau ACTIF et hors selection multiple en cours -- sinon
             // promener la souris apres un Ctrl+clic detruirait ce qu'on vient de construire.
             if (g_hover_select && active && !g_click && !g_rclick &&
-                pane->selected != di && !g_fdrag_arm && !g_rdrag_arm && !g_cbsweep_on) {
+                pane->selected != di && !g_fdrag_arm && !g_rdrag_arm && !g_cbsweep_on && !g_marq_on) {
                 apply_selection(pane, di, 0, 0);
             }
             if (gesture_opens(r_is_dir)) {
@@ -6073,29 +6455,21 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     // Clic gauche dans le vide de la liste (pas sur une ligne) -> deselectionne, MAIS on
     // garde le focus (pane->selected) : la derniere ligne focus affiche un contour bleu
     // (rectangle de focus, facon Explorateur). L'ancre se cale sur ce focus.
-    if (g_click && !click_on_row && mouse_in_list && !g_click_ctrl && !g_click_shift) {
+    // Le vide compte aussi les MARGES du panneau, a gauche de la liste et a droite quand aucune
+    // barre de defilement ne les occupe : un geste commence volontiers au bord, et ces quelques
+    // pixels ne servaient a rien d'autre. (Le pied du panneau, lui, reste exclu : il porte des
+    // boutons qui ne prennent leur clic qu'au dessin, apres cette construction.)
+    int mouse_in_void = (g_mouse_x >= content->x && g_mouse_x < list_x + inner_w + PAD && !on_bar &&
+                         g_mouse_y >= list_y && g_mouse_y < list_y + list_h &&
+                         !fc_hover_blocked());
+    if (g_click && !click_on_row && mouse_in_void && !g_click_ctrl && !g_click_shift) {
         selection_clear(pane);
         if (pane->selected >= 0) pane->anchor = pane->selected;
     }
-    // ...et ce meme press ARME le rectangle de selection. La photo est prise APRES la remise a
-    // zero ci-dessus, ce qui donne la bonne regle dans les deux cas d'un seul coup : sans Ctrl
-    // elle est vide, donc sortir du rectangle deselectionne ; avec Ctrl elle porte la selection
-    // existante, donc sortir la restitue et le geste AJOUTE.
-    if (g_click && !click_on_row && mouse_in_list && !g_click_shift && !g_dblclick) {
-        marq_end();                                   // un geste precedent mal termine ne traine pas
-        g_marq_on    = 1;
-        g_marq_pane  = (int)(pane - g_tabs);
-        g_marq_add   = g_click_ctrl;
-        g_marq_moved = 0;
-        g_marq_d0    = 0; g_marq_d1 = -1;
-        g_marq_ax    = (float)g_mouse_x - list_x;
-        g_marq_ay    = (float)g_mouse_y - list_y + pane->scroll_y;
-        g_marq_bx    = g_marq_ax; g_marq_by = g_marq_ay;
-        int nrows_ = pane_disp_count(pane);
-        if (nrows_ > 0) g_marq_snap = (unsigned char *)malloc((size_t)nrows_);
-        if (g_marq_snap) g_marq_snap_n = selection_snapshot(pane, g_marq_snap, nrows_);
-        SetCapture(g_hwnd);                           // le relachement doit nous revenir hors fenetre
-    }
+    // ...et ce meme press ARME le rectangle de selection (photo prise APRES la remise a zero
+    // ci-dessus, cf. marq_begin).
+    if (g_click && !click_on_row && mouse_in_void && !g_click_shift && !g_dblclick)
+        marq_begin(pane, list_x, list_y);
     // Reglage "Double-clic vers le parent" : un double-clic dans le VIDE de la liste remonte
     // d'un niveau. Le simple clic ci-dessus a deja deselectionne -- c'est le comportement voulu,
     // le double-clic ne fait que s'y ajouter.
@@ -6604,6 +6978,9 @@ static int miller_preview(const Theme *th, const FileEntry *e, const char *path,
     return count;
 }
 
+static void item_card(const Pane *pane, const FileEntry *e, int sizes_live, const char *key,
+                      float x, float y);   // (carte de survol d'un element, definie avant emit_grid_view)
+
 static int emit_miller(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
     int   count = 0;
     float dpi = g_dpi_scale, row_h = v->row_h;
@@ -6748,6 +7125,13 @@ static int emit_miller(const Theme *th, Pane *pane, const PaneView *v, int w, in
             text_ellide(&g_menu_font, nm, sizeof(nm), display_name(e, dnb, (int)sizeof(dnb)), tmax);
             Color tc = is_sel ? sel_t : (e->is_dir ? th->dir : th->file);
             count += font_emit_text(&g_frame_arena, &g_menu_font, nm, tx, y + (row_h - lh) * 0.5f, COL(tc), clx, ry0, clw, rh);
+            // Carte de survol : sur le TEXTE du nom, comme en Details. Seule la colonne courante
+            // (le listing du panneau) voit la taille de ses dossiers se calculer.
+            if (rhov) {
+                float nw2 = font_text_width(&g_menu_font, nm);
+                if (g_mouse_x >= (int)tx && g_mouse_x < (int)(tx + nw2))
+                    item_card(pane, e, is_act, rp, (float)g_mouse_x + 18.0f * dpi, y + row_h + 4.0f);
+            }
             if (opens) {
                 count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_CHEVRON_RIGHT, bx + bw - 18.0f * dpi, y,
                                               14.0f * dpi, row_h, 8.0f * dpi, COL(is_sel ? sel_t : th->text_faint),
@@ -6758,7 +7142,7 @@ static int emit_miller(const Theme *th, Pane *pane, const PaneView *v, int w, in
             consumed = 1;
             if (is_act) {
                 int ei = idx[k];
-                if (g_click)  { apply_selection(pane, k, g_click_ctrl, g_click_shift);
+                if (g_click)  { press_select(pane, k, g_click_ctrl, g_click_shift);
                                 g_fdrag_arm = 1; g_fdrag_x0 = g_mouse_x; g_fdrag_y0 = g_mouse_y; }
                 if (g_rpress) { if (!e->selected) apply_selection(pane, k, 0, 0);
                                 g_rdrag_arm = 1; g_rdrag_x0 = g_mouse_x; g_rdrag_y0 = g_mouse_y; }
@@ -7659,7 +8043,10 @@ static int emit_pane_toolbar(const Theme *th, Pane *pane, const PaneView *v, int
     float tb_y = header->y;
     float tb_h = header->h;
     const float ds = g_dpi_scale;   // echelle de l'ecran : toute la barre la suit
-    float bw = 26.0f * ds, bh = 20.0f * ds, bgap = 3.0f * ds;
+    // Boutons JOINTIFS et hauts comme le champ de filtre : le glyphe reste petit, mais la zone
+    // de clic couvre tout le groupe -- plus de trou de 3 px entre deux fleches, ni de bande
+    // morte au-dessus et au-dessous d'un bouton de 20 px dans une barre de 42.
+    float bw = 30.0f * ds, bh = 30.0f * ds, bgap = 0.0f;
     // Champ de filtre en PETITE police -> hauteur reduite.
     float field_h = g_menu_font.line_height + 8.0f * ds;
     float by = tb_y + (tb_h - bh) * 0.5f;
@@ -7692,7 +8079,7 @@ static int emit_pane_toolbar(const Theme *th, Pane *pane, const PaneView *v, int
     #define TB_VSEP() do {                                                                     \
         Color _vs = th->text_faint; _vs.a = 0.35f;                                             \
         if (bx + 1.0f < tb_lim)                                                                \
-            count += push_rect(&g_frame_arena, bx + 1.0f, by + 3.0f * ds, 1.0f, bh - 6.0f * ds, COL(_vs), 0, clx, cly, clw, clh); \
+            count += push_rect(&g_frame_arena, bx + 1.0f, by + (bh - 14.0f * ds) * 0.5f, 1.0f, 14.0f * ds, COL(_vs), 0, clx, cly, clw, clh); \
         bx += 4.0f * ds + bgap;                                                                \
     } while (0)
 
@@ -8227,6 +8614,51 @@ static int emit_thispc_view(const Theme *th, Pane *pane, const PaneView *v, int 
 }
 
 // Vue en GRILLE d'icones (icone centree + nom dessous).
+// CARTE de survol d'un element : quelques faits que la vue ne montre pas (ou pas toutes). A
+// appeler quand le pointeur est sur le TEXTE du nom -- pas sur la ligne ni la cellule entiere :
+// une carte qui jaillit sous le pointeur en travers d'une liste qu'on parcourt est une gene.
+// `key` (le chemin) : un tri ou un rafraichissement sous le pointeur ne remet pas le compte a
+// rebours a zero tant qu'on vise le meme fichier. `sizes_live` : la taille des dossiers de
+// cette liste est-elle calculee (listing du panneau) ? Sinon (colonnes voisines de la
+// cascade), un dossier n'en dit que ce qui est deja connu -- "..." y attendrait pour toujours.
+static void item_card(const Pane *pane, const FileEntry *e, int sizes_live, const char *key,
+                      float x, float y) {
+    if (!tooltip_hover(key, x, y, TT_BELOW)) return;
+    char buf[64];
+    if (e->is_dir) {
+        if (e->ctime) files_format_time(e->ctime, buf, sizeof(buf));
+        else          snprintf(buf, sizeof(buf), "--");
+        tooltip_row(tr(STR_TIP_CREATED), buf);
+        // "..." tant que le calcul recursif n'a pas rendu : une carte doit dire qu'elle
+        // ne sait pas encore, pas afficher un zero qui passerait pour une reponse. Et
+        // quand ce calcul n'aura pas lieu (dir_pending_mark), ces lignes n'ont rien a dire.
+        if (e->size_ready || (sizes_live && !pane->sizes_off) || e->size_wanted) {
+            if (!e->size_ready)      snprintf(buf, sizeof(buf), "...");
+            else if (!e->nfolders)   snprintf(buf, sizeof(buf), "--");
+            else                     files_format_count(e->nfolders, buf, sizeof(buf));
+            tooltip_row(tr(STR_TIP_SUBFOLDERS), buf);
+            if (!e->size_ready)      snprintf(buf, sizeof(buf), "...");
+            else if (!e->nfiles)     snprintf(buf, sizeof(buf), "--");
+            else                     files_format_count(e->nfiles, buf, sizeof(buf));
+            tooltip_row(tr(STR_TIP_SUBFILES), buf);
+            if (!e->size_ready)      snprintf(buf, sizeof(buf), "...");
+            else                     files_format_size(e->size, buf, sizeof(buf));
+            tooltip_row(tr(STR_TIP_SIZE), buf);
+        }
+    } else {
+        files_type_label(e, buf, sizeof(buf));
+        tooltip_row(tr(STR_TIP_TYPE), buf);
+        files_format_time(e->mtime, buf, sizeof(buf));
+        tooltip_row(tr(STR_TIP_MODIFIED), buf);
+        files_format_size(e->size, buf, sizeof(buf));
+        tooltip_row(tr(STR_TIP_SIZE), buf);
+    }
+    // (Pas de ligne "Cmd :" ici pour l'instant : les gestes qui la rendraient utile --
+    //  clic milieu, Ctrl+double-clic pour ouvrir dans un nouvel onglet -- n'existent pas
+    //  encore chez nous. Une carte qui annonce un raccourci sans effet est pire que pas
+    //  de carte : elle apprend quelque chose de faux. La ligne reviendra avec le geste.)
+}
+
 static int emit_grid_view(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
     (void)w; (void)h;
     int count = 0;
@@ -8234,7 +8666,7 @@ static int emit_grid_view(const Theme *th, Pane *pane, const PaneView *v, int w,
     int      *flt = pane_filt(pane);
     emit_empty_state(th, pane, v);   // rien a montrer : dire POURQUOI
     float clx = v->list_x, cly = v->list_y, clw = v->inner_w, clh = v->list_h;
-    float gicon = v->icon_w, cw = v->cell_w, chh = v->cell_h;
+    float gicon = v->icon_w, cw = v->cell_w;
     emit_marquee(th, pane, v);       // rectangle de selection (sous les cellules : en
                                      // grille elles portent icones et vignettes, qu'un
                                      // voile bleu par-dessus rendrait sales)
@@ -8245,7 +8677,9 @@ static int emit_grid_view(const Theme *th, Pane *pane, const PaneView *v, int w,
         if (di < 0 || di >= gn) continue;
         int col = di % cols, rr = di / cols;
         float cx  = v->list_x + (float)col * cw;
-        float cyc = v->list_y - pane->scroll_y + (float)rr * chh;
+        float rtop = grows_top(&v->grows, rr);
+        float chh = grows_top(&v->grows, rr + 1) - rtop;   // hauteur de CETTE rangee
+        float cyc = v->list_y - pane->scroll_y + rtop;
         if (cyc + chh < cly || cyc > cly + clh) continue;
         int ei = flt[di];
         FileEntry *e = &fl->entries[ei];
@@ -8338,9 +8772,13 @@ static int emit_grid_view(const Theme *th, Pane *pane, const PaneView *v, int w,
             count += font_emit_text(&g_frame_arena, &g_font, disp, tx, ty,
                                     COL(is_sel ? white : glcol ? labelcolor_to_color(glcol) : th->text),
                                     clx, cly, clw, clh);
+            float dw = font_text_width(&g_font, disp);
             if (gtags)
-                emit_tag_dots(&g_frame_arena, &g_font, th, gtags, tx + font_text_width(&g_font, disp) + 6.0f * g_dpi_scale,
+                emit_tag_dots(&g_frame_arena, &g_font, th, gtags, tx + dw + 6.0f * g_dpi_scale,
                               cyc + chh * 0.5f, is_sel, clx, cly, clw, clh);
+            // Carte de survol : sur le TEXTE du nom, comme en Details.
+            if (hov && g_mouse_x >= (int)tx && g_mouse_x < (int)(tx + dw))
+                item_card(pane, e, 1, gpath, (float)g_mouse_x + 18.0f * g_dpi_scale, cyc + chh + 4.0f);
         } else {
             // GRILLE (Icones) : MINIATURE du contenu si disponible (image/video/pdf,
             // extraite en asynchrone), sinon icone generique. Centree, nom dessous.
@@ -8364,24 +8802,37 @@ static int emit_grid_view(const Theme *th, Pane *pane, const PaneView *v, int w,
                 emit_tag_dots(&g_frame_arena, &g_font, th, gtags, cardx + cardw - 7.0f * g_dpi_scale - tag_dots_w(&g_font, gtags),
                               cardy + 7.0f * g_dpi_scale + d * 0.5f, 0, clx, cly, clw, clh);
             }
-            // Le nom sur deux lignes, centrees : coupe de preference a une espace, un tiret
-            // ou un souligne (utf8_wrap2), la 2e raccourcie si elle deborde encore.
+            // Le nom ENTIER, ligne par ligne, centrees : coupe de preference a une espace, un
+            // tiret ou un souligne (utf8_wrap2). La rangee a ete dimensionnee pour lui (cf.
+            // grid_rows) ; `maxl` n'est qu'un garde-fou pour le cas ou les mesures ont manque
+            // (memoire refusee) -- la derniere ligne qui tient se raccourcit alors.
             char dnb2[512], l1[512];
-            const char *full = display_name(e, dnb2, (int)sizeof(dnb2));
-            float maxw = cw - 12.0f, ny = iy + gicon + 6.0f;
-            int nx2 = 0, cut = utf8_wrap2(full, maxw, grid_name_measure, NULL, &nx2);
-            if (cut > (int)sizeof(l1) - 1) cut = (int)sizeof(l1) - 1;
-            memcpy(l1, full, (size_t)cut); l1[cut] = 0;
+            const char *s = display_name(e, dnb2, (int)sizeof(dnb2));
+            float maxw = cw - 12.0f, ny = iy + gicon + 6.0f, lh = g_font.line_height;
+            int   maxl = 2 + (int)((chh - v->cell_h) / lh + 0.5f);
             Color nc = is_sel ? (webcard ? th->accent : white) : glcol ? labelcolor_to_color(glcol) : th->text;
-            float nw = font_text_width(&g_font, l1);
-            count += font_emit_text(&g_frame_arena, &g_font, l1, cx + (cw - nw) * 0.5f, ny,
-                                    COL(nc), clx, cly, clw, clh);
-            if (full[nx2]) {
-                name_ellide(disp, sizeof(disp), full + nx2, maxw);
-                nw = font_text_width(&g_font, disp);
-                count += font_emit_text(&g_frame_arena, &g_font, disp, cx + (cw - nw) * 0.5f,
-                                        ny + g_font.line_height, COL(nc), clx, cly, clw, clh);
+            float tx0 = cx + cw, tx1 = cx;   // etendue horizontale du texte (carte de survol)
+            int   nl = 0;
+            while (*s && nl < maxl) {
+                int nxt = 0, cut = utf8_wrap2(s, maxw, grid_name_measure, NULL, &nxt);
+                if (nl == maxl - 1 && s[nxt]) name_ellide(l1, sizeof(l1), s, maxw);
+                else {
+                    if (cut > (int)sizeof(l1) - 1) cut = (int)sizeof(l1) - 1;
+                    memcpy(l1, s, (size_t)cut); l1[cut] = 0;
+                }
+                float nw = font_text_width(&g_font, l1), lx = cx + (cw - nw) * 0.5f;
+                count += font_emit_text(&g_frame_arena, &g_font, l1, lx, ny + (float)nl * lh,
+                                        COL(nc), clx, cly, clw, clh);
+                if (lx < tx0) tx0 = lx;
+                if (lx + nw > tx1) tx1 = lx + nw;
+                nl++;
+                if (nxt <= 0 || !s[nxt]) break;
+                s += nxt;
             }
+            // Carte de survol : sur le TEXTE du nom, comme en Details.
+            if (hov && g_mouse_x >= (int)tx0 && g_mouse_x < (int)tx1 &&
+                g_mouse_y >= (int)ny && g_mouse_y < (int)(ny + (float)nl * lh))
+                item_card(pane, e, 1, gpath, (float)g_mouse_x + 18.0f * g_dpi_scale, ny + (float)nl * lh + 4.0f);
         }
     }
     return count;
@@ -8460,7 +8911,7 @@ static int emit_col_headers(const Theme *th, Pane *pane, const PaneView *v, int 
                                COL(csep), 0, v->list_x, colhead_y, v->row_w, ROW_H);
     }
     {
-        float hr = v->list_x + v->inner_w - (v->has_bar ? SBAR_W : 0.0f);   // bord droit utile
+        float hr = v->list_x + v->row_w;   // bord droit utile
         int in_hdr = !fc_hover_blocked() &&
                      v->hdrag_j < 0 &&   // pas de survol d'en-tete pendant un drag de titre
                      !g_colresize_on &&  // ...ni pendant un redimensionnement de colonne
@@ -8510,7 +8961,7 @@ static int emit_col_headers(const Theme *th, Pane *pane, const PaneView *v, int 
     // barre, arrondi qui deborde), mais fond ACCENT PLEIN. Le survol, lui, est inactif : la
     // souris est teleportee hors ecran pendant l'emission tant qu'un popup modal est ouvert.
     if (pressed_id >= 0) {
-        float hr2 = v->list_x + v->inner_w - (v->has_bar ? SBAR_W : 0.0f);
+        float hr2 = v->list_x + v->row_w;
         float probe = v->list_x + 4.0f;   // repli : tout a gauche
         for (int j = 0; j < vncol; j++)   // la colonne visee (Nom compris : elle est dans le tableau)
             if (vcol_id[j] == pressed_id) { probe = vcol_x[j] + 1.0f; break; }
@@ -8731,7 +9182,7 @@ static int emit_list_rows(const Theme *th, Pane *pane, const PaneView *v, int w,
                                     COL(theme_accent_text(th)), x_name, hcy, v->inner_w - 20.0f, hch);
             float lw3 = font_text_width(&g_font, hr->path);
             float lx3 = x_name + TREE_CHEV_W + 4.0f + lw3 + 12.0f;
-            float rx3 = v->list_x + v->inner_w - (v->has_bar ? SBAR_W : 0.0f) - 8.0f;
+            float rx3 = v->list_x + v->row_w - 8.0f;
             if (rx3 > lx3) {
                 Color fl3 = th->text_faint; fl3.a = 0.25f;
                 count += push_rect(&g_frame_arena, lx3, row->y + row_h * 0.5f, rx3 - lx3, 1.0f,
@@ -8774,14 +9225,14 @@ static int emit_list_rows(const Theme *th, Pane *pane, const PaneView *v, int w,
             // zebrage sept fois plus marque en sombre qu'en clair (cf. theme.h).
             Color zb = theme_stripe(th, g_alt_strength);   // renforce au besoin (Options)
             count += push_rect(&g_frame_arena, v->list_x, row->y,
-                               v->inner_w - (v->has_bar ? SBAR_W : 0.0f), row_h - 1.0f,
+                               v->row_w, row_h - 1.0f,
                                COL(zb), 0.0f, row->clip_x, row->clip_y, row->clip_w, row->clip_h);
         }
         // Survol de la ligne : calcule AU NIVEAU DE LA LIGNE (et non dans le seul bloc de
         // surlignage) car le soulignement au survol en a besoin lui aussi, plus bas.
         int hov = !dim_row &&
                   g_mouse_x >= v->list_x &&
-                  g_mouse_x < v->list_x + v->inner_w - (v->has_bar ? SBAR_W : 0.0f) &&
+                  g_mouse_x < v->list_x + v->row_w &&
                   g_mouse_y >= row->y && g_mouse_y < row->y + row_h &&
                   !(g_texp_path[0] && g_texp_pane == (int)(pane - g_tabs) && (first + k) > v->anim_P) &&   // pas de survol sur les lignes EN MOUVEMENT (le dossier parent survole GARDE son hover)
                   !fc_hover_blocked();
@@ -8791,7 +9242,7 @@ static int emit_list_rows(const Theme *th, Pane *pane, const PaneView *v, int w,
         if (!is_rename_row) {
             float cm = 3.0f;                                   // marge horizontale de la carte
             float cardx = v->list_x + cm;
-            float cardw = v->inner_w - 2.0f * cm - (v->has_bar ? SBAR_W : 0.0f);
+            float cardw = v->row_w - 2.0f * cm;
             // Geometrie (scans) : la carte va du haut de ligne jusqu'au TRAIT separateur exclus
             // (row_h - 1). Elle TOUCHE les traits haut/bas, mais la rangee du separateur n'est
             // jamais couverte -> il reste toujours 1px entre deux cartes adjacentes : le contour
@@ -8835,7 +9286,7 @@ static int emit_list_rows(const Theme *th, Pane *pane, const PaneView *v, int w,
         // (A peine perceptible sur le bleu, discret sur le fond : cf. th->row_rule.)
         {
             Color line = th->row_rule;
-            float lx = v->list_x, lw = v->inner_w - (v->has_bar ? SBAR_W : 0.0f);
+            float lx = v->list_x, lw = v->row_w;
             count += push_rect(&g_frame_arena, lx, row->y + row_h - 1.0f, lw, 1.0f,
                                COL(line), 0, row->clip_x, cy, row->clip_w, ch);
         }
@@ -8907,7 +9358,7 @@ static int emit_list_rows(const Theme *th, Pane *pane, const PaneView *v, int w,
             float u0, v0, u1, v1;
             int big = ICON_W > 40.0f;
             if (e->is_dir || zip_is_archive_name(e->name))   // ligne de dossier (ou d'archive .zip) = cible fine du drag-and-drop
-                dnd_reg_rect(v->list_x, row->y, v->inner_w - (v->has_bar ? SBAR_W : 0.0f), row_h, 0, rowpath);
+                dnd_reg_rect(v->list_x, row->y, v->row_w, row_h, 0, rowpath);
             // Case a cocher a la place de l'icone : TOUJOURS visible (cochee) sur
             // une ligne selectionnee ; vide au survol de la zone icone sinon (cliquable =
             // bascule additive, cf. hit-test dans pane_build). Meme gabarit que la case
@@ -9073,53 +9524,14 @@ static int emit_list_rows(const Theme *th, Pane *pane, const PaneView *v, int w,
                           x_name, cy, x_nameend - x_name - COL_GAP, ch);
         }
 
-        // CARTE de survol de l'element. Attachee au TEXTE du nom, pas a la ligne ni meme a sa
-        // colonne : la colonne du Nom est bien plus large que la plupart des noms, et viser le
-        // vide a droite d'un nom court faisait surgir une carte qu'on n'avait pas demandee.
-        // Ailleurs sur la ligne, les colonnes disent deja ce qu'il y a a dire, et une carte qui
-        // jaillit sous le pointeur en travers d'une liste qu'on parcourt est une gene.
-        // La cle est le CHEMIN : c'est ce qui fait qu'un tri ou un rafraichissement sous le
-        // pointeur ne remet pas le compte a rebours a zero tant qu'on vise le meme fichier.
+        // CARTE de survol (cf. item_card). Sur le TEXTE du nom : la colonne du Nom est bien plus
+        // large que la plupart des noms, et viser le vide a droite d'un nom court faisait
+        // surgir une carte qu'on n'avait pas demandee.
         float name_hit_x1 = x_text_r + name_hit_w;
         if (name_hit_x1 > x_nameend) name_hit_x1 = x_nameend;
         if (hov && !row_rename && name_hit_w > 0.0f &&
-            g_mouse_x >= (int)x_text_r && g_mouse_x < (int)name_hit_x1 &&
-            tooltip_hover(rowpath, (float)g_mouse_x + 18.0f * g_dpi_scale,
-                                   row->y + row_h + 4.0f, TT_BELOW)) {
-            char buf[64];
-            if (e->is_dir) {
-                if (e->ctime) files_format_time(e->ctime, buf, sizeof(buf));
-                else          snprintf(buf, sizeof(buf), "--");
-                tooltip_row(tr(STR_TIP_CREATED), buf);
-                // "..." tant que le calcul recursif n'a pas rendu : une carte doit dire qu'elle
-                // ne sait pas encore, pas afficher un zero qui passerait pour une reponse. Et
-                // quand ce calcul n'aura pas lieu (dir_pending_mark), ces lignes n'ont rien a dire.
-                if (e->size_ready || !pane->sizes_off || e->size_wanted) {
-                    if (!e->size_ready)      snprintf(buf, sizeof(buf), "...");
-                    else if (!e->nfolders)   snprintf(buf, sizeof(buf), "--");
-                    else                     files_format_count(e->nfolders, buf, sizeof(buf));
-                    tooltip_row(tr(STR_TIP_SUBFOLDERS), buf);
-                    if (!e->size_ready)      snprintf(buf, sizeof(buf), "...");
-                    else if (!e->nfiles)     snprintf(buf, sizeof(buf), "--");
-                    else                     files_format_count(e->nfiles, buf, sizeof(buf));
-                    tooltip_row(tr(STR_TIP_SUBFILES), buf);
-                    if (!e->size_ready)      snprintf(buf, sizeof(buf), "...");
-                    else                     files_format_size(e->size, buf, sizeof(buf));
-                    tooltip_row(tr(STR_TIP_SIZE), buf);
-                }
-            } else {
-                files_type_label(e, buf, sizeof(buf));
-                tooltip_row(tr(STR_TIP_TYPE), buf);
-                files_format_time(e->mtime, buf, sizeof(buf));
-                tooltip_row(tr(STR_TIP_MODIFIED), buf);
-                files_format_size(e->size, buf, sizeof(buf));
-                tooltip_row(tr(STR_TIP_SIZE), buf);
-            }
-            // (Pas de ligne "Cmd :" ici pour l'instant : les gestes qui la rendraient utile --
-            //  clic milieu, Ctrl+double-clic pour ouvrir dans un nouvel onglet -- n'existent pas
-            //  encore chez nous. Une carte qui annonce un raccourci sans effet est pire que pas
-            //  de carte : elle apprend quelque chose de faux. La ligne reviendra avec le geste.)
-        }
+            g_mouse_x >= (int)x_text_r && g_mouse_x < (int)name_hit_x1)
+            item_card(pane, e, 1, rowpath, (float)g_mouse_x + 18.0f * g_dpi_scale, row->y + row_h + 4.0f);
 
         if (pane->search_mode) {
             // Colonne "Emplacement" : sous-dossier relatif a la racine. CLIQUABLE :
@@ -9266,7 +9678,7 @@ static int emit_list_rows(const Theme *th, Pane *pane, const PaneView *v, int w,
         // la ligne, qui vivent dans deux arenes differentes et donc dans deux passes de rendu.
         if (dim_row) {
             Color veil = th->panel; veil.a = 0.55f;
-            float vw = v->inner_w - (v->has_bar ? SBAR_W : 0.0f);
+            float vw = v->row_w;
             push_rect(&g_small_arena, v->list_x, row->y, vw, row_h - 1.0f,
                       COL(veil), 0.0f, row->clip_x, row->clip_y, row->clip_w, row->clip_h);
         }
@@ -9663,10 +10075,9 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
             if (chov)   // pastille 29x23 r8 (mesure validee par le user), centree sur la croix
                 count += push_rect(&g_frame_arena, cxx + 9.0f * k - 14.5f * k, tabmid - 11.5f * k, 29.0f * k, 23.0f * k,
                                    COL(theme_hover_fill(th)), 8 * k, sx, sy, sw, LEAF_TAB_H);
-            // Croix : grise au repos ; au survol, ACCENT ASSOMBRI sur le fond de survol.
-            Color xcol = chov ? (Color){ th->accent.r * 0.33f, th->accent.g * 0.33f,
-                                         th->accent.b * 0.33f, 1.0f }   // nominal fonce : l'AA du petit glyphe eclaircit
-                              : th->text_faint;
+            // Croix : grise au repos ; au survol, l'encre du fond de survol (accent assombri en
+            // clair, texte clair en sombre -- cf. theme_hover_ink).
+            Color xcol = chov ? theme_hover_ink(th) : th->text_faint;
             count += font_emit_icon_sized(&g_frame_arena, &g_font, ICON_CANCEL, cxx, tabmid - 9.0f * k, 18.0f * k, 18.0f * k, 10.0f * k,
                                           COL(xcol), cxx, sy, 18.0f * k, LEAF_TAB_H);
             if (g_click && chov) { g_tabclose_leaf = n; g_tabclose_pos = i; }
@@ -13629,11 +14040,99 @@ static double insp_due_in_ms(void) {
 // centaine par seconde, et chacune reveillait la boucle POUR DESSINER -- une liste identique,
 // puisque le rafraichissement, lui, est amorti. Le rendu vient desormais du resultat de scan
 // (WM_APP), c'est-a-dire quand il y a vraiment du neuf a montrer.
+// Reporte SUR PLACE des modifications d'elements existants (taille, dates, etat cloud), sans
+// relire le dossier. C'est le cas courant d'un dossier qui "bouge" : un telechargement qui
+// grossit, un fichier qu'un logiciel reecrit. Relire tout le dossier quatre fois par seconde pour
+// ca coutait, sur 100 000 elements, une lecture et un tri complets a chaque fois.
+//
+// Rend 1 si tout a pu etre reporte ; 0 sinon, et l'appelant relit le dossier comme avant. Le
+// report ne vaut que la ou il ne peut rien deplacer ni montrer/cacher : dossier local ordinaire,
+// aucun filtre ni regroupement (ils peuvent porter sur la taille ou la date), tri ni par date ni
+// par taille, et seulement des FICHIERS dont la visibilite (cache/systeme) ne change pas -- la
+// taille d'un sous-dossier, elle, est recursive et se recalcule avec une relecture.
+static int pane_patch_modified(Pane *p, char (*files)[1024], int nf) {
+    if (p->is_thispc || p->scanning || p->search_mode || p->files.status != SCAN_OK) return 0;
+    if (p->filter[0] || p->group_date || p->tfilter_shown_n) return 0;
+    SortCol sc = p->sort_col;
+    if (sc == SORT_DATE || sc == SORT_DATECREATED || sc == SORT_DATEACCESSED || sc == SORT_SIZE) return 0;
+    if (p->dir[0] == ':' || strcmp(p->dir, BIN_PATH) == 0 || mtp_is_path(p->dir) || sizes_media_net(p->dir))
+        return 0;
+    {   char zp[1024], zi[1024];
+        if (zip_split_path(p->dir, zp, sizeof(zp), zi, sizeof(zi))) return 0; }
+    if (p->namemap.entries != p->files.entries || p->namemap.count != p->files.count)
+        if (!files_namemap_build(&p->namemap, &p->files)) return 0;
+
+    size_t dl = strlen(p->dir);
+    size_t dlen = (dl > 0 && p->dir[dl - 1] == '\\') ? dl - 1 : dl;   // "C:\" -> "C:"
+    int touched = 0;
+    for (int f = 0; f < nf; f++) {
+        const char *path = files[f];
+        const char *bs = strrchr(path, '\\');
+        if (!bs) return 0;
+        if ((size_t)(bs - path) != dlen || _strnicmp(path, p->dir, dlen) != 0) continue;   // un autre dossier
+        int i = files_namemap_find(&p->namemap, bs + 1);
+        if (i < 0) return 0;   // inconnu du listing : c'est un ajout, pas une modification
+        FileEntry *e = &p->files.entries[i];
+        wchar_t w[1024];
+        WIN32_FILE_ATTRIBUTE_DATA fa;
+        if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) <= 0 ||
+            !GetFileAttributesExW(w, GetFileExInfoStandard, &fa)) return 0;   // parti entre-temps
+        int isdir = (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if (isdir || e->is_dir) return 0;
+        int hid = (fa.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0;
+        int sys = (fa.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM) != 0;
+        if (hid != e->is_hidden || sys != e->is_system) return 0;   // visibilite changee
+        e->size  = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
+        e->mtime = ((unsigned long long)fa.ftLastWriteTime.dwHighDateTime  << 32) | fa.ftLastWriteTime.dwLowDateTime;
+        e->ctime = ((unsigned long long)fa.ftCreationTime.dwHighDateTime   << 32) | fa.ftCreationTime.dwLowDateTime;
+        e->atime = ((unsigned long long)fa.ftLastAccessTime.dwHighDateTime << 32) | fa.ftLastAccessTime.dwLowDateTime;
+        e->cloud = files_cloud_bits(fa.dwFileAttributes);
+        touched++;
+    }
+    return touched > 0;   // aucun detail pour ce dossier : on ne sait pas quoi reporter
+}
+
+#define PATCHQ_MAX 32
+
+// Met en ATTENTE les fichiers modifies de `p->dir` (cf. Pane.patchq). 0 si la file deborde ou
+// que la memoire manque : l'appelant relit alors le dossier, comme avant.
+static int pane_patch_queue(Pane *p, char (*files)[1024], int nf) {
+    if (!p->patchq) {
+        p->patchq = (char (*)[1024])malloc(sizeof(*p->patchq) * PATCHQ_MAX);
+        if (!p->patchq) return 0;
+        p->patchq_n = 0;
+    }
+    size_t dl = strlen(p->dir);
+    size_t dlen = (dl > 0 && p->dir[dl - 1] == '\\') ? dl - 1 : dl;
+    for (int f = 0; f < nf; f++) {
+        const char *bs = strrchr(files[f], '\\');
+        if (!bs || (size_t)(bs - files[f]) != dlen || _strnicmp(files[f], p->dir, dlen) != 0) continue;
+        int dup = 0;
+        for (int k = 0; k < p->patchq_n; k++) if (_stricmp(p->patchq[k], files[f]) == 0) { dup = 1; break; }
+        if (dup) continue;
+        if (p->patchq_n >= PATCHQ_MAX) return 0;
+        snprintf(p->patchq[p->patchq_n++], 1024, "%s", files[f]);
+    }
+    return 1;
+}
+
+// Le listing vient d'etre applique : les modifications attendues s'y reportent. Si ce n'est pas
+// possible, on relit (cadence habituelle).
+static void pane_patch_flush(int idx) {
+    Pane *p = &g_tabs[idx];
+    if (p->patchq_n <= 0) return;
+    int ok = pane_patch_modified(p, p->patchq, p->patchq_n);
+    p->patchq_n = 0;
+    if (!ok) refresh_request(idx);
+    g_dirty = 1;
+}
+
 static void watcher_drain(void) {
     if (g_refresh_pending) {
         g_refresh_pending = 0;
         static char changed[WATCH_MAX][1024];
-        int nc = watcher_take_changes(changed, WATCH_MAX);
+        static unsigned char chstruct[WATCH_MAX];
+        int nc = watcher_take_changes(changed, chstruct, WATCH_MAX);
         // Detail des FICHIERS touches. Le veilleur le retient maintenant ; on ne jette plus
         // toutes les miniatures d'un dossier parce qu'un seul de ses fichiers a bouge. Quand le
         // detail n'est pas fiable (tampon deborde, trop de noms), on retombe sur le dossier :
@@ -13653,8 +14152,24 @@ static void watcher_drain(void) {
             if (flost) inspector_file_changed(changed[c]);   // detail perdu : tout le dossier
             nameindex_notify_dir(changed[c]);   // index global : reconcilier ce dossier
             sbt_dir_changed(changed[c]);        // arbre de la barre : relire cette branche
-            for (int i = 0; i < MAX_TABS; i++)
-                if (g_tab_used[i] && strcmp(g_tabs[i].dir, changed[c]) == 0) refresh_request(i);
+            for (int i = 0; i < MAX_TABS; i++) {
+                if (!g_tab_used[i] || strcmp(g_tabs[i].dir, changed[c]) != 0) continue;
+#ifdef FC_PERF_TRACE
+                LOG("perf: veilleur struct=%d perdu=%d fichiers=%d tri=%d groupe=%d filtre=%d types=%d scan=%d",
+                    chstruct[c], flost, nfl, (int)g_tabs[i].sort_col, g_tabs[i].group_date,
+                    g_tabs[i].filter[0] != 0, g_tabs[i].tfilter_shown_n, g_tabs[i].scanning);
+#endif
+                // Que des modifications, et le detail est complet : reportees sur place -- ou, si
+                // une relecture est en vol, mises en attente de son resultat.
+                if (!chstruct[c] && !flost) {
+                    if (g_tabs[i].scanning ? pane_patch_queue(&g_tabs[i], chfile, nfl)
+                                           : pane_patch_modified(&g_tabs[i], chfile, nfl)) {
+                        g_dirty = 1;
+                        continue;
+                    }
+                }
+                refresh_request(i);
+            }
         }
         // Dossiers DISPARUS. Le veilleur les separe des simplement injoignables, qu'il continue
         // de retenter en silence. Un dossier supprime, lui, ne reviendra pas tout seul : on
