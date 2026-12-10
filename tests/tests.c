@@ -622,6 +622,17 @@ static void test_path_join(void) {
     CHECK_STR(out, "C:\\Windows\\System32");
     files_path_join(out, sizeof(out), "C:\\", "Users");   // racine : pas de double backslash
     CHECK_STR(out, "C:\\Users");
+    // Troncature : comme snprintf, au plus taille - 1 octets, toujours termine.
+    char s8[8];
+    files_path_join(s8, sizeof(s8), "C:\\abc", "defgh");
+    CHECK_STR(s8, "C:\\abc\\");
+    files_path_join(s8, sizeof(s8), "C:\\abcdefgh", "x");
+    CHECK_STR(s8, "C:\\abcd");
+    files_path_join(s8, sizeof(s8), "", "nom");
+    CHECK_STR(s8, "\\nom");
+    char s1[1];
+    files_path_join(s1, sizeof(s1), "C:\\", "x");
+    CHECK_STR(s1, "");
 }
 
 static void test_path_hint(void) {
@@ -2866,6 +2877,61 @@ static void test_sort_ex_same(void) {
         }
     CHECK(same);
     files_set_dir_order(0);
+}
+
+// Cles gardees + fusion (files_keys_extend, files_order_merge) : sur un listing ou des entrees
+// ont ete retirees et d'autres ajoutees, l'ordre obtenu SANS retrier doit etre exactement celui
+// d'un tri complet -- c'est ce qui permet d'appliquer un ajout sans relire ni retrier.
+static void test_order_merge(void) {
+    enum { N = 80, ADD = 9 };
+    static char ob[N][24], ab[ADD][24];
+    static FileEntry oe[N], ne_[N + ADD];
+    static const char *stem[] = { "photo", "Été", "zèbre", "a10", "a9", "_x", "Readme", "b" };
+    for (int i = 0; i < N; i++) {
+        snprintf(ob[i], sizeof(ob[i]), "%s %d", stem[i % 8], (i * 31) % 41);
+        memset(&oe[i], 0, sizeof(oe[i]));
+        oe[i].name = ob[i]; oe[i].is_dir = (i % 7 == 0); oe[i].mtime = (unsigned long long)((i * 13) % 17);
+    }
+    for (int k = 0; k < ADD; k++) snprintf(ab[k], sizeof(ab[k]), "%s nouveau %d", stem[(k * 3) % 8], k);
+    FileList ol = { oe, N, 0, 0, NULL };
+    const SortCol cols[] = { SORT_NAME, SORT_DATE };
+    int all_ok = 1;
+    for (int c = 0; c < 2; c++)
+        for (int desc = 0; desc < 2; desc++) {
+            SortCol sc = cols[c];
+            int dord = files_dir_order_for(sc, desc);
+            Arena a = arena_create(16 * 1024 * 1024);
+            int *order = arena_push_array(&a, int, N);
+            for (int i = 0; i < N; i++) order[i] = i;
+            FileSortKeys ok_;
+            CHECK(files_sort_indices_keep(&ol, order, N, sc, desc, dord, &a, &ok_));
+            // Listing neuf : on retire une entree sur 5, puis on ajoute ADD noms.
+            int new_of_old[N], old_of_new[N + ADD], w = 0;
+            for (int i = 0; i < N; i++) {
+                new_of_old[i] = -1;
+                if (i % 5 == 2) continue;
+                ne_[w] = oe[i]; old_of_new[w] = i; new_of_old[i] = w; w++;
+            }
+            for (int k = 0; k < ADD; k++) {
+                memset(&ne_[w], 0, sizeof(ne_[w]));
+                ne_[w].name = ab[k]; ne_[w].is_dir = (k % 4 == 0); ne_[w].mtime = (unsigned long long)(k % 17);
+                old_of_new[w] = -1; w++;
+            }
+            FileList nl = { ne_, w, 0, 0, NULL };
+            int base[N], addl[N + ADD], m = 0, kk = 0;
+            for (int j = 0; j < N; j++) if (new_of_old[order[j]] >= 0) base[m++] = new_of_old[order[j]];
+            for (int i = 0; i < w; i++) if (old_of_new[i] < 0) addl[kk++] = i;
+            FileSortKeys nk;
+            memset(&nk, 0, sizeof(nk));
+            if (sc == SORT_NAME) CHECK(files_keys_extend(&nk, &a, &nl, old_of_new, &ok_));
+            int merged[N + ADD], full[N + ADD];
+            CHECK(files_order_merge(&nl, base, m, addl, kk, sc, desc, dord, sc == SORT_NAME ? &nk : NULL, merged));
+            for (int i = 0; i < w; i++) full[i] = i;
+            files_sort_indices_ex(&nl, full, w, sc, desc, dord);
+            all_ok &= memcmp(merged, full, sizeof(int) * (size_t)w) == 0;
+            arena_destroy(&a);
+        }
+    CHECK(all_ok);
 }
 
 // FileNameMap : retrouver une entree par son nom en temps constant (report des modifications).
@@ -5937,6 +6003,7 @@ int main(int argc, char **argv) {
     RUN_TEST(test_select_names);
     RUN_TEST(test_sort_ex_same);
     RUN_TEST(test_namemap);
+    RUN_TEST(test_order_merge);
     RUN_TEST(test_prof_frame);
     RUN_TEST(test_prof_window);
     RUN_TEST(test_prof_coverage);

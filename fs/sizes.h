@@ -18,6 +18,10 @@
 //                   change voit sa date changer, c'est ce qui le designe.
 enum { SIZES_NAV = 0, SIZES_FORCE = 1, SIZES_KEEP = 2 };
 void kick_size_jobs(Pane *pane, int pane_idx, int force);
+// Fait passer EN TETE de la file les calculs de ce panneau qui portent sur les entrees `idx`
+// (index dans pane->files) -- celles que l'utilisateur a sous les yeux. Le reste garde son ordre.
+// A appeler (thread UI) quand la zone visible change ; quelques dizaines d'index au plus.
+void sizes_prioritize(int pane_idx, const int *idx, int n);
 // Calcul coupe (reglage ou support) : calcule quand meme CE dossier, sur demande (un clic sur
 // sa case "--"). Le dossier reste demande pour la session : un rafraichissement le recalcule.
 void size_demand(Pane *pane, int pane_idx, int index);

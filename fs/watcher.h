@@ -37,8 +37,14 @@ int  watcher_take_changes(char (*out)[1024], unsigned char *structural, int max)
 // ne dit alors plus QUOI a change, seulement que quelque chose a change), ou plus de noms que la
 // liste n'en tient. Dans ce cas l'appelant doit retomber sur une invalidation par dossier --
 // perdre le detail ne doit jamais faire garder une miniature perimee.
-#define WATCH_FILES_MAX 64
-int  watcher_take_files(char (*out)[1024], int max, int *lost);
+//
+// `acts` (ou NULL) recoit, par chemin, ce qui lui est arrive (WATCH_ACT_*), DANS L'ORDRE : un
+// meme nom peut apparaitre plusieurs fois (ajoute puis supprime, renomme deux fois...). Seules
+// les modifications repetees sont fondues. 1024 evenements par lot : une copie de quelques
+// centaines de fichiers tient dans un lot, au-dela le detail est declare perdu.
+#define WATCH_FILES_MAX 1024
+enum { WATCH_ACT_MODIFY = 0, WATCH_ACT_ADD, WATCH_ACT_REMOVE, WATCH_ACT_RENAME_OLD, WATCH_ACT_RENAME_NEW };
+int  watcher_take_files(char (*out)[1024], unsigned char *acts, int max, int *lost);
 
 // Idem pour les dossiers surveilles qui ont DISPARU (supprimes ou renommes), par opposition a
 // ceux qui sont seulement injoignables (support retire, partage tombe). La distinction compte :

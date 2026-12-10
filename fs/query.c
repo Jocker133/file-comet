@@ -365,6 +365,12 @@ unsigned query_name_cats(const char *name) {
     return cat_bits(e);
 }
 
+unsigned query_entry_cats(const char *name, int is_dir) {
+    if (is_dir) return QK_DIR;
+    unsigned c = query_name_cats(name);
+    return c ? c : QK_FILE;
+}
+
 const char *query_cat_exts(const char *value) {
     if (!value) return NULL;
     unsigned bit = 0;

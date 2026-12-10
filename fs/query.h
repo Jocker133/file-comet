@@ -131,6 +131,9 @@ int  query_key_count(const char *text, const char *key);
 // filtrer sur "type:document" n'a alors plus a suivre le pointeur vers le pool de noms, ni a
 // chercher l'extension dans une liste, pour chaque entree du disque.
 unsigned query_name_cats(const char *name);
+// Categorie d'un ELEMENT (bits QK_*) : QK_DIR pour un dossier, sinon celles de son nom, ou QK_FILE
+// si aucune ne le reclame -- jamais 0. Pure, appelable depuis n'importe quel fil.
+unsigned query_entry_cats(const char *name, int is_dir);
 
 // Extensions couvertes par une valeur de "type:", separees par des espaces, ou NULL si la valeur
 // n'est pas une categorie (fichier, dossier) ou n'existe pas.

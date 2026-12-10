@@ -234,7 +234,10 @@ static int tree_walk(Pane *p, const char *base, FileList *fl, int *order, int co
         FileEntry *e = &fl->entries[order[i]];
         if (entry_attr_hidden(p, e)) continue;
 
-        files_path_join(tmp, sizeof(tmp), entry_base(fl, order[i], base), e->name);
+        // Le chemin ne sert qu'a trouver la branche d'un dossier et a remplir la ligne : la passe
+        // de COMPTAGE d'un fichier s'en passe (la moitie des assemblages, sur un gros dossier).
+        if (e->is_dir || out)
+            files_path_join(tmp, sizeof(tmp), entry_base(fl, order[i], base), e->name);
         TreeDir *t = e->is_dir ? tree_find(p, tmp) : NULL;
 
         int match = 1, dim = 0;

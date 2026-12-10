@@ -12,7 +12,10 @@ typedef struct WatchEntry {
     HANDLE     io;         // evenement (manual-reset) de l'overlapped
     OVERLAPPED ov;
     int        armed;      // une lecture est-elle en cours ?
-    DWORD      buf[1024];  // 4 Ko, aligne DWORD (exige par ReadDirectoryChangesW)
+    // 64 Ko, aligne DWORD (exige par ReadDirectoryChangesW ; 64 Ko est aussi le plafond sur un
+    // partage reseau). A 4 Ko, une copie de quelques centaines de fichiers debordait a chaque
+    // lecture : Windows ne disait plus QUOI avait change, et le dossier etait relu en entier.
+    DWORD      buf[16384];
 } WatchEntry;
 
 static HANDLE           g_thread;
@@ -29,6 +32,7 @@ static char g_changed[WATCH_MAX][1024];// dossiers ayant change (lus par l'UI)
 // sinon, que des modifications d'elements existants -- que l'UI peut reporter sans tout relire.
 static unsigned char g_changed_struct[WATCH_MAX];
 static char g_chfile[WATCH_FILES_MAX][1024];  // FICHIERS touches, chemin complet
+static unsigned char g_chact[WATCH_FILES_MAX]; // ...et ce qui leur est arrive (WATCH_ACT_*)
 static int  g_chfile_n;
 static int  g_chfile_lost;             // detail non fiable (debordement) -> invalider large
 static int  g_changed_n;
@@ -106,7 +110,9 @@ static void gone_report(const char *dir) {
 
 static DWORD WINAPI watcher_proc(LPVOID arg) {
     (void)arg;
-    WatchEntry ent[WATCH_MAX];
+    // STATIQUE, pas sur la pile : 32 entrees de 64 Ko font 2 Mo, le double de la pile d'un fil.
+    // Un seul fil de surveillance existe a la fois (watcher_start / watcher_stop le joignent).
+    static WatchEntry ent[WATCH_MAX];
     int        nent = 0;
     DWORD      retry = 1000;   // delai avant la prochaine tentative sur un dossier non arme
 
@@ -250,10 +256,20 @@ static DWORD WINAPI watcher_proc(LPVOID arg) {
                                 int sep = (dl > 0 && ent[i].dir[dl - 1] != '\\');
                                 snprintf(g_chfile[g_chfile_n], 1024, "%s%s%s",
                                          ent[i].dir, sep ? "\\" : "", rel);
-                                // Doublon : une meme ecriture produit plusieurs notifications.
+                                unsigned char act =
+                                    fni->Action == FILE_ACTION_ADDED            ? WATCH_ACT_ADD :
+                                    fni->Action == FILE_ACTION_REMOVED          ? WATCH_ACT_REMOVE :
+                                    fni->Action == FILE_ACTION_RENAMED_OLD_NAME ? WATCH_ACT_RENAME_OLD :
+                                    fni->Action == FILE_ACTION_RENAMED_NEW_NAME ? WATCH_ACT_RENAME_NEW :
+                                                                                  WATCH_ACT_MODIFY;
+                                g_chact[g_chfile_n] = act;
+                                // Doublon : une meme ecriture produit plusieurs notifications. Seule
+                                // une MODIFICATION deja connue (sous quelque forme que ce soit) est
+                                // redondante ; ajouts, suppressions et renommages gardent leur ordre.
                                 int fdup = 0;
-                                for (int c = 0; c < g_chfile_n; c++)
-                                    if (_stricmp(g_chfile[c], g_chfile[g_chfile_n]) == 0) { fdup = 1; break; }
+                                if (act == WATCH_ACT_MODIFY)
+                                    for (int c = 0; c < g_chfile_n; c++)
+                                        if (_stricmp(g_chfile[c], g_chfile[g_chfile_n]) == 0) { fdup = 1; break; }
                                 if (!fdup) g_chfile_n++;
                             } else { g_chfile_lost = 1; structural = 1; }   // plus de place : detail partiel
                         } else structural = 1;   // nom non convertible : on ne saura pas lequel
@@ -299,12 +315,15 @@ void watcher_set_dirs(const char *const *dirs, int n) {
     SetEvent(g_wake);   // reveille le thread pour resync
 }
 
-int watcher_take_files(char (*out)[1024], int max, int *lost) {
+int watcher_take_files(char (*out)[1024], unsigned char *acts, int max, int *lost) {
     EnterCriticalSection(&g_lock);
     if (lost) *lost = g_chfile_lost;
     int n = g_chfile_n < max ? g_chfile_n : max;
     if (n < g_chfile_n && lost) *lost = 1;   // on n'emporte pas tout : le reste doit etre couvert
-    for (int i = 0; i < n; i++) snprintf(out[i], 1024, "%s", g_chfile[i]);
+    for (int i = 0; i < n; i++) {
+        snprintf(out[i], 1024, "%s", g_chfile[i]);
+        if (acts) acts[i] = g_chact[i];
+    }
     g_chfile_n = 0; g_chfile_lost = 0;
     LeaveCriticalSection(&g_lock);
     return n;

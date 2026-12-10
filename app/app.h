@@ -119,6 +119,12 @@ typedef struct Pane {
     const FileEntry *presort_entries;   // listing auquel il se rapporte
     int              presort_n;
     int              presort_col, presort_desc;
+    FileSortKeys     sortkeys;          // cles du tri par nom de ce listing (count 0 = aucune)
+    // CATEGORIE de chaque entree (bits QK_*, cf. query_entry_cats), classee par le fil de lecture
+    // et reprise par les reports : le bandeau de pastilles recompte sans reclasser aucun nom.
+    const unsigned  *cats;
+    const FileEntry *cats_entries;      // listing auquel le tableau se rapporte
+    int              cats_n;
     // Nom -> entree du listing, pour reporter une modification signalee par le veilleur sans
     // relire le dossier (cf. pane_patch_modified). Refaite quand le listing change.
     FileNameMap namemap;
@@ -127,9 +133,25 @@ typedef struct Pane {
     // le listing qui arrive. Tas, alloue a la premiere attente ; PATCHQ_MAX chemins au plus.
     char   (*patchq)[1024];
     int      patchq_n;
+    // Evenements de STRUCTURE (ajout, suppression, renommage) du veilleur, en attente du prochain
+    // rafraichissement : il les applique d'un bloc au listing (cf. pane_patch_structure) au lieu
+    // de relire le dossier. Noms relatifs, dans l'ordre ; tas, alloue au premier evenement.
+    // `evq_lost` : un evenement n'a pas pu etre retenu -> la relecture redevient obligatoire.
+    char   (*evq)[512];
+    unsigned char *evq_act;
+    int      evq_n;
+    int      evq_lost;
     // Le prochain rafraichissement vient d'un F5 : TOUTES les tailles de dossiers sont a
     // recalculer. Sans lui (veilleur), seules celles des sous-dossiers qui ont change le sont.
     int      size_full_next;
+    // Le listing qui vient d'arriver avait ete lu A L'AVANCE (cf. prefetch_take) : une relecture
+    // ordinaire suit son application, en rafraichissement.
+    int      pf_revalidate;
+    // Tri voulu par l'utilisateur, fait en FOND sur un gros listing (cf. pane_sort_by) : le
+    // resultat installe (son arene porte l'ordre et les cles), et l'entree focalisee au moment
+    // de la demande, que le focus doit suivre a l'arrivee.
+    void    *sortjob;
+    int      sort_focus_ei;
     int      disp_stale;          // a refaire : arbre deplie/replie, tri, regroupement change
     // EMPREINTE de ce qui a produit `disp` la derniere fois ; un ecart = a refaire.
     unsigned         disp_k_gen;      // g_view_gen

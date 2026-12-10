@@ -132,6 +132,35 @@ void files_sort_indices(const FileList *list, int *indices, int count, SortCol c
 void files_sort_indices_ex(const FileList *list, int *indices, int count, SortCol col, int desc,
                            int dirorder);
 
+// CLES DE TRI par nom, gardees avec le listing (indexees par entree, dans son arene) : un
+// changement du dossier n'a plus a recalculer que celles des noms nouveaux.
+typedef struct FileSortKeys {
+    const unsigned char *blob;
+    const size_t        *off;
+    const int           *len;
+    int                  count;   // nombre d'entrees couvertes (= celui du listing) ; 0 = aucune
+} FileSortKeys;
+// Comme files_sort_indices_ex ; par NOM, garde en plus les cles dans `keep` (*kept). Autres
+// colonnes : *kept reste vide (rien a garder). 0 si les cles n'ont pas pu etre gardees.
+int files_sort_indices_keep(const FileList *list, int *indices, int count, SortCol col, int desc,
+                            int dirorder, Arena *keep, FileSortKeys *kept);
+// Cles d'un listing NEUF : celles des entrees reprises de l'ancien (old_of_new[i] = son index
+// dans l'ancien, -1 si nouvelle) sont recopiees, les autres calculees. Dans l'arene `a`.
+int files_keys_extend(FileSortKeys *out, Arena *a, const FileList *nl, const int *old_of_new,
+                      const FileSortKeys *old);
+// FUSIONNE k indices nouveaux (`add`, reordonne au passage) dans `order` (n indices deja tries
+// selon col/desc/dirorder) ; ecrit les n + k indices dans `out`. Meme ordre qu'un tri complet.
+// Par nom, `keys` doit couvrir tout `list`. 0 si impossible (cles absentes) : trier en entier.
+int files_order_merge(const FileList *list, const int *order, int n, int *add, int k,
+                      SortCol col, int desc, int dirorder, const FileSortKeys *keys, int *out);
+
+// Remplit `e` depuis une entree de FindFirstFile (nom recopie dans `sa`) : la regle unique,
+// partagee par la lecture d'un dossier et l'ajout d'un element isole.
+struct _WIN32_FIND_DATAW;   // (WIN32_FIND_DATAW, sans imposer windows.h a qui inclut ce fichier)
+void files_entry_fill(FileEntry *e, const struct _WIN32_FIND_DATAW *fd, Arena *sa);
+// Lit UN element (`dir`\`name`) et le remplit comme la lecture du dossier. 0 s'il n'existe pas.
+int  files_stat_entry(const char *dir, const char *name, Arena *sa, FileEntry *out);
+
 // Trie par NOM via des cles binaires DEJA calculees (memcmp, instantane). `keyp[i]`
 // (indexe par index d'entree) pointe vers un enregistrement [int longueur][octets cle]
 // (cle = LCMapStringW/LCMAP_SORTKEY). Dossiers d'abord, `desc` inverse l'ordre.

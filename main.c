@@ -797,6 +797,8 @@ static float g_histbtn_x0 = 0.0f, g_histbtn_x1 = 0.0f, g_histbtn_y0 = 0.0f, g_hi
 
 static void  refresh_pane(int idx);
 static void  pane_patch_flush(int idx);   // modifications en attente d'une relecture (cf. watcher_drain)
+static int   pane_patch_structure(Pane *p);   // file d'evenements appliquee sans relire (cf. watcher_drain)
+static void  refresh_from_watch(int idx);     // rafraichissement du veilleur, a sa cadence
 
 static void  hist_phrase(const UndoInfo *u, char *out, int cap);
 static void  hist_when(double when, char *out, int cap);
@@ -826,9 +828,7 @@ static const ScopePill SPILLS[] = {
 // ne reclame appartient a "Autres", ce qui garde le partage complet.
 static unsigned entry_cats(const FileEntry *e) {
     if (!e) return 0;
-    if (e->is_dir) return QK_DIR;
-    unsigned c = query_name_cats(e->name);
-    return c ? c : QK_FILE;
+    return query_entry_cats(e->name, e->is_dir);
 }
 
 // 1 si la ligne est ECARTEE par les pastilles actives (0 = aucune pastille, donc rien d'ecarte).
@@ -862,11 +862,15 @@ static void scope_tally(Pane *p) {
     // disparaitre toutes les autres pastilles des qu'on en active une -- et il n'y aurait plus
     // aucun moyen de revenir. Le listing se recompte donc depuis la source, avec le filtre
     // texte et la visibilite mais SANS le test de categorie.
+    // Categories deja classees avec le listing (Pane.cats) : plus aucun classement de nom ici --
+    // 100 000 classements coutaient 40 a 80 ms, et chaque ajout au listing les relancait.
+    const unsigned *pc = (p->cats && p->cats_entries == p->files.entries && p->cats_n == p->files.count)
+                       ? p->cats : NULL;
     for (int i = 0; i < p->files.count; i++) {
         FileEntry *e = &p->files.entries[i];
         if (!entry_filter_ok(&p->files, i, p->dir, p->filter)) continue;
         if (entry_hidden(p, e)) continue;
-        unsigned c = entry_cats(e);
+        unsigned c = pc ? pc[i] : entry_cats(e);
         for (int k = 0; k < SPILLS_N; k++) if (c & SPILLS[k].bit) p->cat_count[k]++;
     }
 }
@@ -4173,12 +4177,16 @@ static void consume_scan_result(void) {
         Arena na = {0}, na_s = {0};
         FileList nl = {0};
         int *order = NULL; SortCol ocol = SORT_NAME; int odesc = 0;
+        FileSortKeys okeys; memset(&okeys, 0, sizeof(okeys));
+        unsigned *ocats = NULL;
 
         EnterCriticalSection(&g_mailbox_lock);
         if (g_mailbox[i].full) {
             have = 1;
             na = g_mailbox[i].arena; na_s = g_mailbox[i].arena_s; nl = g_mailbox[i].list; gen = g_mailbox[i].gen;
             order = g_mailbox[i].order; ocol = g_mailbox[i].order_col; odesc = g_mailbox[i].order_desc;
+            okeys = g_mailbox[i].keys;
+            ocats = g_mailbox[i].cats;
             g_mailbox[i].full = 0;
         }
         LeaveCriticalSection(&g_mailbox_lock);
@@ -4188,11 +4196,17 @@ static void consume_scan_result(void) {
             // L'ordre trie par le fil de lecture accompagne SON listing (il vit dans `na`) ; sans
             // lui, plus d'ordre garde du tout -- celui du listing precedent ne vaut plus rien.
             Pane *tp = &g_tabs[i];
+            pane_sortjob_release(tp);   // un tri en fond portait sur l'ancien listing
             tp->presort = order; tp->presort_entries = nl.entries; tp->presort_n = nl.count;
             tp->presort_col = (int)ocol; tp->presort_desc = odesc;
+            tp->sortkeys = okeys;   // (dans `na` aussi : meme duree de vie que l'ordre)
+            tp->cats = ocats; tp->cats_entries = nl.entries; tp->cats_n = nl.count;
             apply_scan_result(tp, na, na_s, nl);
             g_tabs[i].scanning = 0;
             pane_patch_flush(i);   // modifications arrivees pendant la relecture
+            if (g_tabs[i].evq_n || g_tabs[i].evq_lost) refresh_from_watch(i);   // ajouts/retraits aussi
+            // Listing lu a l'avance : deja a l'ecran ; une relecture ordinaire le confirme.
+            if (g_tabs[i].pf_revalidate) { g_tabs[i].pf_revalidate = 0; refresh_pane(i); }
 
             // Renommage apres creation : seulement pour l'onglet ACTIF (etat UI actif).
             if (i == g_active && g_rename_pending[0] &&
@@ -4345,13 +4359,28 @@ static void sbcheck_pane(const SbCheckItem *it) {
 static double g_tab_refresh_due[MAX_TABS];    // echeance du rafraichissement differe (0 = aucun)
 static double g_tab_refresh_last[MAX_TABS];   // dernier rafraichissement EFFECTUE
 
+// Rafraichissement voulu par le VEILLEUR, a sa cadence : la file d'evenements du panneau
+// s'applique au listing (pane_patch_structure) ; a defaut, on relit. Une relecture en vol avec une
+// file en attente : on la laisse finir, son resultat applique la file (cf. consume_scan_result).
+static void refresh_from_watch(int idx) {
+    Pane *p = &g_tabs[idx];
+    if (p->scanning && (p->evq_n || p->evq_lost)) return;
+    if (!p->evq_lost && p->evq_n > 0 && pane_patch_structure(p)) {
+        p->evq_n = 0;
+        g_dirty = 1;
+        return;
+    }
+    p->evq_n = 0; p->evq_lost = 0;
+    refresh_pane(idx);
+}
+
 static void refresh_request(int idx) {
     if (idx < 0 || idx >= MAX_TABS || !g_tab_used[idx]) return;
     double now = now_ms();
     if (now - g_tab_refresh_last[idx] >= REFRESH_MIN_MS) {
         g_tab_refresh_last[idx] = now;
         g_tab_refresh_due[idx]  = 0.0;
-        refresh_pane(idx);
+        refresh_from_watch(idx);
     } else if (g_tab_refresh_due[idx] == 0.0) {
         g_tab_refresh_due[idx] = g_tab_refresh_last[idx] + REFRESH_MIN_MS;
     }
@@ -4366,7 +4395,7 @@ static void refresh_drain(void) {
         if (now < g_tab_refresh_due[i]) continue;
         g_tab_refresh_due[i]  = 0.0;
         g_tab_refresh_last[i] = now;
-        refresh_pane(i);
+        refresh_from_watch(i);
     }
 }
 
@@ -9834,9 +9863,17 @@ static void layout_node(UiContext *ui, const Theme *th, PaneNode *n,
             web_card_rect(x, cy, w, chh, &kx, &ky, &kw, &kh);
             pane_build(ui, th, &g_tabs[n->tabs[n->active]], n, n == g_focus_leaf,
                        kx, ky, kw, kh, wnd_w, wnd_h, n->view);
-        } else
+        } else {
+#ifdef FC_PERF_TRACE
+        double _pb0 = now_ms();
+#endif
         pane_build(ui, th, &g_tabs[n->tabs[n->active]], n, n == g_focus_leaf,
                    x, cy, w, chh, wnd_w, wnd_h, n->view);
+#ifdef FC_PERF_TRACE
+        double _pbd = now_ms() - _pb0;
+        if (_pbd > 8.0) LOG("perf: pane_build \"%s\" %.1f ms", g_tabs[n->tabs[n->active]].dir, _pbd);
+#endif
+        }
         return;
     }
     if (n->dir == SPLIT_V) {
@@ -10142,7 +10179,14 @@ static int emit_node(const Theme *th, PaneNode *n, int w, int h) {
     int count = 0;
     if (n->kind == NODE_LEAF) {
         count += emit_leaf_tabs(th, n, w, h);
+#ifdef FC_PERF_TRACE
+        double _pe0 = now_ms();
+#endif
         count += pane_emit(th, &g_tabs[n->tabs[n->active]], n->view, w, h);
+#ifdef FC_PERF_TRACE
+        double _ped = now_ms() - _pe0;
+        if (_ped > 8.0) LOG("perf: pane_emit \"%s\" %.1f ms", g_tabs[n->tabs[n->active]].dir, _ped);
+#endif
         if (g_web_ui) {   // contour de la carte (version web)
             float kx, ky, kw, kh, r = WEB_CARD_R;
             web_card_rect(n->x, n->y + LEAF_HEAD_H, n->w, n->h - LEAF_HEAD_H, &kx, &ky, &kw, &kh);
@@ -11594,6 +11638,7 @@ static int emit_sbtree(const SbtCtx *k, const char *path, int depth, float *psy)
     }
     return cnt;
 }
+
 
 static Shape *build_frame_ui(int w, int h, int *out_count) {
     g_dnd_rects_n = 0; g_dnd_views_n = 0;   // cibles fines du drag : re-enregistrees par CETTE frame
@@ -14078,10 +14123,23 @@ static int pane_patch_modified(Pane *p, char (*files)[1024], int nf) {
         if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) <= 0 ||
             !GetFileAttributesExW(w, GetFileExInfoStandard, &fa)) return 0;   // parti entre-temps
         int isdir = (fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        if (isdir || e->is_dir) return 0;
-        int hid = (fa.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0;
+        if (isdir != e->is_dir) return 0;
+        // Cache : l'attribut, ou un nom en '.', comme la lecture du dossier (files_entry_fill).
+        int hid = (fa.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0 || e->name[0] == '.';
         int sys = (fa.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM) != 0;
         if (hid != e->is_hidden || sys != e->is_system) return 0;   // visibilite changee
+        unsigned long long mt = ((unsigned long long)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime;
+        if (isdir) {
+            // Un DOSSIER signale "modifie" sans que sa date bouge (il vient d'etre lu -- par la
+            // lecture a l'avance, par exemple) : rien de ce qu'il contient n'a change. Sa date a
+            // bouge : ses enfants ont change, sa taille recursive est a recalculer -> relecture.
+            if (mt != e->mtime) return 0;
+            e->ctime = ((unsigned long long)fa.ftCreationTime.dwHighDateTime   << 32) | fa.ftCreationTime.dwLowDateTime;
+            e->atime = ((unsigned long long)fa.ftLastAccessTime.dwHighDateTime << 32) | fa.ftLastAccessTime.dwLowDateTime;
+            e->cloud = files_cloud_bits(fa.dwFileAttributes);
+            touched++;
+            continue;
+        }
         e->size  = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
         e->mtime = ((unsigned long long)fa.ftLastWriteTime.dwHighDateTime  << 32) | fa.ftLastWriteTime.dwLowDateTime;
         e->ctime = ((unsigned long long)fa.ftCreationTime.dwHighDateTime   << 32) | fa.ftCreationTime.dwLowDateTime;
@@ -14116,6 +14174,184 @@ static int pane_patch_queue(Pane *p, char (*files)[1024], int nf) {
     return 1;
 }
 
+// Retient les evenements du veilleur pour `p->dir` dans la file du panneau (cf. Pane.evq). 0 si
+// la file deborde, qu'un nom est trop long ou que la memoire manque : il faudra alors relire.
+static int pane_evq_add(Pane *p, char (*files)[1024], const unsigned char *acts, int nf) {
+    if (!p->evq) {
+        p->evq     = (char (*)[512])malloc(sizeof(*p->evq) * WATCH_FILES_MAX);
+        p->evq_act = (unsigned char *)malloc(WATCH_FILES_MAX);
+        if (!p->evq || !p->evq_act) { free(p->evq); free(p->evq_act); p->evq = NULL; p->evq_act = NULL; return 0; }
+        p->evq_n = 0;
+    }
+    size_t dl = strlen(p->dir);
+    size_t dlen = (dl > 0 && p->dir[dl - 1] == '\\') ? dl - 1 : dl;
+    for (int f = 0; f < nf; f++) {
+        const char *bs = strrchr(files[f], '\\');
+        if (!bs || (size_t)(bs - files[f]) != dlen || _strnicmp(files[f], p->dir, dlen) != 0) continue;
+        if (p->evq_n >= WATCH_FILES_MAX || strlen(bs + 1) >= sizeof(p->evq[0])) return 0;
+        snprintf(p->evq[p->evq_n], sizeof(p->evq[0]), "%s", bs + 1);
+        p->evq_act[p->evq_n++] = acts[f];
+    }
+    return 1;
+}
+
+// Applique d'un bloc la file d'evenements (ajouts, suppressions, renommages, modifications) au
+// listing du panneau, SANS relire le dossier : seuls les elements ajoutes ou modifies sont lus
+// sur le disque. Le listing neuf reprend les autres tels quels (tailles de dossiers comprises),
+// et son ordre est FUSIONNE dans l'ordre garde -- cles de tri des seuls noms nouveaux, meme
+// comparateur que le tri complet. Il passe ensuite par l'application ordinaire d'un
+// rafraichissement : selection, focus, tailles, filtre.
+//
+// Rend 0 quand ce n'est pas possible (pas d'ordre garde pour ce tri, dossier non local, file
+// incoherente, memoire) : l'appelant relit le dossier, comme avant.
+static int pane_patch_structure_body(Pane *p);
+static int pane_patch_structure(Pane *p) {
+#ifdef FC_PERF_TRACE
+    double t0 = now_ms();
+    int n0 = p->files.count, ev = p->evq_n;
+    int r = pane_patch_structure_body(p);
+    LOG("perf: report structure \"%s\" -- %d evenements, %d -> %d elements, %s, %.1f ms",
+        p->dir, ev, n0, p->files.count, r ? "applique" : "REFUSE (relecture)", now_ms() - t0);
+    return r;
+#else
+    return pane_patch_structure_body(p);
+#endif
+}
+
+static int pane_patch_structure_body(Pane *p) {
+    if (p->is_thispc || p->scanning || p->search_mode || p->files.status != SCAN_OK) return 0;
+    if (p->evq_n <= 0 || p->evq_lost) return 0;
+    if (p->dir[0] == ':' || strcmp(p->dir, BIN_PATH) == 0 || mtp_is_path(p->dir) || sizes_media_net(p->dir))
+        return 0;
+    {   char zp[1024], zi[1024];
+        if (zip_split_path(p->dir, zp, sizeof(zp), zi, sizeof(zi))) return 0; }
+    if (!pane_presort_usable(p)) return 0;   // pas d'ordre garde pour ce tri : relire
+    SortCol sc = p->sort_col;
+    int desc = p->sort_desc;
+    if (sc == SORT_NAME && p->sortkeys.count != p->files.count) return 0;
+    if (p->namemap.entries != p->files.entries || p->namemap.count != p->files.count)
+        if (!files_namemap_build(&p->namemap, &p->files)) return 0;
+
+    // 1) Les NOMS concernes, une fois chacun. La suite des evenements ne dit pas ce qui est vrai
+    //    maintenant (Windows peut en livrer une partie, un fichier peut etre ajoute puis retire
+    //    entre deux lots) : c'est le DISQUE qui tranche, nom par nom.
+    int ne = p->evq_n;
+    const char **nm = (const char **)malloc(sizeof(char *) * (size_t)ne);
+    if (!nm) return 0;
+    int nn = 0, ren_old = -1, ren_new = -1, nren = 0;
+    for (int k = 0; k < ne; k++) {
+        const char *name = p->evq[k];
+        int a = p->evq_act[k], dup = 0;
+        if (a == WATCH_ACT_RENAME_OLD) { ren_old = k; nren++; }
+        if (a == WATCH_ACT_RENAME_NEW) { ren_new = k; }
+        for (int q = 0; q < nn; q++) if (strcmp(nm[q], name) == 0) { dup = 1; break; }
+        if (!dup) nm[nn++] = name;
+    }
+
+    // 2) Chaque nom confronte au disque et au listing : present et connu -> relu ; absent ->
+    //    retire ; present et inconnu -> ajoute. Rien d'autre n'est lu sur le disque.
+    int n = p->files.count;
+    Arena na   = arena_create(256 * 1024 * 1024);
+    Arena na_s = arena_create(256 * 1024 * 1024);
+    unsigned char *gone = (unsigned char *)calloc((size_t)(n > 0 ? n : 1), 1);   // 1 retire, 2 relu
+    FileEntry *mod  = (FileEntry *)calloc((size_t)(n > 0 ? n : 1), sizeof(FileEntry));   // valeurs relues
+    FileEntry *addv = (FileEntry *)malloc(sizeof(FileEntry) * (size_t)(nn > 0 ? nn : 1));
+    int nadd = 0, ok = (gone && mod && addv);
+    for (int q = 0; ok && q < nn; q++) {
+        int oi = files_namemap_find(&p->namemap, nm[q]);
+        FileEntry fe;
+        int here = files_stat_entry(p->dir, nm[q], &na_s, &fe);
+        if (oi >= 0) {
+            if (!here) { gone[oi] = 1; continue; }
+            if (fe.is_dir != p->files.entries[oi].is_dir) {   // fichier devenu dossier : retire + ajoute
+                gone[oi] = 1; addv[nadd++] = fe; continue;
+            }
+            gone[oi] = 2; mod[oi] = fe;
+        } else if (here) {
+            addv[nadd++] = fe;
+        }
+    }
+
+    // 3) Le listing neuf : les anciens (relus s'il le faut), puis les nouveaux. Noms recopies dans
+    //    sa propre arene -- l'ancien listing sera libere par l'application.
+    int cnt = 0;
+    for (int i = 0; ok && i < n; i++) cnt += (gone[i] != 1);
+    cnt += nadd;
+    FileEntry *ents  = ok ? arena_push_array(&na, FileEntry, cnt > 0 ? cnt : 1) : NULL;
+    int *old_of_new  = ok ? arena_push_array(&na, int, cnt > 0 ? cnt : 1) : NULL;
+    int *new_of_old  = ok ? (int *)malloc(sizeof(int) * (size_t)(n > 0 ? n : 1)) : NULL;
+    if (!new_of_old) ok = 0;
+    int w = 0;
+    int datesort = (sc == SORT_DATE || sc == SORT_DATECREATED || sc == SORT_DATEACCESSED);
+    for (int i = 0; ok && i < n; i++) {
+        new_of_old[i] = -1;
+        if (gone[i] == 1) continue;
+        FileEntry e = p->files.entries[i];
+        if (gone[i] == 2) {   // valeurs relues ; un dossier garde sa taille recursive (recalculee
+            const FileEntry *m2 = &mod[i];   // par l'application si sa date a bouge)
+            if (!e.is_dir) e.size = m2->size;
+            e.mtime = m2->mtime; e.ctime = m2->ctime; e.atime = m2->atime;
+            e.is_hidden = m2->is_hidden; e.is_system = m2->is_system; e.cloud = m2->cloud;
+        }
+        size_t ln = strlen(e.name) + 1;
+        char *cp = (char *)arena_push(&na_s, ln, 1);
+        memcpy(cp, e.name, ln);
+        e.name = cp;
+        ents[w] = e; old_of_new[w] = i; new_of_old[i] = w; w++;
+    }
+    for (int k = 0; ok && k < nadd; k++) { ents[w] = addv[k]; old_of_new[w] = -1; w++; }
+    FileList nl;
+    memset(&nl, 0, sizeof(nl));
+    nl.entries = ents; nl.count = w; nl.status = SCAN_OK;
+
+    // 4) L'ordre : celui d'avant, sans les retires (ni, en tri par date, les modifies, dont la
+    //    place a pu changer), puis fusion des nouveaux a leur place.
+    int *base = ok ? (int *)malloc(sizeof(int) * (size_t)(w > 0 ? w : 1)) : NULL;
+    int *addl = ok ? (int *)malloc(sizeof(int) * (size_t)(w > 0 ? w : 1)) : NULL;
+    int *order = ok ? arena_push_array(&na, int, w > 0 ? w : 1) : NULL;
+    if (!base || !addl) ok = 0;
+    int m = 0, k2 = 0;
+    for (int j = 0; ok && j < n; j++) {
+        int i = p->presort[j];
+        if (new_of_old[i] < 0) continue;
+        if (datesort && gone[i] == 2) addl[k2++] = new_of_old[i];
+        else                          base[m++]  = new_of_old[i];
+    }
+    for (int i = 0; ok && i < w; i++) if (old_of_new[i] < 0) addl[k2++] = i;
+    FileSortKeys nk;
+    memset(&nk, 0, sizeof(nk));
+    if (ok && sc == SORT_NAME) ok = files_keys_extend(&nk, &na, &nl, old_of_new, &p->sortkeys);
+    if (ok) ok = files_order_merge(&nl, base, m, addl, k2, sc, desc, files_dir_order_for(sc, desc),
+                                   sc == SORT_NAME ? &nk : NULL, order);
+    ok = ok && (m + k2 == w);
+
+    free(nm); free(gone); free(mod); free(addv); free(new_of_old); free(base); free(addl);
+    if (!ok) { arena_destroy(&na); arena_destroy(&na_s); return 0; }
+
+    // Un renommage UNIQUE : la selection et le focus le suivent (cf. Pane.rename_from).
+    if (nren == 1 && ren_old >= 0 && ren_new >= 0 && !p->rename_from[0]) {
+        snprintf(p->rename_from, sizeof(p->rename_from), "%s", p->evq[ren_old]);
+        snprintf(p->rename_to,   sizeof(p->rename_to),   "%s", p->evq[ren_new]);
+    }
+    // Categories des pastilles : reprises pour les anciens (meme nom, meme nature), classees pour
+    // les nouveaux seulement.
+    {   const unsigned *oc = (p->cats && p->cats_entries == p->files.entries && p->cats_n == p->files.count)
+                           ? p->cats : NULL;
+        unsigned *ncats = arena_push_array(&na, unsigned, nl.count > 0 ? nl.count : 1);
+        for (int i = 0; i < nl.count; i++)
+            ncats[i] = (oc && old_of_new[i] >= 0) ? oc[old_of_new[i]]
+                                                  : query_entry_cats(nl.entries[i].name, nl.entries[i].is_dir);
+        p->cats = ncats; p->cats_entries = nl.entries; p->cats_n = nl.count;
+    }
+    p->presort = order; p->presort_entries = nl.entries; p->presort_n = nl.count;
+    p->presort_col = (int)sc; p->presort_desc = desc;
+    p->sortkeys = nk;
+    p->preserve_next = 1;   // un rafraichissement : vue, selection, defilement gardes
+    apply_scan_result(p, na, na_s, nl);
+    pane_sortjob_release(p);   // ses cles et son ordre viennent d'etre repris dans le listing neuf
+    return 1;
+}
+
 // Le listing vient d'etre applique : les modifications attendues s'y reportent. Si ce n'est pas
 // possible, on relit (cadence habituelle).
 static void pane_patch_flush(int idx) {
@@ -14125,6 +14361,43 @@ static void pane_patch_flush(int idx) {
     p->patchq_n = 0;
     if (!ok) refresh_request(idx);
     g_dirty = 1;
+}
+
+// Le travail de fond SUIT LA VUE du panneau actif. Quand la zone visible change (defilement,
+// nouveau listing, tailles relancees) : les dossiers a l'ecran passent en tete de la file des
+// tailles -- on attendait sinon que tout le listing, dans son ordre, soit passe avant eux -- et
+// ils sont lus a l'avance, pour qu'y entrer soit immediat (dossier local au repos seulement).
+static void view_follow(Pane *p) {
+    int pi = (int)(p - g_tabs);
+    static int lf[MAX_TABS], ln[MAX_TABS];
+    static const FileEntry *le[MAX_TABS];
+    static int lsg[MAX_TABS];
+    if (p->vis_first == lf[pi] && p->vis_n == ln[pi] && p->files.entries == le[pi] && p->size_gen == lsg[pi]) return;
+    lf[pi] = p->vis_first; ln[pi] = p->vis_n; le[pi] = p->files.entries; lsg[pi] = p->size_gen;
+    if (p->search_mode || p->is_thispc || p->vis_n <= 0) return;
+
+    int vis[256], nv = 0;
+    for (int di = p->vis_first; di < p->vis_first + p->vis_n && nv < 256; di++) {
+        FileEntry *e = pane_disp_entry(p, di);
+        if (!e || !e->is_dir) continue;
+        ptrdiff_t i = e - p->files.entries;   // seules les lignes du listing (pas un sous-arbre deplie)
+        if (i >= 0 && i < p->files.count) vis[nv++] = (int)i;
+    }
+    if (nv > 0) sizes_prioritize(pi, vis, nv);
+
+    // Lecture a l'avance : dossier ordinaire, local, au repos.
+    if (nv <= 0 || p->scanning || p->files.status != SCAN_OK || p->dir[0] == ':' ||
+        strcmp(p->dir, BIN_PATH) == 0 || mtp_is_path(p->dir) || sizes_media_net(p->dir)) return;
+    {   char zp[1024], zi[1024];
+        if (zip_split_path(p->dir, zp, sizeof(zp), zi, sizeof(zi))) return; }
+    static char paths[8][1024];
+    const char *pp[8];
+    int np = 0;
+    for (int k = 0; k < nv && np < 8; k++) {
+        files_path_join(paths[np], sizeof(paths[np]), p->dir, p->files.entries[vis[k]].name);
+        pp[np] = paths[np]; np++;
+    }
+    prefetch_dirs(p, pp, np);
 }
 
 static void watcher_drain(void) {
@@ -14139,8 +14412,9 @@ static void watcher_drain(void) {
         // une invalidation trop large coute du travail, une invalidation manquee laisse une
         // vignette perimee a l'ecran.
         static char chfile[WATCH_FILES_MAX][1024];
+        static unsigned char chact[WATCH_FILES_MAX];
         int flost = 0;
-        int nfl = watcher_take_files(chfile, WATCH_FILES_MAX, &flost);
+        int nfl = watcher_take_files(chfile, chact, WATCH_FILES_MAX, &flost);
         for (int f = 0; f < nfl; f++) {
             thumbs_invalidate_file(chfile[f]);
             inspector_file_touched(chfile[f]);   // l'apercu ne se relit que pour SON fichier
@@ -14168,6 +14442,10 @@ static void watcher_drain(void) {
                         continue;
                     }
                 }
+                // Le reste (ajouts, suppressions, renommages, ou modifications qu'on n'a pas pu
+                // reporter) attend le prochain rafraichissement dans la file du panneau, qui
+                // l'appliquera sans relire le dossier si c'est possible. Detail perdu : relire.
+                if (flost || !pane_evq_add(&g_tabs[i], chfile, chact, nfl)) g_tabs[i].evq_lost = 1;
                 refresh_request(i);
             }
         }
@@ -14256,6 +14534,7 @@ static void render_frame(HWND hwnd) {
     double _t_a = now_ms();
     prof_add(PROF_PRE, _t_a - _t_frame);
     consume_scan_result();
+    if (sort_pump()) g_dirty = 1;   // tris voulus, faits en fond, arrives
     menu_shell_pump(w, h);   // verbes du shell arrives pour le menu d'element ouvert
     // Des tailles de dossiers sont-elles arrivees ? On les applique, et on RE-TRIE les panneaux
     // tries par taille : sans ca, une taille arrivant apres coup laissait la ligne a sa place
@@ -14440,6 +14719,7 @@ static void render_frame(HWND hwnd) {
     ime_frame_begin();
     focus_frame_begin();   // les elements focusables se redeclarent a chaque frame
     Shape *shapes = build_frame_ui(w, h, &count);
+    view_follow(P);   // tailles et lecture a l'avance suivent la zone visible (cf. view_follow)
     focus_frame_end();
     ime_frame_end(hwnd);   // le champ actif a signale son curseur pendant le dessin
     double _t_e = now_ms();

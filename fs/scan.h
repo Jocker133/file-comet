@@ -37,6 +37,8 @@ typedef struct ScanRequest {
 typedef struct ScanSlot {
     int full; int gen; Arena arena; Arena arena_s; FileList list;
     int *order; SortCol order_col; int order_desc;
+    FileSortKeys keys;   // cles du tri par nom, gardees (cf. Pane.sortkeys) ; count 0 = aucune
+    unsigned *cats;      // categorie de chaque entree (cf. Pane.cats), dans `arena`, ou NULL
 } ScanSlot;
 extern CRITICAL_SECTION g_mailbox_lock;
 extern ScanSlot g_mailbox[MAX_TABS];
@@ -53,16 +55,26 @@ void       sort_current_view(Pane *pane);          // (re)trie la vue active sel
 // l'on retriait `pane->filtered` a la main : c'est le seul endroit qui sait qu'un dossier peut
 // avoir un ordre range plutot qu'un tri.
 void       sort_listing(Pane *pane);
+// L'ordre trie par le fil de lecture (Pane.presort) vaut-il pour le listing et le tri courants ?
+int        pane_presort_usable(const Pane *pane);
 // Changement de tri VOULU par l'utilisateur (en-tete de colonne, menu "Trier par"). Passe par
 // ici, et par ici seulement : c'est ce qui garantit qu'un tri abandonne toujours l'ordre manuel
 // du dossier. Cinq endroits changeaient le tri ; en oublier un aurait laisse une vue triee
 // par-dessus un ordre range qui serait revenu au rafraichissement suivant.
 // `toggle` : si la colonne est deja la colonne de tri, inverser le sens plutot que la reposer.
 void       pane_sort_by(Pane *pane, SortCol col, int toggle);
+// (thread UI, chaque image) Installe les tris faits en fond qui sont arrives. 1 si l'un d'eux a
+// change un panneau.
+int        sort_pump(void);
+// Libere le resultat d'un tri en fond garde par le panneau (Pane.sortjob), devenu inutile.
+void       pane_sortjob_release(Pane *pane);
 void       reset_view_to_all(Pane *pane);          // filtre vide : liste filtree = tout
 void       viewstate_save(Pane *pane);             // memorise scroll+selection du dossier courant
 ViewState *viewstate_find(Pane *pane, const char *path);  // etat de vue memorise pour `path` (ou NULL)
 void       kick_scan(Pane *pane, int idx, const char *path);  // lance un scan pour le panneau `idx`
+// LECTURE A L'AVANCE (thread UI) : lit en fond ces dossiers (les sous-dossiers visibles de
+// `pane`), pour qu'y entrer soit immediat. Ignore ceux deja lus ou en lecture ; borne.
+void       prefetch_dirs(Pane *pane, const char *const *paths, int n);
 void       request_scan(const char *path);         // scan de l'onglet ACTIF vers `path`
 void       navigate_to(const char *path);          // navigation neuve (empile back, vide fwd)
 void       navigate_back(void);

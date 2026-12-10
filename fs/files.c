@@ -203,7 +203,9 @@ static int __cdecl sortkey_cmp(void *ctx, const void *pa, const void *pb) {
 }
 
 // Tri par nom via cles precalculees. Renvoie 1 si OK, 0 si echec d'allocation (-> fallback).
-static int sort_by_name_keys(SortCtx *s, int *indices, int count) {
+// `keep` (ou NULL) : les cles sont recopiees dans cette arene et decrites dans *kept, pour qu'un
+// changement ulterieur du listing n'ait a calculer que celles des noms nouveaux.
+static int sort_by_name_keys(SortCtx *s, int *indices, int count, Arena *keep, FileSortKeys *kept) {
     const FileList *list = s->list;
     s->sk_off = (size_t *)malloc((size_t)list->count * sizeof(size_t));
     s->sk_len = (int *)   malloc((size_t)list->count * sizeof(int));
@@ -220,7 +222,8 @@ static int sort_by_name_keys(SortCtx *s, int *indices, int count) {
             wname[0] = 0;
         // cchDest=0 -> nombre d'OCTETS requis pour la cle (SORTKEY ecrit des octets).
         int klen = LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_SORTKEY | FILES_NAME_COLLATE, wname, -1, NULL, 0);
-        if (klen <= 0) klen = 1;
+        int ok = klen > 0;
+        if (!ok) klen = 1;
         if (pos + (size_t)klen > cap) {
             size_t ncap = cap * 2;
             while (pos + (size_t)klen > ncap) ncap *= 2;
@@ -228,11 +231,23 @@ static int sort_by_name_keys(SortCtx *s, int *indices, int count) {
             if (!nb) { free(s->sk_blob); free(s->sk_off); free(s->sk_len); return 0; }
             s->sk_blob = nb; cap = ncap;
         }
-        LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_SORTKEY | FILES_NAME_COLLATE, wname, -1,
-                     (wchar_t *)(s->sk_blob + pos), klen);
+        if (ok) LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_SORTKEY | FILES_NAME_COLLATE, wname, -1,
+                             (wchar_t *)(s->sk_blob + pos), klen);
+        else    s->sk_blob[pos] = 0;   // sans cle : un octet nul, toujours le meme
         s->sk_off[i] = pos; s->sk_len[i] = klen; pos += (size_t)klen;
     }
     qsort_s(indices, (size_t)count, sizeof(int), sortkey_cmp, s);
+    if (keep && kept) {   // recopie dans l'arene du listing (indexee par entree, comme ici)
+        int n = list->count;
+        unsigned char *b = (unsigned char *)arena_push(keep, pos > 0 ? pos : 1, 1);
+        size_t *o = arena_push_array(keep, size_t, n > 0 ? n : 1);
+        int    *l = arena_push_array(keep, int, n > 0 ? n : 1);
+        memcpy(b, s->sk_blob, pos);
+        memset(l, 0, sizeof(int) * (size_t)(n > 0 ? n : 1));
+        memset(o, 0, sizeof(size_t) * (size_t)(n > 0 ? n : 1));
+        for (int k = 0; k < count; k++) { int i = indices[k]; o[i] = s->sk_off[i]; l[i] = s->sk_len[i]; }
+        kept->blob = b; kept->off = o; kept->len = l; kept->count = n;
+    }
     free(s->sk_blob); free(s->sk_off); free(s->sk_len);
     return 1;
 }
@@ -245,9 +260,80 @@ void files_sort_indices_ex(const FileList *list, int *indices, int count, SortCo
     // Par nom : les cles, quelle que soit la taille. La comparaison directe (index_cmp) ne sert
     // plus qu'en repli si l'allocation des cles echoue, et a departager les ex aequo des autres
     // colonnes.
-    if (col == SORT_NAME && count > 1 && sort_by_name_keys(&s, indices, count))
+    if (col == SORT_NAME && count > 1 && sort_by_name_keys(&s, indices, count, NULL, NULL))
         return;
     qsort_s(indices, (size_t)count, sizeof(int), index_cmp, &s);
+}
+
+int files_sort_indices_keep(const FileList *list, int *indices, int count, SortCol col, int desc,
+                            int dirorder, Arena *keep, FileSortKeys *kept) {
+    memset(kept, 0, sizeof(*kept));
+    if (col != SORT_NAME) { files_sort_indices_ex(list, indices, count, col, desc, dirorder); return 1; }
+    SortCtx s;
+    memset(&s, 0, sizeof(s));
+    s.list = list; s.key = col; s.desc = desc; s.dirorder = dirorder;
+    if (count > 0 && sort_by_name_keys(&s, indices, count, keep, kept)) return 1;
+    files_sort_indices_ex(list, indices, count, col, desc, dirorder);   // repli : trie, sans cles
+    return count == 0;
+}
+
+// Cle de tri d'UN nom (memes drapeaux que le tri). `dst` NULL : rend la taille requise.
+static int name_sortkey(const char *name, unsigned char *dst, int cap) {
+    wchar_t w[768];
+    if (MultiByteToWideChar(CP_UTF8, 0, name, -1, w, 768) <= 0) w[0] = 0;
+    return LCMapStringW(LOCALE_USER_DEFAULT, LCMAP_SORTKEY | FILES_NAME_COLLATE, w, -1,
+                        (wchar_t *)dst, dst ? cap : 0);
+}
+
+int files_keys_extend(FileSortKeys *out, Arena *a, const FileList *nl, const int *old_of_new,
+                      const FileSortKeys *old) {
+    memset(out, 0, sizeof(*out));
+    int n = nl->count;
+    int    *len = arena_push_array(a, int, n > 0 ? n : 1);
+    size_t *off = arena_push_array(a, size_t, n > 0 ? n : 1);
+    size_t total = 0;
+    for (int i = 0; i < n; i++) {
+        int o = old_of_new[i];
+        if (o >= 0) { if (!old || o >= old->count) return 0; len[i] = old->len[o]; }
+        else { int k = name_sortkey(nl->entries[i].name, NULL, 0); len[i] = k > 0 ? k : 1; }
+        total += (size_t)len[i];
+    }
+    unsigned char *blob = (unsigned char *)arena_push(a, total > 0 ? total : 1, 1);
+    size_t pos = 0;
+    for (int i = 0; i < n; i++) {
+        int o = old_of_new[i];
+        off[i] = pos;
+        if (o >= 0) memcpy(blob + pos, old->blob + old->off[o], (size_t)len[i]);
+        else if (name_sortkey(nl->entries[i].name, blob + pos, len[i]) <= 0) blob[pos] = 0;
+        pos += (size_t)len[i];
+    }
+    out->blob = blob; out->off = off; out->len = len; out->count = n;
+    return 1;
+}
+
+int files_order_merge(const FileList *list, const int *order, int n, int *add, int k,
+                      SortCol col, int desc, int dirorder, const FileSortKeys *keys, int *out) {
+    SortCtx s;
+    memset(&s, 0, sizeof(s));
+    s.list = list; s.key = col; s.desc = desc; s.dirorder = dirorder;
+    int (__cdecl *cmp)(void *, const void *, const void *) = index_cmp;
+    if (col == SORT_NAME) {
+        if (!keys || keys->count != list->count) return 0;
+        s.sk_blob = (unsigned char *)keys->blob; s.sk_off = (size_t *)keys->off; s.sk_len = (int *)keys->len;
+        cmp = sortkey_cmp;
+    }
+    if (k > 1) qsort_s(add, (size_t)k, sizeof(int), cmp, &s);
+    // Fusion : a egalite, l'element deja place passe d'abord. L'ordre est total (le nom departage
+    // tout, et deux noms identiques ne cohabitent pas dans un dossier) : le resultat est celui
+    // qu'aurait donne un tri complet.
+    int i = 0, j = 0, w = 0;
+    while (i < n && j < k) {
+        if (cmp(&s, &order[i], &add[j]) <= 0) out[w++] = order[i++];
+        else                                  out[w++] = add[j++];
+    }
+    while (i < n) out[w++] = order[i++];
+    while (j < k) out[w++] = add[j++];
+    return 1;
 }
 
 void files_sort_indices(const FileList *list, int *indices, int count, SortCol col, int desc) {
@@ -344,12 +430,19 @@ void files_format_count(unsigned n, char *out, int out_size) {
     }
 }
 
+// Copie directe plutot que snprintf : appelee deux fois par element a chaque aplatissement de la
+// liste, elle en etait le poste principal sur un gros dossier. Meme resultat, troncature comprise
+// (au plus out_size - 1 octets, toujours termine).
 void files_path_join(char *out, int out_size, const char *dir, const char *name) {
-    size_t len = strlen(dir);
-    if (len > 0 && dir[len - 1] == '\\')
-        snprintf(out, (size_t)out_size, "%s%s", dir, name);
-    else
-        snprintf(out, (size_t)out_size, "%s\\%s", dir, name);
+    if (out_size <= 0) return;
+    size_t cap = (size_t)out_size - 1, pos = 0;
+    size_t dl = strlen(dir), nl = strlen(name);
+    size_t c = dl < cap ? dl : cap;
+    memcpy(out, dir, c); pos = c;
+    if (!(dl > 0 && dir[dl - 1] == '\\') && pos < cap) out[pos++] = '\\';
+    c = nl < cap - pos ? nl : cap - pos;
+    memcpy(out + pos, name, c); pos += c;
+    out[pos] = 0;
 }
 
 void files_path_normalize(const char *in, char *out, int cap) {
@@ -720,38 +813,7 @@ FileList files_scan(Arena *ea, Arena *sa, const char *dir_path) {
 
         FileEntry *e = arena_push_struct(ea, FileEntry);   // contigu dans ea
         if (count == 0) first = e;
-
-        // Nom UTF-16 -> UTF-8, empaquete a sa longueur exacte dans sa.
-        int nb = WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, NULL, 0, NULL, NULL);
-        if (nb <= 0) nb = 1;
-        char *nm = (char *)arena_push(sa, (size_t)nb, 1);
-        WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, nm, nb, NULL, NULL);
-
-        e->name   = nm;
-        e->is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
-        // Un nom commencant par '.' (.gitignore, .config) n'a pas l'attribut CACHE sous Windows
-        // mais releve de la meme intention : on le traite comme cache.
-        e->is_hidden = (fd.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) ? 1 : (nm[0] == '.' ? 1 : 0);
-        e->is_system = (fd.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM) ? 1 : 0;
-        e->cloud     = files_cloud_bits(fd.dwFileAttributes);
-        ULARGE_INTEGER sz; sz.LowPart = fd.nFileSizeLow; sz.HighPart = fd.nFileSizeHigh;
-        e->size       = e->is_dir ? 0 : (unsigned long long)sz.QuadPart;
-        e->size_ready = e->is_dir ? 0 : 1;   // taille de dossier calculee plus tard
-        e->selected   = 0;
-        e->nfolders   = 0;
-        e->nfiles     = 0;
-        e->size_wanted = 0;
-        e->is_missing  = 0;   // l'arena peut rendre une memoire deja servie : rien n'est a zero
-        // Les 3 dates sont deja dans WIN32_FIND_DATAW : aucune I/O supplementaire.
-        ULARGE_INTEGER t; t.LowPart = fd.ftLastWriteTime.dwLowDateTime;
-                          t.HighPart = fd.ftLastWriteTime.dwHighDateTime;
-        e->mtime = (unsigned long long)t.QuadPart;
-        t.LowPart = fd.ftCreationTime.dwLowDateTime;
-        t.HighPart = fd.ftCreationTime.dwHighDateTime;
-        e->ctime = (unsigned long long)t.QuadPart;
-        t.LowPart = fd.ftLastAccessTime.dwLowDateTime;
-        t.HighPart = fd.ftLastAccessTime.dwHighDateTime;
-        e->atime = (unsigned long long)t.QuadPart;
+        files_entry_fill(e, &fd, sa);
         count++;
     } while (FindNextFileW(h, &fd));
     FindClose(h);
@@ -759,6 +821,55 @@ FileList files_scan(Arena *ea, Arena *sa, const char *dir_path) {
     list.entries = first;
     list.count   = count;
     return list;
+}
+
+void files_entry_fill(FileEntry *e, const WIN32_FIND_DATAW *fd, Arena *sa) {
+    // Nom UTF-16 -> UTF-8, empaquete a sa longueur exacte dans sa.
+    int nb = WideCharToMultiByte(CP_UTF8, 0, fd->cFileName, -1, NULL, 0, NULL, NULL);
+    if (nb <= 0) nb = 1;
+    char *nm = (char *)arena_push(sa, (size_t)nb, 1);
+    nm[0] = 0;
+    WideCharToMultiByte(CP_UTF8, 0, fd->cFileName, -1, nm, nb, NULL, NULL);
+
+    e->name   = nm;
+    e->is_dir = (fd->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+    // Un nom commencant par '.' (.gitignore, .config) n'a pas l'attribut CACHE sous Windows
+    // mais releve de la meme intention : on le traite comme cache.
+    e->is_hidden = (fd->dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) ? 1 : (nm[0] == '.' ? 1 : 0);
+    e->is_system = (fd->dwFileAttributes & FILE_ATTRIBUTE_SYSTEM) ? 1 : 0;
+    e->cloud     = files_cloud_bits(fd->dwFileAttributes);
+    ULARGE_INTEGER sz; sz.LowPart = fd->nFileSizeLow; sz.HighPart = fd->nFileSizeHigh;
+    e->size       = e->is_dir ? 0 : (unsigned long long)sz.QuadPart;
+    e->size_ready = e->is_dir ? 0 : 1;   // taille de dossier calculee plus tard
+    e->selected   = 0;
+    e->nfolders   = 0;
+    e->nfiles     = 0;
+    e->size_wanted = 0;
+    e->is_missing  = 0;   // l'arena peut rendre une memoire deja servie : rien n'est a zero
+    // Les 3 dates sont deja dans WIN32_FIND_DATAW : aucune I/O supplementaire.
+    ULARGE_INTEGER t; t.LowPart = fd->ftLastWriteTime.dwLowDateTime;
+                      t.HighPart = fd->ftLastWriteTime.dwHighDateTime;
+    e->mtime = (unsigned long long)t.QuadPart;
+    t.LowPart = fd->ftCreationTime.dwLowDateTime;
+    t.HighPart = fd->ftCreationTime.dwHighDateTime;
+    e->ctime = (unsigned long long)t.QuadPart;
+    t.LowPart = fd->ftLastAccessTime.dwLowDateTime;
+    t.HighPart = fd->ftLastAccessTime.dwHighDateTime;
+    e->atime = (unsigned long long)t.QuadPart;
+}
+
+int files_stat_entry(const char *dir, const char *name, Arena *sa, FileEntry *out) {
+    char path[1024];
+    files_path_join(path, sizeof(path), dir, name);
+    wchar_t w[1024];
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, w, 1024) <= 0) return 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileExW(w, FindExInfoBasic, &fd, FindExSearchNameMatch, NULL, 0);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    FindClose(h);
+    memset(out, 0, sizeof(*out));
+    files_entry_fill(out, &fd, sa);
+    return 1;
 }
 
 // ============================ § Focus survivant a un refresh ============================

@@ -202,6 +202,26 @@ static void CALLBACK size_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK w
     CloseThreadpoolWork(work);
 }
 
+void sizes_prioritize(int pane_idx, const int *idx, int n) {
+    if (n <= 0) return;
+    EnterCriticalSection(&g_size_lock);
+    int h = g_size_pending_head, c = g_size_pending_count, w = h;
+    // Partition STABLE : les demandes visibles de ce panneau, dans leur ordre, puis tout le reste
+    // dans le sien. Deux passages, la seconde reecrit a partir de la fin des premieres.
+    static SizeRequest *rest[SIZE_QUEUE_CAP];
+    int nr = 0;
+    for (int r = h; r < c; r++) {
+        SizeRequest *q = g_size_pending[r];
+        int vis = 0;
+        if (q->pane == pane_idx)
+            for (int k = 0; k < n; k++) if (idx[k] == q->index) { vis = 1; break; }
+        if (vis) g_size_pending[w++] = q;
+        else     rest[nr++] = q;
+    }
+    for (int k = 0; k < nr; k++) g_size_pending[w++] = rest[k];
+    LeaveCriticalSection(&g_size_lock);
+}
+
 // Lance des requetes de taille en attente tant qu'on est sous le plafond de concurrence.
 // Appele a la fin de chaque job (relais) et apres kick_size_jobs (amorcage).
 static void size_pump(void) {
