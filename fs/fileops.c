@@ -666,7 +666,10 @@ void fileops_new_name(char *out, int cap, const char *stem, const char *ext, int
 }
 
 void fileops_copy_name(char *out, int cap, const char *leaf, int n) {
-    static const char *MARK = " - Copie";
+    // Le suffixe de la langue choisie, comme l'Explorateur dans la sienne (" - Copy",
+    // " - Kopie"...). Une copie faite dans une autre langue garde son suffixe et prend le
+    // nouveau a la suite -- l'Explorateur fait de meme.
+    const char *MARK = tr(STR_COPY_SUFFIX);
     int ml = (int)strlen(MARK);
 
     // Decoupe nom / extension (dernier '.' qui n'est pas en tete).
@@ -701,6 +704,68 @@ void fileops_copy_name(char *out, int cap, const char *leaf, int n) {
 
     if (n <= 1) snprintf(out, (size_t)cap, "%s%s", base, ext);
     else        snprintf(out, (size_t)cap, "%s (%d)%s", base, n, ext);
+}
+
+void fileops_shortcut_name(char *out, int cap, const char *leaf, int n) {
+    // "C:\" n'a pas de nom de fichier : son dernier segment est "C:", dont le ':' est interdit.
+    char base[768];
+    int b = 0;
+    for (const char *s = leaf; *s && b < (int)sizeof(base) - 1; s++) if (*s != ':') base[b++] = *s;
+    base[b] = 0;
+    if (n <= 1) snprintf(out, (size_t)cap, "%s%s.lnk", base, tr(STR_LNK_SUFFIX));
+    else        snprintf(out, (size_t)cap, "%s%s (%d).lnk", base, tr(STR_LNK_SUFFIX), n);
+}
+
+int fileops_make_shortcuts(const char *const *targets, int count, const char *dest_dir) {
+    // GUID locaux (uuid.lib pas garanti au link, meme parade que app/fileactions.c).
+    static const GUID s_CLSID_ShellLink =
+        { 0x00021401, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+    static const GUID s_IID_IShellLinkW =
+        { 0x000214F9, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+    static const GUID s_IID_IPersistFile =
+        { 0x0000010b, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+    if (!targets || count <= 0 || !dest_dir || !dest_dir[0]) return 0;
+    int made = 0;
+    for (int i = 0; i < count; i++) {
+        const char *t = targets[i];
+        if (!t || !t[0]) continue;
+        // Nom : celui de la cible, suffixe de la langue, sans ecraser un raccourci deja la.
+        char tl[1024];
+        snprintf(tl, sizeof(tl), "%s", t);
+        size_t tlen = strlen(tl);
+        while (tlen > 3 && tl[tlen - 1] == '\\') tl[--tlen] = 0;
+        const char *bs = strrchr(tl, '\\');
+        const char *leaf = bs && bs[1] ? bs + 1 : tl;
+        char nm[800], lp[1024];
+        int k = 1;
+        for (; k < 1000; k++) {
+            fileops_shortcut_name(nm, sizeof(nm), leaf, k);
+            files_path_join(lp, sizeof(lp), dest_dir, nm);
+            if (!fileops_exists(lp)) break;
+        }
+        if (k >= 1000) continue;
+        wchar_t wt[1024], wl[1024];
+        if (MultiByteToWideChar(CP_UTF8, 0, t, -1, wt, 1024) <= 0) continue;
+        if (MultiByteToWideChar(CP_UTF8, 0, lp, -1, wl, 1024) <= 0) continue;
+        IShellLinkW *sl = NULL;
+        if (FAILED(CoCreateInstance(&s_CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                    &s_IID_IShellLinkW, (void **)&sl)) || !sl) continue;
+        sl->lpVtbl->SetPath(sl, wt);
+        // Dossier de travail = celui de la cible, comme les raccourcis faits par l'Explorateur :
+        // un programme lance par le raccourci trouve ses fichiers a cote de lui.
+        wchar_t wd[1024];
+        wcsncpy_s(wd, 1024, wt, _TRUNCATE);
+        wchar_t *wbs = wcsrchr(wd, L'\\');
+        if (wbs && wbs > wd && wbs[1]) { if (wbs[-1] == L':') wbs[1] = 0; else *wbs = 0; sl->lpVtbl->SetWorkingDirectory(sl, wd); }
+        IPersistFile *pf = NULL;
+        if (SUCCEEDED(sl->lpVtbl->QueryInterface(sl, &s_IID_IPersistFile, (void **)&pf)) && pf) {
+            if (SUCCEEDED(pf->lpVtbl->Save(pf, wl, TRUE))) made++;
+            else LOG("raccourci : echec de l'ecriture de \"%s\"", lp);
+            pf->lpVtbl->Release(pf);
+        }
+        sl->lpVtbl->Release(sl);
+    }
+    return made;
 }
 
 int fileops_paste_text(char *out, int cap) {

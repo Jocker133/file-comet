@@ -454,7 +454,7 @@ void menu_action(int action) {
     // Popup d'options du CHEMIN : teste AVANT ACT_NEWFROM_BASE, dont la plage est ouverte vers
     // le haut et avalerait ces codes. On ne fait que poser la demande : les cibles (onglets,
     // volets, nouvelle fenetre) appartiennent a main.c, qui la consomme en fin de frame.
-    if ((action >= ACT_PATH_SUBFOLDERS && action <= ACT_PATH_SORTRECENTS) ||
+    if ((action >= ACT_PATH_SUBFOLDERS && action <= ACT_PATH_RECENTS) ||
         (action >= ACT_SB_EXPAND && action <= ACT_SB_COPYPATH)) {   // + menu de la barre laterale
         g_path_req = action;
         snprintf(g_path_req_dir, sizeof(g_path_req_dir), "%s", g_menu_path);
@@ -538,6 +538,47 @@ void menu_action(int action) {
             if (n > 0 && !(arcclip_wanted(paths, n) && arcclip_set(paths, n, action == ACT_CUT)))
                 fileops_clipboard_set(paths, n, action == ACT_CUT, g_hwnd);
             break;
+        case ACT_PASTE_SHORTCUT: {
+            // Dossier ordinaire seulement : un raccourci se range sur un disque, pas dans une
+            // archive, une collection, "Ce PC" ou une liste de resultats.
+            char zp_[1024], zi_[1024];
+            if (P->search_mode || P->is_thispc || P->dir[0] == ':' ||
+                zipops_split(P->dir, zp_, sizeof(zp_), zi_, sizeof(zi_))) break;
+            StrList cl;
+            int cmove = 0, cn = fileops_clipboard_get(g_hwnd, &cl, &cmove);
+            if (cn > 0 && fileops_make_shortcuts((const char *const *)cl.v, cn, P->dir) > 0)
+                refresh_current_dir();
+            strlist_free(&cl);
+            break;
+        }
+        case ACT_DUPLICATE: {
+            // Chaque element est copie DANS SON PROPRE dossier : le moteur nomme alors la copie
+            // "x - Copie", comme un collage au meme endroit, et l'annulation la connait. En
+            // recherche, les elements viennent de dossiers differents -- un envoi par dossier,
+            // en regroupant les voisins (les resultats arrivent dossier par dossier).
+            char zp_[1024], zi_[1024];
+            if (P->is_thispc || (!P->search_mode && (P->dir[0] == ':' ||
+                zipops_split(P->dir, zp_, sizeof(zp_), zi_, sizeof(zi_))))) break;
+            n = collect_selected_paths(&paths);
+            for (int i = 0; i < n; ) {
+                char par[1024];
+                snprintf(par, sizeof(par), "%s", paths[i]);
+                char *bs = strrchr(par, '\\');
+                if (!bs) { i++; continue; }
+                if (bs > par && bs[-1] == ':') bs[1] = 0; else *bs = 0;   // "C:\x" -> "C:\"
+                size_t pl = strlen(par);
+                int j = i + 1;
+                while (j < n && _strnicmp(paths[j], par, pl) == 0 &&
+                       (paths[j][pl] == '\\' ? strchr(paths[j] + pl + 1, '\\') == NULL
+                                             : par[pl - 1] == '\\' && strchr(paths[j] + pl, '\\') == NULL)) j++;
+                FopCtx c = {0};
+                c.pane = g_active;
+                snprintf(c.dir, sizeof(c.dir), "%s", par);
+                fileops_copy_move(paths + i, j - i, par, 0, g_hwnd, &c);
+                i = j;
+            }
+            break;
+        }
         case ACT_PASTE: {
             // Destination : le dossier clique si "Coller" vient de SON menu (g_paste_dest, a
             // usage unique), sinon le dossier courant.

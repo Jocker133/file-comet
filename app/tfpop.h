@@ -46,6 +46,12 @@ int  entry_attr_hidden(Pane *p, const FileEntry *e);
 // Rebatit p->filtered depuis p->files (filtre texte + entry_hidden), puis re-trie. A appeler
 // apres tout changement qui modifie la VISIBILITE des entrees. Definie dans main.c.
 void tfilter_rebuild(Pane *p);
+// Caches / systeme ont change : rebatit la liste filtree de TOUS les onglets ouverts (pas
+// seulement l'actif, sinon les autres garderaient l'ancienne jusqu'a leur prochain listage).
+void visibility_refilter_all(void);
+// Bascule "fichiers caches" (Options, menu du chemin, Ctrl+H : un seul reglage) + refiltrage
+// + sauvegarde.
+void hidden_files_toggle(void);
 void type_label_set_shown(Pane *p, const char *label, int show); // coche/decoche un type
 void tfilter_reset(Pane *p);                                // vide le filtre (set vide)
 

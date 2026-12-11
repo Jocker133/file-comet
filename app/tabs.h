@@ -49,4 +49,32 @@ void  leaf_activate_tab(PaneNode *leaf, int pos);        // active l'onglet `pos
 void  leaf_close_tab(PaneNode *leaf, int pos);           // ferme l'onglet `pos` de `leaf`
 Pane *pane_at(int mx, int my);                           // panneau sous la souris (sinon le focus)
 
+// --- Onglets FERMES recemment (pour les rouvrir) -----------------------------------------
+// Les fermetures voulues (croix, Ctrl+W, menu, fermeture d'un panneau) empilent le dossier et
+// le nom de l'onglet. Pile en memoire seulement : la session suivante repart des onglets
+// OUVERTS, qui eux sont enregistres.
+#define TAB_CLOSED_MAX 20
+typedef struct ClosedTab {
+    char dir[1024];
+    char name[128];                 // nom donne par l'utilisateur ("" = automatique)
+    unsigned long long when;        // FILETIME (UTC) de la fermeture
+} ClosedTab;
+int              tab_closed_count(void);
+const ClosedTab *tab_closed_at(int k);                   // k = 0 : le plus recent
+void             tab_closed_reopen(PaneNode *leaf, int k);   // rouvre k dans `leaf` et l'oublie
+
+// Commandes d'onglet du clavier et de la palette (CMDA_TAB_*), sur le panneau FOCUS. Posees par
+// command_app_action, executees en debut de frame par tabs_run_pending : la palette les lance
+// pendant l'emission, ou l'arbre des panneaux ne doit pas bouger.
+extern int g_tabcmd_req;   // CMDA_TAB_* en attente (0 = rien)
+void tabs_run_pending(void);
+// Lance une AUTRE fenetre de l'application sur `dir` (--new-window). 1 si le processus est parti.
+int  app_launch_window(const char *dir);
+
+// Panneaux au clavier. move_divider : la separation la plus proche du panneau focus dans le sens
+// de la fleche (dx = -1/+1 : cote a cote ; dy = -1/+1 : empiles) bouge d'un cran (5 %). 0 si
+// aucune separation dans ce sens. equalize : chaque panneau recoit la meme place.
+int  panes_move_divider(int dx, int dy);
+void panes_equalize(void);
+
 #endif // TABS_H

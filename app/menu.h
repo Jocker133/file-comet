@@ -24,6 +24,8 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
        ACT_TGZ_COMPRESS, // "Compresser en tar.gz" : pareil, en tar compresse
        ACT_ZIP_EXTRACT_HERE, // .zip : "Extraire ici" (son contenu a cote de lui)
        ACT_ZIP_EXTRACT_TO,   // .zip : "Extraire vers <nom>\" (dans un dossier neuf a son nom)
+       ACT_PASTE_SHORTCUT,   // coller le presse-papiers sous forme de raccourcis (.lnk)
+       ACT_DUPLICATE,        // copier la selection a cote d'elle ("x - Copie")
        ACT_LANG_BASE = 100,     // selecteur de langue : action = ACT_LANG_BASE + index langue
        // Menu du FOND (structure) : items RADIO traites dans menu_activate (menu.c),
        // pas dans menu_action -- ils touchent l'etat de vue du panneau et GARDENT le menu ouvert.
@@ -39,7 +41,7 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
        ACT_PATH_NEWTAB, ACT_PATH_CLOSETAB,
        ACT_PATH_OPTIONS, ACT_PATH_EXPLORER, ACT_PATH_CONSOLE,
        ACT_PATH_EXT, ACT_PATH_HIDDEN, ACT_PATH_SYSTEM,
-       ACT_PATH_RECENTS, ACT_PATH_SORTRECENTS,
+       ACT_PATH_RECENTS,
        // Couleur d'un element : ACT_LABEL_BASE + index de palette, et ACT_LABEL_NONE pour
        // retirer. Voir app/labelcolor.h et LABEL_PALETTE dans main.c.
        ACT_LABEL_BASE = 600, ACT_LABEL_NONE = 620,

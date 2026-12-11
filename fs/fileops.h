@@ -206,6 +206,13 @@ void fileops_move_named(const char *const *paths, const char *const *names, int 
 void fileops_copy_move(const char *const *paths, int count, const char *dest_dir, int move,
                        HWND owner, const FopCtx *ctx);
 
+// Cree dans `dest_dir` un raccourci (.lnk) vers chaque cible, nomme comme le fait l'Explorateur :
+// "<nom> - Raccourci.lnk" (suffixe de la langue), puis " (2)", " (3)"... sans rien ecraser.
+// Fil principal (COM). Renvoie le nombre de raccourcis crees.
+int  fileops_make_shortcuts(const char *const *targets, int count, const char *dest_dir);
+// Nom du k-ieme essai pour un raccourci vers `leaf` (k = 1 : sans numero). Pur (teste).
+void fileops_shortcut_name(char *out, int cap, const char *leaf, int n);
+
 // Renomme `old_path` en `new_path` (chemins UTF-8, meme dossier). 1 si succes.
 // Passe par l'API FICHIER en chemin etendu, et non par le shell : celui-ci replie les espaces
 // de tete et les points finaux, et refusait donc de renommer " test" en "test".

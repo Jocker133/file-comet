@@ -53,8 +53,9 @@ d['labelcolors'] = [{'path': F + '\\rouge.txt', 'rgb': 0xE53935}]
 d['collections'] = [{'id': 1, 'name': 'Vacances', 'rgb': 0x1E88E5,
                      'items': [F + '\\photo1.jpg', F + '\\photo2.jpg']}]
 d['itemorders'] = [{'path': F + '\\range', 'names': ['zeta', 'alpha', 'mu']}]
-for s in d['shortcuts']:
-    if s['id'] == 'ui.theme': s['vk'] = 85
+# Seuls les raccourcis REMAPPES s'enregistrent (les defauts sont absents de "{}") : un remappage
+# (Ctrl+Alt+U) et une commande DELIEE (vk 0) couvrent les deux cas.
+d['shortcuts'] = [{'id': 'ui.theme', 'mods': 5, 'vk': 85}, {'id': 'tab.new', 'mods': 0, 'vk': 0}]
 for m in d['mouse']:
     if m['gesture'] == 'TL': m['cmd'] = 'nav.up'
 d['focus'] = F + '\\b'

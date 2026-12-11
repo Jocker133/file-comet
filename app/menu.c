@@ -770,7 +770,7 @@ int menu_activate(int it, int w) {
     // Bascules d'affichage du popup du bouton "..." : ce sont les MEMES reglages que dans
     // Options, pas des etats paralleles -- on ecrit donc les globaux et on marque les reglages
     // a sauvegarder. Le menu RESTE ouvert et la case suit, comme les items de vue.
-    if (mi->action >= ACT_PATH_EXT && mi->action <= ACT_PATH_SORTRECENTS) {
+    if (mi->action >= ACT_PATH_EXT && mi->action <= ACT_PATH_RECENTS) {
         int on = 0;
         switch (mi->action) {
             case ACT_PATH_EXT:    g_show_ext     = !g_show_ext;     on = g_show_ext;     break;
@@ -782,8 +782,7 @@ int menu_activate(int it, int w) {
         // Caches / systeme changent la VISIBILITE : il faut rebatir la liste filtree de tous
         // les onglets (cf. le meme traitement dans le popup Options).
         if (mi->action == ACT_PATH_HIDDEN || mi->action == ACT_PATH_SYSTEM) {
-            for (int t = 0; t < MAX_TABS; t++)
-                if (g_tab_used[t] && !g_tabs[t].search_mode) tfilter_rebuild(&g_tabs[t]);
+            visibility_refilter_all();
             // La ligne "Fichiers systeme" est grisee tant que les caches le sont : son etat
             // d'activation depend de l'autre, il faut donc le recalculer ici.
             for (int k = 0; k < g_menu_count; k++)
@@ -1864,14 +1863,14 @@ void menu_open_for_path(Pane *pane, float mx, float my, int w, int h) {
     // alors un remappage), formates a la volee sinon -- dans les deux cas les noms de touches
     // sont traduits, "Ctrl" devenant "Strg" en allemand.
     static char k_sub[40], k_insp[40], k_sr[40], k_sb[40], k_nt[40], k_ct[40], k_opt[40], k_hid[40];
-    command_combo(MODK_CTRL, 'E', k_sub, sizeof(k_sub));
+    command_shortcut_id("search.subfolders", k_sub, sizeof(k_sub));
     command_combo(0, VK_SPACE, k_insp, sizeof(k_insp));
     command_shortcut_id("panel.splitv", k_sr, sizeof(k_sr));
     command_shortcut_id("panel.splith", k_sb, sizeof(k_sb));
-    command_combo(MODK_CTRL, 'T', k_nt, sizeof(k_nt));
-    command_combo(MODK_CTRL, 'W', k_ct, sizeof(k_ct));
+    command_shortcut_id("tab.new", k_nt, sizeof(k_nt));
+    command_shortcut_id("tab.close", k_ct, sizeof(k_ct));
     command_shortcut_id("ui.options", k_opt, sizeof(k_opt));
-    command_combo(MODK_CTRL, 'H', k_hid, sizeof(k_hid));
+    command_shortcut_id("view.hidden", k_hid, sizeof(k_hid));
 
     it = &g_menu_items[n++];
     *it = (MenuItem){ tr(STR_PATH_SUBFOLDERS), ACT_PATH_SUBFOLDERS, ICON_M_SEARCH, k_sub };
@@ -1918,10 +1917,6 @@ void menu_open_for_path(Pane *pane, float mx, float my, int w, int h) {
     it = &g_menu_items[n++];
     *it = (MenuItem){ tr(STR_PATH_TRACKRECENTS), ACT_PATH_RECENTS };
     it->check = g_recents_track ? 2 : 1;
-    it = &g_menu_items[n++];
-    *it = (MenuItem){ tr(STR_OPTL_SORT_RECENTS), ACT_PATH_SORTRECENTS };
-    it->check = 1;
-    it->dis   = 1;   // pas encore implemente (demande un suivi de recence par fichier)
 
     g_menu_count  = n;
     g_menu_target = -1;

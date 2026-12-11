@@ -100,7 +100,10 @@ static const CmdCat g_cmdcats[] = {
 // Action de palette -> ID STABLE de commande remappable (cle de g_commands). NULL = non
 // remappable (action sans raccourci, ou raccourci volontairement en dur).
 static const char *cmd_bind_id(int action) {
+    if (action >= CA_APP(0)) return command_id_for_app(action - CA_APP(0));
     switch (action) {
+        case CA_UNDO:      return "edit.undo";
+        case CA_REDO:      return "edit.redo";
         case CA_VIEW_XL:   return "view.xlarge";
         case CA_VIEW_L:    return "view.large";
         case CA_VIEW_M:    return "view.medium";
@@ -157,6 +160,8 @@ static const CmdEntry g_cmdlist[] = {
     { CC_FOLDER, STR_MENU_COPY, STR_CMDD_COPY, "Ctrl+C", CA_COPY },
     { CC_FOLDER, STR_MENU_CUT, STR_CMDD_CUT, "Ctrl+X", CA_CUT },
     { CC_FOLDER, STR_MENU_PASTE, STR_CMDD_PASTE, "Ctrl+V", CA_PASTE },
+    { CC_FOLDER, STR_CMDA_PASTELNK, STR_CMDD_PASTELNK, "", CA_APP(CMDA_PASTE_SHORTCUT) },
+    { CC_FOLDER, STR_CMDA_DUPLICATE, STR_CMDD_DUPLICATE, "", CA_APP(CMDA_DUPLICATE) },
     { CC_FOLDER, STR_CMP_TITLE, STR_CMP_DESC, "", CA_COMPARE },
     { CC_FOLDER, STR_MENU_DELETE, STR_CMDD_DELETE, "Suppr", CA_DELETE },
     { CC_FOLDER, STR_MENU_NEWDIR, STR_CMDD_NEWDIR, "Ctrl+Maj+N", CA_NEWDIR },
@@ -174,12 +179,18 @@ static const CmdEntry g_cmdlist[] = {
     { CC_PANELS, STR_CMD_COPYOTHER, STR_CMDD_COPYOTHER, "Ctrl+Maj+C", CA_COPYOTHER },
     { CC_PANELS, STR_CMD_MOVEOTHER, STR_CMDD_MOVEOTHER, "Ctrl+Maj+X", CA_MOVEOTHER },
     { CC_VIEW, STR_CMDA_SIDEBAR, STR_CMDD_SIDEBAR, "", CA_SIDEBAR },
+    { CC_VIEW, STR_OPTL_HIDDEN_FILES, STR_CMDD_HIDDEN, "", CA_APP(CMDA_HIDDEN_TOGGLE) },
+    { CC_VIEW, STR_CMDA_FONTUP, STR_CMDD_FONT, "", CA_APP(CMDA_FONT_UP) },
+    { CC_VIEW, STR_CMDA_FONTDOWN, STR_CMDD_FONT, "", CA_APP(CMDA_FONT_DOWN) },
+    { CC_VIEW, STR_CMDA_FONTRESET, STR_CMDD_FONT, "", CA_APP(CMDA_FONT_RESET) },
+    { CC_VIEW, STR_CMDA_SPACEUP, STR_CMDD_SPACING, "", CA_APP(CMDA_SPACING_UP) },
+    { CC_VIEW, STR_CMDA_SPACEDOWN, STR_CMDD_SPACING, "", CA_APP(CMDA_SPACING_DOWN) },
     { CC_SORT, STR_COL_NAME, STR_CMDD_SORT_NAME, "", CA_SORT_NAME },
     { CC_SORT, STR_COL_TYPE, STR_CMDD_SORT_TYPE, "", CA_SORT_TYPE },
     { CC_SORT, STR_COL_MODIFIED, STR_CMDD_SORT_DATE, "", CA_SORT_DATE },
     { CC_SORT, STR_COL_SIZE, STR_CMDD_SORT_SIZE, "", CA_SORT_SIZE },
     { CC_SORT, STR_CMDA_SORTREV, STR_CMDD_SORT_REV, "", CA_SORT_REV },
-    { CC_INSPECTOR, STR_CMDA_INSPECTOR, STR_CMDD_INSPECTOR, "Espace", CA_INSPECTOR },
+    { CC_INSPECTOR, STR_CMDA_INSPECTOR, STR_CMDD_INSPECTOR, "", CA_INSPECTOR },
     { CC_INSPECTOR, STR_CMD_QUICKLOOK, STR_CMDD_QUICKLOOK, "Maj+Espace", CA_QUICKLOOK },
     { CC_INSPECTOR, STR_CMD_MEDIA_PLAY,  STR_CMDD_MEDIA_PLAY,  "Ctrl+Maj+Espace", CA_MEDIA_PLAY },
     { CC_INSPECTOR, STR_CMD_MEDIA_BACK,  STR_CMDD_MEDIA_BACK,  "Ctrl+Maj+Gauche", CA_MEDIA_BACK },
@@ -192,9 +203,19 @@ static const CmdEntry g_cmdlist[] = {
     { CC_PANELS, STR_CMDA_SPLITV, STR_CMDD_SPLITV, "F6", CA_SPLITV },
     { CC_PANELS, STR_CMDA_SPLITH, STR_CMDD_SPLITH, "Maj+F6", CA_SPLITH },
     { CC_PANELS, STR_CMDA_CLOSEPANEL, STR_CMDD_CLOSEPANEL, "", CA_CLOSEPANEL },
-    { CC_PANELS, STR_HAM_SAVELAYOUT, STR_CMDD_SAVELAYOUT, "", CA_SAVELAYOUT },
-    { CC_TABS, STR_CMDA_NEWTAB, STR_CMDD_NEWTAB, "", CA_NEWTAB },
-    { CC_TABS, STR_CMDA_CLOSETAB, STR_CMDD_CLOSETAB, "", CA_CLOSETAB },
+    { CC_PANELS, STR_CMDA_SEPL, STR_CMDD_SEPMOVE, "", CA_APP(CMDA_SPLIT_MOVE_LEFT) },
+    { CC_PANELS, STR_CMDA_SEPR, STR_CMDD_SEPMOVE, "", CA_APP(CMDA_SPLIT_MOVE_RIGHT) },
+    { CC_PANELS, STR_CMDA_SEPU, STR_CMDD_SEPMOVE, "", CA_APP(CMDA_SPLIT_MOVE_UP) },
+    { CC_PANELS, STR_CMDA_SEPD, STR_CMDD_SEPMOVE, "", CA_APP(CMDA_SPLIT_MOVE_DOWN) },
+    { CC_PANELS, STR_CMDA_EQUALIZE, STR_CMDD_EQUALIZE, "", CA_APP(CMDA_PANES_EQUALIZE) },
+    { CC_TABS, STR_CMDA_NEWTAB, STR_CMDD_NEWTAB, "", CA_APP(CMDA_TAB_NEW) },
+    { CC_TABS, STR_CMDA_CLOSETAB, STR_CMDD_CLOSETAB, "", CA_APP(CMDA_TAB_CLOSE) },
+    { CC_TABS, STR_CMDA_TABREOPEN, STR_CMDD_TABREOPEN, "", CA_APP(CMDA_TAB_REOPEN) },
+    { CC_TABS, STR_TABM_CLOSE_OTHERS, STR_CMDD_TABCLOSEOTHERS, "", CA_APP(CMDA_TAB_CLOSEOTHERS) },
+    { CC_TABS, STR_CMDA_TABCLOSEALL, STR_CMDD_TABCLOSEALL, "", CA_APP(CMDA_TAB_CLOSEALL) },
+    { CC_TABS, STR_CMDA_TABMOVEL, STR_CMDD_TABMOVE, "", CA_APP(CMDA_TAB_MOVE_LEFT) },
+    { CC_TABS, STR_CMDA_TABMOVER, STR_CMDD_TABMOVE, "", CA_APP(CMDA_TAB_MOVE_RIGHT) },
+    { CC_TABS, STR_CMDA_TABNEWWIN, STR_CMDD_TABNEWWIN, "", CA_APP(CMDA_TAB_NEWWINDOW) },
     { CC_GOTO, STR_CMDA_BACK, STR_CMDD_BACK, "", CA_BACK },
     { CC_GOTO, STR_CMDA_FORWARD, STR_CMDD_FORWARD, "", CA_FORWARD },
     { CC_GOTO, STR_CMDA_UP, STR_CMDD_UP, "", CA_UP },
@@ -225,12 +246,7 @@ static const char *cmd_stable_id(int action) {
         case CA_DIRORDER:   return "sort.dirorder";
         case CA_BOOKMARK:   return "nav.bookmark";
         case CA_INSPECTOR:  return "ui.inspector";
-        case CA_UNDO:       return "edit.undo";
-        case CA_REDO:       return "edit.redo";
         case CA_CLOSEPANEL: return "panel.close";
-        case CA_SAVELAYOUT: return "panel.savelayout";
-        case CA_NEWTAB:     return "tab.new";
-        case CA_CLOSETAB:   return "tab.close";
         case CA_TIMELINE:   return "view.timeline";
         case CA_TREEMAP:    return "view.treemap";
         case CA_COPYTEXT:   return "text.copy";
@@ -640,6 +656,8 @@ int draw_cmd_popup(const Theme *th, int w, int h) {
                 int bind_i = cmd_bindable_index(e->action);
                 char scbuf[40];
                 const char *sc = e->sc;
+                // Espace seul ouvre l'inspecteur, en dur (pas une commande) : nom de touche traduit.
+                if (e->action == CA_INSPECTOR) sc = tr(STR_KEY_SPACE);
                 if (bind_i >= 0) {
                     if (g_rebind_cmd == bind_i)
                         sc = tr(STR_KEY_PRESS);

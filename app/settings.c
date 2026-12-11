@@ -136,24 +136,35 @@ static char *read_all(const char *path_utf8, int *out_len) {
 
 // Ecriture ATOMIQUE : on ecrit dans <path>.tmp, on flushe, puis rename atomique par-dessus
 // le vrai fichier. Si l'app crashe pendant l'ecriture du .tmp, le vrai fichier reste intact.
+// Plusieurs FENETRES (processus) partagent ce fichier. Deux protections :
+//  - le .tmp porte le numero du processus : deux ecritures simultanees ne se coupent plus
+//    l'herbe sous le pied (l'une tronquait le .tmp que l'autre etait en train de renommer) ;
+//  - un mutex nomme serialise ecriture + renommage : chaque fichier final est entier, et le
+//    dernier arrive gagne proprement au lieu d'echouer au renommage.
 static int write_atomic(const char *path_utf8, const char *data, int len) {
     wchar_t wp[1024], wtmp[1100];
     MultiByteToWideChar(CP_UTF8, 0, path_utf8, -1, wp, 1024);
-    _snwprintf_s(wtmp, 1100, _TRUNCATE, L"%ls.tmp", wp);
+    _snwprintf_s(wtmp, 1100, _TRUNCATE, L"%ls.%lu.tmp", wp, (unsigned long)GetCurrentProcessId());
+
+    HANDLE mx = CreateMutexW(NULL, FALSE, L"Local\\FileComet-settings-write");
+    // Une autre fenetre plantee en pleine ecriture laisse le mutex ABANDONNE : il nous revient
+    // quand meme. Au-dela de 5 s on ecrit sans lui plutot que de perdre les reglages.
+    DWORD wr_m = mx ? WaitForSingleObject(mx, 5000) : WAIT_FAILED;
+    int owned = (wr_m == WAIT_OBJECT_0 || wr_m == WAIT_ABANDONED);
+    int ret = 0;
 
     HANDLE h = CreateFileW(wtmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    DWORD wr = 0;
-    BOOL ok = WriteFile(h, data, (DWORD)len, &wr, NULL) && wr == (DWORD)len;
-    FlushFileBuffers(h);
-    CloseHandle(h);
-    if (!ok) { DeleteFileW(wtmp); return 0; }
-
-    if (!MoveFileExW(wtmp, wp, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(wtmp);
-        return 0;
+    if (h != INVALID_HANDLE_VALUE) {
+        DWORD wr = 0;
+        BOOL ok = WriteFile(h, data, (DWORD)len, &wr, NULL) && wr == (DWORD)len;
+        FlushFileBuffers(h);
+        CloseHandle(h);
+        if (ok && MoveFileExW(wtmp, wp, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) ret = 1;
+        else DeleteFileW(wtmp);
     }
-    return 1;
+    if (owned) ReleaseMutex(mx);
+    if (mx) CloseHandle(mx);
+    return ret;
 }
 
 // =============================== § Chargement (parse 1x) ======================
@@ -570,8 +581,10 @@ void settings_load(void) {
                 if (!id) continue;
                 for (int k = 0; k < command_count(); k++)
                     if (strcmp(g_commands[k].id, id) == 0) {
-                        g_commands[k].mods = json_get_int(o, "mods", g_commands[k].mods);
-                        g_commands[k].vk   = json_get_int(o, "vk",   g_commands[k].vk);
+                        int m = json_get_int(o, "mods", g_commands[k].mods);
+                        int v = json_get_int(o, "vk",   g_commands[k].vk);
+                        // Un ancien defaut d'usine n'est pas un choix : le nouveau s'applique.
+                        if (!command_legacy_default(id, m, v)) { g_commands[k].mods = m; g_commands[k].vk = v; }
                         break;
                     }
             }
@@ -1005,9 +1018,12 @@ int settings_save_json(HWND hwnd) {
     }
     json_w_arr_end(&w);
 
-    json_w_key(&w, "shortcuts");   // raccourcis EFFECTIFS de g_commands (remappables, cle = id)
+    // Raccourcis REMAPPES seulement (cle = id) : un raccourci d'usine n'est pas ecrit, si bien
+    // qu'un defaut change dans une version suivante atteint tous ceux qui ne l'avaient pas touche.
+    json_w_key(&w, "shortcuts");
     json_w_arr_begin(&w);
     for (int i = 0; i < command_count(); i++) {
+        if (command_is_default(i)) continue;
         json_w_obj_begin(&w);
         json_w_kv_str(&w, "id",   g_commands[i].id);
         json_w_kv_int(&w, "mods", g_commands[i].mods);

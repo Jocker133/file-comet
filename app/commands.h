@@ -47,6 +47,7 @@ void command_combo(int mods, int vk, char *out, int cap);     // idem pour un (m
 // un libelle fige ment des qu'on remappe, et il reste en francais dans une interface allemande.
 void command_shortcut_id(const char *id, char *out, int cap);
 int  command_count(void);                                     // nb d'entrees de g_commands
+const char *command_id_for_app(int cmda);                     // id de la commande qui lance CMDA_* (NULL sinon)
 
 // Actions d'APPLICATION des commandes remappables : codes passes a command_app_action
 // (implementee dans main.c, qui seule connait les etats internes -- popups, requetes
@@ -73,6 +74,20 @@ enum {
     CMDA_MEDIA_MUTE,
     CMDA_SEARCH_SUBFOLDERS,             // recherche par nom dans les sous-dossiers (bascule du panneau)
     CMDA_WEBUI,                         // version web <-> explorateur de fichiers (app/webui.h)
+    // Onglets du panneau focus. Executes en DEBUT de frame (tabs_command) : la palette les lance
+    // pendant l'emission, ou l'arbre des panneaux ne doit pas bouger.
+    CMDA_TAB_NEW, CMDA_TAB_CLOSE, CMDA_TAB_REOPEN, CMDA_TAB_CLOSEALL, CMDA_TAB_CLOSEOTHERS,
+    CMDA_TAB_MOVE_LEFT, CMDA_TAB_MOVE_RIGHT, CMDA_TAB_NEWWINDOW,
+    CMDA_TAB_SELECT1,                   // ..CMDA_TAB_SELECT1 + 7 : aller a l'onglet 1..8
+    CMDA_TAB_SELECT8 = CMDA_TAB_SELECT1 + 7,
+    CMDA_HIDDEN_TOGGLE,                 // fichiers caches : le meme reglage que dans Options
+    CMDA_PASTE_SHORTCUT,                // coller le presse-papiers sous forme de raccourcis (.lnk)
+    CMDA_DUPLICATE,                     // copier la selection dans son propre dossier
+    // Panneaux : deplacer la separation la plus proche du panneau focus, ou tout egaliser.
+    CMDA_SPLIT_MOVE_LEFT, CMDA_SPLIT_MOVE_RIGHT, CMDA_SPLIT_MOVE_UP, CMDA_SPLIT_MOVE_DOWN,
+    CMDA_PANES_EQUALIZE,
+    // Taille du texte et espacement des lignes : les memes reglages que dans Options.
+    CMDA_FONT_UP, CMDA_FONT_DOWN, CMDA_FONT_RESET, CMDA_SPACING_UP, CMDA_SPACING_DOWN,
 };
 void command_app_action(int what);   // definie dans main.c
 
@@ -80,6 +95,12 @@ void command_app_action(int what);   // definie dans main.c
 // (settings_load). Sert au bouton "retablir" du rebind.
 void command_snapshot_defaults(void);
 void command_default(int i, int *mods, int *vk);
+int  command_is_default(int i);   // le raccourci effectif de `i` est-il celui d'usine ?
+// Un raccourci ENREGISTRE egal a un ANCIEN defaut d'usine de la commande `id` : a ignorer au
+// chargement, pour que le nouveau defaut s'applique. (Toutes les combinaisons etaient
+// enregistrees, remappees ou non : sans cela, changer un defaut ne toucherait jamais
+// personne.) Pur.
+int  command_legacy_default(const char *id, int mods, int vk);
 
 // Une AUTRE commande a-t-elle le meme raccourci que `i` ? Son index, ou -1. (Un conflit
 // n'est plus resolu d'office : il est AFFICHE en rouge, l'utilisateur tranche.)

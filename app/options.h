@@ -23,6 +23,10 @@ int  options_wheel(int delta);          // molette ; 1 = quelque chose a bouge
 int  options_slider_release(void);      // bouton relache ; 1 = un curseur etait saisi
 void opt_activate(int row, int dir);    // ligne -> reglage ; dir : +1 suivant, -1 precedent
 void opt_capture_defaults(void);        // memorise les valeurs par defaut (au demarrage, avant lecture)
+// Taille du texte / espacement des lignes depuis une commande : un pas (dir = +1 / -1) ou retour
+// a la valeur d'usine (dir = 0), par le meme chemin que les fleches du popup.
+enum { OPTNUDGE_FONT = 0, OPTNUDGE_SPACING };
+void options_nudge(int which, int dir);
 int  longpaths_read(void);              // chemins longs actives dans Windows ?
 int  process_elevated(void);            // processus lance en administrateur ?
 

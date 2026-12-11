@@ -2060,9 +2060,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                             else        ef_click     (&g_tabsw_ef, &g_menu_font, g_tabsw_query, (float)g_mouse_x - g_tabsw_textx);
                             SetCapture(hwnd);
                         }
-                    } else if ((float)g_mouse_y >= g_tabsw_listy && g_tabsw_rowh > 0.0f) {   // une ligne -> bascule
-                        int row = (int)(((float)g_mouse_y - g_tabsw_listy) / g_tabsw_rowh);
-                        if (row >= 0 && row < g_tabsw_count) tabsw_activate(g_tabsw_idx[row]);
+                    } else {   // une ligne -> bascule (l'en-tete des onglets fermes n'en est pas une)
+                        int row = tabsw_row_at((float)g_mouse_y);
+                        if (row >= 0) tabsw_activate(g_tabsw_idx[row]);
                     }
                 }
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
@@ -2942,7 +2942,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             }
             // Ctrl+= : "Ajuster toutes les colonnes" (raccourci affiche dans le menu de colonne).
             // VK_OEM_PLUS = touche "=" ; VK_ADD = "+" du pave numerique.
-            if ((GetKeyState(VK_CONTROL) & 0x8000) &&
+            // Ctrl SEUL : Ctrl+Maj+= agrandit le texte (commande ui.fontup).
+            if ((GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_SHIFT) & 0x8000) &&
+                !(GetKeyState(VK_MENU) & 0x8000) &&
                 (wparam == VK_OEM_PLUS || wparam == VK_ADD)) {
                 g_colfit_all = 1;
                 g_dirty = 1; if (g_ready) render_frame(hwnd);
@@ -4526,6 +4528,17 @@ static int entry_filter_ok(const FileList *fl, int i, const char *base, const ch
     return filter_tags_ok(path, filter);
 }
 
+void visibility_refilter_all(void) {
+    for (int t = 0; t < MAX_TABS; t++)
+        if (g_tab_used[t] && !g_tabs[t].search_mode) tfilter_rebuild(&g_tabs[t]);
+}
+void hidden_files_toggle(void) {
+    g_show_hidden = !g_show_hidden;
+    visibility_refilter_all();
+    settings_mark_dirty();
+    g_dirty = 1;
+}
+
 // Rebatit la liste filtree d'un panneau (filtre texte + visibilite). Non-static : le menu du
 // bouton "..." bascule caches/systeme et doit rafraichir tous les onglets (declaree dans tfpop.h).
 void tfilter_rebuild(Pane *p) {
@@ -4874,7 +4887,29 @@ void command_app_action(int what) {
         // designer une texture morte.
         case CMDA_ROTATE_CW:   g_rotate_req = +1; break;
         case CMDA_ROTATE_CCW:  g_rotate_req = -1; break;
-        default: break;
+        // Onglets : en debut de frame (tabs_run_pending), l'arbre des panneaux ne bouge pas
+        // pendant une emission.
+        case CMDA_TAB_NEW: case CMDA_TAB_CLOSE: case CMDA_TAB_REOPEN: case CMDA_TAB_CLOSEALL:
+        case CMDA_TAB_CLOSEOTHERS: case CMDA_TAB_MOVE_LEFT: case CMDA_TAB_MOVE_RIGHT:
+        case CMDA_TAB_NEWWINDOW:
+            g_tabcmd_req = what;
+            break;
+        case CMDA_HIDDEN_TOGGLE:  hidden_files_toggle(); break;
+        case CMDA_PASTE_SHORTCUT: g_op_request = ACT_PASTE_SHORTCUT; break;
+        case CMDA_DUPLICATE:      g_op_request = ACT_DUPLICATE; break;
+        case CMDA_SPLIT_MOVE_LEFT:  if (panes_move_divider(-1, 0)) settings_mark_dirty(); break;
+        case CMDA_SPLIT_MOVE_RIGHT: if (panes_move_divider(+1, 0)) settings_mark_dirty(); break;
+        case CMDA_SPLIT_MOVE_UP:    if (panes_move_divider(0, -1)) settings_mark_dirty(); break;
+        case CMDA_SPLIT_MOVE_DOWN:  if (panes_move_divider(0, +1)) settings_mark_dirty(); break;
+        case CMDA_PANES_EQUALIZE:   panes_equalize(); settings_mark_dirty(); break;
+        case CMDA_FONT_UP:      options_nudge(OPTNUDGE_FONT, +1); break;
+        case CMDA_FONT_DOWN:    options_nudge(OPTNUDGE_FONT, -1); break;
+        case CMDA_FONT_RESET:   options_nudge(OPTNUDGE_FONT, 0);  break;
+        case CMDA_SPACING_UP:   options_nudge(OPTNUDGE_SPACING, +1); break;
+        case CMDA_SPACING_DOWN: options_nudge(OPTNUDGE_SPACING, -1); break;
+        default:
+            if (what >= CMDA_TAB_SELECT1 && what <= CMDA_TAB_SELECT8) g_tabcmd_req = what;
+            break;
     }
     g_dirty = 1;
 }
@@ -8621,7 +8656,7 @@ static int emit_thispc_view(const Theme *th, Pane *pane, const PaneView *v, int 
             char fb[24], tb[24], ftxt[80];
             files_format_size(e->free_bytes,  fb, sizeof(fb));
             files_format_size(e->total_bytes, tb, sizeof(tb));
-            snprintf(ftxt, sizeof(ftxt), "%s libres sur %s", fb, tb);
+            snprintf(ftxt, sizeof(ftxt), tr(STR_DRIVE_FREE_OF), fb, tb);
             Color szcol = is_sel ? th->text : th->text_faint;   // noir si selectionne, gris sinon
             font_emit_text(&g_small_arena, &g_menu_font, ftxt, tx, y + 38.0f * k, COL(szcol), clx, cly, clw, clh);
         }
@@ -10351,7 +10386,7 @@ static int emit_sidebar_buttons(const Theme *th, int w, int h) {
 
 // --- Popup du HAMBURGER (menu d'application) ---
 // Actions :
-enum { HACT_GOTO = 1, HACT_GREP, HACT_COMMANDS, HACT_LOADLAYOUT, HACT_SAVELAYOUT, HACT_OPTIONS, HACT_CTXMENU, HACT_SETUP };
+enum { HACT_GOTO = 1, HACT_GREP, HACT_COMMANDS, HACT_OPTIONS, HACT_CTXMENU };
 // `icon` = codepoint de glyphe Segoe a gauche du libelle ; 0 = dessiner notre logo COMETE.
 // cmd : COMMANDE dont le raccourci s'affiche (keycap de droite) -- lu dans la table des
 // commandes, donc traduit et a jour si l'utilisateur le remappe. Ecrit en dur ("Ctrl+Maj+F"),
@@ -10361,11 +10396,11 @@ static const HamItem g_hamitems[] = {
     { STR_HAM_GOTO,       "ui.goto",        "F4", HACT_GOTO,       1, 0, 2      },  // 2 -> composite page + loupe
     { STR_HAM_GREP,       "search.content", "",   HACT_GREP,       1, 0, ICON_M_SEARCH },  // loupe : recherche dans le contenu
     { STR_HAM_COMMANDS,   "ui.palette",     "",   HACT_COMMANDS,   1, 0, 1      },  // 1 -> texte ">_" (invite terminal, lisible en petit)
-    { STR_HAM_LOADLAYOUT, "",               "",   HACT_LOADLAYOUT, 0, 1, 0xE896 },  // fleche bas (charger)
-    { STR_HAM_SAVELAYOUT, "",               "",   HACT_SAVELAYOUT, 1, 0, 0xE898 },  // fleche haut (enregistrer)
+    // La disposition s'enregistre d'elle-meme (a la fermeture, et avec tout reglage modifie) :
+    // les lignes "charger / enregistrer la disposition" et "configuration" n'apportaient rien de
+    // plus, elles ont ete retirees.
     { STR_HAM_OPTIONS,    "ui.options",     "",   HACT_OPTIONS,    1, 1, 0xE713 },  // engrenage (options)
     { STR_HAM_CTXMENU,    "",               "",   HACT_CTXMENU,    1, 0, 0xE8FD },  // liste (menu d'un element)
-    { STR_HAM_SETUP,      "",               "",   HACT_SETUP,      1, 0, 0      },  // 0 -> logo comete (notre identite)
 };
 // Raccourci affiche pour une ligne du menu ("" si aucun).
 static const char *ham_shortcut(const HamItem *it, char *buf, int cap) {
@@ -10539,8 +10574,7 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
         g_click = 0; g_dblclick = 0;
         g_hampop_open = 0; g_dirty = 1;
         switch (clicked) {
-            case HACT_SAVELAYOUT: settings_save(g_hwnd); break;   // sauvegarde immediate de la disposition
-            case HACT_GOTO:                                       // ouvre le popup central "Aller a..."
+            case HACT_GOTO:                                      // ouvre le popup central "Aller a..."
                 gotopop_open();
                 break;
             case HACT_GREP:                                       // recherche dans le contenu (Ctrl+Maj+F)
@@ -10558,7 +10592,6 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
             case HACT_CTXMENU:                                    // editeur du menu d'un element
                 ctxedit_open();
                 break;
-            // Setup : a cabler plus tard (le clic ferme le popup).
             default: break;
         }
     }
@@ -10612,6 +10645,7 @@ static void hist_when(double when, char *out, int cap) {
 // Execute une action de la palette. Reutilise les memes mecanismes que les raccourcis clavier
 // (flags differes consommes apres le build). Renvoie 1 (le popup se ferme apres une commande).
 int cmd_run(int action, HWND hwnd) {
+    if (action >= CA_APP(0)) { command_app_action(action - CA_APP(0)); return 1; }
     switch (action) {
         case CA_VIEW_XL:  P->view_zoom = 100; P->miller = 0; break;
         case CA_VIEW_L:   P->view_zoom = 65;  P->miller = 0; break;
@@ -10667,7 +10701,6 @@ int cmd_run(int action, HWND hwnd) {
         case CA_SPLITV: g_split_req = SPLIT_V; break;
         case CA_SPLITH: g_split_req = SPLIT_H; break;
         case CA_CLOSEPANEL: g_close_req = g_focus_leaf; break;
-        case CA_SAVELAYOUT: settings_save(hwnd); break;
         case CA_NEWTAB: g_tabnew_leaf = g_focus_leaf; break;
         case CA_CLOSETAB:
             if (g_focus_leaf && g_focus_leaf->kind == NODE_LEAF) { g_tabclose_leaf = g_focus_leaf; g_tabclose_pos = g_focus_leaf->active; }
@@ -14758,6 +14791,7 @@ static void render_frame(HWND hwnd) {
     }
 
     // Actions de barre d'onglets (par panneau), traitees avant la navigation.
+    tabs_run_pending();   // clavier / palette : panneau focus
     if (g_tabnew_leaf)   { PaneNode *l = g_tabnew_leaf;   g_tabnew_leaf = NULL;   leaf_new_tab(l); }
     if (g_tabbg_leaf)    { PaneNode *l = g_tabbg_leaf;    g_tabbg_leaf = NULL;
                            leaf_new_tab_bg(l, g_tabbg_dir); g_tabbg_dir[0] = 0; }

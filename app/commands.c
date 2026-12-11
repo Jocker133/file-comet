@@ -53,8 +53,9 @@ Command g_commands[] = {
     // Taille des dossiers selectionnes, a la demande : utile quand le calcul est coupe (c'est
     // aussi ce que lance un clic sur un "--"), et pour rafraichir une taille qui a vieilli.
     { "folder.stats", STR_CMDA_FOLDER_STATS, MODK_ALT, 'R',              cmd_app, CMDA_FOLDER_STATS },
-    // UI / popups / theme.
-    { "ui.theme",     STR_CMDA_THEME,    MODK_CTRL, 'T',                 cmd_app, CMDA_THEME_NEXT },
+    // UI / popups / theme. Le theme a cede Ctrl+T aux onglets, ou tout le monde l'attend ;
+    // l'ancien defaut enregistre est ignore au chargement (cf. g_legacy).
+    { "ui.theme",     STR_CMDA_THEME,    MODK_CTRL | MODK_ALT, 'T',      cmd_app, CMDA_THEME_NEXT },
     { "ui.options",   STR_HAM_OPTIONS,   MODK_CTRL, VK_OEM_COMMA,        cmd_app, CMDA_OPEN_OPTIONS },
     { "ui.palette",   STR_HAM_COMMANDS,  MODK_CTRL | MODK_SHIFT, 'P',    cmd_app, CMDA_OPEN_PALETTE },
     { "ui.goto",      STR_HAM_GOTO,      MODK_CTRL, 'P',                 cmd_app, CMDA_OPEN_GOTO },
@@ -79,6 +80,42 @@ Command g_commands[] = {
     // Panneaux.
     { "panel.splitv", STR_CMDA_SPLITV,   0,          VK_F6,              cmd_app, CMDA_SPLIT_V },
     { "panel.splith", STR_CMDA_SPLITH,   MODK_SHIFT, VK_F6,              cmd_app, CMDA_SPLIT_H },
+    // Alt+Maj+fleches : la combinaison des terminaux a volets pour redimensionner. La fleche
+    // dit ou va la separation, quel que soit le cote du panneau focus.
+    { "panel.moveleft",  STR_CMDA_SEPL,  MODK_ALT | MODK_SHIFT, VK_LEFT,  cmd_app, CMDA_SPLIT_MOVE_LEFT },
+    { "panel.moveright", STR_CMDA_SEPR,  MODK_ALT | MODK_SHIFT, VK_RIGHT, cmd_app, CMDA_SPLIT_MOVE_RIGHT },
+    { "panel.moveup",    STR_CMDA_SEPU,  MODK_ALT | MODK_SHIFT, VK_UP,    cmd_app, CMDA_SPLIT_MOVE_UP },
+    { "panel.movedown",  STR_CMDA_SEPD,  MODK_ALT | MODK_SHIFT, VK_DOWN,  cmd_app, CMDA_SPLIT_MOVE_DOWN },
+    { "panel.equalize",  STR_CMDA_EQUALIZE, MODK_ALT | MODK_SHIFT, VK_HOME, cmd_app, CMDA_PANES_EQUALIZE },
+    // Onglets : les combinaisons des navigateurs. Alt+chiffre plutot que Ctrl+chiffre, deja
+    // pris par les etiquettes.
+    { "tab.new",         STR_CMDA_NEWTAB,       MODK_CTRL, 'T',              cmd_app, CMDA_TAB_NEW },
+    { "tab.close",       STR_CMDA_CLOSETAB,     MODK_CTRL, 'W',              cmd_app, CMDA_TAB_CLOSE },
+    { "tab.reopen",      STR_CMDA_TABREOPEN,    MODK_CTRL | MODK_SHIFT, 'T', cmd_app, CMDA_TAB_REOPEN },
+    { "tab.closeothers", STR_TABM_CLOSE_OTHERS, 0, 0,                        cmd_app, CMDA_TAB_CLOSEOTHERS },
+    { "tab.closeall",    STR_CMDA_TABCLOSEALL,  0, 0,                        cmd_app, CMDA_TAB_CLOSEALL },
+    { "tab.moveleft",    STR_CMDA_TABMOVEL,     MODK_CTRL | MODK_SHIFT, VK_PRIOR, cmd_app, CMDA_TAB_MOVE_LEFT },
+    { "tab.moveright",   STR_CMDA_TABMOVER,     MODK_CTRL | MODK_SHIFT, VK_NEXT,  cmd_app, CMDA_TAB_MOVE_RIGHT },
+    { "tab.newwindow",   STR_CMDA_TABNEWWIN,    0, 0,                        cmd_app, CMDA_TAB_NEWWINDOW },
+    { "tab.select1", STR_CMDA_TABSELECT, MODK_ALT, '1', cmd_app, CMDA_TAB_SELECT1 + 0 },
+    { "tab.select2", STR_CMDA_TABSELECT, MODK_ALT, '2', cmd_app, CMDA_TAB_SELECT1 + 1 },
+    { "tab.select3", STR_CMDA_TABSELECT, MODK_ALT, '3', cmd_app, CMDA_TAB_SELECT1 + 2 },
+    { "tab.select4", STR_CMDA_TABSELECT, MODK_ALT, '4', cmd_app, CMDA_TAB_SELECT1 + 3 },
+    { "tab.select5", STR_CMDA_TABSELECT, MODK_ALT, '5', cmd_app, CMDA_TAB_SELECT1 + 4 },
+    { "tab.select6", STR_CMDA_TABSELECT, MODK_ALT, '6', cmd_app, CMDA_TAB_SELECT1 + 5 },
+    { "tab.select7", STR_CMDA_TABSELECT, MODK_ALT, '7', cmd_app, CMDA_TAB_SELECT1 + 6 },
+    { "tab.select8", STR_CMDA_TABSELECT, MODK_ALT, '8', cmd_app, CMDA_TAB_SELECT1 + 7 },
+    // Affichage et fichiers.
+    { "view.hidden",        STR_OPTL_HIDDEN_FILES, MODK_CTRL, 'H',              cmd_app, CMDA_HIDDEN_TOGGLE },
+    { "file.pasteshortcut", STR_CMDA_PASTELNK,     MODK_CTRL | MODK_SHIFT, 'V', cmd_app, CMDA_PASTE_SHORTCUT },
+    { "file.duplicate",     STR_CMDA_DUPLICATE,    MODK_CTRL | MODK_SHIFT, 'D', cmd_app, CMDA_DUPLICATE },
+    // Taille du texte : Ctrl+Maj plutot que Ctrl, Ctrl+= ajustant deja les colonnes. La touche
+    // est celle du '=' et du ')' sur AZERTY, du '=' et du '-' sur QWERTY : cote a cote partout.
+    { "ui.fontup",      STR_CMDA_FONTUP,    MODK_CTRL | MODK_SHIFT, VK_OEM_PLUS,  cmd_app, CMDA_FONT_UP },
+    { "ui.fontdown",    STR_CMDA_FONTDOWN,  MODK_CTRL | MODK_SHIFT, VK_OEM_MINUS, cmd_app, CMDA_FONT_DOWN },
+    { "ui.fontreset",   STR_CMDA_FONTRESET, MODK_CTRL, '0',                       cmd_app, CMDA_FONT_RESET },
+    { "ui.spacingup",   STR_CMDA_SPACEUP,   0, 0,                                 cmd_app, CMDA_SPACING_UP },
+    { "ui.spacingdown", STR_CMDA_SPACEDOWN, 0, 0,                                 cmd_app, CMDA_SPACING_DOWN },
     // Navigation (nouveaux defauts, parite Explorateur : Alt+fleches).
     { "nav.back",     STR_CMDA_BACK,     MODK_ALT, VK_LEFT,              cmd_app, CMDA_NAV_BACK },
     { "nav.forward",  STR_CMDA_FORWARD,  MODK_ALT, VK_RIGHT,             cmd_app, CMDA_NAV_FORWARD },
@@ -169,13 +206,22 @@ int command_dispatch_in_field(int mods, int vk) {
 }
 int command_count(void) { return N_COMMANDS; }
 
+const char *command_id_for_app(int cmda) {
+    for (int i = 0; i < N_COMMANDS; i++)
+        if (g_commands[i].run == cmd_app && g_commands[i].arg == cmda) return g_commands[i].id;
+    return NULL;
+}
+
 // --- Raccourcis d'usine (pour "retablir") : copies AVANT que le JSON ne surcharge la table.
-static int s_def_mods[64], s_def_vk[64];
+#define DEF_MAX 128
+static int s_def_mods[DEF_MAX], s_def_vk[DEF_MAX];
 static int s_def_snapped = 0;
+// Une commande au-dela de DEF_MAX n'aurait plus de defaut a retablir : la compilation le refuse.
+typedef char def_max_check[(sizeof(g_commands) / sizeof(g_commands[0]) <= DEF_MAX) ? 1 : -1];
 
 void command_snapshot_defaults(void) {
     if (s_def_snapped) return;
-    for (int i = 0; i < N_COMMANDS && i < 64; i++) {
+    for (int i = 0; i < N_COMMANDS && i < DEF_MAX; i++) {
         s_def_mods[i] = g_commands[i].mods;
         s_def_vk[i]   = g_commands[i].vk;
     }
@@ -183,9 +229,27 @@ void command_snapshot_defaults(void) {
 }
 
 void command_default(int i, int *mods, int *vk) {
-    if (!s_def_snapped || i < 0 || i >= N_COMMANDS || i >= 64) { *mods = 0; *vk = 0; return; }
+    if (!s_def_snapped || i < 0 || i >= N_COMMANDS || i >= DEF_MAX) { *mods = 0; *vk = 0; return; }
     *mods = s_def_mods[i];
     *vk   = s_def_vk[i];
+}
+
+int command_is_default(int i) {
+    int m, v;
+    command_default(i, &m, &v);
+    return s_def_snapped && i >= 0 && i < N_COMMANDS && g_commands[i].mods == m && g_commands[i].vk == v;
+}
+
+// Anciens defauts d'usine. Une ligne par defaut CHANGE ; elle peut rester pour toujours, elle ne
+// coute qu'une comparaison au chargement.
+static const struct { const char *id; int mods, vk; } g_legacy[] = {
+    { "ui.theme", MODK_CTRL, 'T' },   // avant que Ctrl+T n'ouvre un onglet
+};
+int command_legacy_default(const char *id, int mods, int vk) {
+    if (!id) return 0;
+    for (int i = 0; i < (int)(sizeof(g_legacy) / sizeof(g_legacy[0])); i++)
+        if (strcmp(g_legacy[i].id, id) == 0 && g_legacy[i].mods == mods && g_legacy[i].vk == vk) return 1;
+    return 0;
 }
 
 int command_conflicts(int i) {
@@ -228,7 +292,28 @@ void command_combo(int mods, int vk, char *out, int cap) {
     else if (vk == VK_RIGHT)  snprintf(out + n, (size_t)(cap - n), "%s", tr(STR_KEY_RIGHT));
     else if (vk == VK_OEM_COMMA)  snprintf(out + n, (size_t)(cap - n), ",");
     else if (vk == VK_OEM_PERIOD) snprintf(out + n, (size_t)(cap - n), ".");
-    else snprintf(out + n, (size_t)(cap - n), "?");
+    else if (vk == VK_PRIOR)  snprintf(out + n, (size_t)(cap - n), "%s", tr(STR_KEY_PGUP));
+    else if (vk == VK_NEXT)   snprintf(out + n, (size_t)(cap - n), "%s", tr(STR_KEY_PGDN));
+    else if (vk == VK_HOME)   snprintf(out + n, (size_t)(cap - n), "%s", tr(STR_KEY_HOME));
+    else if (vk == VK_END)    snprintf(out + n, (size_t)(cap - n), "%s", tr(STR_KEY_END));
+    else if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) snprintf(out + n, (size_t)(cap - n), "Num %d", vk - VK_NUMPAD0);
+    else if (vk == VK_ADD)      snprintf(out + n, (size_t)(cap - n), "Num +");
+    else if (vk == VK_SUBTRACT) snprintf(out + n, (size_t)(cap - n), "Num -");
+    else {
+        // Touches de ponctuation (VK_OEM_*) : leur caractere depend de la disposition -- celle
+        // du '=' en AZERTY s'appelle VK_OEM_PLUS. On affiche ce que porte la touche CHEZ
+        // l'utilisateur, la seule chose qu'il puisse chercher sur son clavier.
+        UINT ch = MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) & 0x7FFFFFFFu;   // bit 31 = touche morte
+        if (ch > 32) {
+            wchar_t w[2] = { (wchar_t)ch, 0 };
+            char u[8];
+            if (WideCharToMultiByte(CP_UTF8, 0, w, -1, u, sizeof(u), NULL, NULL) > 0) {
+                snprintf(out + n, (size_t)(cap - n), "%s", u);
+                return;
+            }
+        }
+        snprintf(out + n, (size_t)(cap - n), "?");
+    }
 }
 
 // Raccourci d'une commande par son ID stable, suivi de ses alternatives historiques, separes par

@@ -20,6 +20,10 @@
 #include "files.h"      // files_path_hint : ce qui distingue deux onglets homonymes
 #include "arena.h"
 #include "mtp.h"        // un telephone porte son nom, pas son adresse ::mtp:
+#include "commands.h"   // CMDA_TAB_* (tabs_run_pending)
+
+static void tab_closed_push(int idx);   // historique des fermetures (bas du fichier)
+static int  s_closed_mute = 0;          // 1 = l'onglet ne se ferme pas, il part ailleurs
 
 // Libelle d'un onglet = dernier segment du chemin ("C:\Projets" -> "Projets", "C:\" -> "C:").
 void tab_label(const char *dir, char *out, int cap) {
@@ -295,7 +299,7 @@ void leaf_close(PaneNode *leaf) {
     if (!leaf_alive(leaf) || leaf->kind != NODE_LEAF) return;
     PaneNode *parent = leaf->parent;
     if (!parent) return;                       // racine = seul panneau : on ne ferme pas
-    for (int i = 0; i < leaf->ntabs; i++) tab_free(leaf->tabs[i]);
+    for (int i = 0; i < leaf->ntabs; i++) { tab_closed_push(leaf->tabs[i]); tab_free(leaf->tabs[i]); }
     PaneNode *sib = (parent->a == leaf) ? parent->b : parent->a;
     PaneNode *gp  = parent->parent;
     sib->parent = gp;
@@ -408,6 +412,7 @@ void leaf_close_tab(PaneNode *leaf, int pos) {
         return;
     }
     int idx = leaf->tabs[pos];
+    tab_closed_push(idx);
     tab_free(idx);
     for (int k = pos; k < leaf->ntabs - 1; k++) leaf->tabs[k] = leaf->tabs[k + 1];
     leaf->ntabs--;
@@ -420,4 +425,165 @@ void leaf_close_tab(PaneNode *leaf, int pos) {
 Pane *pane_at(int mx, int my) {
     PaneNode *lf = leaf_at(g_root, mx, my);
     return (lf && lf->ntabs > 0) ? &g_tabs[lf->tabs[lf->active]] : P;
+}
+
+// =============================== Onglets fermes recemment ===============================
+static ClosedTab s_closed[TAB_CLOSED_MAX];   // du plus ancien au plus recent
+static int       s_closed_n = 0;
+
+static void tab_closed_push(int idx) {
+    if (s_closed_mute || idx < 0 || idx >= MAX_TABS || !g_tab_used[idx] || !g_tabs[idx].dir[0]) return;
+    if (s_closed_n == TAB_CLOSED_MAX) {   // pleine : le plus ancien s'en va
+        memmove(&s_closed[0], &s_closed[1], (size_t)(TAB_CLOSED_MAX - 1) * sizeof(ClosedTab));
+        s_closed_n--;
+    }
+    ClosedTab *c = &s_closed[s_closed_n++];
+    snprintf(c->dir,  sizeof(c->dir),  "%s", g_tabs[idx].dir);
+    snprintf(c->name, sizeof(c->name), "%s", g_tabs[idx].tab_name);
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    c->when = ((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+}
+
+int tab_closed_count(void) { return s_closed_n; }
+
+const ClosedTab *tab_closed_at(int k) {
+    return (k >= 0 && k < s_closed_n) ? &s_closed[s_closed_n - 1 - k] : NULL;
+}
+
+void tab_closed_reopen(PaneNode *leaf, int k) {
+    if (!leaf_alive(leaf) || leaf->kind != NODE_LEAF || leaf->ntabs >= MAX_TABS) return;
+    if (k < 0 || k >= s_closed_n) return;
+    int at = s_closed_n - 1 - k;
+    ClosedTab c = s_closed[at];
+    int nt = tab_alloc(c.dir);
+    if (nt < 0) return;   // pool plein : l'entree reste, on pourra reessayer
+    memmove(&s_closed[at], &s_closed[at + 1], (size_t)(s_closed_n - at - 1) * sizeof(ClosedTab));
+    s_closed_n--;
+    if (c.name[0]) tab_set_name(nt, c.name);
+    leaf->tabs[leaf->ntabs++] = nt;
+    leaf->active = leaf->ntabs - 1;
+    focus_leaf_set(leaf);
+}
+
+// =============================== Commandes d'onglet ======================================
+int g_tabcmd_req = 0;
+
+int app_launch_window(const char *dir) {
+    // Un dossier VIRTUEL (Ce PC, collection, telephone) n'a pas d'existence hors de ce processus :
+    // la ligne de commande ne saurait pas le designer.
+    if (!dir || !dir[0] || dir[0] == ':') return 0;
+    wchar_t exe[1024], wdir[1024], cmd[2400];
+    if (!GetModuleFileNameW(NULL, exe, 1024)) return 0;
+    if (MultiByteToWideChar(CP_UTF8, 0, dir, -1, wdir, 1024) <= 0) return 0;
+    // Regle des arguments de Windows : des '\' juste avant un guillemet se DOUBLENT, sans quoi
+    // "C:\" se lirait C:" (le guillemet passerait pour echappe).
+    int n = (int)wcslen(wdir), bs = 0;
+    while (bs < n && wdir[n - 1 - bs] == L'\\') bs++;
+    if (n + bs >= 1024) return 0;
+    for (int i = 0; i < bs; i++) wdir[n + i] = L'\\';
+    wdir[n + bs] = 0;
+    _snwprintf_s(cmd, 2400, _TRUNCATE, L"\"%ls\" --new-window \"%ls\"", exe, wdir);
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
+    memset(&pi, 0, sizeof(pi));
+    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return 0;
+    AllowSetForegroundWindow(pi.dwProcessId);   // la nouvelle fenetre peut passer devant
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 1;
+}
+
+static void tab_move_active(PaneNode *l, int d) {
+    int i = l->active, j = i + d;
+    if (j < 0 || j >= l->ntabs) return;
+    int t = l->tabs[i]; l->tabs[i] = l->tabs[j]; l->tabs[j] = t;
+    l->active = j;
+}
+
+void tabs_run_pending(void) {
+    int c = g_tabcmd_req;
+    g_tabcmd_req = 0;
+    if (!c) return;
+    PaneNode *l = g_focus_leaf;
+    if (!leaf_alive(l) || l->kind != NODE_LEAF || l->ntabs <= 0) return;
+    switch (c) {
+        case CMDA_TAB_NEW:         leaf_new_tab(l); break;
+        case CMDA_TAB_CLOSE:       leaf_close_tab(l, l->active); break;
+        case CMDA_TAB_REOPEN:      tab_closed_reopen(l, 0); break;
+        case CMDA_TAB_MOVE_LEFT:   tab_move_active(l, -1); break;
+        case CMDA_TAB_MOVE_RIGHT:  tab_move_active(l, +1); break;
+        // De la fin vers le debut : fermer a droite de l'actif ne le deplace pas, fermer a
+        // gauche le fait reculer -- `l->active` est donc relu a chaque tour.
+        case CMDA_TAB_CLOSEOTHERS:
+            for (int k = l->ntabs - 1; k >= 0; k--) if (k != l->active) leaf_close_tab(l, k);
+            break;
+        case CMDA_TAB_CLOSEALL: {
+            // Tout fermer ne vide pas le panneau (il disparaitrait, ou l'application avec lui) :
+            // il repart d'un seul onglet neuf, ouvert la ou s'ouvre un nouvel onglet. Les
+            // anciens restent dans l'historique, a rouvrir un par un.
+            char start[1024];
+            newtab_start_dir(g_tabs[l->tabs[l->active]].dir, start, (int)sizeof(start));
+            for (int k = l->ntabs - 1; k >= 1; k--) leaf_close_tab(l, k);
+            int last = l->tabs[0];
+            tab_closed_push(last);
+            tab_free(last);                // libere une place du pool : tab_alloc ne peut echouer
+            int nt = tab_alloc(start);
+            l->tabs[0] = nt >= 0 ? nt : last;
+            l->ntabs = 1;
+            l->active = 0;
+            focus_leaf_set(l);
+            break;
+        }
+        case CMDA_TAB_NEWWINDOW: {
+            // L'onglet DEMENAGE : il quitte cette fenetre une fois l'autre lancee. Pas dans
+            // l'historique, il n'est pas ferme. Le dernier onglet du dernier panneau reste (le
+            // fermer fermerait l'application).
+            int t = l->tabs[l->active];
+            if (!app_launch_window(g_tabs[t].dir)) break;
+            if (l->ntabs > 1 || l->parent) {
+                s_closed_mute = 1;
+                leaf_close_tab(l, l->active);
+                s_closed_mute = 0;
+            }
+            break;
+        }
+        default:
+            if (c >= CMDA_TAB_SELECT1 && c <= CMDA_TAB_SELECT8 && c - CMDA_TAB_SELECT1 < l->ntabs)
+                leaf_activate_tab(l, c - CMDA_TAB_SELECT1);
+            break;
+    }
+}
+// =============================== Panneaux au clavier =====================================
+// Nombre de panneaux mis BOUT A BOUT dans la direction `d` : cote a cote ils s'additionnent,
+// empiles dans l'autre sens c'est le plus nombreux des deux qui compte.
+static int pane_span(const PaneNode *n, SplitDir d) {
+    if (!n || n->kind != NODE_SPLIT) return 1;
+    int a = pane_span(n->a, d), b = pane_span(n->b, d);
+    return n->dir == d ? a + b : (a > b ? a : b);
+}
+
+static void panes_equalize_node(PaneNode *n) {
+    if (!n || n->kind != NODE_SPLIT) return;
+    int a = pane_span(n->a, n->dir), b = pane_span(n->b, n->dir);
+    n->ratio = (float)a / (float)(a + b);   // trois colonnes : 1/3 puis 1/2, chacune un tiers
+    panes_equalize_node(n->a);
+    panes_equalize_node(n->b);
+}
+
+void panes_equalize(void) { panes_equalize_node(g_root); }
+
+int panes_move_divider(int dx, int dy) {
+    SplitDir want = dx ? SPLIT_V : SPLIT_H;
+    float step = 0.05f * (float)(dx ? dx : dy);
+    for (PaneNode *n = g_focus_leaf ? g_focus_leaf->parent : NULL; n; n = n->parent) {
+        if (n->kind != NODE_SPLIT || n->dir != want) continue;
+        float r = n->ratio + step;
+        if (r < 0.1f) r = 0.1f;   // memes bornes que le glisser du separateur
+        if (r > 0.9f) r = 0.9f;
+        n->ratio = r;
+        return 1;
+    }
+    return 0;
 }

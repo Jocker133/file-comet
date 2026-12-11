@@ -180,7 +180,6 @@ static const OptRow g_optrows[] = {
     { OPT_GIT_STATUS, STR_OPTL_GIT_STATUS, STR_OPTD_GIT_STATUS, STR_OPTK_GIT_STATUS, 0, 1, 0, 0, 0 },
 
     // --- Récents ---
-    { OPT_SORT_RECENTS, STR_OPTL_SORT_RECENTS, STR_OPTD_SORT_RECENTS, STR_OPTK_SORT_RECENTS, 0, 0, 0, 0, 0 },
     { OPT_SBT_FOLLOW, STR_OPTL_SBT_FOLLOW, STR_OPTD_SBT_FOLLOW, STR_OPTK_SBT_FOLLOW, 0, 1, 0, 0, 0 },
 
     // --- Taille des dossiers ---
@@ -510,8 +509,7 @@ static void opt_activate_id(int id, int dir) {
         case OPT_SYSTEM_FILES: {
             if (id == OPT_HIDDEN_FILES) g_show_hidden = !g_show_hidden;
             else                        g_show_system = !g_show_system;
-            for (int t = 0; t < MAX_TABS; t++)
-                if (g_tab_used[t] && !g_tabs[t].search_mode) tfilter_rebuild(&g_tabs[t]);
+            visibility_refilter_all();
             settings_mark_dirty();
             break;
         }
@@ -633,6 +631,18 @@ void opt_capture_defaults(void) {
     for (int i = 0; i < OPT_N; i++) {
         int v = 0;
         g_opt_def[i] = opt_value(&g_optrows[i], &v) ? v : 0;
+    }
+}
+
+// Taille du texte / espacement depuis une COMMANDE (clavier, palette) : le meme pas que les
+// fleches du popup, bornes et effets de bord compris. dir = 0 : retour a la valeur d'usine.
+void options_nudge(int which, int dir) {
+    int id = which == OPTNUDGE_FONT ? OPT_FONTSIZE : OPT_SPACING;
+    for (int i = 0; i < OPT_N; i++) {
+        if (g_optrows[i].id != id) continue;
+        if (dir == 0) opt_set_value(&g_optrows[i], g_opt_def[i]);
+        else          opt_activate_id(id, dir);
+        return;
     }
 }
 

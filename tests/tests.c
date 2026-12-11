@@ -1875,6 +1875,16 @@ static void test_fileops_new_name(void) {
 
 static void test_fileops_copy_name(void) {
     char b[128];
+    Lang saved = i18n_get_lang();
+    // Le suffixe suit la langue, comme celui de l'Explorateur.
+    i18n_set_lang(LANG_EN);
+    fileops_copy_name(b, sizeof(b), "a.txt", 1);            CHECK_STR(b, "a - Copy.txt");
+    fileops_copy_name(b, sizeof(b), "a - Copy.txt", 2);     CHECK_STR(b, "a - Copy (2).txt");
+    fileops_shortcut_name(b, sizeof(b), "a.txt", 1);        CHECK_STR(b, "a.txt - Shortcut.lnk");
+    fileops_shortcut_name(b, sizeof(b), "a.txt", 3);        CHECK_STR(b, "a.txt - Shortcut (3).lnk");
+    fileops_shortcut_name(b, sizeof(b), "C:", 1);           CHECK_STR(b, "C - Shortcut.lnk");   // racine : pas de ':'
+    i18n_set_lang(LANG_FR);
+    fileops_shortcut_name(b, sizeof(b), "dossier", 1);      CHECK_STR(b, "dossier - Raccourci.lnk");
     // Premier niveau de copie.
     fileops_copy_name(b, sizeof(b), "a.txt", 1);            CHECK_STR(b, "a - Copie.txt");
     fileops_copy_name(b, sizeof(b), "a.txt", 2);            CHECK_STR(b, "a - Copie (2).txt");
@@ -1886,6 +1896,7 @@ static void test_fileops_copy_name(void) {
     fileops_copy_name(b, sizeof(b), "dossier", 1);          CHECK_STR(b, "dossier - Copie");
     // Un index qui n'est PAS une copie est conserve dans la base.
     fileops_copy_name(b, sizeof(b), "report (2).txt", 1);   CHECK_STR(b, "report (2) - Copie.txt");
+    i18n_set_lang(saved);
 }
 
 // --- i18n ---

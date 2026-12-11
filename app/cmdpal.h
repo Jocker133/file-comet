@@ -13,12 +13,15 @@ enum {
     CA_VIEW_XL = 1, CA_VIEW_L, CA_VIEW_M, CA_VIEW_COL, CA_VIEW_LIST, CA_VIEW_DET, CA_TREE, CA_SIDEBAR,
     CA_SORT_NAME, CA_SORT_TYPE, CA_SORT_DATE, CA_SORT_SIZE, CA_SORT_REV, CA_DIRORDER,
     CA_COPY, CA_CUT, CA_PASTE, CA_DELETE, CA_NEWDIR, CA_REFRESH, CA_SELECTALL, CA_RENAME, CA_BOOKMARK,
-    CA_INSPECTOR, CA_UNDO, CA_REDO, CA_SPLITV, CA_SPLITH, CA_CLOSEPANEL, CA_SAVELAYOUT, CA_NEWTAB, CA_CLOSETAB,
+    CA_INSPECTOR, CA_UNDO, CA_REDO, CA_SPLITV, CA_SPLITH, CA_CLOSEPANEL, CA_NEWTAB, CA_CLOSETAB,
     CA_BACK, CA_FORWARD, CA_UP, CA_GOTO, CA_THEME, CA_COPYTEXT, CA_TIMELINE, CA_TREEMAP,
     CA_COPYOTHER, CA_MOVEOTHER, CA_QUICKLOOK, CA_SAFERENAME, CA_COMPARE,
     CA_MEDIA_PLAY, CA_MEDIA_BACK, CA_MEDIA_FORWARD, CA_MEDIA_VOLUP, CA_MEDIA_VOLDOWN, CA_MEDIA_MUTE,
     CA_VIEW_MILLER, CA_SUBFOLDERS, CA_GREP, CA_WEBUI
 };
+// Action de palette qui RELAIE une commande d'application (CMDA_*) : pas de CA_* ni de case a
+// ajouter, l'id stable et le raccourci viennent de la table des commandes.
+#define CA_APP(cmda) (1000 + (cmda))
 
 // Categorie SOURIS de la palette. g_mpick >= 0 : on CHOISIT la commande du geste g_mousebinds[g_mpick]
 // -- la palette se reutilise comme liste, un clic attribue au lieu d'executer. g_mcap : la ligne
