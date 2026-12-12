@@ -181,7 +181,20 @@ static int menu_viewport(int h) {
 }
 
 // Ajuste la LARGEUR du menu au libelle le plus long (jamais coupe), bornee a la fenetre.
+// Place reservee a droite par la CASE A COCHER, sur les lignes qui n'en ont pas : des qu'une
+// ligne porte a la fois une case et un raccourci, tous les raccourcis s'arretent au meme bord
+// (sinon ceux des lignes cochables finissaient plus a gauche que les autres). 0 si le menu ne
+// melange pas les deux : un menu de raccourcis sans case garde ses raccourcis colles au bord.
+static float menu_check_col(void) {
+    for (int i = 0; i < g_menu_count; i++) {
+        const MenuItem *mi = &g_menu_items[i];
+        if (mi->check && mi->shortcut && mi->shortcut[0]) return 19.0f * g_dpi_scale;   // case 15 + ecart 4
+    }
+    return 0.0f;
+}
+
 static void menu_compute_width(int w) {
+    float ccol = menu_check_col();
     float mw = 140.0f * g_dpi_scale;
     // Palette de commandes : largeur mini genereuse, calee sur l'allure aeree (~330 px).
     if (g_menu_searchable) mw = 360.0f * g_dpi_scale;
@@ -206,6 +219,7 @@ static void menu_compute_width(int w) {
             }
             // Le libelle a deja MENU_RIGHT_PAD ; on complete jusqu'a l'ecart minimal voulu.
             need += sw + MENU_SC_PAD + (MENU_SC_MINGAP - MENU_RIGHT_PAD);
+            need += ccol;   // colonne des cases, que la ligne en porte une ou non
         }
         if (need > mw) mw = need;
     }
@@ -340,6 +354,7 @@ int draw_context_menu(const Theme *th, int w, int h) {
     float clx = mx, cly = my + sh, clw = mwc, clh = vh - sh;
     float row_w = mw;
     float th_off = (MENU_ITEM_H - g_menu_font.line_height) * 0.5f;
+    float ccol = menu_check_col();
 
     // Barre de defilement (style CARTE) dans la bande de droite : bornes, glisser, clic sur la
     // piste -- avant les items. Une ligne courante deplacee au clavier est ramenee en vue.
@@ -431,6 +446,8 @@ int draw_context_menu(const Theme *th, int w, int h) {
                 cnt += push_checkbox(&g_menu_font, cxb, cyb, cs, mi->check >= 2, th, clx, cly, clw, clh);
             }
             right -= cs + 4.0f * ds;
+        } else if (!mi->radio && !mi->submenu) {
+            right -= ccol;   // pas de case : on garde sa place, les raccourcis restent alignes
         }
         if (mi->radio) {
             // PASTILLE radio : cercle a droite. Pleine = choix actif ; sur le TRI
@@ -1885,9 +1902,9 @@ void menu_open_for_path(Pane *pane, float mx, float my, int w, int h) {
     it->sep_after = 1;
 
     it = &g_menu_items[n++];
-    *it = (MenuItem){ tr(STR_PATH_SPLITRIGHT), ACT_PATH_SPLIT_RIGHT, ICON_CHEVRON_RIGHT, k_sr };
+    *it = (MenuItem){ tr(STR_PATH_SPLITRIGHT), ACT_PATH_SPLIT_RIGHT, ICON_M_SPLIT_R, k_sr };
     it = &g_menu_items[n++];
-    *it = (MenuItem){ tr(STR_PATH_SPLITBOTTOM), ACT_PATH_SPLIT_BOTTOM, ICON_CHEVRON_DOWN, k_sb };
+    *it = (MenuItem){ tr(STR_PATH_SPLITBOTTOM), ACT_PATH_SPLIT_BOTTOM, ICON_M_SPLIT_B, k_sb };
     it->sep_after = 1;
 
     it = &g_menu_items[n++];
@@ -1897,11 +1914,11 @@ void menu_open_for_path(Pane *pane, float mx, float my, int w, int h) {
     it->sep_after = 1;
 
     it = &g_menu_items[n++];
-    *it = (MenuItem){ tr(STR_HAM_OPTIONS), ACT_PATH_OPTIONS, ICON_M_PROPS, k_opt };
+    *it = (MenuItem){ tr(STR_HAM_OPTIONS), ACT_PATH_OPTIONS, ICON_M_SETTINGS, k_opt };
     it = &g_menu_items[n++];
     *it = (MenuItem){ tr(STR_PATH_EXPLORER), ACT_PATH_EXPLORER, ICON_M_OPEN };
     it = &g_menu_items[n++];
-    *it = (MenuItem){ tr(STR_PATH_CONSOLE), ACT_PATH_CONSOLE, ICON_M_NEWFILE };
+    *it = (MenuItem){ tr(STR_PATH_CONSOLE), ACT_PATH_CONSOLE, ICON_M_CONSOLE };
     it->sep_after = 1;
 
     // Bascules d'AFFICHAGE : memes globaux que le popup Options, et desormais les MEMES libelles
