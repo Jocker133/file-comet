@@ -435,13 +435,20 @@ int draw_context_menu(const Theme *th, int w, int h) {
             float cs = 15.0f * ds, cxb = right - cs, cyb = top + (MENU_ITEM_H - cs) * 0.5f;
             if (inv) {
                 // Ligne SURVOLEE : son fond est deja l'accent, une case pleine accent y
-                // disparaitrait. Contour BLANC au trait (l'interieur laisse voir le bleu) +
-                // coche blanche -- la case reste lisible, cochee comme decochee.
-                cnt += push_ring4(&g_frame_arena, cxb, cyb, cs, cs, 1.0f, 1.0f, 1.0f, 0.95f,
-                                  4.0f * ds, 4.0f * ds, 4.0f * ds, 4.0f * ds, 1.0f, clx, cly, clw, clh);
-                if (mi->check >= 2)
+                // disparaitrait. On INVERSE les couleurs sans changer la forme (comme la pastille
+                // radio) : cochee = case PLEINE blanche + coche accent, decochee = contour blanc.
+                // Meme allure que push_checkbox au repos -- la case ne doit pas changer de forme
+                // au survol. (Le contour garde 4*ds : un anneau a rayon 5 paraissait presque rond,
+                // l'arrondi de push_ring4 ne se lit pas comme celui de push_rect.)
+                if (mi->check >= 2) {
+                    cnt += push_rect(&g_frame_arena, cxb, cyb, cs, cs, 1.0f, 1.0f, 1.0f, 1.0f, 5.0f,
+                                     clx, cly, clw, clh);
                     cnt += font_emit_icon(&g_frame_arena, &g_menu_font, ICON_CHECK, cxb, cyb, cs, cs,
-                                          1.0f, 1.0f, 1.0f, 1.0f, clx, cly, clw, clh);
+                                          COL(th->accent), clx, cly, clw, clh);
+                } else {
+                    cnt += push_ring4(&g_frame_arena, cxb, cyb, cs, cs, 1.0f, 1.0f, 1.0f, 0.95f,
+                                      4.0f * ds, 4.0f * ds, 4.0f * ds, 4.0f * ds, 1.0f, clx, cly, clw, clh);
+                }
             } else {
                 cnt += push_checkbox(&g_menu_font, cxb, cyb, cs, mi->check >= 2, th, clx, cly, clw, clh);
             }
@@ -1891,16 +1898,9 @@ void menu_open_for_path(Pane *pane, float mx, float my, int w, int h) {
     command_shortcut_id("ui.options", k_opt, sizeof(k_opt));
     command_shortcut_id("view.hidden", k_hid, sizeof(k_hid));
 
-    it = &g_menu_items[n++];
-    *it = (MenuItem){ tr(STR_PATH_SUBFOLDERS), ACT_PATH_SUBFOLDERS, ICON_M_SEARCH, k_sub };
-    it->check = pane->search_mode ? 2 : 1;
-    it = &g_menu_items[n++];
-    *it = (MenuItem){ tr(STR_PATH_INSPECTOR), ACT_PATH_INSPECTOR, ICON_M_PROPS, k_insp };
-    it->check = inspector_is_open() ? 2 : 1;
-    it = &g_menu_items[n++];
-    *it = (MenuItem){ tr(STR_CMDA_SELINVERT), ACT_PATH_SELINVERT, 0, k_inv };   // pas d'icone : une coche se lirait comme un etat
-    it->sep_after = 1;
-
+    // Ordre : les ACTIONS d'abord (panneaux, onglets, dossier), les BASCULES ensuite -- toutes
+    // ensemble en bas, ou la colonne de cases a cocher se lit d'un coup d'oeil. Sous-dossiers et
+    // Inspecteur (modes du panneau, avec icone) restent separes des filtres d'affichage.
     it = &g_menu_items[n++];
     *it = (MenuItem){ tr(STR_PATH_SPLITRIGHT), ACT_PATH_SPLIT_RIGHT, ICON_M_SPLIT_R, k_sr };
     it = &g_menu_items[n++];
@@ -1914,11 +1914,21 @@ void menu_open_for_path(Pane *pane, float mx, float my, int w, int h) {
     it->sep_after = 1;
 
     it = &g_menu_items[n++];
-    *it = (MenuItem){ tr(STR_HAM_OPTIONS), ACT_PATH_OPTIONS, ICON_M_SETTINGS, k_opt };
+    *it = (MenuItem){ tr(STR_CMDA_SELINVERT), ACT_PATH_SELINVERT, ICON_M_SELECT, k_inv };
     it = &g_menu_items[n++];
     *it = (MenuItem){ tr(STR_PATH_EXPLORER), ACT_PATH_EXPLORER, ICON_M_OPEN };
     it = &g_menu_items[n++];
     *it = (MenuItem){ tr(STR_PATH_CONSOLE), ACT_PATH_CONSOLE, ICON_M_CONSOLE };
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ tr(STR_HAM_OPTIONS), ACT_PATH_OPTIONS, ICON_M_SETTINGS, k_opt };
+    it->sep_after = 1;
+
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ tr(STR_PATH_SUBFOLDERS), ACT_PATH_SUBFOLDERS, ICON_M_SEARCH, k_sub };
+    it->check = pane->search_mode ? 2 : 1;
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ tr(STR_PATH_INSPECTOR), ACT_PATH_INSPECTOR, ICON_M_PROPS, k_insp };
+    it->check = inspector_is_open() ? 2 : 1;
     it->sep_after = 1;
 
     // Bascules d'AFFICHAGE : memes globaux que le popup Options, et desormais les MEMES libelles

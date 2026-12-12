@@ -128,6 +128,7 @@ enum { ACT_OPEN = 0, ACT_COPY, ACT_CUT, ACT_PASTE, ACT_DELETE, ACT_RENAME,
 #define ICON_M_EXTRACT  0xE896   // fleche vers le bas (extraire une archive)
 #define ICON_M_SETTINGS 0xE713   // engrenage (Options) -- le meme que dans la palette et le menu principal
 #define ICON_M_CONSOLE  0xE756   // invite de commandes (ouvrir une console)
+#define ICON_M_SELECT   0xE8B3   // cadre en pointilles (inverser la selection) -- pas une coche, lue comme un etat
 #define ICON_M_SPLIT_R  0xE90D   // cadre au panneau droit marque (scinder a droite)
 #define ICON_M_SPLIT_B  0xE90E   // cadre au panneau bas marque (scinder en bas)
 // ICON_CHEVRON_RIGHT / ICON_CHEVRON_DOWN -> deplaces dans glyphs.h (partages avec l'inspector).
