@@ -12,6 +12,8 @@
 // coherent avec le pipeline UTF-8 de l'app.
 static const char *g_strings[LANG_COUNT][STR_COUNT] = {
     [LANG_EN] = {
+        [STR_CMDA_SELINVERT] = "Invert Selection",
+        [STR_CMDD_SELINVERT] = "Selects the unselected items and deselects the others",
         [STR_CMDA_TABREOPEN] = "Reopen Closed Tab",
         [STR_CMDA_TABCLOSEALL] = "Close All Tabs",
         [STR_CMDA_TABMOVEL] = "Move Tab Left",
@@ -922,6 +924,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,text,limit,cap,mb,large,big",
     },
     [LANG_FR] = {
+        [STR_CMDA_SELINVERT] = "Inverser la sélection",
+        [STR_CMDD_SELINVERT] = "Sélectionne ce qui ne l'était pas et désélectionne le reste",
         [STR_CMDA_TABREOPEN] = "Rouvrir l'onglet fermé",
         [STR_CMDA_TABCLOSEALL] = "Fermer tous les onglets",
         [STR_CMDA_TABMOVEL] = "Déplacer l'onglet à gauche",
@@ -1832,6 +1836,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,texte,contenu,limite,plafond,mo,gros",
     },
     [LANG_DE] = {
+        [STR_CMDA_SELINVERT] = "Auswahl umkehren",
+        [STR_CMDD_SELINVERT] = "Wählt die nicht ausgewählten Elemente aus und hebt die Auswahl der übrigen auf",
         [STR_CMDA_TABREOPEN] = "Geschlossenen Tab wieder öffnen",
         [STR_CMDA_TABCLOSEALL] = "Alle Tabs schließen",
         [STR_CMDA_TABMOVEL] = "Tab nach links verschieben",
@@ -2741,6 +2747,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,text,limit,grenze,mb,groß",
     },
     [LANG_IT] = {
+        [STR_CMDA_SELINVERT] = "Inverti selezione",
+        [STR_CMDD_SELINVERT] = "Seleziona gli elementi non selezionati e deseleziona gli altri",
         [STR_CMDA_TABREOPEN] = "Riapri scheda chiusa",
         [STR_CMDA_TABCLOSEALL] = "Chiudi tutte le schede",
         [STR_CMDA_TABMOVEL] = "Sposta scheda a sinistra",
@@ -3650,6 +3658,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,testo,limite,mb,grandi",
     },
     [LANG_ES] = {
+        [STR_CMDA_SELINVERT] = "Invertir selección",
+        [STR_CMDD_SELINVERT] = "Selecciona los elementos no seleccionados y deselecciona los demás",
         [STR_CMDA_TABREOPEN] = "Reabrir pestaña cerrada",
         [STR_CMDA_TABCLOSEALL] = "Cerrar todas las pestañas",
         [STR_CMDA_TABMOVEL] = "Mover pestaña a la izquierda",
@@ -4559,6 +4569,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,texto,límite,mb,grandes",
     },
     [LANG_PT] = {
+        [STR_CMDA_SELINVERT] = "Inverter seleção",
+        [STR_CMDD_SELINVERT] = "Seleciona os itens não selecionados e desmarca os restantes",
         [STR_CMDA_TABREOPEN] = "Reabrir separador fechado",
         [STR_CMDA_TABCLOSEALL] = "Fechar todos os separadores",
         [STR_CMDA_TABMOVEL] = "Mover separador para a esquerda",
@@ -5468,6 +5480,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,texto,limite,mb,grandes",
     },
     [LANG_NL] = {
+        [STR_CMDA_SELINVERT] = "Selectie omkeren",
+        [STR_CMDD_SELINVERT] = "Selecteert de niet-geselecteerde items en deselecteert de rest",
         [STR_CMDA_TABREOPEN] = "Gesloten tabblad heropenen",
         [STR_CMDA_TABCLOSEALL] = "Alle tabbladen sluiten",
         [STR_CMDA_TABMOVEL] = "Tabblad naar links",
@@ -6377,6 +6391,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,tekst,limiet,mb,groot",
     },
     [LANG_PL] = {
+        [STR_CMDA_SELINVERT] = "Odwróć zaznaczenie",
+        [STR_CMDD_SELINVERT] = "Zaznacza niezaznaczone elementy i odznacza pozostałe",
         [STR_CMDA_TABREOPEN] = "Przywróć zamkniętą kartę",
         [STR_CMDA_TABCLOSEALL] = "Zamknij wszystkie karty",
         [STR_CMDA_TABMOVEL] = "Przesuń kartę w lewo",
@@ -7286,6 +7302,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,tekst,limit,mb,duże",
     },
     [LANG_RU] = {
+        [STR_CMDA_SELINVERT] = "Обратить выделение",
+        [STR_CMDD_SELINVERT] = "Выделяет невыделенные элементы и снимает выделение с остальных",
         [STR_CMDA_TABREOPEN] = "Открыть закрытую вкладку",
         [STR_CMDA_TABCLOSEALL] = "Закрыть все вкладки",
         [STR_CMDA_TABMOVEL] = "Переместить вкладку влево",
@@ -8195,6 +8213,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,текст,лимит,мб,большие",
     },
     [LANG_UK] = {
+        [STR_CMDA_SELINVERT] = "Інвертувати виділення",
+        [STR_CMDD_SELINVERT] = "Виділяє невиділені елементи та знімає виділення з решти",
         [STR_CMDA_TABREOPEN] = "Відкрити закриту вкладку",
         [STR_CMDA_TABCLOSEALL] = "Закрити всі вкладки",
         [STR_CMDA_TABMOVEL] = "Перемістити вкладку ліворуч",
@@ -9104,6 +9124,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,текст,ліміт,мб,великі",
     },
     [LANG_ZH] = {
+        [STR_CMDA_SELINVERT] = "反向选择",
+        [STR_CMDD_SELINVERT] = "选中未选中的项目，并取消选中其余项目",
         [STR_CMDA_TABREOPEN] = "重新打开关闭的标签页",
         [STR_CMDA_TABCLOSEALL] = "关闭所有标签页",
         [STR_CMDA_TABMOVEL] = "标签页左移",
@@ -10013,6 +10035,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,文本,限制,mb,大文件",
     },
     [LANG_JA] = {
+        [STR_CMDA_SELINVERT] = "選択の切り替え",
+        [STR_CMDD_SELINVERT] = "選択されていない項目を選択し、それ以外の選択を解除します",
         [STR_CMDA_TABREOPEN] = "閉じたタブを再度開く",
         [STR_CMDA_TABCLOSEALL] = "すべてのタブを閉じる",
         [STR_CMDA_TABMOVEL] = "タブを左へ移動",
@@ -10922,6 +10946,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,テキスト,上限,mb,大きい",
     },
     [LANG_KO] = {
+        [STR_CMDA_SELINVERT] = "선택 영역 반전",
+        [STR_CMDD_SELINVERT] = "선택되지 않은 항목을 선택하고 나머지는 선택 해제합니다",
         [STR_CMDA_TABREOPEN] = "닫은 탭 다시 열기",
         [STR_CMDA_TABCLOSEALL] = "모든 탭 닫기",
         [STR_CMDA_TABMOVEL] = "탭을 왼쪽으로 이동",
@@ -11831,6 +11857,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,텍스트,제한,mb,큰",
     },
     [LANG_TR] = {
+        [STR_CMDA_SELINVERT] = "Seçimi tersine çevir",
+        [STR_CMDD_SELINVERT] = "Seçili olmayan öğeleri seçer, diğerlerinin seçimini kaldırır",
         [STR_CMDA_TABREOPEN] = "Kapatılan sekmeyi yeniden aç",
         [STR_CMDA_TABCLOSEALL] = "Tüm sekmeleri kapat",
         [STR_CMDA_TABMOVEL] = "Sekmeyi sola taşı",
@@ -12740,6 +12768,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,metin,sınır,mb,büyük",
     },
     [LANG_CS] = {
+        [STR_CMDA_SELINVERT] = "Invertovat výběr",
+        [STR_CMDD_SELINVERT] = "Vybere nevybrané položky a zruší výběr ostatních",
         [STR_CMDA_TABREOPEN] = "Znovu otevřít zavřenou kartu",
         [STR_CMDA_TABCLOSEALL] = "Zavřít všechny karty",
         [STR_CMDA_TABMOVEL] = "Přesunout kartu doleva",
@@ -13649,6 +13679,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,text,limit,mb,velké",
     },
     [LANG_SV] = {
+        [STR_CMDA_SELINVERT] = "Invertera markering",
+        [STR_CMDD_SELINVERT] = "Markerar de omarkerade objekten och avmarkerar resten",
         [STR_CMDA_TABREOPEN] = "Öppna stängd flik igen",
         [STR_CMDA_TABCLOSEALL] = "Stäng alla flikar",
         [STR_CMDA_TABMOVEL] = "Flytta fliken åt vänster",
@@ -14558,6 +14590,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,text,gräns,mb,stora",
     },
     [LANG_DA] = {
+        [STR_CMDA_SELINVERT] = "Inverter markering",
+        [STR_CMDD_SELINVERT] = "Markerer de umarkerede elementer og fjerner markeringen af resten",
         [STR_CMDA_TABREOPEN] = "Genåbn lukket fane",
         [STR_CMDA_TABCLOSEALL] = "Luk alle faner",
         [STR_CMDA_TABMOVEL] = "Flyt fane til venstre",
@@ -15467,6 +15501,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,tekst,grænse,mb,store",
     },
     [LANG_NB] = {
+        [STR_CMDA_SELINVERT] = "Inverter merking",
+        [STR_CMDD_SELINVERT] = "Merker elementene som ikke er merket, og fjerner merkingen av resten",
         [STR_CMDA_TABREOPEN] = "Åpne lukket fane igjen",
         [STR_CMDA_TABCLOSEALL] = "Lukk alle faner",
         [STR_CMDA_TABMOVEL] = "Flytt fanen til venstre",
@@ -16376,6 +16412,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,tekst,grense,mb,store",
     },
     [LANG_FI] = {
+        [STR_CMDA_SELINVERT] = "Käänteinen valinta",
+        [STR_CMDD_SELINVERT] = "Valitsee valitsemattomat kohteet ja poistaa muiden valinnan",
         [STR_CMDA_TABREOPEN] = "Avaa suljettu välilehti uudelleen",
         [STR_CMDA_TABCLOSEALL] = "Sulje kaikki välilehdet",
         [STR_CMDA_TABMOVEL] = "Siirrä välilehteä vasemmalle",
@@ -17285,6 +17323,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,teksti,raja,mb,suuret",
     },
     [LANG_HU] = {
+        [STR_CMDA_SELINVERT] = "Kijelölés megfordítása",
+        [STR_CMDD_SELINVERT] = "Kijelöli a nem kijelölt elemeket, a többiről pedig leveszi a kijelölést",
         [STR_CMDA_TABREOPEN] = "Bezárt lap újranyitása",
         [STR_CMDA_TABCLOSEALL] = "Összes lap bezárása",
         [STR_CMDA_TABMOVEL] = "Lap mozgatása balra",
@@ -18194,6 +18234,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,szöveg,korlát,mb,nagy",
     },
     [LANG_RO] = {
+        [STR_CMDA_SELINVERT] = "Inversare selecție",
+        [STR_CMDD_SELINVERT] = "Selectează elementele neselectate și le deselectează pe celelalte",
         [STR_CMDA_TABREOPEN] = "Redeschide fila închisă",
         [STR_CMDA_TABCLOSEALL] = "Închide toate filele",
         [STR_CMDA_TABMOVEL] = "Mută fila la stânga",
@@ -19103,6 +19145,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,text,limită,mb,mari",
     },
     [LANG_EL] = {
+        [STR_CMDA_SELINVERT] = "Αντιστροφή επιλογής",
+        [STR_CMDD_SELINVERT] = "Επιλέγει τα μη επιλεγμένα στοιχεία και αποεπιλέγει τα υπόλοιπα",
         [STR_CMDA_TABREOPEN] = "Επαναφορά κλειστής καρτέλας",
         [STR_CMDA_TABCLOSEALL] = "Κλείσιμο όλων των καρτελών",
         [STR_CMDA_TABMOVEL] = "Μετακίνηση καρτέλας αριστερά",
@@ -20012,6 +20056,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,κείμενο,όριο,mb,μεγάλα",
     },
     [LANG_VI] = {
+        [STR_CMDA_SELINVERT] = "Đảo ngược vùng chọn",
+        [STR_CMDD_SELINVERT] = "Chọn các mục chưa được chọn và bỏ chọn các mục còn lại",
         [STR_CMDA_TABREOPEN] = "Mở lại tab đã đóng",
         [STR_CMDA_TABCLOSEALL] = "Đóng tất cả tab",
         [STR_CMDA_TABMOVEL] = "Chuyển tab sang trái",
@@ -20921,6 +20967,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,văn bản,giới hạn,mb,lớn",
     },
     [LANG_ID] = {
+        [STR_CMDA_SELINVERT] = "Balikkan pilihan",
+        [STR_CMDD_SELINVERT] = "Memilih item yang belum dipilih dan membatalkan pilihan lainnya",
         [STR_CMDA_TABREOPEN] = "Buka kembali tab yang ditutup",
         [STR_CMDA_TABCLOSEALL] = "Tutup semua tab",
         [STR_CMDA_TABMOVEL] = "Pindahkan tab ke kiri",
@@ -21830,6 +21878,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,teks,batas,mb,besar",
     },
     [LANG_TH] = {
+        [STR_CMDA_SELINVERT] = "สลับการเลือก",
+        [STR_CMDD_SELINVERT] = "เลือกรายการที่ยังไม่ได้เลือก และยกเลิกการเลือกรายการอื่น",
         [STR_CMDA_TABREOPEN] = "เปิดแท็บที่ปิดอีกครั้ง",
         [STR_CMDA_TABCLOSEALL] = "ปิดแท็บทั้งหมด",
         [STR_CMDA_TABMOVEL] = "ย้ายแท็บไปทางซ้าย",
@@ -22739,6 +22789,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,ข้อความ,จำกัด,mb,ใหญ่",
     },
     [LANG_HI] = {
+        [STR_CMDA_SELINVERT] = "चयन उलटें",
+        [STR_CMDD_SELINVERT] = "जो आइटम चयनित नहीं हैं उन्हें चुनता है और बाकी का चयन हटाता है",
         [STR_CMDA_TABREOPEN] = "बंद टैब फिर से खोलें",
         [STR_CMDA_TABCLOSEALL] = "सभी टैब बंद करें",
         [STR_CMDA_TABMOVEL] = "टैब बाईं ओर ले जाएँ",
@@ -23648,6 +23700,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,टेक्स्ट,सीमा,mb,बड़ी",
     },
     [LANG_ZH_TW] = {
+        [STR_CMDA_SELINVERT] = "反向選取",
+        [STR_CMDD_SELINVERT] = "選取未選取的項目，並取消選取其餘項目",
         [STR_CMDA_TABREOPEN] = "重新開啟已關閉的索引標籤",
         [STR_CMDA_TABCLOSEALL] = "關閉所有索引標籤",
         [STR_CMDA_TABMOVEL] = "索引標籤左移",
@@ -24557,6 +24611,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,文字,限制,mb,大型",
     },
     [LANG_PT_BR] = {
+        [STR_CMDA_SELINVERT] = "Inverter seleção",
+        [STR_CMDD_SELINVERT] = "Seleciona os itens não selecionados e desmarca os demais",
         [STR_CMDA_TABREOPEN] = "Reabrir guia fechada",
         [STR_CMDA_TABCLOSEALL] = "Fechar todas as guias",
         [STR_CMDA_TABMOVEL] = "Mover guia para a esquerda",
@@ -25466,6 +25522,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,texto,limite,mb,grandes",
     },
     [LANG_AR] = {
+        [STR_CMDA_SELINVERT] = "عكس التحديد",
+        [STR_CMDD_SELINVERT] = "يحدد العناصر غير المحددة ويلغي تحديد البقية",
         [STR_CMDA_TABREOPEN] = "إعادة فتح علامة التبويب المغلقة",
         [STR_CMDA_TABCLOSEALL] = "إغلاق كل علامات التبويب",
         [STR_CMDA_TABMOVEL] = "نقل علامة التبويب إلى اليسار",
@@ -26375,6 +26433,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,نص,حد,mb,كبيرة",
     },
     [LANG_HE] = {
+        [STR_CMDA_SELINVERT] = "הפוך בחירה",
+        [STR_CMDD_SELINVERT] = "בוחר את הפריטים שלא נבחרו ומבטל את בחירת השאר",
         [STR_CMDA_TABREOPEN] = "פתח מחדש כרטיסיה שנסגרה",
         [STR_CMDA_TABCLOSEALL] = "סגור את כל הכרטיסיות",
         [STR_CMDA_TABMOVEL] = "הזז כרטיסיה שמאלה",
@@ -27284,6 +27344,8 @@ static const char *g_strings[LANG_COUNT][STR_COUNT] = {
         [STR_OPTK_GREP_MAXSIZE]          = "grep,טקסט,מגבלה,mb,גדולים",
     },
     [LANG_FA] = {
+        [STR_CMDA_SELINVERT] = "معکوس کردن انتخاب",
+        [STR_CMDD_SELINVERT] = "موارد انتخاب‌نشده را انتخاب می‌کند و انتخاب بقیه را لغو می‌کند",
         [STR_CMDA_TABREOPEN] = "بازکردن دوبارهٔ زبانهٔ بسته‌شده",
         [STR_CMDA_TABCLOSEALL] = "بستن همهٔ زبانه‌ها",
         [STR_CMDA_TABMOVEL] = "انتقال زبانه به چپ",

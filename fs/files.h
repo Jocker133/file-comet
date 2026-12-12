@@ -193,6 +193,7 @@ void files_format_count(unsigned n, char *out, int out_size);
 
 // Formate une date (FILETIME 64 bits) en "AAAA-MM-JJ HH:MM" (heure locale).
 void files_format_time(unsigned long long filetime, char *out, int out_size);
+void files_format_date(unsigned long long filetime, char *out, int out_size);   // date seule
 
 // Concatene un chemin et un nom (gere le backslash). `out` != `dir`.
 void files_path_join(char *out, int out_size, const char *dir, const char *name);

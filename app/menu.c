@@ -1863,7 +1863,9 @@ void menu_open_for_path(Pane *pane, float mx, float my, int w, int h) {
     // alors un remappage), formates a la volee sinon -- dans les deux cas les noms de touches
     // sont traduits, "Ctrl" devenant "Strg" en allemand.
     static char k_sub[40], k_insp[40], k_sr[40], k_sb[40], k_nt[40], k_ct[40], k_opt[40], k_hid[40];
+    static char k_inv[40];
     command_shortcut_id("search.subfolders", k_sub, sizeof(k_sub));
+    command_shortcut_id("sel.invert", k_inv, sizeof(k_inv));
     command_combo(0, VK_SPACE, k_insp, sizeof(k_insp));
     command_shortcut_id("panel.splitv", k_sr, sizeof(k_sr));
     command_shortcut_id("panel.splith", k_sb, sizeof(k_sb));
@@ -1878,6 +1880,8 @@ void menu_open_for_path(Pane *pane, float mx, float my, int w, int h) {
     it = &g_menu_items[n++];
     *it = (MenuItem){ tr(STR_PATH_INSPECTOR), ACT_PATH_INSPECTOR, ICON_M_PROPS, k_insp };
     it->check = inspector_is_open() ? 2 : 1;
+    it = &g_menu_items[n++];
+    *it = (MenuItem){ tr(STR_CMDA_SELINVERT), ACT_PATH_SELINVERT, 0, k_inv };   // pas d'icone : une coche se lirait comme un etat
     it->sep_after = 1;
 
     it = &g_menu_items[n++];

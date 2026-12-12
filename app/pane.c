@@ -92,6 +92,36 @@ void selection_all(Pane *p, int on) {
     if (on && n > 0 && p->selected < 0) p->selected = 0;
 }
 
+// Inverse la selection des lignes AFFICHEES : ce qui etait pris est laisse, le reste est pris.
+// Les lignes masquees par un filtre ne bougent pas -- on n'agit pas sur ce qui n'est pas a
+// l'ecran (cf. selection_count_visible).
+//
+// La ligne courante suit la selection : restee sur une ligne qui vient d'etre laissee, elle
+// ferait agir les commandes qui partent d'elle (le renommage) sur un element non selectionne.
+// Elle passe a la ligne selectionnee la plus proche, vers le bas d'abord.
+void selection_invert(Pane *p) {
+    g_sel_gen++;
+    g_sb_sel_path[0] = 0;   // comme apply_selection : la sidebar perd son entree courante
+    int n = pane_disp_count(p), first = -1;
+    for (int i = 0; i < n; i++) {
+        FileEntry *e = pane_disp_entry(p, i);
+        if (!e) continue;
+        e->selected = !e->selected;
+        if (e->selected && first < 0) first = i;
+    }
+    if (first < 0) return;   // tout etait selectionne : plus rien ne l'est, la ligne courante reste
+    int cur = p->selected;
+    FileEntry *ce = (cur >= 0 && cur < n) ? pane_disp_entry(p, cur) : NULL;
+    if (ce && ce->selected) return;
+    int to = first;
+    if (ce) {
+        to = -1;
+        for (int i = cur + 1; i < n && to < 0; i++) { FileEntry *e = pane_disp_entry(p, i); if (e && e->selected) to = i; }
+        for (int i = cur - 1; i >= 0 && to < 0; i--) { FileEntry *e = pane_disp_entry(p, i); if (e && e->selected) to = i; }
+    }
+    if (to >= 0) { p->selected = to; p->anchor = to; }
+}
+
 int selection_snapshot(Pane *p, unsigned char *out, int cap) {
     int n = pane_disp_count(p);
     if (n > cap) n = cap;

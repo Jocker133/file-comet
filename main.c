@@ -4783,6 +4783,7 @@ void command_app_action(int what) {
             }
             break;
         case CMDA_SELECT_ALL: selection_all(P, 1); break;
+        case CMDA_SELECT_INVERT: selection_invert(P); g_dirty = 1; break;
         case CMDA_FOLDER_STATS: {   // dossiers selectionnes (sinon celui du focus), meme calcul coupe
             if (P->search_mode || pane_list(P) != &P->files) break;
             int any = 0;
@@ -7335,6 +7336,57 @@ static void ellide_menu(char *out, int cap, const char *src, float maxw) {
     ellide_font(&g_menu_font, out, cap, src, maxw);
 }
 
+// Texte de CELLULE ou de TITRE qui doit tenir dans `maxw` : entier s'il tient, sinon coupe avec
+// "...", et VIDE s'il ne resterait qu'une lettre devant l'ellipse. Le simple clip coupait en
+// plein milieu d'un caractere ("Fichier d", "12/12/2(") : on ne voyait ni le texte ni qu'il
+// manquait quelque chose. "T..." ne dit rien de plus qu'une cellule vide, et se lit comme un
+// defaut ; l'infobulle et l'elargissement de la colonne restent la pour le reste.
+static int utf8_count(const char *s, int n) {
+    int c = 0;
+    for (int i = 0; i < n; ) { int j = utf8_next(s, i); if (j <= i) break; i = j; c++; }
+    return c;
+}
+static void fit_text(Font *f, char *out, int cap, const char *src, float maxw) {
+    if (font_text_width(f, src) <= maxw) { snprintf(out, (size_t)cap, "%s", src); return; }
+    if (maxw <= 0.0f) { out[0] = 0; return; }
+    ellide_font(f, out, cap, src, maxw);
+    int n = (int)strlen(out);   // ellide_font finit toujours par "..." ici
+    if (n < 3) { out[0] = 0; return; }
+    int body = n - 3;           // pas d'espace devant l'ellipse : "Filtrer ..." -> "Filtrer..."
+    while (body > 0 && out[body - 1] == ' ') body--;
+    memcpy(out + body, "...", 4);
+    if (utf8_count(out, body) < 2 || font_text_width(f, out) > maxw) out[0] = 0;
+}
+// Meme regle, mais la coupe se fait au DEBUT : "...\Projets\app". Pour un chemin, c'est la fin
+// qui designe le dossier ; le debut ("C:\Users\...") est commun a toutes les lignes.
+// Recherche dichotomique du plus long suffixe qui tient : la colonne Chemin redessine chaque
+// ligne visible a chaque image, une mesure par caractere y couterait.
+static void fit_text_left(Font *f, char *out, int cap, const char *src, float maxw) {
+    if (font_text_width(f, src) <= maxw) { snprintf(out, (size_t)cap, "%s", src); return; }
+    out[0] = 0;
+    if (maxw <= 0.0f) return;
+    int offs[1024], n = 0;   // debut de chaque caractere
+    for (int i = 0; src[i] && n < 1024; ) { offs[n++] = i; int j = utf8_next(src, i); if (j <= i) break; i = j; }
+    char tmp[1100];
+    int lo = 1, hi = n - 2, best = -1;   // garder au moins 2 caracteres
+    while (lo <= hi) {
+        int mid = (lo + hi) / 2;
+        snprintf(tmp, sizeof(tmp), "...%s", src + offs[mid]);
+        if (font_text_width(f, tmp) <= maxw) { best = mid; hi = mid - 1; } else lo = mid + 1;
+    }
+    if (best >= 0) snprintf(out, (size_t)cap, "...%s", src + offs[best]);
+}
+// Date d'une cellule : date ET heure si elles tiennent, sinon la date seule, sinon la date
+// abregee comme un texte. Une heure coupee ("12/12/2026 1") ne sert a rien ; la date, si.
+static void date_fit(unsigned long long ft, char *out, int cap, float maxw) {
+    char full[64];
+    files_format_time(ft, full, sizeof(full));
+    if (font_text_width(&g_menu_font, full) <= maxw) { snprintf(out, (size_t)cap, "%s", full); return; }
+    char d[64];
+    files_format_date(ft, d, sizeof(d));
+    fit_text(&g_menu_font, out, cap, d, maxw);
+}
+
 // Libelle d'une ligne de BARRE LATERALE, tronque avec "..." s'il deborde. Le clip seul coupait
 // en plein milieu d'un mot sans rien pour le signaler -- invisible tant que tous les libelles
 // etaient courts, criant des qu'une langue en allonge un ("Lokaler Datenträger (C:)" la ou le
@@ -8217,7 +8269,11 @@ static int emit_pane_toolbar(const Theme *th, Pane *pane, const PaneView *v, int
     int bin_here = strcmp(pane->dir, BIN_PATH) == 0;
     if (col_here >= 0 || bin_here) {
         char lbl[COL_NAME_MAX + 8];
-        snprintf(lbl, sizeof(lbl), "%s", bin_here ? tr(STR_FOLDER_RECYCLEBIN) : col_name(col_here));
+        {   // abregee si le panneau est etroit, comme les segments du fil
+            char full[COL_NAME_MAX + 8];
+            snprintf(full, sizeof(full), "%s", bin_here ? tr(STR_FOLDER_RECYCLEBIN) : col_name(col_here));
+            fit_text(&g_menu_font, lbl, sizeof(lbl), full, bc_right - bcx - 2.0f * seg_pad - 18.0f * ds);
+        }
         float sw = font_text_width(&g_menu_font, lbl);
         float pw = seg_pad + 16.0f * ds + sw + seg_pad;
         int hov = !g_bcpop_open && g_mouse_y >= tb_y && g_mouse_y < tb_y + tb_h &&
@@ -8343,6 +8399,22 @@ static int emit_pane_toolbar(const Theme *th, Pane *pane, const PaneView *v, int
                 ellide_menu(segshort, sizeof(segshort), segtxt, BC_SEG_MAXW);
                 segtxt = segshort;
             }
+            // Le segment qui DEPASSE le bord du fil s'abrege au lieu d'etre coupe par le clip
+            // ("Pr"). Fait avant la mesure, comme l'abreviation ci-dessus : survol et clic
+            // portent sur ce qui est affiche.
+            // C'est le DERNIER segment dessine : le suivant n'aurait plus de place, et son
+            // chevron seul se lisait "› ›".
+            char segfit[260];
+            int seg_last = 0;
+            {
+                float avail = bc_right - bcx - 2.0f * seg_pad;
+                if (font_text_width(&g_menu_font, segtxt) > avail) {
+                    fit_text(&g_menu_font, segfit, sizeof(segfit), segtxt, avail);
+                    if (!segfit[0]) snprintf(segfit, sizeof(segfit), "...");
+                    segtxt = segfit;
+                    seg_last = 1;
+                }
+            }
             float sw = font_text_width(&g_menu_font, segtxt);
 
             // Segment ACTIF = celui dont le chemin (normalise) est le dossier courant.
@@ -8389,6 +8461,7 @@ static int emit_pane_toolbar(const Theme *th, Pane *pane, const PaneView *v, int
             bc_prev_open = is_open;   // le chevron (dessine a l'iteration suivante) devient un v BLANC
             bcx += pw;
             rendered_any = 1;
+            if (seg_last) break;
         }
         p = q; if (*p == '\\') p++;
     }
@@ -8542,6 +8615,11 @@ static int emit_pane_toolbar(const Theme *th, Pane *pane, const PaneView *v, int
             snprintf(fph, sizeof(fph), tr(STR_FILTER_PLACEHOLDER), pane->files.count);
             phs = fph;
         }
+        // Champ etroit : l'invite s'abrege ("Filtrer 25..."), ou disparait -- la loupe dit
+        // encore ce qu'est le champ. Coupee net, elle se lisait "Filtrer 25 fichi".
+        char phfit[64];
+        fit_text(&g_menu_font, phfit, sizeof(phfit), phs, fcw);
+        phs = phfit;
         EditField idle = { 0 };
         field_text(&g_small_arena, &g_menu_font, th, fediting ? &g_filter_ef : &idle, pane->filter_input,
                    phs, ftx, fb_y, fcw, fb_h, fediting ? FIELD_FOCUS : 0, 1.0f, clx, cly, clw, clh, NULL);
@@ -9052,7 +9130,10 @@ static int emit_col_headers(const Theme *th, Pane *pane, const PaneView *v, int 
     // Titre "Nom" : masque si c'est LUI qu'on draggue (il flotte, comme les autres).
     int name_dragged = (v->hdrag_j >= 0 && v->hdrag_j < vncol && vcol_id[v->hdrag_j] == COL_NAME);
     if (!name_dragged) {
-        snprintf(lbl, sizeof(lbl), "%s", tr(STR_COL_NAME));
+        // Titres : entiers ou abreges avec "..." (fit_text), jamais coupes dans une lettre ; la
+        // fleche de tri garde sa place, c'est le libelle qui raccourcit avant elle.
+        fit_text(&g_font, lbl, sizeof(lbl), tr(STR_COL_NAME), x_nameend - x_text - COL_GAP -
+                 ((sort_vis && pane->sort_col == SORT_NAME) ? SORT_ARROW_W : 0.0f));
         count += font_emit_text(&g_frame_arena, &g_font, lbl, x_text, hy,
                                 COL(pressed_id == COL_NAME ? hdr_press : th->text_dim),
                                 x_text, colhead_y, x_nameend - x_text - COL_GAP, ROW_H);
@@ -9060,13 +9141,16 @@ static int emit_col_headers(const Theme *th, Pane *pane, const PaneView *v, int 
     }
     if (pane->search_mode) {
         float x_sd2 = x_size - c_date_w;   // "Modifie le" adossee a Taille (C2)
-        count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_LOCATION), x_type + tdx, hy, COL(th->text_dim),
+        fit_text(&g_font, lbl, sizeof(lbl), tr(STR_COL_LOCATION), x_sd2 - x_type - COL_GAP - tdx);
+        count += font_emit_text(&g_frame_arena, &g_font, lbl, x_type + tdx, hy, COL(th->text_dim),
                                 x_type, colhead_y, x_sd2 - x_type - COL_GAP, ROW_H);
-        snprintf(lbl, sizeof(lbl), "%s", tr(STR_COL_MODIFIED));
+        fit_text(&g_font, lbl, sizeof(lbl), tr(STR_COL_MODIFIED), c_date_w - COL_GAP - tdx -
+                 ((sort_vis && pane->sort_col == SORT_DATE) ? SORT_ARROW_W : 0.0f));
         count += font_emit_text(&g_frame_arena, &g_font, lbl, x_sd2 + tdx, hy, COL(th->text_dim),
                                 x_sd2, colhead_y, c_date_w - COL_GAP, ROW_H);
         SORT_ARROW(SORT_DATE, x_sd2 + tdx, c_date_w - COL_GAP, 0);
-        snprintf(lbl, sizeof(lbl), "%s", tr(STR_COL_SIZE));
+        fit_text(&g_font, lbl, sizeof(lbl), tr(STR_COL_SIZE), c_size_w - tdx -
+                 ((sort_vis && pane->sort_col == SORT_SIZE) ? SORT_ARROW_W : 0.0f));
         count += font_emit_text(&g_frame_arena, &g_font, lbl, x_size + tdx, hy, COL(th->text_dim),
                                 x_size, colhead_y, c_size_w, ROW_H);
         SORT_ARROW(SORT_SIZE, x_size + tdx, c_size_w, 0);
@@ -9091,10 +9175,13 @@ static int emit_col_headers(const Theme *th, Pane *pane, const PaneView *v, int 
                 // d'elements"), deux cellules a l'affichage. Pas de chevron de tri : le tri
                 // se fait par POIDS, dont la fleche vit sur la colonne Taille.
                 float half = cw * 0.5f;
-                count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_FOLDERS), cx + tdx, hy,
+                char lfo[64], lfi[64];
+                fit_text(&g_font, lfo, sizeof(lfo), tr(STR_COL_FOLDERS), half - COL_GAP - tdx);
+                fit_text(&g_font, lfi, sizeof(lfi), tr(STR_COL_FILES), half - COL_GAP - tdx);
+                count += font_emit_text(&g_frame_arena, &g_font, lfo, cx + tdx, hy,
                                         COL(hlbl), cx, colhead_y, half - COL_GAP, ROW_H);
-                float fsx = header_spinner_x(cx + half + tdx + font_text_width(&g_font, tr(STR_COL_FILES)), cx + cw);
-                count += font_emit_text(&g_frame_arena, &g_font, tr(STR_COL_FILES), cx + half + tdx, hy,
+                float fsx = header_spinner_x(cx + half + tdx + font_text_width(&g_font, lfi), cx + cw);
+                count += font_emit_text(&g_frame_arena, &g_font, lfi, cx + half + tdx, hy,
                                         COL(hlbl), cx + half, colhead_y,
                                         busy ? header_spinner_clip(fsx, cx + half, half - COL_GAP) : half - COL_GAP, ROW_H);
                 if (busy) count += header_spinner(th, fsx, cx, colhead_y, cw);   // calcul en cours
@@ -9119,6 +9206,11 @@ static int emit_col_headers(const Theme *th, Pane *pane, const PaneView *v, int 
             if (id == COL_TYPE && !pane->search_mode) {
                 float fnlim = v->fn_x + v->vcol_dx[j] - 4.0f * g_dpi_scale - cx;
                 if (fnlim < lclip) lclip = fnlim > 0.0f ? fnlim : 0.0f;
+            }
+            {   // abrege AVANT la fleche de tri (arw), pas sous elle
+                char full[sizeof(lbl)];
+                snprintf(full, sizeof(full), "%s", lbl);
+                fit_text(&g_font, lbl, sizeof(lbl), full, lclip - tdx - arw);
             }
             count += font_emit_text(&g_frame_arena, &g_font, lbl, cx + tdx, hy,
                                     COL(hlbl), cx, colhead_y, lclip, ROW_H);
@@ -9608,17 +9700,19 @@ static int emit_list_rows(const Theme *th, Pane *pane, const PaneView *v, int w,
                          !fc_hover_blocked();
             if (lochov) g_hover_link = 1;
             Color locc = lochov ? th->accent : (rsel ? sel_d : th->text_dim);
-            font_emit_text(&g_small_arena, &g_menu_font, loc, x_type, ty_s, COL(locc),
+            char lshow[1100];
+            fit_text_left(&g_menu_font, lshow, sizeof(lshow), loc, x_sd3 - x_type - COL_GAP);
+            font_emit_text(&g_small_arena, &g_menu_font, lshow, x_type, ty_s, COL(locc),
                            x_type, cy, x_sd3 - x_type - COL_GAP, ch);
             if (lochov) {   // soulignement sous le texte (borne a la colonne)
-                float lw4 = font_text_width(&g_menu_font, loc);
+                float lw4 = font_text_width(&g_menu_font, lshow);
                 float mw4 = x_sd3 - x_type - COL_GAP;
                 if (lw4 > mw4) lw4 = mw4;
                 Color ul = th->accent; ul.a = 0.8f;
                 count += push_rect(&g_frame_arena, x_type, ty_s + g_menu_font.line_height + 0.5f,
                                    lw4, 1.0f, COL(ul), 0, x_type, cy, x_sd3 - x_type, ch);
             }
-            char sdt[32]; files_format_time(e->mtime, sdt, sizeof(sdt));
+            char sdt[64]; date_fit(e->mtime, sdt, sizeof(sdt), c_date_w - COL_GAP);
             font_emit_text(&g_small_arena, &g_menu_font, sdt, x_sd3, ty_s, COL(rsel ? sel_d : th->text_dim),
                            x_sd3, cy, c_date_w - COL_GAP, ch);
             // Taille (recherche) : alignee a droite dans la derniere colonne.
@@ -9637,10 +9731,11 @@ static int emit_list_rows(const Theme *th, Pane *pane, const PaneView *v, int w,
                 float cx = vcol_x[j] + v->vcol_dx[j], cw = vcol_w[j];   // + offset d'animation (dessin)
                 if (id == COL_NAME) continue;   // la cellule du nom (icone+texte) est dessinee plus haut
                 if (id == COL_TYPE) {
-                    char tp[40]; files_type_label(e, tp, sizeof(tp));
-                    font_emit_text(&g_small_arena, &g_menu_font, tp, cx, ty_s, COL(cdim), cx, cy, cw - COL_GAP, ch);
+                    char tp[40], tpf[48]; files_type_label(e, tp, sizeof(tp));
+                    fit_text(&g_menu_font, tpf, sizeof(tpf), tp, cw - COL_GAP);
+                    font_emit_text(&g_small_arena, &g_menu_font, tpf, cx, ty_s, COL(cdim), cx, cy, cw - COL_GAP, ch);
                 } else if (id == COL_DATEMODIFIED) {
-                    char dt[32]; files_format_time(e->mtime, dt, sizeof(dt));
+                    char dt[64]; date_fit(e->mtime, dt, sizeof(dt), cw - COL_GAP);
                     font_emit_text(&g_small_arena, &g_menu_font, dt, cx, ty_s, COL(cdim), cx, cy, cw - COL_GAP, ch);
                 } else if (id == COL_TOTALITEMS) {
                     // Colonne combinee : nb de DOSSIERS a gauche, nb de FICHIERS a droite.
@@ -9685,9 +9780,11 @@ static int emit_list_rows(const Theme *th, Pane *pane, const PaneView *v, int w,
                                !fc_hover_blocked();
                     if (phov) g_hover_link = 1;
                     Color pc = phov ? th->accent : cdim;
-                    font_emit_text(&g_small_arena, &g_menu_font, pdir, cx, ty_s, COL(pc), cx, cy, cw - COL_GAP, ch);
+                    char pshow[1100];   // AFFICHAGE seul : le clic vise toujours pdir entier
+                    fit_text_left(&g_menu_font, pshow, sizeof(pshow), pdir, cw - COL_GAP);
+                    font_emit_text(&g_small_arena, &g_menu_font, pshow, cx, ty_s, COL(pc), cx, cy, cw - COL_GAP, ch);
                     if (phov) {
-                        float lw5 = font_text_width(&g_menu_font, pdir), mw5 = cw - COL_GAP;
+                        float lw5 = font_text_width(&g_menu_font, pshow), mw5 = cw - COL_GAP;
                         if (lw5 > mw5) lw5 = mw5;
                         Color ul = th->accent; ul.a = 0.8f;
                         count += push_rect(&g_frame_arena, cx, ty_s + g_menu_font.line_height + 0.5f,
@@ -9696,8 +9793,8 @@ static int emit_list_rows(const Theme *th, Pane *pane, const PaneView *v, int w,
                     }
                 } else if (id == COL_DATECREATED || id == COL_DATEACCESSED) {
                     unsigned long long tv = (id == COL_DATECREATED) ? e->ctime : e->atime;
-                    char dt[32];
-                    if (tv) files_format_time(tv, dt, sizeof(dt));   // 0 = inconnue (ex. entrees ZIP)
+                    char dt[64];
+                    if (tv) date_fit(tv, dt, sizeof(dt), cw - COL_GAP);   // 0 = inconnue (ex. entrees ZIP)
                     else    snprintf(dt, sizeof(dt), "--");
                     font_emit_text(&g_small_arena, &g_menu_font, dt, cx, ty_s, COL(cdim), cx, cy, cw - COL_GAP, ch);
                 } else if (id == COL_VOLUMEUSAGE || id == COL_FOLDERUSAGE) {
@@ -12739,6 +12836,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 if (!e->is_thispc) tx += sb_indent;
                 float res_p = (e->is_thispc || e->is_share) ? SB_RES_WIDGET : SB_RES_NONE;
                 float iy = sy + (row_h - ic) * 0.5f;
+                // "Ce PC" garde l'icone NATIVE et le texte clair, comme dans l'Explorateur, meme s'il
+                // se tient au niveau des titres de section : ressembler a Windows prime ici.
                 if (e->is_thispc) {   // icone shell NATIVE de "Ce PC" (celle de l'Explorateur)
                     float tu0, tv0, tu1, tv1; icons_get_thispc(&tu0, &tv0, &tu1, &tv1);
                     if (tu1 > tu0) count += push_icon(&g_frame_arena, tx, iy, ic, tu0, tv0, tu1, tv1, scx, scy, scw, sch);
@@ -14894,6 +14993,7 @@ static void render_frame(HWND hwnd) {
                     ShellExecuteW(g_hwnd, L"open", L"explorer.exe", wdir, NULL, SW_SHOWNORMAL);
                 break;
             }
+            case ACT_PATH_SELINVERT:    command_app_action(CMDA_SELECT_INVERT); break;   // panneau focus = cible du popup
             case ACT_PATH_CONSOLE: {    // console avec CE dossier comme repertoire courant
                 wchar_t wdir[1024];
                 if (MultiByteToWideChar(CP_UTF8, 0, pd, -1, wdir, 1024) > 0)

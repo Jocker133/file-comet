@@ -393,6 +393,25 @@ void files_format_time(unsigned long long filetime, char *out, int out_size) {
              st.wDay, st.wMonth, st.wYear, st.wHour, st.wMinute);
 }
 
+// La date seule, au format court du systeme : la forme repliee d'une colonne de date trop
+// etroite pour l'heure.
+void files_format_date(unsigned long long filetime, char *out, int out_size) {
+    if (filetime == 0) { snprintf(out, (size_t)out_size, " "); return; }
+    FILETIME ft, local;
+    SYSTEMTIME st;
+    ft.dwLowDateTime  = (DWORD)(filetime & 0xFFFFFFFFu);
+    ft.dwHighDateTime = (DWORD)(filetime >> 32);
+    if (!FileTimeToLocalFileTime(&ft, &local) || !FileTimeToSystemTime(&local, &st)) {
+        snprintf(out, (size_t)out_size, " ");
+        return;
+    }
+    wchar_t wd[64];
+    if (GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &st, NULL, wd, 64, NULL) > 0 &&
+        WideCharToMultiByte(CP_UTF8, 0, wd, -1, out, out_size, NULL, NULL) > 0)
+        return;
+    snprintf(out, (size_t)out_size, "%02d/%02d/%04d", st.wDay, st.wMonth, st.wYear);
+}
+
 void files_format_size(unsigned long long bytes, char *out, int out_size) {
     const char *units[] = { "B", "kB", "MB", "GB", "TB" };
     if (bytes < 1024ULL) {

@@ -46,6 +46,7 @@ Command g_commands[] = {
     { "file.saferename", STR_SR_TITLE,   MODK_CTRL, VK_F2,               cmd_app, CMDA_SAFERENAME },
     { "file.newdir",  STR_MENU_NEWDIR,   MODK_CTRL | MODK_SHIFT, 'N',    cmd_app, CMDA_NEW_FOLDER },
     { "sel.all",      STR_CMDA_SELECTALL, MODK_CTRL, 'A',                cmd_app, CMDA_SELECT_ALL },
+    { "sel.invert",   STR_CMDA_SELINVERT, 0, 0,                          cmd_app, CMDA_SELECT_INVERT },
     // Annulation : Ctrl+Z / Ctrl+Y, comme partout ailleurs.
     { "edit.undo",    STR_CMDA_UNDO,     MODK_CTRL, 'Z',                 cmd_app, CMDA_UNDO },
     { "edit.redo",    STR_CMDA_REDO,     MODK_CTRL, 'Y',                 cmd_app, CMDA_REDO },

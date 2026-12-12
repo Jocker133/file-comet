@@ -88,6 +88,7 @@ enum {
     CMDA_PANES_EQUALIZE,
     // Taille du texte et espacement des lignes : les memes reglages que dans Options.
     CMDA_FONT_UP, CMDA_FONT_DOWN, CMDA_FONT_RESET, CMDA_SPACING_UP, CMDA_SPACING_DOWN,
+    CMDA_SELECT_INVERT,                 // inverser la selection des lignes affichees
 };
 void command_app_action(int what);   // definie dans main.c
 
