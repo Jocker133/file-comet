@@ -510,13 +510,13 @@ int draw_goto_popup(const Theme *th, int w, int h) {
                                 (web ? 17.0f : 13.0f) * dpi, COL(goa(web ? th->accent : th->text_faint, ao)), sx, sy, fldw, searchh);
     float tx = sx + (web ? 44.0f : 32.0f) * dpi, tcy = sy + (searchh - lh) * 0.5f;
     field_text(&g_small_arena, &g_menu_font, th, palette_field(&g_goto_fld, g_goto_query), g_goto_query,
-               web ? tr(STR_WEB_SEARCH) : "Ouvrir ou d\xC3\xA9plier un dossier...", tx, sy, sx + fldw - tx - 8.0f * dpi, searchh,
+               web ? tr(STR_WEB_SEARCH) : tr(STR_GOTO_PLACEHOLDER), tx, sy, sx + fldw - tx - 8.0f * dpi, searchh,
                FIELD_FOCUS, ao, sx, sy, fldw, searchh, &cnt);
     if (!g_goto_query[0]) {
         // Le rappel ne s'annonce que quand il a quelque chose a rendre, et la ou on le cherchera :
         // au bout du champ vide. Un raccourci qui ne se decouvre pas n'existe pas.
         if (g_goto_lastq[0]) {
-            const char *hint = "↑ dernière recherche";
+            const char *hint = tr(STR_GOTO_LASTQ_HINT);
             float hw2 = font_text_width(&g_menu_font, hint);
             Color hc2 = th->text_faint; hc2.a *= 0.7f;
             cnt += font_emit_text(&g_small_arena, &g_menu_font, hint, sx + fldw - hw2 - 8.0f * dpi, tcy,
@@ -624,7 +624,7 @@ int draw_goto_popup(const Theme *th, int w, int h) {
             }
             float wnx = tlx + tile + 14.0f * dpi, wmid = ry + rowh * 0.5f;
             Color whl = goa(hl_letters(th, 0), ao);
-            int one = (strcmp(r->path, THISPC_PATH) == 0);   // pas de chemin a montrer
+            int one = !r->path[0] || path_is_virtual(r->path);   // pas de chemin a montrer
             emit_text_hl(&g_menu_font, r->label, wnx, one ? wmid - lh * 0.5f : wmid - lh - 1.0f * dpi,
                          goa(th->text, ao), whl, g_goto_hl, px, wcy, bx0 + bw0 - 10.0f * dpi - px, wch);
             if (!one)
@@ -674,8 +674,8 @@ int draw_goto_popup(const Theme *th, int w, int h) {
         float nw = font_text_width(&g_menu_font, r->label);
         Color hlc = goa(hl_letters(th, focused), ao);   // lettres tapees en couleur
         emit_text_hl(&g_menu_font, r->label, nx, ny, nc, hlc, g_goto_hl, px, ry, pw, rowclip);
-        // Chevron + chemin (a droite du nom) -- SAUF pour les vues virtuelles (Ce PC).
-        if (strcmp(r->path, THISPC_PATH) != 0) {
+        // Chevron + chemin (a droite du nom) -- SAUF pour les vues virtuelles (Ce PC, Corbeille...).
+        if (r->path[0] && !path_is_virtual(r->path)) {
             float chx = nx + nw + 10.0f * dpi;
             cnt += font_emit_icon_sized(&g_small_arena, &g_menu_font, ICON_CHEVRON_RIGHT, chx, ry - lift, 14.0f * dpi, rowh, 11.0f * dpi,
                                         COL(pc), px, ry, pw, rowclip);

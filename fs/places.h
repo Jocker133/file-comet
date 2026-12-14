@@ -4,6 +4,11 @@
 // Chemin SENTINELLE de la vue virtuelle "Ce PC" (pas un vrai dossier disque).
 #define THISPC_PATH "::ThisPC"
 
+// Le prefixe "::" designe les VUES qui ne sont pas des dossiers : Ce PC, la Corbeille, une
+// collection, l'ajout d'emplacement reseau. Leur "chemin" est une adresse interne : on ne
+// l'affiche jamais (la Corbeille montrait "::bin" dans le Go To), leur nom suffit.
+static inline int path_is_virtual(const char *p) { return p && p[0] == ':' && p[1] == ':'; }
+
 // Raccourcis de la barre laterale : dossiers connus (Bureau, Telechargements...)
 // et lecteurs. Construits une fois au demarrage.
 typedef struct Place {

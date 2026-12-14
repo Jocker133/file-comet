@@ -510,9 +510,9 @@ void draw_bcpop(const Theme *th, int w, int h) {
     // s'arrete AVANT le cluster de boutons, ou avant la croix.
     {
         float ftw = (g_bcpop_path_mode ? clusterx - 6.0f * dpi : g_bcpop_clrx0) - qx;
-        char ph2[64];
+        char ph2[192];   // traduite : jusqu'a ~90 octets en UTF-8 (hindi, thai), 64 la coupaient
         if (g_bcpop_path_mode)   // champ vide en mode chemin : invite du Go To
-            snprintf(ph2, sizeof(ph2), "%s", "Ouvrir ou d\xC3\xA9plier un dossier...");
+            snprintf(ph2, sizeof(ph2), "%s", tr(STR_GOTO_PLACEHOLDER));
         else
             snprintf(ph2, sizeof(ph2), tr(STR_FILTER_PLACEHOLDER), g_bcpop_n);
         field_text(&g_small_arena, f, th, &g_bcpop_ef, g_bcpop_query, ph2, qx, fy, ftw, fieldh,
@@ -639,7 +639,7 @@ void draw_bcpop(const Theme *th, int w, int h) {
             float nx = gix + isz2 + 8.0f * dpi;
             float tty2 = y + (rowh - lh) * 0.5f;
             emit_text_hl(f, gr->label, nx, tty2, nb, nh, g_bcpop_query, px, ly0, pw, lyh);
-            if (gr->path[0] && strcmp(gr->path, THISPC_PATH) != 0) {
+            if (gr->path[0] && !path_is_virtual(gr->path)) {
                 float nw = font_text_width(f, gr->label);
                 float chx = nx + nw + 10.0f * dpi;
                 font_emit_icon_sized(&g_small_arena, f, ICON_CHEVRON_RIGHT, chx, y, 14.0f * dpi, rowh, 11.0f * dpi,

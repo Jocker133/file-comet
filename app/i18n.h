@@ -55,6 +55,8 @@ typedef enum {
     STR_COL_FOLDERS, STR_COL_FILES, STR_COL_SIZE, STR_COL_LOCATION,
     // Champ de filtre / recherche
     STR_FILTER_PLACEHOLDER, STR_SEARCH_PLACEHOLDER,
+    STR_GOTO_PLACEHOLDER,   // invite du champ du Go To (et du fil d'Ariane en mode chemin)
+    STR_GOTO_LASTQ_HINT,    // rappel au bout du champ vide : Haut rappelle la derniere recherche
     STR_TFILTER_PLACEHOLDER,   // placeholder du popup filtre par type (format : "%d types")
     STR_INDEXING, STR_SEARCHING, STR_SCANNING,
     // Menu contextuel
