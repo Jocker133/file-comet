@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity type="win32" name="FileComet.App" version="0.1.0.0" processorArchitecture="amd64"/>
+  <assemblyIdentity type="win32" name="FileComet.App" version="0.1.1.0" processorArchitecture="amd64"/>
   <!-- Execution avec les droits de l'utilisateur (pas d'elevation) : le defaut, mais le declarer
        explicitement = ce que font les vrais logiciels (et un point en moins pour l'heuristique AV). -->
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">

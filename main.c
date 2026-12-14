@@ -10760,7 +10760,7 @@ static void draw_hamburger_popup(const Theme *th, int w, int h) {
 
     // Pied de page : version (grise).
     char ver[96];
-    snprintf(ver, sizeof(ver), "File Comet v0.1.0  -  %s  [Beta]", __DATE__);
+    snprintf(ver, sizeof(ver), "File Comet v0.1.1  -  %s  [Beta]", __DATE__);
     font_emit_text(&g_small_arena, f, ver, px + 14.0f * dpi,
                    py + ph - footh + (footh - lh) * 0.5f, COL(th->text_faint), px, py, pw, ph);
 
