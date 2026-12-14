@@ -447,16 +447,21 @@ void timeline_flatten(Pane *p) {
             int len = (int)strlen(lbl) + 1;
             char *copy = arena_push_array(&p->disp_arena, char, len);
             memcpy(copy, lbl, (size_t)len);
-            DispRow *hr = &p->disp[idx++];
-            hr->e = NULL; hr->is_dir = 0; hr->is_header = 1;
-            hr->depth    = b;                              // depth = id de bucket (pliage)
-            hr->expanded = !((p->tl_collapsed >> b) & 1u);
-            hr->path     = copy;                           // path = libelle affiche
+            // Ligne posee EN ENTIER (initialiseur compose) : l'arene ne remet pas sa memoire a
+            // zero, et un champ oublie vaut ce qu'une image precedente y a laisse. `dim` l'etait :
+            // des lignes de la vue chronologique (Telechargements) s'affichaient attenuees au
+            // hasard -- et Ctrl+A, qui ecarte les lignes `dim`, n'en prenait qu'une partie.
+            p->disp[idx++] = (DispRow){
+                .is_header = 1,
+                .depth     = b,                            // depth = id de bucket (pliage)
+                .expanded  = !((p->tl_collapsed >> b) & 1u),
+                .path      = copy,                         // path = libelle affiche
+            };
         }
         if ((p->tl_collapsed >> b) & 1u) continue;         // section repliee : items caches
         FileEntry *e = &p->files.entries[order[i]];
         DispRow *r = &p->disp[idx++];
-        r->e = e; r->depth = 0; r->is_dir = e->is_dir; r->expanded = 0; r->is_header = 0;
+        *r = (DispRow){ .e = e, .is_dir = e->is_dir };     // en entier, cf. l'en-tete ci-dessus
         char tmp[1024];
         files_path_join(tmp, sizeof(tmp), entry_base(&p->files, order[i], p->dir), e->name);
         int len = (int)strlen(tmp) + 1;
