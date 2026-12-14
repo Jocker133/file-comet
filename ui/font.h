@@ -150,6 +150,11 @@ int   font_emit_text_mono(Arena *arena, Font *f, const char *str,
                           float clip_x, float clip_y, float clip_w, float clip_h);
 float font_text_width_mono(Font *f, const char *str);
 
+// 1 si `str` contient une ecriture COMPLEXE (arabe, hebreu, indiennes, thai...) ou des controles
+// bidi : un texte que seule la voie shapee (font_emit_text) sait dessiner -- l'emission "mono",
+// sans shaping, en casserait les formes liees et le sens d'ecriture.
+int   font_needs_shaping(const char *str);
+
 // Dessine une ICONE vectorielle (codepoint de la police d'icones) CENTREE dans la boite
 // (bx,by,bw,bh), teintee par (r,g,b,a). Renvoie le nb de Shapes ajoutees (0 si l'icone
 // n'existe pas / pas de police d'icones). Rasterise + atlas a la demande.

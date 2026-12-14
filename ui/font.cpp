@@ -784,6 +784,8 @@ static int needs_shaping(const char *str) {
     return 0;
 }
 
+int font_needs_shaping(const char *str) { return str ? needs_shaping(str) : 0; }
+
 #define SHAPE_MAX_CHARS  256   // un nom de fichier tient toujours (MAX_PATH < 260)
 #define SHAPE_MAX_GLYPHS 512   // recommandation MS : 3*len/2+16
 

@@ -163,11 +163,19 @@ static int    g_goto_line = 0;         // en attente (0 = rien)
 static int    g_txt_goto = 0;          // a appliquer au prochain dessin
 static int    g_txt_mark = 0;          // ligne marquee (bande discrete), 0 = aucune
 static float  g_tx_x, g_tx_y, g_tx_w, g_tx_h;     // zone de texte de la derniere frame (hit-test)
+// Un FICHIER texte (pas un mail mis en forme) se lit comme du code : numeros de ligne, et
+// police a CHASSE FIXE pour que les colonnes s'alignent -- sauf s'il contient une ecriture
+// complexe, que seule la voie shapee sait dessiner (cf. font_needs_shaping). Decide pour tout
+// le fichier : decoupage, clic et selection doivent mesurer avec la MEME police que le dessin.
+static int    g_txt_code = 0;          // 1 = fichier texte : gouttiere de numeros
+static int    g_txt_mono = 0;          // 1 = chasse fixe
 
 // LIGNES D'AFFICHAGE : les lignes du fichier, re-coupees a la largeur du cadre (word-wrap).
 // Recalculees quand la largeur change (drag du separateur) ; la selection, en offsets
 // GLOBAUX dans g_txt, survit telle quelle a un re-wrap.
-typedef struct WrapLine { int a, b; } WrapLine;   // segment [a, b) dans g_txt
+// ln : numero (1..) de la ligne du FICHIER que ce segment commence, 0 pour la suite d'une
+// ligne repliee -- un numero ne s'affiche qu'une fois par ligne, comme dans un editeur.
+typedef struct WrapLine { int a, b, ln; } WrapLine;   // segment [a, b) dans g_txt
 static WrapLine *g_wraps = NULL;
 static int       g_nwraps = 0;
 static float     g_wrap_w = -1.0f;   // largeur pour laquelle g_wraps est valide
@@ -541,9 +549,21 @@ static void drop_text(void) {
     free(g_wraps);     g_wraps = NULL;     g_nwraps = 0;
     g_wrap_w = -1.0f;
     g_txt_active = 0;
+    g_txt_code = g_txt_mono = 0;
     g_txt_scroll = 0.0f;
     g_txt_sel_a = g_txt_sel_b = 0;
     g_txt_goto = 0; g_txt_mark = 0;
+}
+
+// Mesure / dessin du texte de l'apercu, dans la police choisie pour le fichier (cf. g_txt_mono).
+// TOUS les chemins passent par la : un decoupage mesure dans une police et un dessin dans une
+// autre decaleraient la selection et le clic du texte vu.
+static float txt_width(const char *s) {
+    return g_txt_mono ? font_text_width_mono(&g_menu_font, s) : font_text_width(&g_menu_font, s);
+}
+static void txt_emit(const char *s, float x, float y, Color c, float cx, float cy, float cw, float ch) {
+    if (g_txt_mono) font_emit_text_mono(&g_small_arena, &g_menu_font, s, x, y, COL(c), cx, cy, cw, ch);
+    else            font_emit_text     (&g_small_arena, &g_menu_font, s, x, y, COL(c), cx, cy, cw, ch);
 }
 
 void inspector_goto_line(const char *abs_path, int line) {
@@ -568,7 +588,7 @@ static float char_advance(const char *s, int off, int nx) {
     if (cl > 7) cl = 7;
     memcpy(ch, s + off, (size_t)cl);
     ch[cl] = 0;
-    return font_text_width(&g_menu_font, ch);
+    return txt_width(ch);
 }
 
 // (Re)decoupe toutes les lignes du fichier en SEGMENTS qui tiennent dans `width` px :
@@ -581,7 +601,7 @@ static void wrap_rebuild(float width) {
 
     for (int i = 0; i < 95; i++) {   // table ASCII (rapide : les glyphes sont deja en cache)
         char ch[2] = { (char)(32 + i), 0 };
-        g_adv_ascii[i] = font_text_width(&g_menu_font, ch);
+        g_adv_ascii[i] = txt_width(ch);
     }
 
     int cap = 512;
@@ -608,6 +628,7 @@ static void wrap_rebuild(float width) {
                 }
                 g_wraps[g_nwraps].a = seg;
                 g_wraps[g_nwraps].b = cut;
+                g_wraps[g_nwraps].ln = (seg == ls) ? li + 1 : 0;
                 g_nwraps++;
                 seg = cut;
                 last_sp = -1;
@@ -632,6 +653,7 @@ static void wrap_rebuild(float width) {
         }
         g_wraps[g_nwraps].a = seg;
         g_wraps[g_nwraps].b = le;
+        g_wraps[g_nwraps].ln = (seg == ls) ? li + 1 : 0;
         g_nwraps++;
     }
 }
@@ -711,6 +733,8 @@ static void load_text(const wchar_t *wpath) {
     }
     free(raw);
     text_install(utf8, ulen);
+    g_txt_code = g_txt_active;
+    g_txt_mono = g_txt_code && !font_needs_shaping(g_txt);
 }
 
 // Installe un texte UTF-8 dans la visionneuse (en prend possession : `utf8` est libere).
@@ -2763,11 +2787,20 @@ int inspector_build_emit(const Theme *th, int w, int h) {
         //     molette, SELECTION a la souris (Ctrl+C copie -- pas d'edition). ---
         float pad = 10.0f * dpi;
         float lh  = g_menu_font.line_height + 4.0f * dpi;
+        // Fichier texte : GOUTTIERE de numeros a gauche, large du plus grand numero (chiffres en
+        // chasse fixe : ils s'alignent a droite colonne par colonne). Le texte commence apres.
+        float gut = 0.0f;
+        if (g_txt_code) {
+            int digits = 1;
+            for (int nl = g_txt_nlines; nl >= 10; nl /= 10) digits++;
+            if (digits < 2) digits = 2;   // un fichier court n'a pas une gouttiere riquiqui
+            gut = (float)digits * font_text_width_mono(&g_menu_font, "0") + 14.0f * dpi;
+        }
         // A droite, la gouttiere de la barre de defilement prend la place de la marge -- reservee
         // EN PERMANENCE : la reserver seulement quand le texte deborde changerait la largeur de
         // coupe, donc la hauteur, donc le besoin de barre.
-        g_tx_x = ax + pad; g_tx_y = ay + pad;
-        g_tx_w = aw - pad - scroll_gutter(&SCROLL_CARD); g_tx_h = ah - 2.0f * pad;
+        g_tx_x = ax + pad + gut; g_tx_y = ay + pad;
+        g_tx_w = aw - pad - gut - scroll_gutter(&SCROLL_CARD); g_tx_h = ah - 2.0f * pad;
 
         Color tb = th->text_faint; tb.a = 0.25f;
         cnt += push_rect_outlined(&g_frame_arena, ax, ay, aw, ah, tb, th->panel, 6.0f, clx, cly, clw, clh);
@@ -2827,17 +2860,26 @@ int inspector_build_emit(const Theme *th, int w, int h) {
                 if (s1 >= s0) {
                     char tmp[1024];
                     memcpy(tmp, line, (size_t)s0); tmp[s0] = 0;
-                    float x0 = font_text_width(&g_menu_font, tmp);
+                    float x0 = txt_width(tmp);
                     memcpy(tmp, line, (size_t)s1); tmp[s1] = 0;
-                    float x1 = font_text_width(&g_menu_font, tmp);
+                    float x1 = txt_width(tmp);
                     if (hi > le && li + 1 < g_nwraps) x1 += 6.0f;   // continue plus loin : petit debord
                     Color selc = th->accent; selc.a = 0.22f;
                     cnt += push_rect(&g_frame_arena, g_tx_x + x0, y, x1 - x0, lh, COL(selc), 2.0f,
                                      g_tx_x, g_tx_y, g_tx_w, g_tx_h);
                 }
             }
-            font_emit_text(&g_small_arena, &g_menu_font, line, g_tx_x, y + 2.0f * dpi,
-                           COL(th->text), g_tx_x, g_tx_y, g_tx_w, g_tx_h);   // bande small : pas compte
+            txt_emit(line, g_tx_x, y + 2.0f * dpi, th->text, g_tx_x, g_tx_y, g_tx_w, g_tx_h);   // bande small : pas compte
+            // Numero de la ligne du fichier, aligne a droite dans la gouttiere -- une seule fois
+            // par ligne (pas sur la suite d'une ligne repliee). Discret : c'est un repere.
+            if (gut > 0.0f && g_wraps[li].ln > 0) {
+                char num[16];
+                snprintf(num, sizeof(num), "%d", g_wraps[li].ln);
+                float nw = font_text_width_mono(&g_menu_font, num);
+                float gx = g_tx_x - gut;
+                font_emit_text_mono(&g_small_arena, &g_menu_font, num, g_tx_x - 10.0f * dpi - nw, y + 2.0f * dpi,
+                                    COL(th->text_faint), gx, g_tx_y, gut, g_tx_h);
+            }
         }
 
         // Curseur I-beam au survol de la zone de texte.
