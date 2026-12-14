@@ -77,6 +77,12 @@ typedef struct Pane {
     char     filter_input[128];   // filtre en cours de frappe
     int     *filtered;            // indices (dans files) qui matchent
     int      filtered_count;
+    // 1 = le filtre (ou la recherche) vient de changer : la PREMIERE correspondance doit etre la
+    // selection, pour qu'Entree l'ouvre sans quitter le champ. Tenu tant qu'on tape (ou qu'une
+    // recherche court) : des resultats qui arrivent apres coup decalent les lignes ou remettent
+    // la selection a zero. Lache des qu'un AUTRE geste change la selection (presel_gen).
+    int      presel_pending;
+    unsigned presel_gen;          // g_sel_gen apres la derniere preselection
     // Re-selection apres scan : nom d'entree a re-selectionner au prochain resultat (ex:
     // remonter d'un dossier re-selectionne le sous-dossier quitte). "" = aucun.
     char     select_after[520];

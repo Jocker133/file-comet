@@ -3223,6 +3223,36 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                         if (ef_clipboard_key(&g_filter_ef, P->filter_input, (int)sizeof(P->filter_input),
                                              (unsigned)wparam, fctrl, 0, hwnd)) { /* le filtre s'applique a la frame suivante */ }
                         break;
+                    // La liste se pilote SANS quitter le champ : Haut/Bas changent de resultat
+                    // pendant que la frappe continue d'affiner.
+                    case VK_UP: case VK_DOWN: {
+                        int fn = pane_disp_count(P);
+                        if (fn <= 0) break;
+                        int d = (wparam == VK_DOWN) ? 1 : -1;
+                        int s = P->selected < 0 ? 0 : P->selected + d * ((g_grid_cols > 0) ? g_grid_cols : 1);
+                        if (s < 0) s = 0;
+                        if (s >= fn) s = fn - 1;
+                        if (P->disp_active)   // sauter les en-tetes de section dans le sens du geste
+                            while (s >= 0 && s < fn && P->disp[s].is_header) s += d;
+                        if (s < 0 || s >= fn) break;
+                        apply_selection(P, s, 0, 0);
+                        g_scroll_to_sel = 1;
+                        break;
+                    }
+                    // Entree ouvre le resultat choisi (le premier, d'office) -- comme Entree dans la
+                    // liste : un dossier, on y entre ; un fichier, il s'ouvre.
+                    case VK_RETURN:
+                        if (P->selected >= 0 && P->selected < pane_disp_count(P)) {
+                            if (P->disp_active) {
+                                DispRow *dr = &P->disp[P->selected];
+                                snprintf(g_tree_open_path, sizeof(g_tree_open_path), "%s", dr->path);
+                                g_tree_open_is_dir = dr->is_dir;
+                            } else {
+                                g_nav_into = pane_filt(P)[P->selected];
+                            }
+                            g_filter_editing = 0;
+                        }
+                        break;
                     default: {
                         // Le reste (lettres, Echap, Retour arriere) -> WM_CHAR. Sauf un raccourci SUR
                         // (ouvrir la palette, chercher dans les sous-dossiers, changer de vue) : on
@@ -5347,6 +5377,34 @@ static void disp_remember(Pane *p) {
 // remplit *v avec la geometrie que pane_emit reutilisera. `active` = panneau focus.
 // Le clavier (g_page_rows, g_scroll_to_sel) et le renommage ne valent que pour lui.
 // =============================== § pane_build =================================
+// Filtre ou recherche qui vient de changer : la PREMIERE correspondance devient la selection,
+// pour qu'Entree l'ouvre depuis le champ sans autre geste. Pas un en-tete de section, ni un
+// dossier parent montre seulement pour situer un resultat (ligne attenuee du filtre en arbre).
+static void presel_first(Pane *pane, int n) {
+    // Un autre geste a choisi depuis (fleches, clic, tout selectionner) : il a le dernier mot.
+    if (g_sel_gen != pane->presel_gen) { pane->presel_pending = 0; return; }
+    int first = -1;
+    for (int i = 0; i < n && first < 0; i++) {
+        if (pane->disp_active && (pane->disp[i].is_header || pane->disp[i].dim)) continue;
+        first = i;
+    }
+    if (first >= 0) {
+        // Verifie A CHAQUE IMAGE, pas une fois : le filtre qui descend dans les sous-dossiers
+        // les liste en arriere-plan -- leurs lignes s'inserent au-dessus du choix, et une liste
+        // rechargee repart sans marque de selection. Une recherche, elle, remet la selection a
+        // zero a chaque vague de resultats.
+        FileEntry *fe = pane_disp_entry(pane, first);
+        if (pane->selected != first || !fe || !fe->selected) {
+            apply_selection(pane, first, 0, 0);   // (remet presel_pending a 0 : on le repose)
+            g_scroll_to_sel = 1;
+            pane->presel_pending = 1;
+            pane->presel_gen = g_sel_gen;
+        }
+    }
+    // Plus de frappe en cours ni de recherche qui court : la liste ne bougera plus d'elle-meme.
+    if (!g_filter_editing && !(pane->search_mode && !pane->search_done)) pane->presel_pending = 0;
+}
+
 static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *leaf, int active,
                        float cx, float cy, float cw, float ch, int w, int h,
                        PaneView *v) {
@@ -6204,6 +6262,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
 
     int n = pane_disp_count(pane);
     if (active) { g_page_rows = (int)(list_h / row_h); g_grid_cols = 0; }   // pour Page Haut/Bas / nav grille
+    if (active && pane->presel_pending) presel_first(pane, n);   // apres l'aplatissement : lignes a jour
 
     if (active && g_scroll_to_sel && pane->selected >= 0) {
         pane->scroll_y = ui_scroll_to_reveal(pane->scroll_y, list_h, row_h, pane->selected);
@@ -9637,7 +9696,9 @@ static int emit_list_rows(const Theme *th, Pane *pane, const PaneView *v, int w,
             // Ligne selectionnee (texte blanc sur accent) : voile clair, lisible sur le bleu.
             Color nc  = lcol ? labelcolor_to_color(lcol) : (e->is_dir ? th->dir : th->file);
             if (gmk_dim && !rsel) nc.a *= 0.5f;   // ignore par Git : attenue
-            Color hlc = rsel ? theme_hover_fill(th) : th->accent;
+            // Ligne selectionnee : le cyan clair prevu pour la bande accent (la teinte de survol
+            // donnait un bleu fonce sur bleu, mesure #2E405D sur #426BA8 -- illisible).
+            Color hlc = rsel ? hl_letters(th, 1) : th->accent;
             emit_text_hl(&g_menu_font, e->name, x_text_r, ty_s, rsel ? sel_t : nc, hlc,
                          pane->search_query, x_text_r, cy, x_nameend - x_text_r - 6 - gmk_w - tag_w, ch);
         } else {
@@ -9656,8 +9717,16 @@ static int emit_list_rows(const Theme *th, Pane *pane, const PaneView *v, int w,
             ellide_menu(nmbuf, sizeof(nmbuf), display_name(e, dnbuf, (int)sizeof(dnbuf)),
                         x_nameend - x_text_r - 6.0f - gmk_w - tag_w);
             name_hit_w = font_text_width(&g_menu_font, nmbuf);
-            font_emit_text(&g_small_arena, &g_menu_font, nmbuf, x_text_r, ty_s, COL(rsel ? sel_t : nc),
-                           x_text_r, cy, x_nameend - x_text_r - COL_GAP, ch);
+            if (pane->filter[0] && !r_dim) {
+                // Filtre actif : la partie du nom qui correspond, en BLEU (memes regles et memes
+                // couleurs que la recherche). Un filtre a jokers ou a jetons n'a pas de texte
+                // litteral a trouver : le nom reste alors d'une seule couleur.
+                Color hlc = rsel ? hl_letters(th, 1) : th->accent;
+                emit_text_hl(&g_menu_font, nmbuf, x_text_r, ty_s, rsel ? sel_t : nc, hlc,
+                             pane->filter, x_text_r, cy, x_nameend - x_text_r - COL_GAP, ch);
+            } else
+                font_emit_text(&g_small_arena, &g_menu_font, nmbuf, x_text_r, ty_s, COL(rsel ? sel_t : nc),
+                               x_text_r, cy, x_nameend - x_text_r - COL_GAP, ch);
             // Reglage "Souligner au survol" : filet sous le nom de la ligne survolee, de la
             // largeur du texte REEL (nom tronque compris), a une paire de pixels sous la
             // ligne de base. Meme arene que le texte -> meme passe de rendu, donc jamais masque.
@@ -14789,9 +14858,15 @@ static void render_frame(HWND hwnd) {
         }
         if (strcmp(P->search_query, P->filter_input) != 0) {
             apply_search_filter(P, P->filter_input);
+            P->presel_pending = P->filter_input[0] != 0;   // 1er resultat choisi (cf. presel_first)
+            P->presel_gen = g_sel_gen;
         }
     } else {
-        if (strcmp(P->filter, P->filter_input) != 0) filter_update(P->filter_input);
+        if (strcmp(P->filter, P->filter_input) != 0) {
+            filter_update(P->filter_input);
+            P->presel_pending = P->filter_input[0] != 0;
+            P->presel_gen = g_sel_gen;
+        }
     }
 
     // (Plus de search_flatten ici : architecture C1, le tri est fait une fois dans

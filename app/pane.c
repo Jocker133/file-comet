@@ -161,6 +161,7 @@ void selection_paint(Pane *p, int lo, int hi, int on, int focus) {
 // via pane_disp_entry : marche aussi bien pour la liste plate que pour l'arbre.)
 void apply_selection(Pane *p, int di, int ctrl, int shift) {
     g_sel_gen++;
+    p->presel_pending = 0;   // une selection choisie remplace la preselection automatique
     g_sb_sel_path[0] = 0;   // selectionner dans la liste defocalise la sidebar (l'entree courante repasse en gris)
     int n = pane_disp_count(p);
     if (di < 0 || di >= n) return;
