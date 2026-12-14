@@ -2,7 +2,7 @@
 
 A fast, keyboard-friendly file manager for Windows, written in C.
 
-<!-- Screenshot: add one here, e.g. ![File Comet](docs/screenshot.png) -->
+![File Comet: two panes with tabs, Git status and thumbnails](docs/screenshot.png)
 
 File Comet is an independent project, written from scratch. It is inspired by File Pilot (its
 speed, its multi-pane layout, its keyboard-first feel) but is not affiliated with its authors.
@@ -30,7 +30,9 @@ speed, its multi-pane layout, its keyboard-first feel) but is not affiliated wit
 
 Get the latest `FileComet-x.y.z-win64.zip` from the
 [Releases](https://github.com/Jocker133/file-comet/releases) page, extract it anywhere and run
-`FileComet.exe`. There is no installer.
+`FileComet.exe`. There is no installer. Run it from the extracted folder rather than from inside
+the zip: Windows would start it from a temporary folder, where some antivirus programs hold back
+unknown executables.
 
 The executable is **not code-signed**, so on first launch Windows SmartScreen shows a
 "Windows protected your PC" warning. Click **More info**, then **Run anyway**. Some antivirus
@@ -109,6 +111,20 @@ wake the window when results are ready; the interface itself never waits on the 
 [ARCHITECTURE.md](ARCHITECTURE.md) goes into detail: the life of a frame, how drawing works,
 and how each module fits in.
 
+## Testing
+
+The project has no test framework dependency; tests live in a separate executable so the app
+itself stays small.
+
+- **Unit tests** (`test.bat`): several thousand checks on the parts that can be tested without a
+  window: sorting, path handling, search matching, JSON settings (including corrupted files),
+  text editing, layout.
+- **Fuzzer** (`fuzz.bat`): random inputs against the same pure functions, checking invariants
+  rather than fixed answers, under AddressSanitizer. Every run is driven by a seed, so any
+  failure can be replayed exactly.
+- **Long runs** (`soak.bat`) with rotating seeds, and an **UndefinedBehaviorSanitizer** build
+  (`ubsan.bat`).
+
 ## How it was made
 
 File Comet is built with AI assistance. Most of the code was written by Claude (Anthropic) as a
@@ -119,7 +135,8 @@ result. Commits made this way carry a `Co-Authored-By: Claude` line.
 
 File Comet is a personal project under active development. It runs on Windows only for now;
 the platform-specific parts are being kept apart from the rest so that a Linux port stays
-possible.
+possible. `main.c` is still large; parts of it are moved into their own modules as features are
+touched.
 
 ## License
 
