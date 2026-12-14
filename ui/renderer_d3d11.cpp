@@ -305,6 +305,8 @@ static DWORD WINAPI warm_run(LPVOID) {
     return 0;
 }
 
+extern "C" int renderer_blends_linear(void) { return RENDERER_SRGB; }
+
 extern "C" void renderer_prewarm(void) {
     if (s_warm) return;                       // deja lance : une seule fois par processus
     s_warm = CreateThread(NULL, 0, warm_run, NULL, 0, NULL);

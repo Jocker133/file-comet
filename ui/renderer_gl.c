@@ -346,6 +346,9 @@ static void rerr(const char *stage) {
 // contrat existe quand meme, pour que les deux backends s'appellent pareil.
 void renderer_prewarm(void) { }
 
+// Melanges faits directement en sRGB (cf. l'ecart connu en tete de fichier).
+int renderer_blends_linear(void) { return 0; }
+
 int renderer_create(void *hwnd) {
     s_err[0] = 0;
     g_hwnd_r = (HWND)hwnd;

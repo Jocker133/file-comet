@@ -457,7 +457,7 @@ void settings_load(void) {
         g_row_spacing      = json_get_int(g_sroot, "row_spacing", 6);
         if (g_row_spacing < 0)  g_row_spacing = 0;      // bornes = celles du pas-a-pas : un JSON
         if (g_row_spacing > 20) g_row_spacing = 20;     // edite a la main ne peut pas casser la vue
-        g_inactive_opacity = json_get_int(g_sroot, "inactive_opacity", 100);
+        g_inactive_opacity = json_get_int(g_sroot, "inactive_opacity", 60);
         if (g_inactive_opacity < 20)  g_inactive_opacity = 20;
         if (g_inactive_opacity > 100) g_inactive_opacity = 100;
         g_round_corners     = json_get_int(g_sroot, "round_corners", 1);

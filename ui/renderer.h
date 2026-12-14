@@ -42,6 +42,12 @@ typedef struct Shape {
 // Facultatif -- renderer_create marche sans, il fait alors le travail lui-meme.
 void renderer_prewarm(void);
 
+// 1 si les melanges alpha se calculent en espace LINEAIRE (cible sRGB, gamma-correct), 0 s'ils se
+// font directement sur les valeurs sRGB. Un meme alpha n'attenue donc pas autant a l'oeil d'un
+// backend a l'autre : qui vise une attenuation PERCUE precise doit compenser (cf. le voile des
+// panneaux inactifs).
+int renderer_blends_linear(void);
+
 // Cree le device GPU + la chaine de presentation sur la fenetre. Renvoie 1 si OK.
 // `hwnd` est un HWND (void* pour ne pas trainer windows.h ici).
 int  renderer_create(void *hwnd);

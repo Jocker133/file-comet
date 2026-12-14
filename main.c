@@ -329,7 +329,8 @@ int          g_show_hidden     = 0;       // afficher les fichiers caches (attri
 int          g_show_system     = 0;       // afficher les fichiers systeme
 int          g_show_ext        = 1;       // afficher l'extension des fichiers
 int          g_row_spacing     = 6;       // marge verticale d'une ligne (px de design) -> ROW_H
-int          g_inactive_opacity = 100;    // opacite du contenu des panneaux INACTIFS (%)
+int          g_inactive_opacity = 60;     // opacite du contenu des panneaux INACTIFS (%) : seul
+                                          // indice du panneau focus quand la fenetre est divisee
 int          g_round_corners   = 1;       // coins arrondis de l'interface (0 = angles vifs)
 int          g_cleartype       = 0;       // lissage ClearType du texte (0 = niveaux de gris)
 int          g_calc_sizes      = 0;       // calculer la taille des dossiers : OFF par defaut,
@@ -9850,6 +9851,28 @@ static int emit_list_rows(const Theme *th, Pane *pane, const PaneView *v, int w,
 // Emet (par-dessus les fonds deja emis par ui_emit_shapes) le contenu d'UN panneau : barre
 // d'outils, puis SA vue (cascade, treemap, Ce PC, grille, ou liste / Details), la barre de
 // defilement, l'indicateur d'indexation et le voile des panneaux inactifs. Nb de shapes.
+// Opacite du voile pose sur un panneau inactif, pour que son contenu garde g_inactive_opacity %
+// de son contraste TEL QU'ON LE VOIT. Avec un melange en sRGB, c'est simplement 1 - p. Avec un
+// melange LINEAIRE (D3D11), un voile de 1 - p en laisse bien plus a l'oeil : mesure au pixel,
+// 60 % rendait ~75 % du contraste. On resout donc l'alpha pour une teinte de texte : apres
+// melange, sa luminance sRGB doit etre a p de son ecart au fond. En lineaire, l'attenuation
+// percue varie un peu avec la luminance (le texte discret s'eteint plus que le principal) : on
+// vise le MILIEU entre texte principal et secondaire, ce que montre une liste (noms, dates).
+static float srgb_to_linear(float c) {
+    return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f);
+}
+static float inactive_veil_alpha(const Theme *th) {
+    float p = (float)g_inactive_opacity / 100.0f;
+    if (!renderer_blends_linear()) return 1.0f - p;
+    float t = 0.5f * ((0.2126f * th->text.r     + 0.7152f * th->text.g     + 0.0722f * th->text.b) +
+                      (0.2126f * th->text_dim.r + 0.7152f * th->text_dim.g + 0.0722f * th->text_dim.b));
+    float b = 0.2126f * th->panel.r + 0.7152f * th->panel.g + 0.0722f * th->panel.b;
+    float lt = srgb_to_linear(t), lb = srgb_to_linear(b), lg = srgb_to_linear(b + p * (t - b));
+    if (fabsf(lt - lb) < 1e-4f) return 1.0f - p;   // texte confondu avec le fond : rien a viser
+    float a = (lt - lg) / (lt - lb);               // lineaire(t)(1-a) + lineaire(b)a = lineaire(cible)
+    return a < 0.0f ? 0.0f : (a > 1.0f ? 1.0f : a);
+}
+
 static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int h) {
     // Champs du renommage multiple : seuls ceux dessines CETTE frame recevront un clic -- une ligne
     // sortie de la vue garderait sinon un rectangle perime, par-dessus une autre.
@@ -9922,7 +9945,7 @@ static int pane_emit(const Theme *th, Pane *pane, const PaneView *v, int w, int 
     if (g_inactive_opacity < 100 && (int)(pane - g_tabs) != g_active) {
         Box *cb = v->content;
         Color veil = th->panel;
-        veil.a = 1.0f - (float)g_inactive_opacity / 100.0f;
+        veil.a = inactive_veil_alpha(th);
         push_rect(&g_small_arena, cb->x, cb->y, cb->w, cb->h, COL(veil), 0.0f,
                   cb->clip_x, cb->clip_y, cb->clip_w, cb->clip_h);
     }
@@ -10118,9 +10141,14 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
             Color brd = { th->text_faint.r * 0.36f + th->panel.r * 0.64f,
                           th->text_faint.g * 0.36f + th->panel.g * 0.64f,
                           th->text_faint.b * 0.36f + th->panel.b * 0.64f, 1.0f };
+            // Fenetre divisee : l'onglet courant du panneau FOCUS prend le fond du contenu et se
+            // soude a lui ; celui d'un panneau inactif garde son contour mais prend le fond de la
+            // barre -- il ne se raccorde plus a rien. Avec le voile du contenu, c'est ce qui
+            // designe le panneau actif.
+            Color body = (multi && n != g_focus_leaf) ? titlebar_fill(th) : th->panel;
             // Corps BLANC (arrondi en haut, plonge jusqu'au contenu -> fusion).
             count += push_rect4(&g_frame_arena, xl, top, xr - xl, bb - top,
-                                COL(th->panel), rt, rt, 0.0f, 0.0f, sx, sy, sw, LEAF_TAB_H);
+                                COL(body), rt, rt, 0.0f, 0.0f, sx, sy, sw, LEAF_TAB_H);
             // CONTOUR au TRAIT (mode "ring" du shader) : UNE forme -> intensite constante dans
             // les courbes (2 rects SDF superposes s'y diluaient). Centre sur le bord du corps ;
             // la geometrie descend sous la barre mais le CLIP s'arrete la ou les flares prennent
@@ -10138,7 +10166,7 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
                 // Quadrant JUSQU'A bb et 1/2 px AU-DELA de la tangence : il efface la ligne du
                 // bas dessous (sinon l'arc tangent s'empile dessus -> tache), et le pixel de
                 // tangence ne tombe plus PILE sur le bord du clip (epsilon flottant -> trou).
-                count += push_rect(&g_frame_arena, qx2, qy2, qw, qh, COL(th->panel), 0, qx2, qy2, qw, qh);
+                count += push_rect(&g_frame_arena, qx2, qy2, qw, qh, COL(body), 0, qx2, qy2, qw, qh);
                 count += push_rect(&g_frame_arena, fcx - fr, fcy - fr, 2.0f * fr, 2.0f * fr,
                                    COL(titlebar_fill(th)), fr, qx2, qy2, qw, qh);
                 count += push_ring4(&g_frame_arena, fcx - fr, fcy - fr, 2.0f * fr, 2.0f * fr,
@@ -10149,7 +10177,7 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
             if (xl > bgx + 1.0f || bgx <= g_content_left + 1.0f) {
                 float fcx = (xl + 0.5f) - fr, fcy = (bb - 0.5f) - fr;   // centre (cote gauche)
                 float qx2 = fcx - 0.5f, qy2 = fcy + 0.5f, qh = fr, qw = fr + 1.0f;   // (cf. droit)
-                count += push_rect(&g_frame_arena, qx2, qy2, qw, qh, COL(th->panel), 0, qx2, qy2, qw, qh);
+                count += push_rect(&g_frame_arena, qx2, qy2, qw, qh, COL(body), 0, qx2, qy2, qw, qh);
                 count += push_rect(&g_frame_arena, fcx - fr, fcy - fr, 2.0f * fr, 2.0f * fr,
                                    COL(titlebar_fill(th)), fr, qx2, qy2, qw, qh);
                 count += push_ring4(&g_frame_arena, fcx - fr, fcy - fr, 2.0f * fr, 2.0f * fr,
@@ -10328,13 +10356,10 @@ static int emit_node(const Theme *th, PaneNode *n, int w, int h) {
                                 (foc ? 2.0f : 1.0f) * g_dpi_scale, 0, 0, (float)w, (float)h);
         }
 
-        if (!g_web_ui && g_root->kind == NODE_SPLIT && n == g_focus_leaf) {   // cadre d'accent du focus
-            Color ac = th->accent; float t = 2.0f;
-            count += push_rect(&g_frame_arena, n->x, n->y, n->w, t, COL(ac), 0, 0, 0, (float)w, (float)h);
-            count += push_rect(&g_frame_arena, n->x, n->y + n->h - t, n->w, t, COL(ac), 0, 0, 0, (float)w, (float)h);
-            count += push_rect(&g_frame_arena, n->x, n->y, t, n->h, COL(ac), 0, 0, 0, (float)w, (float)h);
-            count += push_rect(&g_frame_arena, n->x + n->w - t, n->y, t, n->h, COL(ac), 0, 0, 0, (float)w, (float)h);
-        }
+        // Pas de cadre autour du panneau focus : c'est le VOILE des panneaux inactifs (reglage
+        // "Opacite du panneau inactif", cf. pane_emit) qui designe l'actif. Un cadre de 2 px
+        // suivait le rectangle du panneau, alors que les onglets et la barre d'outils du premier
+        // panneau debordent au-dessus de la barre laterale : son trait vertical les coupait.
         return count;
     }
 
