@@ -80,16 +80,50 @@ int selection_count_visible(Pane *p) {
     return c;
 }
 
-// Selectionne (on = 1) ou deselectionne (on = 0) TOUTES les lignes affichees.
+// Ligne que les gestes EN MASSE (tout selectionner, inverser, case de l'en-tete) peuvent prendre :
+// une vraie entree affichee. Pas un en-tete de section, ni un dossier PARENT que le filtre en
+// arbre montre seulement pour situer une correspondance (DispRow.dim) : le prendre embarquait
+// tout son contenu -- filtre "render" puis Ctrl+A selectionnait le dossier "ui" entier, et un
+// Suppr derriere l'envoyait a la corbeille avec ses 43 fichiers. Un clic dessus reste possible :
+// c'est alors un choix, pas un effet de bord.
+int pane_row_bulk(Pane *p, int i) {
+    if (p->disp_active) {
+        if (i < 0 || i >= p->disp_count) return 0;
+        if (p->disp[i].is_header || p->disp[i].dim) return 0;
+    }
+    return pane_disp_entry(p, i) != NULL;
+}
+
+// 1 si toutes les lignes prenables en masse sont selectionnees (et qu'il y en a) : etat de la
+// case "tout selectionner" de l'en-tete.
+int selection_all_on(Pane *p) {
+    int n = pane_disp_count(p), any = 0;
+    for (int i = 0; i < n; i++) {
+        if (!pane_row_bulk(p, i)) continue;
+        if (!pane_disp_entry(p, i)->selected) return 0;
+        any = 1;
+    }
+    return any;
+}
+
+// Selectionne (on = 1) les lignes prenables en masse -- et elles SEULES : un parent pris avant
+// est relache, "tout" veut dire les resultats --, ou deselectionne (on = 0) toutes les lignes.
 void selection_all(Pane *p, int on) {
     g_sel_gen++;
-    int n = pane_disp_count(p);
-    for (int i = 0; i < n; i++) { FileEntry *e = pane_disp_entry(p, i); if (e) e->selected = on; }
+    int n = pane_disp_count(p), first = -1;
+    for (int i = 0; i < n; i++) {
+        FileEntry *e = pane_disp_entry(p, i);
+        if (!e) continue;
+        e->selected = on ? pane_row_bulk(p, i) : 0;
+        if (e->selected && first < 0) first = i;
+    }
     // Tout selectionner doit aussi POSER un curseur de liste. Sans lui, la selection existe mais
     // aucune ligne n'est "celle sur laquelle on agit" : le renommage, qui part de cette ligne,
     // n'avait alors rien a ouvrir -- Ctrl+A puis F2 ne faisait rien. Une selection sans ligne
     // courante est un etat qu'aucune commande ne sait exploiter ; on ne le produit plus.
-    if (on && n > 0 && p->selected < 0) p->selected = 0;
+    if (on && first >= 0 && (p->selected < 0 || !pane_row_bulk(p, p->selected))) {
+        p->selected = first; p->anchor = first;
+    }
 }
 
 // Inverse la selection des lignes AFFICHEES : ce qui etait pris est laisse, le reste est pris.
@@ -106,7 +140,9 @@ void selection_invert(Pane *p) {
     for (int i = 0; i < n; i++) {
         FileEntry *e = pane_disp_entry(p, i);
         if (!e) continue;
-        e->selected = !e->selected;
+        // Un dossier parent montre pour le contexte n'est jamais pris par l'inversion (cf.
+        // pane_row_bulk) : on le relache s'il l'etait, il ne bascule pas.
+        e->selected = pane_row_bulk(p, i) ? !e->selected : 0;
         if (e->selected && first < 0) first = i;
     }
     if (first < 0) return;   // tout etait selectionne : plus rien ne l'est, la ligne courante reste

@@ -450,6 +450,8 @@ extern unsigned g_view_gen;
 static inline void pane_disp_invalidate(Pane *p) { if (p) p->disp_stale = 1; }
 void      selection_clear(Pane *p);         // deselectionne toutes les entrees affichees
 void      selection_all(Pane *p, int on);   // (de)selectionne toutes les entrees affichees
+int       pane_row_bulk(Pane *p, int i);    // ligne prenable par un geste en masse (cf. pane.c)
+int       selection_all_on(Pane *p);        // tout ce qui est prenable en masse est selectionne
 void      selection_invert(Pane *p);        // inverse la selection des entrees affichees
 int       selection_count_visible(Pane *p); // selectionnes VISIBLES (les masques ne comptent pas)
 void      apply_selection(Pane *p, int di, int ctrl, int shift); // selection (unique/plage/bascule)

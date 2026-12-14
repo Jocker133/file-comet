@@ -5377,6 +5377,10 @@ static void disp_remember(Pane *p) {
 // remplit *v avec la geometrie que pane_emit reutilisera. `active` = panneau focus.
 // Le clavier (g_page_rows, g_scroll_to_sel) et le renommage ne valent que pour lui.
 // =============================== § pane_build =================================
+// Case "tout selectionner" de l'en-tete cliquee dans CE panneau : bascule a faire une fois la
+// liste affichee reconstruite (cf. pane_build). NULL = rien en attente.
+static Pane *g_hdr_selall = NULL;
+
 // Filtre ou recherche qui vient de changer : la PREMIERE correspondance devient la selection,
 // pour qu'Entree l'ouvre depuis le champ sans autre geste. Pas un en-tete de section, ni un
 // dossier parent montre seulement pour situer un resultat (ligne attenuee du filtre en arbre).
@@ -6170,11 +6174,11 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         g_rclick = 0;   // consomme : pas de menu de fond derriere
     }
     if (colhead_hit && (g_click || g_dblclick) && cb_hit) {   // g_dblclick : pour le toggle rapide
-        FileList *cfl = pane_list(pane); int cfc = pane_fcount(pane);
-        int allsel = (cfc > 0);                              // tout est-il deja selectionne ?
-        for (int i = 0; i < cfc; i++) if (!cfl->entries[flt[i]].selected) { allsel = 0; break; }
-        g_sel_gen++;   // ecriture directe : cf. l'invariant de g_sel_gen
-        for (int i = 0; i < cfc; i++) cfl->entries[flt[i]].selected = allsel ? 0 : 1;   // bascule
+        // Meme regle que Ctrl+A : toutes les lignes AFFICHEES prenables en masse, sous-dossiers
+        // du filtre compris (la case ne voyait que le dossier courant), parents de contexte exclus.
+        // Applique PLUS BAS, apres l'aplatissement : ici, en tete de pane_build, disp_active vient
+        // d'etre remis a 0 -- le panneau se croit en liste plate et ne voit que le dossier courant.
+        g_hdr_selall = pane;
         g_click = 0; g_dblclick = 0;                         // ne pas trier/naviguer derriere
     } else if (colhead_hit && (g_click || g_dblclick) && fn_hit) {
         // 2 clics = 2 actions : le 2e clic d'un double-clic arrive en g_dblclick. Sans ca, il
@@ -6263,6 +6267,10 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     int n = pane_disp_count(pane);
     if (active) { g_page_rows = (int)(list_h / row_h); g_grid_cols = 0; }   // pour Page Haut/Bas / nav grille
     if (active && pane->presel_pending) presel_first(pane, n);   // apres l'aplatissement : lignes a jour
+    if (g_hdr_selall == pane) {   // case "tout selectionner" cliquee (cf. l'en-tete, plus haut)
+        selection_all(pane, selection_all_on(pane) ? 0 : 1);
+        g_hdr_selall = NULL;
+    }
 
     if (active && g_scroll_to_sel && pane->selected >= 0) {
         pane->scroll_y = ui_scroll_to_reveal(pane->scroll_y, list_h, row_h, pane->selected);
@@ -9178,9 +9186,7 @@ static int emit_col_headers(const Theme *th, Pane *pane, const PaneView *v, int 
 
     // Checkbox "tout selectionner / deselectionner" a gauche de "Nom" (cochee si tout est selectionne).
     {
-        int fcs = pane_fcount(pane); int *pf = pane_filt(pane); FileList *pl2 = pane_list(pane);
-        int allsel = (fcs > 0);
-        for (int i = 0; i < fcs; i++) if (!pl2->entries[pf[i]].selected) { allsel = 0; break; }
+        int allsel = selection_all_on(pane);
         // (Pas de curseur "main" sur la checkbox : fleche standard.)
         count += push_checkbox(&g_font, x_name, colhead_y + (ROW_H - 16.0f * g_dpi_scale) * 0.5f,
                                   16.0f * g_dpi_scale, allsel, th,
