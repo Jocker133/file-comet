@@ -29,6 +29,7 @@
 #include "grepop.h"    // exclusions de la recherche dans le contenu (choix coches)
 #include "json.h"
 #include "ctxlayout.h"
+#include "menu.h"        // MenuShape
 #include "webui.h"     // g_web_ui (design choisi)  // disposition du menu d'un element (barre d'icones, "Plus", masquees)
 
 #pragma comment(lib, "advapi32.lib")   // registre (migration uniquement)
@@ -571,6 +572,22 @@ void settings_load(void) {
                 g_ctxl = L;
             }
         }
+        // Place a reserver aux entrees de Windows (cf. MenuShape). De la plus ancienne a la plus
+        // recente : chacune se range en tete.
+        {
+            JsonValue *a = json_obj_get(g_sroot, "menu_shapes");
+            for (int i = json_arr_count(a) - 1; i >= 0; i--) {
+                JsonValue *o = json_arr_at(a, i);
+                MenuShape m;
+                memset(&m, 0, sizeof(m));
+                snprintf(m.key, sizeof(m.key), "%s", json_get_str(o, "key", ""));
+                m.n        = json_get_int(o, "n", 0);
+                m.seps     = strtoull(json_get_str(o, "seps", "0"), NULL, 16);
+                m.openwith = json_get_int(o, "openwith", 0);
+                m.w        = (float)json_get_num(o, "w", 0.0);
+                menu_shape_put(&m);
+            }
+        }
 
         // Raccourcis remappes : surcharge le (mods,vk) EFFECTIF de g_commands, par id stable.
         {
@@ -927,6 +944,21 @@ int settings_save_json(HWND hwnd) {
         json_w_arr_end(&w);
         json_w_obj_end(&w);
     }
+    json_w_key(&w, "menu_shapes");
+    json_w_arr_begin(&w);
+    for (int i = 0; i < menu_shape_count(); i++) {
+        const MenuShape *m = menu_shape_at(i);
+        char hex[20];
+        snprintf(hex, sizeof(hex), "%llx", m->seps);   // 64 bits : un nombre JSON n'en garde que 53
+        json_w_obj_begin(&w);
+        json_w_kv_str(&w, "key", m->key);
+        json_w_kv_int(&w, "n", m->n);
+        json_w_kv_str(&w, "seps", hex);
+        json_w_kv_int(&w, "openwith", m->openwith);
+        json_w_kv_num(&w, "w", m->w);
+        json_w_obj_end(&w);
+    }
+    json_w_arr_end(&w);
 
     // Vue retenue de chaque dossier (cle "lockedviews" : nom historique, garde pour relire les
     // fichiers existants). Un par dossier, en entier : l'etat doit etre retrouve tel quel.

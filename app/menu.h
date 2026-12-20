@@ -211,6 +211,20 @@ extern Arena g_menu_arena;
 #define MENU_ROOTS_MAX 128
 extern MNode *g_menu_roots[MENU_ROOTS_MAX];
 extern int   g_menu_nroots;
+// Forme du bloc des entrees de Windows la derniere fois, par sorte d'element : la place a leur
+// reserver a l'ouverture, avant qu'elles arrivent (cf. menu.c). Persistee.
+#define MENU_SHAPES     32
+#define MENU_SHAPE_ROWS 64
+typedef struct {
+    char               key[24];    // ".txt", "<dossier>", "<lot>" (plusieurs elements)...
+    int                n;          // lignes visibles du bloc
+    unsigned long long seps;       // bit i : separateur sous la ligne i
+    int                openwith;   // "Ouvrir avec" present (range a part dans le menu)
+    float              w;          // largeur qu'il faut a ces lignes
+} MenuShape;
+int              menu_shape_count(void);
+const MenuShape *menu_shape_at(int i);               // 0 = la plus recente
+void             menu_shape_put(const MenuShape *m);
 extern float g_menu_w;
 extern float g_menu_scroll;
 extern ScrollView g_menu_sv;   // sa barre (geometrie de la frame, glisser)

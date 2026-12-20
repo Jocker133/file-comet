@@ -165,6 +165,8 @@ static void menu_visible_band(int h, float *top, float *bot) {
 ScrollView g_menu_sv;
 static int s_menu_reveal = 0;   // la ligne courante a bouge au clavier : la ramener en vue
 
+static float s_view_cap = 0.0f;   // hauteur maximale de la liste, 0 = la place disponible (cf. menu_shell_pump)
+
 static int menu_viewport(int h) {
     float sh = menu_head_h();
     float items_content = panel_height(g_menu_items, g_menu_count);
@@ -172,6 +174,7 @@ static int menu_viewport(int h) {
     float avail = vbot - 8.0f - g_menu_y;           // du sommet du menu au bas VISIBLE
     if (avail < 60.0f) avail = 60.0f;
     float items_avail = avail - sh; if (items_avail < 24.0f) items_avail = 24.0f;
+    if (s_view_cap > 0.0f && items_avail > s_view_cap) items_avail = s_view_cap;
     float items_view = items_content < items_avail ? items_content : items_avail;
     float maxsc = items_content - items_view; if (maxsc < 0.0f) maxsc = 0.0f;
     if (g_menu_scroll < 0.0f)  g_menu_scroll = 0.0f;
@@ -193,36 +196,44 @@ static float menu_check_col(void) {
     return 0.0f;
 }
 
+// Largeur qu'il faut a une ligne pour montrer son libelle et son raccourci en entier.
+static float menu_row_need(const MenuItem *mi, float ccol) {
+    float need = MENU_LABEL_X + (float)mi->depth * MENU_INDENT
+               + font_text_width(&g_menu_font, mi->label) + MENU_RIGHT_PAD;
+    if (mi->submenu) need += 18.0f;
+    if (mi->shortcut && mi->shortcut[0]) {
+        // Les '\t' separent des raccourcis alternatifs : chacun garde son propre ecart.
+        float sw = 0.0f;
+        const char *s = mi->shortcut;
+        char part[64];
+        while (*s) {
+            const char *t = strchr(s, '\t');
+            int ln = t ? (int)(t - s) : (int)strlen(s);
+            if (ln > (int)sizeof(part) - 1) ln = (int)sizeof(part) - 1;
+            memcpy(part, s, (size_t)ln); part[ln] = 0;
+            sw += font_text_width(&g_menu_font, part) + MENU_SC_GAP;
+            if (!t) break;
+            s = t + 1;
+        }
+        // Le libelle a deja MENU_RIGHT_PAD ; on complete jusqu'a l'ecart minimal voulu.
+        need += sw + MENU_SC_PAD + (MENU_SC_MINGAP - MENU_RIGHT_PAD);
+        need += ccol;   // colonne des cases, que la ligne en porte une ou non
+    }
+    return need;
+}
+
+static float s_reserve_w = 0.0f;   // largeur reservee aux entrees de Windows attendues (0 : aucune)
+
 static void menu_compute_width(int w) {
     float ccol = menu_check_col();
     float mw = 140.0f * g_dpi_scale;
     // Palette de commandes : largeur mini genereuse, calee sur l'allure aeree (~330 px).
     if (g_menu_searchable) mw = 360.0f * g_dpi_scale;
     for (int i = 0; i < g_menu_count; i++) {
-        const MenuItem *mi = &g_menu_items[i];
-        float need = MENU_LABEL_X + (float)mi->depth * MENU_INDENT
-                   + font_text_width(&g_menu_font, mi->label) + MENU_RIGHT_PAD;
-        if (mi->submenu) need += 18.0f;
-        if (mi->shortcut && mi->shortcut[0]) {
-            // Les '\t' separent des raccourcis alternatifs : chacun garde son propre ecart.
-            float sw = 0.0f;
-            const char *s = mi->shortcut;
-            char part[64];
-            while (*s) {
-                const char *t = strchr(s, '\t');
-                int ln = t ? (int)(t - s) : (int)strlen(s);
-                if (ln > (int)sizeof(part) - 1) ln = (int)sizeof(part) - 1;
-                memcpy(part, s, (size_t)ln); part[ln] = 0;
-                sw += font_text_width(&g_menu_font, part) + MENU_SC_GAP;
-                if (!t) break;
-                s = t + 1;
-            }
-            // Le libelle a deja MENU_RIGHT_PAD ; on complete jusqu'a l'ecart minimal voulu.
-            need += sw + MENU_SC_PAD + (MENU_SC_MINGAP - MENU_RIGHT_PAD);
-            need += ccol;   // colonne des cases, que la ligne en porte une ou non
-        }
+        float need = menu_row_need(&g_menu_items[i], ccol);
         if (need > mw) mw = need;
     }
+    if (s_reserve_w > mw) mw = s_reserve_w;
     if (s_nstrip > 0) {   // la barre d'icones tient sur une ligne
         const char *lb[CTXL_SLOTS];
         strip_labels(lb);
@@ -543,6 +554,7 @@ void menu_place(float mx, float my, int w, int h) {
     float mh = menu_height();
     g_menu_open = 1;
     g_menu_scroll = 0.0f;
+    s_view_cap = 0.0f;
     g_menu_x = mx; g_menu_y = my;
 
     float vis_top, vis_bot; menu_visible_band(h, &vis_top, &vis_bot);
@@ -719,6 +731,7 @@ static void mnode_toggle(MNode *n) {
         restore_arrow_cursor();   // shellmenu_expand est du COM : meme curseur d'attente parasite
     }
     n->expanded = !n->expanded;
+    s_view_cap = 0.0f;   // un sous-menu deplie a besoin de place
     menu_reflatten();
 }
 
@@ -729,6 +742,7 @@ void menu_search_changed(void) {
     menu_reflatten();
     menu_compute_width(rc.right - rc.left);
     g_menu_scroll = 0.0f;
+    s_view_cap = 0.0f;
     g_dirty = 1;
 }
 
@@ -915,6 +929,43 @@ static int           g_mshell_n      = 0;
 static MNode        *g_mshell_parent = NULL;   // NULL = racine
 static MNode        *s_item_more     = NULL;   // le "Plus" du menu d'element ouvert (ou NULL)
 
+// --- Place RESERVEE aux entrees de Windows ---
+// Elles arrivent une demi-seconde apres l'ouverture. Sans reserve, le menu s'allonge alors : il se
+// replace, et les lignes glissent sous la souris au moment de cliquer. On retient donc la FORME du
+// bloc recu (nombre de lignes, separateurs, largeur, "Ouvrir avec") pour chaque sorte d'element --
+// dossier, extension, lot -- et le menu suivant s'ouvre d'emblee a sa taille definitive.
+static MenuShape  s_shapes[MENU_SHAPES];
+static int        s_nshapes = 0;
+static MenuShape *s_shape = NULL;        // forme attendue par le menu ouvert (NULL : inconnue)
+static char       s_shape_key[sizeof(s_shapes[0].key)];
+
+int              menu_shape_count(void) { return s_nshapes; }
+const MenuShape *menu_shape_at(int i)   { return (i >= 0 && i < s_nshapes) ? &s_shapes[i] : NULL; }
+
+// Range `m` en tete : la plus recente d'abord, la plus ancienne sort quand c'est plein.
+void menu_shape_put(const MenuShape *m) {
+    if (!m->key[0] || m->n < 0 || m->n > MENU_SHAPE_ROWS || !(m->w >= 0.0f && m->w < 4000.0f)) return;
+    MenuShape v = *m;
+    int at = 0;
+    while (at < s_nshapes && strcmp(s_shapes[at].key, v.key) != 0) at++;
+    if (at == s_nshapes) { if (s_nshapes < MENU_SHAPES) s_nshapes++; else at = MENU_SHAPES - 1; }
+    memmove(&s_shapes[1], &s_shapes[0], (size_t)at * sizeof(s_shapes[0]));
+    s_shapes[0] = v;
+}
+
+// Forme attendue pour l'element du menu. Sorte jamais vue : la plus recente, meilleure
+// approximation que rien (la plupart des entrees sont communes a tout).
+static void menu_shape_pick(void) {
+    const char *b = strrchr(g_menu_path, '\\'), *dot = strrchr(b ? b : g_menu_path, '.');
+    snprintf(s_shape_key, sizeof(s_shape_key), "%s",
+             pane_sel_count(P, 2) >= 2 ? "<lot>" : g_menu_is_dir ? "<dossier>"
+             : dot && strlen(dot) < sizeof(s_shape_key) ? dot : "<fichier>");
+    _strlwr_s(s_shape_key, sizeof(s_shape_key));
+    s_shape = s_nshapes ? &s_shapes[0] : NULL;
+    for (int i = 0; i < s_nshapes; i++) if (strcmp(s_shapes[i].key, s_shape_key) == 0) { s_shape = &s_shapes[i]; break; }
+    s_reserve_w = s_shape ? s_shape->w : 0.0f;
+}
+
 static void mshell_drop_pending(void) {
     free(g_mshell_blob);  g_mshell_blob  = NULL;
     free((void *)g_mshell_paths); g_mshell_paths = NULL;
@@ -998,6 +1049,7 @@ static int mshell_current_at(void) {
 
 static void mshell_forget(void) {
     mshell_drop_pending();
+    s_shape = NULL; s_reserve_w = 0.0f;
     g_mshell_node = NULL; g_mshell_ticket = 0; g_mshell_parent = NULL;
 }
 
@@ -1011,6 +1063,29 @@ static MNode *s_cand[CE_COUNT];          // NULL : sans objet pour cet element
 static MNode *s_shell_nodes[MSHELL_CAP];
 static int    s_nshell_nodes = -1;       // -1 : verbes pas encore arrives (ligne d'attente)
 static void menu_assemble_item(void);    // plus bas
+
+// Retient la forme du bloc qui vient d'arriver (menu deja aplati).
+static void menu_shape_learn(void) {
+    MenuShape m;
+    memset(&m, 0, sizeof(m));
+    memcpy(m.key, s_shape_key, sizeof(m.key));
+    for (int i = 0; i < s_nshell_nodes; i++) {
+        const MNode *n = s_shell_nodes[i];
+        if (n->hidden) continue;
+        if (m.n >= MENU_SHAPE_ROWS) break;
+        if (n->sep_after) m.seps |= 1ull << m.n;
+        m.n++;
+    }
+    m.openwith = s_cand[CE_OPENWITH] != NULL;
+    float ccol = menu_check_col();
+    for (int i = 0; i < g_menu_count; i++) {
+        int e = ((const MNode *)g_menu_items[i].node)->ce1 - 1;
+        if (e != CE_SHELL && e != CE_OPENWITH) continue;
+        float need = menu_row_need(&g_menu_items[i], ccol);
+        if (need > m.w) m.w = need;
+    }
+    menu_shape_put(&m);
+}
 
 // Les verbes sont arrives (n, eventuellement 0) : ils prennent la place de la ligne d'attente dans
 // la disposition. Masquee, elle les masque tous ("Ouvrir avec" suit sa propre case).
@@ -1064,11 +1139,47 @@ void menu_shell_pump(int w, int h) {
         if (r == 0) return;              // encore en route
         if (r < 0) n = 0;
     }
+    // La ligne sous la souris et la ligne courante se suivent par leur NOEUD : des lignes peuvent
+    // s'inserer au-dessus, et leur rang designerait alors une autre commande.
+    int hit = menu_hit(h), strip = menu_strip_hit();
+    const MNode *held = hit >= 0 ? (const MNode *)g_menu_items[hit].node : NULL;
+    const MNode *cur  = (g_menu_cur >= 0 && g_menu_cur < g_menu_count) ? (const MNode *)g_menu_items[g_menu_cur].node : NULL;
+    float y0 = g_menu_y, scroll0 = g_menu_scroll;
+    float held_y = held ? panel_item_top(g_menu_items, hit, g_menu_y + menu_head_h()) - g_menu_scroll : 0.0f;
+
     mshell_splice(n, missing);
     mshell_forget();
+    g_menu_cur = -1;
     menu_reflatten();
+    int held_i = -1;
+    for (int i = 0; i < g_menu_count; i++) {
+        if (g_menu_items[i].node == cur && !g_menu_items[i].dis) g_menu_cur = i;
+        if (g_menu_items[i].node == held) held_i = i;
+    }
+    if (!(g_menu_searchable && g_menu_search[0])) menu_shape_learn();
     menu_compute_width(w);
+    // Place definitive. Quand la reserve etait juste, c'est la meme ; sinon (premiere fois), la
+    // ligne visee ne bouge pas : la liste defile ou le menu se decale d'autant.
     menu_place(g_menu_anchor_x, g_menu_anchor_y, w, h);
+    if (held || strip >= 0) {
+        g_menu_y = y0;
+        g_menu_scroll = scroll0;
+        if (held_i >= 0) g_menu_scroll += panel_item_top(g_menu_items, held_i, y0 + menu_head_h()) - scroll0 - held_y;
+        menu_viewport(h);                // borne le defilement
+        if (held_i >= 0) {
+            float off = panel_item_top(g_menu_items, held_i, g_menu_y + menu_head_h()) - g_menu_scroll - held_y;
+            float vtop, vbot; menu_visible_band(h, &vtop, &vbot);
+            g_menu_y -= off;
+            if (g_menu_y < vtop + 8.0f) {
+                // En butee en haut : la liste defile de ce qui manque, dans une carte raccourcie d'autant.
+                float rest = vtop + 8.0f - g_menu_y;
+                g_menu_y = vtop + 8.0f;
+                g_menu_scroll += rest;
+                s_view_cap = panel_height(g_menu_items, g_menu_count) - g_menu_scroll;
+            }
+            menu_viewport(h);
+        }
+    }
     restore_arrow_cursor();   // efface le curseur d'attente laisse par les extensions shell
     g_dirty = 1;
 }
@@ -1207,6 +1318,20 @@ static void place_slot(MNode **arr, int *cnt, int cap, int e, MNode *more, MNode
     if (!s_cand[e]) return;
     if (more && s_cand[e] == g_mshell_node) g_mshell_parent = more;
     place_entry(arr, cnt, cap, s_cand[e], e, last, pend);
+    // En attente : la ligne "Chargement" tient la premiere place du bloc, des lignes vides les autres.
+    if (e != CE_SHELL || !s_shape || s_cand[e]->hidden) return;
+    for (int j = 0; j < s_shape->n; j++) {
+        if (j > 0) {
+            if (*cnt >= cap) return;
+            MNode *n = mnode_new();
+            n->action = ACT_INFO;
+            n->dis = 1;
+            arr[(*cnt)++] = n;
+            *last = n;
+        }
+        // Celui de la derniere ligne appartient a la disposition (`pend`), pas au bloc.
+        if (j + 1 < s_shape->n && ((s_shape->seps >> j) & 1)) (*last)->sep_after = 1;
+    }
 }
 
 // Range les entrees construites (s_cand[], NULL = sans objet ici) selon g_ctxl : la barre
@@ -1436,9 +1561,16 @@ void menu_open_for_item(int ei, int w, int h) {
         g_mshell_node->dis = 1;
         g_mshell_node->shell_cmd = g_mshell_marker = ++g_mshell_seq;
         cand_take(cand, CE_SHELL, b0);
+        menu_shape_pick();
+        if (s_shape && s_shape->openwith) {   // sa ligne aussi, grisee jusqu'a son arrivee
+            b0 = g_menu_nroots;
+            MNode *ow = mroot_add(tr(STR_CME_OPENWITH), ACT_INFO, 0xE7AC, NULL);
+            ow->dis = 1; ow->is_submenu = 1; ow->loaded = 1;
+            cand_take(cand, CE_OPENWITH, b0);
+        }
         ULONGLONG t_s0 = GetTickCount64();
         if (mshell_try_post() < 0) {   // pas de thread shell : pas de ligne d'attente qui ne finirait jamais
-            cand[CE_SHELL] = NULL;
+            cand[CE_SHELL] = cand[CE_OPENWITH] = NULL;
             mshell_forget();
         }
         t_shell = GetTickCount64() - t_s0;
