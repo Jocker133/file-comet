@@ -18,9 +18,11 @@
 // mais indexe quand meme leur entree.
 
 #include <windows.h>
+#include <winioctl.h> // journal USN (FSCTL_*_USN_JOURNAL)
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <share.h>    // _SH_DENYRW
 #include <intrin.h>   // _BitScanForward : parcours du bitmap de survivants
 #include "nameindex.h"
 #include "arena.h"   // mem_fatal
@@ -74,6 +76,10 @@ typedef struct {
     // des que le cache est ecrit (rien d'autre ne s'en sert). Valeurs : 0 = inconnue (le dossier
     // sera relu), IDX_CT_NODESCEND = point de reparse (lien, jonction) : on n'y descend jamais.
     LONGLONG     *cblk[EBLOCK_MAX];
+    // IDENTIFIANT DE FICHIER de chaque dossier (meme regime) : deux dossiers crees dans le meme cran
+    // d'horloge ont la meme date ; echanges par renommages, ils se feraient passer l'un pour
+    // l'autre. 0 = inconnu.
+    LONGLONG     *fblk[EBLOCK_MAX];
 } IdxGen;
 
 #define IDX_CT_NODESCEND ((LONGLONG)-1)
@@ -219,23 +225,29 @@ static void idx_ntab_free(IdxGen *g) {
     g->ntab = NULL; g->ntab_mask = 0; g->ntab_used = 0;
 }
 
-// --- Dates de changement des dossiers (cf. IdxGen.cblk) ---
-static LONGLONG idx_ctime(const IdxGen *g, int i) {
-    const LONGLONG *b = g->cblk[i >> EBLOCK_SHIFT];
+// --- Dates et identifiants des dossiers (cf. IdxGen.cblk / fblk) ---
+static LONGLONG idx_blk_get(LONGLONG *const *blk, int i) {
+    const LONGLONG *b = blk[i >> EBLOCK_SHIFT];
     return b ? b[i & EBLOCK_MASK] : 0;
 }
-static void idx_set_ctime(IdxGen *g, int i, LONGLONG v) {
-    LONGLONG **b = &g->cblk[i >> EBLOCK_SHIFT];
+static void idx_blk_set(LONGLONG **blk, int i, LONGLONG v) {
+    LONGLONG **b = &blk[i >> EBLOCK_SHIFT];
     if (!*b) {
-        if (!v) return;                      // 0 = inconnue : c'est deja ce que vaut l'absence
+        if (!v) return;                      // 0 = inconnu : c'est deja ce que vaut l'absence
         *b = (LONGLONG *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (SIZE_T)EBLOCK_SIZE * sizeof(LONGLONG));
-        if (!*b) return;                     // faute de memoire : la date reste inconnue (relue)
+        if (!*b) return;                     // faute de memoire : reste inconnu (le dossier sera relu)
     }
     (*b)[i & EBLOCK_MASK] = v;
 }
+static LONGLONG idx_ctime(const IdxGen *g, int i)          { return idx_blk_get(g->cblk, i); }
+static void     idx_set_ctime(IdxGen *g, int i, LONGLONG v) { idx_blk_set(g->cblk, i, v); }
+static LONGLONG idx_frn(const IdxGen *g, int i)            { return idx_blk_get(g->fblk, i); }
+static void     idx_set_frn(IdxGen *g, int i, LONGLONG v)   { idx_blk_set(g->fblk, i, v); }
 static void idx_ctime_free(IdxGen *g) {
-    for (int i = 0; i < EBLOCK_MAX; i++)
+    for (int i = 0; i < EBLOCK_MAX; i++) {
         if (g->cblk[i]) { HeapFree(GetProcessHeap(), 0, g->cblk[i]); g->cblk[i] = NULL; }
+        if (g->fblk[i]) { HeapFree(GetProcessHeap(), 0, g->fblk[i]); g->fblk[i] = NULL; }
+    }
 }
 
 // Generation RETIREE : on rend tout, entrees et pool de noms. Le compteur tombe EN PREMIER --
@@ -332,29 +344,45 @@ static int idx_cache_path(wchar_t *out, int cap) {
     return 1;
 }
 
-static void idx_save(const IdxGen *g) {
+#ifndef FSCTL_READ_UNPRIVILEGED_USN_JOURNAL
+#define FSCTL_READ_UNPRIVILEGED_USN_JOURNAL CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 234, METHOD_NEITHER, FILE_ANY_ACCESS)
+#endif
+// Journal USN d'un volume : lequel (identifiant) et jusqu'ou il a ete lu. id 0 = inconnu.
+typedef struct { DWORDLONG id; LONGLONG next; } IdxUsnPos;
+#define IDX_DRIVES 26
+
+// Ecrit a cote puis remplace d'un coup : le cache fait foi au lancement suivant (ce que le journal
+// dit intact n'est pas reverifie), il ne doit jamais etre a moitie ecrit. Le fichier provisoire est
+// ouvert en exclusif : si une autre fenetre est en train d'ecrire, on lui laisse la place.
+static void idx_save(const IdxGen *g, const IdxUsnPos *pos) {
     wchar_t wp[MAX_PATH + 40];
     if (!idx_cache_path(wp, MAX_PATH + 40)) return;
-    FILE *f = _wfopen(wp, L"wb");
+    wchar_t tmp[MAX_PATH + 48];
+    _snwprintf_s(tmp, MAX_PATH + 48, _TRUNCATE, L"%s.tmp", wp);
+    FILE *f = _wfsopen(tmp, L"wb", _SH_DENYRW);
     if (!f) return;
     setvbuf(f, NULL, _IOFBF, 1u << 20);
-    unsigned magic = 0x494E4346u, ver = 2;   // "FCNI"
+    unsigned magic = 0x494E4346u, ver = 4;   // "FCNI"
     int count = (int)g->count;
     fwrite(&magic, 4, 1, f); fwrite(&ver, 4, 1, f); fwrite(&count, 4, 1, f);
+    fwrite(pos, sizeof(*pos), IDX_DRIVES, f);
     for (int i = 0; i < count; i++) {
         const IdxEntry *e = idx_get(g, i);
         const char *nm = idx_name(g, e->name);
         fwrite(&e->parent, 4, 1, f);
         unsigned char d = (unsigned char)((e->flags & IDX_ISDIR) ? 1 : 0);
         fwrite(&d, 1, 1, f);       // la categorie se recalcule au chargement, elle ne se stocke pas
-        if (d) { LONGLONG ct = idx_ctime(g, i); fwrite(&ct, 8, 1, f); }
+        if (d) { LONGLONG ct = idx_ctime(g, i), id = idx_frn(g, i); fwrite(&ct, 8, 1, f); fwrite(&id, 8, 1, f); }
         fwrite(nm, strlen(nm) + 1, 1, f);
     }
-    fclose(f);
+    int bad = ferror(f);
+    if (fclose(f) != 0) bad = 1;             // disque plein : l'ancien cache reste
+    if (bad || !MoveFileExW(tmp, wp, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(tmp);
 }
 
 // Recharge le cache dans `g` (publication au fil de l'eau). Renvoie le nb d'entrees, 0 si absent/corrompu.
-static int idx_load(IdxGen *g) {
+static int idx_load(IdxGen *g, IdxUsnPos *pos) {
+    memset(pos, 0, IDX_DRIVES * sizeof(*pos));
     wchar_t wp[MAX_PATH + 40];
     if (!idx_cache_path(wp, MAX_PATH + 40)) return 0;
     FILE *f = _wfopen(wp, L"rb");
@@ -367,19 +395,26 @@ static int idx_load(IdxGen *g) {
     fclose(f);
     int n = 0;
     unsigned ver = (rd == sz && *(unsigned *)buf == 0x494E4346u) ? *(unsigned *)(buf + 4) : 0;
-    if (ver == 1 || ver == 2) {
+    // v1 : sans dates. v2 : dates SANS identifiants -- relues comme inconnues (un dossier ne se
+    // reprend que si date ET identifiant concordent). v3 : les deux. v4 : et le journal USN.
+    if (ver >= 1 && ver <= 4) {
         int count = *(int *)(buf + 8);
-        long pos = 12;
+        long at = 12;
+        if (ver >= 4) {
+            at += (long)(IDX_DRIVES * sizeof(*pos));
+            if (at <= sz) memcpy(pos, buf + 12, IDX_DRIVES * sizeof(*pos));
+        }
         for (int i = 0; i < count; i++) {
-            if (pos + 6 > sz) break;
-            int parent = *(int *)(buf + pos);
-            unsigned char isdir = (unsigned char)buf[pos + 4];
-            long npos = pos + 5;
-            LONGLONG ct = 0;
-            if (ver == 2 && isdir) {                      // date de changement du dossier
-                if (npos + 8 > sz) break;
-                memcpy(&ct, buf + npos, 8);
-                npos += 8;
+            if (at + 6 > sz) break;
+            int parent = *(int *)(buf + at);
+            unsigned char isdir = (unsigned char)buf[at + 4];
+            long npos = at + 5;
+            LONGLONG ct = 0, fid = 0;
+            if (ver >= 2 && isdir) {                      // date (et identifiant) du dossier
+                long w = ver >= 3 ? 16 : 8;
+                if (npos + w > sz) break;
+                if (ver >= 3) { memcpy(&ct, buf + npos, 8); memcpy(&fid, buf + npos + 8, 8); }
+                npos += w;
             }
             const char *nm = buf + npos;
             long maxn = sz - npos;
@@ -388,10 +423,13 @@ static int idx_load(IdxGen *g) {
             if (parent >= i || parent < -1) break;        // invariant parent<enfant viole
             int id = idx_add(g, nm, parent, isdir);
             if (id < 0) break;
-            if (ct) idx_set_ctime(g, id, ct);
-            pos = npos + nl + 1;
+            if (ct)  idx_set_ctime(g, id, ct);
+            if (fid) idx_set_frn(g, id, fid);
+            at = npos + nl + 1;
             n++;
         }
+        // Cache tronque : bon a afficher, pas a reprendre (un dossier intact y manquerait a jamais).
+        if (n != count) { idx_ctime_free(g); memset(pos, 0, IDX_DRIVES * sizeof(*pos)); }
     }
     HeapFree(GetProcessHeap(), 0, buf);
     return n;
@@ -449,6 +487,14 @@ typedef struct {
     int       trust;                     // 1 = les dates de ce volume sont fiables (NTFS, ReFS)
     int       full;                      // 1 = index plein : on s'arrete
     unsigned  listed, reused;            // dossiers RELUS / REPRIS de l'ancien index
+    // Re-scan guide par le JOURNAL USN (cf. plus bas) ; dirty NULL = par les dates.
+    unsigned char *dirty;                // par entree de l'ancien index : 1 = dossier TOUCHE, a relire
+    int           *uslot;                // identifiant de fichier -> entree de l'ancien index
+    unsigned       umask;
+    HANDLE         hint;                 // poignee sur la racine, pour OpenFileById
+    const wchar_t *rootpath;
+    unsigned       urecords;             // enregistrements lus
+    int            ujournal, udates;     // lecteurs rattrapes par le journal / par les dates
 } IdxScan;
 
 static double idx_thread_cpu_ms(void) {
@@ -581,16 +627,36 @@ static LONGLONG idx_ctime_proof(LONGLONG c) {
     return (c <= 0 || c >= now - g_idx_tick) ? 0 : c;
 }
 
+typedef struct {                             // FILE_STAT_INFORMATION (Windows 10 1709+)
+    LARGE_INTEGER FileId, Creation, LastAccess, LastWrite, Change, Allocation, EndOfFile;
+    ULONG Attributes, ReparseTag, NumberOfLinks, EffectiveAccess;
+} IdxStatInfo;
+#define IDX_FILE_INTERNAL_INFORMATION 6
+#define IDX_FILE_STAT_INFORMATION     68
+static int g_idx_nostat = 0;                 // 1 = classe 68 refusee : deux requetes a la place
+
 // Date de changement du dossier ouvert `dir` (0 = pas une preuve, cf. ci-dessus) ; *attrs = ses
-// attributs (0 si illisibles).
-static LONGLONG idx_dir_ctime(HANDLE dir, ULONG *attrs) {
-    IdxBasicInfo bi;
+// attributs (0 si illisibles), *frn = son identifiant de fichier (0 si inconnu). Une seule
+// requete quand Windows la connait.
+static LONGLONG idx_dir_stat(HANDLE dir, ULONG *attrs, LONGLONG *frn) {
     IO_STATUS_BLOCK_LOCAL io;
-    *attrs = 0;
-    if (!pIdxNtQueryInformationFile ||
-        !NT_SUCCESS(pIdxNtQueryInformationFile(dir, &io, &bi, sizeof(bi), IDX_FILE_BASIC_INFORMATION)))
+    *attrs = 0; *frn = 0;
+    if (!pIdxNtQueryInformationFile) return 0;
+    if (!g_idx_nostat) {
+        IdxStatInfo si;
+        if (NT_SUCCESS(pIdxNtQueryInformationFile(dir, &io, &si, sizeof(si), IDX_FILE_STAT_INFORMATION))) {
+            *attrs = si.Attributes; *frn = si.FileId.QuadPart;
+            return idx_ctime_proof(si.Change.QuadPart);
+        }
+        g_idx_nostat = 1;                    // ancien Windows : plus la peine de reessayer
+    }
+    IdxBasicInfo bi;
+    if (!NT_SUCCESS(pIdxNtQueryInformationFile(dir, &io, &bi, sizeof(bi), IDX_FILE_BASIC_INFORMATION)))
         return 0;
     *attrs = bi.Attributes;
+    LARGE_INTEGER id;
+    if (NT_SUCCESS(pIdxNtQueryInformationFile(dir, &io, &id, sizeof(id), IDX_FILE_INTERNAL_INFORMATION)))
+        *frn = id.QuadPart;
     return idx_ctime_proof(bi.Change.QuadPart);
 }
 
@@ -613,6 +679,8 @@ static HANDLE idx_open_child(HANDLE dir, const WCHAR *name, USHORT bytes) {
 }
 
 static void idx_scan_dir(IdxGen *g, IdxScan *s, const IdxOld *o, HANDLE dir, int id, int oid, int depth);
+static int  idx_usn_find(const IdxScan *s, const IdxOld *o, LONGLONG frn);
+static void idx_usn_reuse(IdxGen *g, IdxScan *s, const IdxOld *o, int id, int oid, int depth);
 
 // Sous-dossier `wn` (`bytes` octets) du dossier ouvert `dir`, deja ajoute sous `cid` ; `k` = lui
 // dans l'ancien index (-1 si inconnu) : on l'ouvre et on le traite.
@@ -655,7 +723,8 @@ static void idx_scan_dir(IdxGen *g, IdxScan *s, const IdxOld *o, HANDLE dir, int
     // La date est relevee AVANT la lecture : un changement pendant la lecture la fera bouger, et le
     // dossier sera relu la prochaine fois.
     ULONG at;
-    LONGLONG ct = idx_dir_ctime(dir, &at);
+    LONGLONG frn;
+    LONGLONG ct = idx_dir_stat(dir, &at, &frn);
     if (!s->trust) ct = 0;
     if (depth > 0 && (at & FILE_ATTRIBUTE_REPARSE_POINT)) {
         // Devenu un lien sur place (ouvert sans le suivre) : indexe, jamais traverse.
@@ -663,6 +732,16 @@ static void idx_scan_dir(IdxGen *g, IdxScan *s, const IdxOld *o, HANDLE dir, int
         return;
     }
     idx_set_ctime(g, id, ct);
+    idx_set_frn(g, id, frn);
+    if (s->dirty) {                          // journal : reconnu par son identifiant, ou qu'il soit
+        oid = frn ? idx_usn_find(s, o, frn) : -1;
+        if (oid >= 0 && !s->dirty[oid]) { idx_usn_reuse(g, s, o, id, oid, depth); return; }
+        oid = -1;                            // touche ou neuf : lu ; ses sous-dossiers se retrouvent seuls
+    }
+    // Retrouve par son NOM, est-ce bien le MEME dossier ? Deux dossiers echanges par renommages,
+    // crees dans le meme cran d'horloge, ont la meme date : sans cette preuve, l'un recevrait les
+    // entrees de l'autre. Pas le meme : rien a reprendre de l'ancien, ni pour lui ni en dessous.
+    if (o->g && oid >= 0 && (!frn || idx_frn(o->g, oid) != frn)) oid = -1;
 
     if (o->g && oid >= 0 && ct && idx_ctime(o->g, oid) == ct) {
         // INCHANGE : ses entrees sont celles de l'ancien index, sans le lister.
@@ -681,7 +760,11 @@ static void idx_scan_dir(IdxGen *g, IdxScan *s, const IdxOld *o, HANDLE dir, int
     for (BOOLEAN first = TRUE; !s->full; first = FALSE) {
         NTSTATUS st = pNtQueryDirectoryFile(dir, NULL, NULL, NULL, &io, (PVOID)buf, IDX_DIRBUF,
                                             FileDirectoryInformation, FALSE, NULL, first);
-        if (!NT_SUCCESS(st) || st == STATUS_NO_MORE_FILES) break;
+        if (!NT_SUCCESS(st) || st == STATUS_NO_MORE_FILES) {
+            // Lecture interrompue par une ERREUR : liste incomplete, a relire la prochaine fois.
+            if (!NT_SUCCESS(st) && st != STATUS_NO_MORE_FILES) { idx_set_ctime(g, id, 0); idx_set_frn(g, id, 0); }
+            break;
+        }
         for (const char *p = buf;;) {
             const FILE_DIRECTORY_INFORMATION_LOCAL *e = (const FILE_DIRECTORY_INFORMATION_LOCAL *)p;
             int wl = (int)(e->FileNameLength / sizeof(WCHAR));
@@ -712,9 +795,168 @@ static void idx_scan_dir(IdxGen *g, IdxScan *s, const IdxOld *o, HANDLE dir, int
     idx_kidmap_free(&km);
 }
 
+// --- Re-scan guide par le JOURNAL USN --------------------------------------------------------
+// Meme avec les dates, le re-scan ouvre chacun des ~400 000 dossiers d'un disque systeme pour lire
+// la sienne : 14 a 18 s de CPU, presque toutes dans la recherche du nom par le noyau. Or NTFS tient
+// un journal de chaque creation, suppression et renommage, lisible SANS droits d'administrateur
+// (FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, depuis une poignee sur un dossier du volume -- pas sur le
+// volume lui-meme). Les noms y sont omis, mais chaque enregistrement donne l'identifiant de fichier
+// du DOSSIER PARENT : exactement ce qu'il faut relire. Tous les autres dossiers sont repris de
+// l'ancien index sans aucun acces disque.
+//
+// Les dossiers sont reconnus par leur IDENTIFIANT, jamais par leur nom : deux dossiers echanges par
+// renommages ne se melangent pas, et un dossier renomme ou deplace est repris sans etre relu.
+//
+// La position notee est celle d'AVANT le parcours : ce qui bouge pendant sera vu la fois suivante.
+// Repli sur les dates si le journal a ete recree (son identifiant change), s'il a deborde (position
+// notee plus ancienne que son debut) ou s'il est illisible.
+
+// Position actuelle du journal du volume de `h` (poignee sur un dossier). 0 si pas de journal.
+static int idx_usn_query(HANDLE h, IdxUsnPos *p, LONGLONG *first) {
+    USN_JOURNAL_DATA_V0 jd;
+    DWORD n;
+    memset(p, 0, sizeof(*p));
+    if (!DeviceIoControl(h, FSCTL_QUERY_USN_JOURNAL, NULL, 0, &jd, sizeof(jd), &n, NULL)) return 0;
+    p->id = jd.UsnJournalID; p->next = jd.NextUsn;
+    *first = jd.FirstUsn;
+    return 1;
+}
+
+static unsigned idx_usn_hash(LONGLONG frn) { return (unsigned)(((ULONGLONG)frn * 0x9E3779B97F4A7C15ull) >> 32); }
+
+// Dossier de l'ancien index portant l'identifiant `frn` (-1 si aucun).
+static int idx_usn_find(const IdxScan *s, const IdxOld *o, LONGLONG frn) {
+    for (unsigned h = idx_usn_hash(frn) & s->umask; s->uslot[h] >= 0; h = (h + 1) & s->umask)
+        if (idx_frn(o->g, s->uslot[h]) == frn) return s->uslot[h];
+    return -1;
+}
+
+static void idx_usn_end(IdxScan *s) {
+    if (s->dirty) HeapFree(GetProcessHeap(), 0, s->dirty);
+    if (s->uslot) HeapFree(GetProcessHeap(), 0, s->uslot);
+    s->dirty = NULL; s->uslot = NULL;
+}
+
+// Lit le journal de `from` a `now` et marque dans s->dirty les dossiers touches de la racine `orid`.
+// 0 = journal inutilisable (rien n'est alloue) : re-scan par les dates.
+static int idx_usn_begin(IdxScan *s, const IdxOld *o, int orid, const IdxUsnPos *from, const IdxUsnPos *now,
+                         LONGLONG first) {
+    if (!now->id || now->id != from->id || from->next < first || from->next > now->next) return 0;
+
+    // Identifiant -> entree. Les identifiants ne sont uniques que par VOLUME : on se limite aux
+    // entrees de cette racine, contigues (une racine est parcourue en entier avant la suivante).
+    int end = o->next[orid] >= 0 ? o->next[orid] : (int)o->g->count;
+    unsigned dirs = 0;
+    for (int i = orid; i < end; i++) if (idx_frn(o->g, i)) dirs++;
+    unsigned cap = 1024; while (cap < dirs * 2) cap <<= 1;
+    BYTE *buf = (BYTE *)HeapAlloc(GetProcessHeap(), 0, IDX_DIRBUF);
+    s->dirty = (unsigned char *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, (SIZE_T)o->g->count);
+    s->uslot = (int *)HeapAlloc(GetProcessHeap(), 0, cap * sizeof(int));
+    int ok = buf && s->dirty && s->uslot;
+    if (ok) {
+        s->umask = cap - 1;
+        for (unsigned i = 0; i < cap; i++) s->uslot[i] = -1;
+        for (int i = orid; i < end; i++) {
+            LONGLONG frn = idx_frn(o->g, i);
+            if (!frn) continue;
+            unsigned h = idx_usn_hash(frn) & s->umask;
+            while (s->uslot[h] >= 0) h = (h + 1) & s->umask;
+            s->uslot[h] = i;
+        }
+    }
+    const DWORD names = USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_RENAME_OLD_NAME |
+                        USN_REASON_RENAME_NEW_NAME | USN_REASON_HARD_LINK_CHANGE | USN_REASON_REPARSE_POINT_CHANGE;
+    READ_USN_JOURNAL_DATA_V0 rd = { from->next, 0xFFFFFFFF, FALSE, 0, 0, now->id };
+    while (ok && rd.StartUsn < now->next) {
+        DWORD n;
+        if (!DeviceIoControl(s->hint, FSCTL_READ_UNPRIVILEGED_USN_JOURNAL, &rd, sizeof(rd), buf, IDX_DIRBUF, &n, NULL) ||
+            n < sizeof(USN)) { ok = 0; break; }
+        for (DWORD off = sizeof(USN); ok && off + sizeof(USN_RECORD_V2) <= n;) {
+            const USN_RECORD_V2 *r = (const USN_RECORD_V2 *)(buf + off);
+            if (!r->RecordLength || r->MajorVersion != 2) { ok = 0; break; }   // ReFS (128 bits) : dates
+            s->urecords++;
+            if (r->Reason & names) {
+                int k = idx_usn_find(s, o, (LONGLONG)r->ParentFileReferenceNumber);
+                if (k >= 0) s->dirty[k] = 1;    // inconnu : dossier neuf, lu avec un ancetre touche
+            }
+            off += r->RecordLength;
+        }
+        // Un bloc peut ne contenir que la position suivante : c'est elle qui dit si on avance. Bloque
+        // avant `now`, on ne sait pas ce qu'on manque.
+        USN nx = *(const USN *)buf;
+        if (nx <= rd.StartUsn) ok = 0;
+        rd.StartUsn = nx;
+    }
+    if (buf) HeapFree(GetProcessHeap(), 0, buf);
+    if (!ok) idx_usn_end(s);
+    return ok;
+}
+
+// Ouvre un dossier pour le lister, par son identifiant de fichier, sans suivre un lien.
+static HANDLE idx_usn_open(HANDLE hint, LONGLONG frn) {
+    FILE_ID_DESCRIPTOR fd;
+    memset(&fd, 0, sizeof(fd));
+    fd.dwSize = sizeof(fd); fd.Type = FileIdType; fd.FileId.QuadPart = frn;
+    HANDLE h = OpenFileById(hint, &fd, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    return h == INVALID_HANDLE_VALUE ? NULL : h;
+}
+
+// Ouvre le dossier d'entree `id` par son chemin : pour ceux dont on n'a pas l'identifiant, parce
+// qu'ils n'avaient pas pu etre lus (acces refuse). Le journal ne dit pas qu'un droit a change.
+static HANDLE idx_usn_open_path(const IdxGen *g, const IdxScan *s, int id) {
+    int chain[IDX_SCAN_DEPTH + 2], n = 0;
+    for (int i = id; idx_get(g, i)->parent >= 0; i = idx_get(g, i)->parent) {
+        if (n >= IDX_SCAN_DEPTH + 2) return NULL;
+        chain[n++] = i;
+    }
+    static wchar_t p[32768];                 // un seul thread parcourt
+    int pos = (int)wcslen(s->rootpath);
+    memcpy(p, s->rootpath, (size_t)pos * sizeof(wchar_t));
+    while (n-- > 0) {
+        if (pos > 32768 - 300) return NULL;
+        if (p[pos - 1] != L'\\') p[pos++] = L'\\';
+        int l = MultiByteToWideChar(CP_UTF8, 0, idx_name(g, idx_get(g, chain[n])->name), -1, p + pos, 32768 - pos);
+        if (l <= 1) return NULL;
+        pos += l - 1;
+    }
+    HANDLE h = CreateFileW(p, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    return h == INVALID_HANDLE_VALUE ? NULL : h;
+}
+
+// Dossier `oid` INTACT d'apres le journal, deja ajoute sous `id` : ses entrees sont reprises sans
+// acces disque, et l'on descend de meme. Sa date reste l'ANCIENNE : celle du disque pourrait deja
+// porter un changement posterieur a la position lue, que le repli par les dates ne verrait plus.
+static void idx_usn_reuse(IdxGen *g, IdxScan *s, const IdxOld *o, int id, int oid, int depth) {
+    if (depth > IDX_SCAN_DEPTH || s->full) return;
+    idx_pace(s);
+    idx_set_ctime(g, id, idx_ctime(o->g, oid));
+    idx_set_frn(g, id, idx_frn(o->g, oid));
+    s->reused++;
+    for (int k = o->first[oid]; k >= 0 && !s->full; k = o->next[k]) {
+        const IdxEntry *e = idx_get(o->g, k);
+        int isdir = (e->flags & IDX_ISDIR) ? 1 : 0;
+        int cid = idx_add(g, idx_name(o->g, e->name), id, isdir);
+        if (cid < 0) { s->full = 1; return; }
+        if (!isdir) continue;
+        if (idx_ctime(o->g, k) == IDX_CT_NODESCEND) { idx_set_ctime(g, cid, IDX_CT_NODESCEND); continue; }
+        LONGLONG frn = idx_frn(o->g, k);
+        if (frn && !s->dirty[k]) { idx_usn_reuse(g, s, o, cid, k, depth + 1); continue; }
+        HANDLE h = frn ? idx_usn_open(s->hint, frn) : idx_usn_open_path(g, s, cid);
+        if (h) { idx_scan_dir(g, s, o, h, cid, -1, depth + 1); CloseHandle(h); }
+    }
+}
+
 // Ajoute la racine `name` (lecteur "C:", ou dossier quelconque pour le banc de controle) et la
 // parcourt. `trust` : les dates de ce volume sont-elles fiables (NTFS, ReFS) ?
-static void idx_scan_root(IdxGen *g, IdxScan *s, const IdxOld *o, const wchar_t *path, const char *name, int trust) {
+// `from` = position du journal notee avant le parcours PRECEDENT (NULL ou nulle : les dates) ;
+// *now recoit celle a noter cette fois (nulle si le volume n'a pas de journal).
+static void idx_scan_root(IdxGen *g, IdxScan *s, const IdxOld *o, const wchar_t *path, const char *name, int trust,
+                          const IdxUsnPos *from, IdxUsnPos *now) {
+    memset(now, 0, sizeof(*now));
     int rid = idx_add(g, name, -1, 1);
     if (rid < 0) { s->full = 1; return; }
     int orid = -1;
@@ -727,8 +969,15 @@ static void idx_scan_root(IdxGen *g, IdxScan *s, const IdxOld *o, const wchar_t 
     if (h == INVALID_HANDLE_VALUE)
         h = CreateFileW(path, FILE_LIST_DIRECTORY, share, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
     if (h == INVALID_HANDLE_VALUE) return;
-    s->trust = trust;
+    s->trust = trust; s->hint = h; s->rootpath = path;
+    LONGLONG first = 0;
+    if (trust) idx_usn_query(h, now, &first);
+    if (orid >= 0) {
+        if (from && from->id && idx_usn_begin(s, o, orid, from, now, first)) s->ujournal++;
+        else s->udates++;
+    }
     idx_scan_dir(g, s, o, h, rid, orid, 0);
+    idx_usn_end(s);
     CloseHandle(h);
 }
 
@@ -748,13 +997,16 @@ static void idx_scan_done(IdxScan *s) {
         if (s->buf[i]) { HeapFree(GetProcessHeap(), 0, s->buf[i]); s->buf[i] = NULL; }
 }
 
-static void idx_scan_drives(IdxGen *g, int pace, const IdxOld *o, unsigned *listed, unsigned *reused) {
-    *listed = *reused = 0;
+// `pos` : une position de journal par lecteur ; celles d'avant en entree, celles a noter en sortie.
+// *s garde les compteurs (et `full` : index plein, donc INCOMPLET).
+static void idx_scan_drives(IdxGen *g, int pace, const IdxOld *o, IdxUsnPos *pos, IdxScan *s) {
+    IdxUsnPos from[IDX_DRIVES];
+    memcpy(from, pos, sizeof(from));
+    memset(pos, 0, sizeof(from));
+    idx_scan_init(s, pace);
     if (!pNtQueryDirectoryFile || !pIdxNtOpenFile || !pIdxNtClose) return;
-    IdxScan s;
-    idx_scan_init(&s, pace);
     DWORD drives = GetLogicalDrives();
-    for (int d = 0; d < 26 && !s.full; d++) {
+    for (int d = 0; d < IDX_DRIVES && !s->full; d++) {
         if (!(drives & (1u << d))) continue;
         wchar_t root[4] = { (wchar_t)(L'A' + d), L':', L'\\', 0 };
         if (GetDriveTypeW(root) != DRIVE_FIXED) continue;
@@ -765,10 +1017,9 @@ static void idx_scan_drives(IdxGen *g, int pace, const IdxOld *o, unsigned *list
         int trust = (_wcsicmp(fs, L"NTFS") == 0 || _wcsicmp(fs, L"ReFS") == 0);
         char rootu[3] = { (char)('A' + d), ':', 0 };      // nom SANS '\' (chemin = "C:" + "\" + ...)
         wchar_t rp[8] = { L'\\', L'\\', L'?', L'\\', (wchar_t)(L'A' + d), L':', L'\\', 0 };
-        idx_scan_root(g, &s, o, rp, rootu, trust);
+        idx_scan_root(g, s, o, rp, rootu, trust, &from[d], &pos[d]);
     }
-    *listed = s.listed; *reused = s.reused;
-    idx_scan_done(&s);
+    idx_scan_done(s);
 }
 
 // ============================== Synchronisation (surveillance) ==============================
@@ -933,7 +1184,8 @@ static DWORD WINAPI idx_thread(void *arg) {
     SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
     // 1) Cache disque -> gen 0 : resultats INSTANTANES des le lancement (publication au fil
     //    de l'eau, g_idx_active vaut deja 0).
-    int cached = idx_load(&g_gens[0]);
+    static IdxUsnPos pos[IDX_DRIVES];        // journal de chaque lecteur : lu du cache, puis a y noter
+    int cached = idx_load(&g_gens[0], pos);
     // Gen 0 close des lors que le re-scan ira dans la gen 1 : sa table ne sert plus a rien.
     if (cached) idx_ntab_free(&g_gens[0]);
     // 2) Re-scan COMPLET : dans la gen 1 en silence si le cache a fourni la gen 0, sinon
@@ -951,13 +1203,14 @@ static DWORD WINAPI idx_thread(void *arg) {
     // Le cache sert d'ANCIEN index : ses dossiers inchanges seront repris sans etre lus.
     IdxOld old;
     idx_old_build(&old, cached ? &g_gens[0] : NULL);
-    unsigned listed = 0, reused = 0;
-    idx_scan_drives(fresh, cached, &old, &listed, &reused);   // plafonne seulement si le cache sert deja
+    IdxScan s;
+    idx_scan_drives(fresh, cached, &old, pos, &s);   // plafonne seulement si le cache sert deja
     idx_old_free(&old);
     if (cached) idx_ctime_free(&g_gens[0]);  // ses dates ne servaient qu'a la comparaison
-    LOG("index: re-scan %d entrees en %.1f s, CPU %.1f s -- %u dossiers relus, %u repris du cache%s",
+    LOG("index: re-scan %d entrees en %.1f s, CPU %.1f s -- %u dossiers relus, %u repris du cache ; "
+        "journal USN : %d lecteur(s), %u enregistrements ; dates : %d lecteur(s)%s",
         (int)fresh->count, (double)(GetTickCount64() - t0) / 1000.0, (idx_thread_cpu_ms() - c0) / 1000.0,
-        listed, reused, cached ? " (plafonne, le cache servait)" : "");
+        s.listed, s.reused, s.ujournal, s.urecords, s.udates, cached ? " (plafonne, le cache servait)" : "");
     idx_ntab_free(fresh);                    // generation complete : plus rien a interner
     if (cached && fresh->count > 0) {
         InterlockedExchange(&g_idx_active, 1);   // bascule vers l'index FRAIS
@@ -971,7 +1224,11 @@ static DWORD WINAPI idx_thread(void *arg) {
     // indefiniment. Sans ce reveil, une application laissee tranquille apres son demarrage
     // garderait la generation morte jusqu'a ce qu'on la touche.
     if (g_hwnd) PostMessageA(g_hwnd, WM_APP, 0, 0);
-    if (fresh->count > 0) idx_save(fresh);   // nouveau cache pour le prochain lancement
+    if (s.full) {                            // index plein, donc incomplet : rien a en reprendre
+        idx_ctime_free(fresh);
+        memset(pos, 0, sizeof(pos));
+    }
+    if (fresh->count > 0) idx_save(fresh, pos);   // nouveau cache pour le prochain lancement
     idx_ctime_free(fresh);                   // les dates sont dans le cache : plus rien ne les lit
     InterlockedExchange(&g_busy, 0);
 
