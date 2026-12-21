@@ -280,7 +280,8 @@ extern float g_dpi_scale;
 // Une FEUILLE est un panneau avec ses propres onglets (indices dans g_tabs) ; un noeud
 // SPLIT coupe son rectangle en deux enfants (V = cote a cote, H = empile) selon un ratio.
 #define DIV_W      (6.0f * g_dpi_scale)   // largeur d'un separateur
-#define LEAF_TAB_H (32.0f * g_dpi_scale)  // hauteur de la barre d'onglets d'un panneau
+#define LEAF_TAB_H (33.0f * g_dpi_scale)  // hauteur de la barre d'onglets d'un panneau (cf. TAB_TOPGAP)
+#define TAB_PLUS_GAP (6.0f * g_dpi_scale) // du dernier onglet au bouton "+" (rendu ET clic)
 // Sous les onglets, la BARRE D'OUTILS du panneau (fleches, fil d'Ariane, filtre). Les deux forment
 // la TETE du panneau ; sa liste commence dessous. Celle du panneau du coin haut-gauche s'etend
 // au-dessus de la barre laterale : barre laterale et liste demarrent ainsi au meme niveau.
@@ -302,6 +303,11 @@ struct PaneNode {
     SplitDir  dir;                  // SPLIT : sens de coupe
     float     ratio;                // SPLIT : fraction du 1er enfant (a)
     PaneNode *a, *b;                // SPLIT : enfants (a = gauche/haut)
+    // Onglet qui vient d'apparaitre dans la barre : il s'y elargit depuis zero (cf. emit_leaf_tabs).
+    int       seen[MAX_TABS];       // onglets montres a l'image precedente...
+    int       nseen;                // ...et leur nombre ; -1 = barre jamais dessinee (rien n'est neuf)
+    int       grow_tab;             // indice pool de l'onglet qui s'elargit (-1 = aucun)
+    float     grow_g;               // sa largeur, en fraction de la normale
     // Transitoire (recalcule chaque frame) :
     float     x, y, w, h;           // rectangle attribue
     float     hx;                   // bord GAUCHE de la tete (onglets + barre d'outils) : x, ou 0

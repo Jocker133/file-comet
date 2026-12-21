@@ -2278,7 +2278,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 } else {
                     // 3) Zone vide de la barre (hors onglets, hors boutons + / fermer-panneau)
                     //    : armer un drag du PANNEAU entier. Clic simple = focus.
-                    float px = sx0 + lr + (float)strip->tabvis * strip->tabw + 4.0f * g_dpi_scale;
+                    float px = sx0 + lr + (float)strip->tabvis * strip->tabw + TAB_PLUS_GAP;
                     {   // meme clamp que le rendu : le "+" ne passe jamais sous les boutons fenetre
                         float wbr = (strip->y < LEAF_TAB_H + 4.0f && strip->x + strip->w >= (float)g_surf_w - 2.0f)
                                     ? TOPRIGHT_RESERVE : 0.0f;
@@ -10136,6 +10136,14 @@ static Color titlebar_fill(const Theme *th) {
     return c;
 }
 
+// Contour des onglets (et ligne du bas, pieds evases) : part de la teinte du texte discret dans le
+// melange avec le fond. Un trait d'un pixel, a peine plus clair que la barre : il dessine l'onglet
+// sans l'encadrer.
+#define TAB_EDGE 0.16f
+// Espace au-dessus des onglets, fenetre non agrandie. Windows peint son liseré de fenetre sur la
+// premiere ligne : il en mange un pixel, d'ou 5 pour en voir 4.
+#define TAB_TOPGAP (5.0f * k)
+#define TAB_GROW_SPEED 19.0f   // 95 % de la largeur en ~160 ms
 static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
     int   count = 0;
     float sx = n->x, sy = n->y, sw = n->w, tw = n->tabw;
@@ -10165,7 +10173,7 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
     sx += lr; sw -= lr;   // seuls les ONGLETS (et le "+") se decalent
     float lh = g_font.line_height;
     const float k = g_dpi_scale;   // echelle de l'ecran : toutes les longueurs la suivent
-    float ic = (float)icons_size() * (12.0f / 14.0f);   // icone d'onglet reduite a ~12px
+    float ic = (float)icons_size();   // icone d'onglet a sa taille normale (16 px a 100 %)
     int   multi = (g_root->kind == NODE_SPLIT);
 
     // Fond de la barre d'onglets = gris CLAIR : l'onglet actif BLANC
@@ -10177,21 +10185,47 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
     // Ligne horizontale en bas de la barre (separateur barre/contenu) : court sur TOUTE la
     // largeur. L'onglet actif (dessine apres) la couvre sous lui -> le contour "se poursuit"
     // de chaque cote de l'onglet.
-    if (!g_web_ui) { Color bl = { th->text_faint.r * 0.36f + th->panel.r * 0.64f,       // MEME hairline opaque que
-                   th->text_faint.g * 0.36f + th->panel.g * 0.64f,       // le contour de l'onglet :
-                   th->text_faint.b * 0.36f + th->panel.b * 0.64f, 1.0f };   // epaisseur/teinte UNIFORMES
+    if (!g_web_ui) { Color bl = { th->text_faint.r * TAB_EDGE + th->panel.r * (1.0f - TAB_EDGE),       // MEME hairline opaque que
+                   th->text_faint.g * TAB_EDGE + th->panel.g * (1.0f - TAB_EDGE),       // le contour de l'onglet :
+                   th->text_faint.b * TAB_EDGE + th->panel.b * (1.0f - TAB_EDGE), 1.0f };   // epaisseur/teinte UNIFORMES
       count += push_rect(&g_frame_arena, bgx, sy + LEAF_TAB_H - 1.0f, bgw, 1.0f, COL(bl), 0, 0, 0, (float)w, (float)h); }
 
+    // Onglet NEUF (absent a l'image precedente) : il s'elargit depuis zero, le "+" et ceux qui le
+    // suivent se decalent avec lui, et son contenu apparait en fondu. Purement visuel : les clics
+    // visent deja la place finale, comme pour le deplacement des colonnes.
+    if (n->nseen >= 0) {
+        for (int i = 0; i < n->ntabs; i++) {
+            int was = 0;
+            for (int j = 0; j < n->nseen && !was; j++) was = (n->seen[j] == n->tabs[i]);
+            if (!was && g_anim_enabled) { n->grow_tab = n->tabs[i]; n->grow_g = 0.0f; }
+        }
+    } else n->grow_tab = -1;
+    memcpy(n->seen, n->tabs, (size_t)n->ntabs * sizeof(int));
+    n->nseen = n->ntabs;
+    float grow = 1.0f;
+    if (n->grow_tab >= 0) {
+        int there = 0;
+        for (int i = 0; i < n->ntabs; i++) there |= (n->tabs[i] == n->grow_tab);
+        int moving = !there ? 0 : n->grow_g <= 0.0f ? ui_anim_start(&n->grow_g, 1.0f, TAB_GROW_SPEED, 0.002f)
+                                                     : ui_anim(&n->grow_g, 1.0f, TAB_GROW_SPEED, 0.002f);
+        if (moving) { grow = n->grow_g; g_dirty = 1; }
+        else n->grow_tab = -1;
+    }
+    float gx = sx;
     for (int i = n->tab0; i < n->tab0 + n->tabvis && i < n->ntabs; i++) {
-        float tx = sx + (float)(i - n->tab0) * tw;
+        int growing = (n->tabs[i] == n->grow_tab && grow < 1.0f);
+        float vw = growing ? tw * grow : tw;
+        float tx = gx;
+        gx += vw;
+        size_t ink0 = g_frame_arena.pos;   // debut de son contenu (fondu), repose plus bas
         int active = (i == n->active);
         {   // deposer sur un onglet = dans le dossier de CET onglet (meme inactif)
             Pane *tdd = &g_tabs[n->tabs[i]];
             if (!tdd->is_thispc && !tdd->search_mode && tdd->dir[0])
-                dnd_reg_rect(tx, sy, tw, LEAF_TAB_H, 2, tdd->dir);
+                dnd_reg_rect(tx, sy, vw, LEAF_TAB_H, 2, tdd->dir);
         }
-        int thov = (g_mouse_x >= tx && g_mouse_x < tx + tw && g_mouse_y >= sy && g_mouse_y < sy + LEAF_TAB_H);
-        float cxx = tx + tw - 33.0f * k;   // bouton croix : centre a ~22px du bord droit (// sa pastille s'arrete ~9px AVANT le bord de l'onglet)
+        int thov = (g_mouse_x >= tx && g_mouse_x < tx + vw && g_mouse_y >= sy && g_mouse_y < sy + LEAF_TAB_H);
+        float cxx = tx + vw - 33.0f * k;   // bouton croix : centre a ~22px du bord droit (// sa pastille s'arrete ~9px AVANT le bord de l'onglet)
         int chov = (g_mouse_x >= cxx && g_mouse_x < cxx + 18.0f * g_dpi_scale && g_mouse_y >= sy && g_mouse_y < sy + LEAF_TAB_H);
         // (Le curseur sur l'onglet est gere dans WM_SETCURSOR : fleche standard, pas de main.)
         // Onglet : arrondi en HAUT seulement, plaque au contenu en dessous (PAS d'espace,
@@ -10208,7 +10242,7 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
                 float ph = LEAF_TAB_H - 6.0f * k, py2 = sy + (LEAF_TAB_H - ph) * 0.5f;
                 Color pf = active ? th->accent_dim : th->text;
                 if (!active) pf.a = 0.06f;
-                count += push_rect(&g_frame_arena, tx + 2.0f * k, py2, tw - 6.0f * k, ph,
+                count += push_rect(&g_frame_arena, tx + 2.0f * k, py2, vw - 6.0f * k, ph,
                                    COL(pf), ph * 0.5f, sx, sy, sw, LEAF_TAB_H);
             }
         } else if (active) {
@@ -10217,14 +10251,14 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
             // les coins du bas vers l'exterieur pour rejoindre le contenu.
             // Gap au-dessus de l'onglet actif : 1px MAXIMISE (colle au bord, Fitts), 4px en
             // fenetre normale (l'onglet "flotte" dans la bande).
-            float topgap = IsZoomed(g_hwnd) ? 1.0f : 4.0f * k;
-            float bb = sy + LEAF_TAB_H, top = sy + topgap, fr = 4.0f * k, rt = 11.0f * k;   // evasement bas 4px + arrondi haut ~6.5px rendus
-            float xl = tx, xr = tx + tw - 2.0f * k;
+            float topgap = IsZoomed(g_hwnd) ? 1.0f : TAB_TOPGAP;
+            float bb = sy + LEAF_TAB_H, top = sy + topgap, fr = 4.0f * k, rt = 9.0f * k;   // evasement bas 4px + arrondi haut ~5,5px rendus
+            float xl = tx, xr = tx + vw - 2.0f * k;
             // Trait "hairline" OPAQUE (1px #D8 IDENTIQUE partout -- sur la barre
             // comme sur le blanc). Un alpha translucide rendrait plus clair sur le blanc.
-            Color brd = { th->text_faint.r * 0.36f + th->panel.r * 0.64f,
-                          th->text_faint.g * 0.36f + th->panel.g * 0.64f,
-                          th->text_faint.b * 0.36f + th->panel.b * 0.64f, 1.0f };
+            Color brd = { th->text_faint.r * TAB_EDGE + th->panel.r * (1.0f - TAB_EDGE),
+                          th->text_faint.g * TAB_EDGE + th->panel.g * (1.0f - TAB_EDGE),
+                          th->text_faint.b * TAB_EDGE + th->panel.b * (1.0f - TAB_EDGE), 1.0f };
             // Fenetre divisee : l'onglet courant du panneau FOCUS prend le fond du contenu et se
             // soude a lui ; celui d'un panneau inactif garde son contour mais prend le fond de la
             // barre -- il ne se raccorde plus a rien. Avec le voile du contenu, c'est ce qui
@@ -10238,7 +10272,7 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
             // la geometrie descend sous la barre mais le CLIP s'arrete la ou les flares prennent
             // le relais -> pas de bord bas.
             count += push_ring4(&g_frame_arena, xl + 0.5f, top + 0.5f, (xr - xl) - 1.0f, bb - top,
-                                brd.r, brd.g, brd.b, brd.a, rt, rt, 0.0f, 0.0f, 1.3f,
+                                brd.r, brd.g, brd.b, brd.a, rt, rt, 0.0f, 0.0f, 1.0f,
                                 sx, sy, sw, (bb - fr) - sy);
             // FLARES concaves : cercle de rayon fr TANGENT au trait vertical (x = bord -/+ 0.5)
             // ET a la ligne du bas (y = bb - 0.5) -> raccord geometrique exact, sans retouche.
@@ -10254,7 +10288,7 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
                 count += push_rect(&g_frame_arena, fcx - fr, fcy - fr, 2.0f * fr, 2.0f * fr,
                                    COL(titlebar_fill(th)), fr, qx2, qy2, qw, qh);
                 count += push_ring4(&g_frame_arena, fcx - fr, fcy - fr, 2.0f * fr, 2.0f * fr,
-                                    brd.r, brd.g, brd.b, brd.a, fr, fr, fr, fr, 1.3f, qx2, qy2, qw, qh);
+                                    brd.r, brd.g, brd.b, brd.a, fr, fr, fr, fr, 1.0f, qx2, qy2, qw, qh);
             }
             // Flare gauche si l'onglet n'est pas le 1er (place dans la barre) OU si le panneau est
             // le plus a GAUCHE (la barre court au-dessus de la sidebar -> il y a la place a gauche).
@@ -10265,43 +10299,53 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
                 count += push_rect(&g_frame_arena, fcx - fr, fcy - fr, 2.0f * fr, 2.0f * fr,
                                    COL(titlebar_fill(th)), fr, qx2, qy2, qw, qh);
                 count += push_ring4(&g_frame_arena, fcx - fr, fcy - fr, 2.0f * fr, 2.0f * fr,
-                                    brd.r, brd.g, brd.b, brd.a, fr, fr, fr, fr, 1.3f, qx2, qy2, qw, qh);
+                                    brd.r, brd.g, brd.b, brd.a, fr, fr, fr, fr, 1.0f, qx2, qy2, qw, qh);
             } else {
                 // Pas de flare a gauche (onglet colle au bord) : on PROLONGE le bord gauche
                 // jusqu'a la ligne du bas, sinon il reste un bout de contour en l'air.
                 count += push_rect(&g_frame_arena, xl, bb - 0.5f - fr, 1.0f, fr + 0.5f, COL(brd), 0, sx, sy, sw, LEAF_TAB_H);
             }
         } else if (thov && !chov) {   // survol du CORPS (pas la croix) : bleu plein bord a bord, pas de liseré blanc
-            float tg = IsZoomed(g_hwnd) ? 1.0f : 4.0f * k;   // meme gap haut que l'onglet actif
-            count += push_rect(&g_frame_arena, tx, sy + tg, tw - 2.0f * k, LEAF_TAB_H - tg - 1.0f,
+            float tg = IsZoomed(g_hwnd) ? 1.0f : TAB_TOPGAP;   // meme gap haut que l'onglet actif
+            count += push_rect(&g_frame_arena, tx, sy + tg, vw - 2.0f * k, LEAF_TAB_H - tg - 1.0f,
                                COL(theme_hover_fill(th)), 8 * k, sx, sy, sw, LEAF_TAB_H);   // fond de survol, sans contour
         }
         // Fin separateur vertical au bord DROIT de chaque onglet INACTIF,
         // sauf si l'onglet suivant est l'actif (son propre contour fait la separation).
         if (!g_web_ui && !active && (i + 1 >= n->ntabs || i + 1 != n->active)) {
             Color vsep = th->text_faint; vsep.a = 0.35f;
-            count += push_rect(&g_frame_arena, tx + tw - 1.0f, sy + (LEAF_TAB_H - 14.0f * k) * 0.5f, 1.0f, 14.0f * k,
+            count += push_rect(&g_frame_arena, tx + vw - 1.0f, sy + (LEAF_TAB_H - 14.0f * k) * 0.5f, 1.0f, 14.0f * k,
                                COL(vsep), 0, sx, sy, sw, LEAF_TAB_H);
         }
 
-        float iy = sy + (LEAF_TAB_H - ic) * 0.5f;
+        ink0 = g_frame_arena.pos;
+        // Icone et titre centres sur la partie VISIBLE de l'onglet (sous l'espace du haut), comme la
+        // croix -- centres sur toute la bande, ils remontaient de 2 px et collaient au bord haut.
+        float tabmid0 = g_web_ui ? sy + LEAF_TAB_H * 0.5f
+                                 : sy + ((IsZoomed(g_hwnd) ? 1.0f : TAB_TOPGAP) + (LEAF_TAB_H - 1.0f)) * 0.5f;
+        float iy = floorf(tabmid0 - ic * 0.5f + 0.5f);
         Pane *tp = &g_tabs[n->tabs[i]];
         int busy = tp->scanning || (tp->search_mode && !tp->search_done);
         if (busy) {   // chargement -> spinner anime a la place de l'icone du dossier
             count += push_spinner(&g_frame_arena, tx + 11.0f * k + ic * 0.5f, iy + ic * 0.5f,
-                                  ic * 0.5f, th->accent, GetTickCount(), tx, sy, tw, LEAF_TAB_H);
+                                  ic * 0.5f, th->accent, GetTickCount(), tx, sy, vw, LEAF_TAB_H);
         } else {
             float u0, v0, u1, v1;
             if (!places_drive_icon(tp->dir, &u0, &v0, &u1, &v1) &&   // racine de lecteur -> icone de DISQUE (cache, I/O-free)
                 !places_known_icon(tp->dir, &u0, &v0, &u1, &v1))     // dossier connu -> son icone speciale (Telechargements...)
                 icons_get(tp->dir, 1, 0, &u0, &v0, &u1, &v1);       // sinon : icone de dossier/fichier
-            count += push_icon(&g_frame_arena, tx + 11.0f * k, iy, ic, u0, v0, u1, v1, tx, sy, tw, LEAF_TAB_H);
+            count += push_icon(&g_frame_arena, tx + 11.0f * k, iy, ic, u0, v0, u1, v1, tx, sy, vw, LEAF_TAB_H);
         }
 
         char lbl[128]; tab_display_label(n->tabs[i], lbl, sizeof(lbl));
         int renaming = (n->tabs[i] == g_tabren_tab);
         float lx = tx + 11.0f * k + ic + 6.0f * k;
-        float lmax = tx + tw - 35.0f * k - lx;   // largeur du titre (la croix garde sa place)
+        float lmax = tx + vw - 35.0f * k - lx;   // largeur du titre (la croix garde sa place)
+        if (growing) {   // en train de s'elargir : le nom se raccourcit proprement, pas coupe dans une lettre
+            char lshort[128];
+            if (lmax > 0.0f) name_ellide(lshort, sizeof(lshort), lbl, lmax); else lshort[0] = 0;
+            snprintf(lbl, sizeof(lbl), "%s", lshort);
+        }
         // Titre MOINS epais que le quasi-noir : melange text/text_dim pour l'actif.
         Color tcol;
         if (active) { tcol.r = th->text.r * 0.6f + th->text_dim.r * 0.4f;
@@ -10321,7 +10365,7 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
             name_ellide(lshort, sizeof(lshort), lbl, lmax - hw);
             snprintf(lbl, sizeof(lbl), "%s", lshort);
         }
-        float lty = sy + (LEAF_TAB_H - lh) * 0.5f;
+        float lty = floorf(tabmid0 - lh * 0.5f + 0.5f);
         if (renaming) {
             // Renommage sur place : le champ prend la place du titre. Son invite rappelle le nom
             // automatique, celui qu'un champ vide rendra.
@@ -10329,9 +10373,9 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
             tab_label(tp->dir, autolbl, sizeof(autolbl));
             float fx = lx - 4.0f * k, fy = sy + 6.0f * k, fw = lmax + 8.0f * k, fh = LEAF_TAB_H - 12.0f * k;
             g_tabren_x = fx; g_tabren_y = fy; g_tabren_w = fw; g_tabren_h = fh; g_tabren_tx = lx;
-            field_frame(&g_frame_arena, th, fx, fy, fw, fh, 1, 1.0f, tx, sy, tw, LEAF_TAB_H, &count);
+            field_frame(&g_frame_arena, th, fx, fy, fw, fh, 1, 1.0f, tx, sy, vw, LEAF_TAB_H, &count);
             field_text(&g_frame_arena, &g_font, th, &g_tabren_ef, g_tabren_buf, autolbl, lx, lty, lmax, lh,
-                       FIELD_FOCUS, 1.0f, tx, sy, tw, LEAF_TAB_H, &count);
+                       FIELD_FOCUS, 1.0f, tx, sy, vw, LEAF_TAB_H, &count);
         } else {
             count += font_emit_text(&g_frame_arena, &g_font, lbl, lx, lty, COL(tcol), lx, sy, lmax, LEAF_TAB_H);
             if (hw > 0.0f) {
@@ -10350,7 +10394,7 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
             // Pastille et glyphe centres sur le MILIEU VISUEL de l'onglet (entre son bord haut et
             // la ligne du bas), pas sur la bande entiere -- mesure : pastille 30x23 r8, croix
             // au centre, ~2px d'air au-dessus/en-dessous (colle a la ligne du haut sinon).
-            float tg2 = IsZoomed(g_hwnd) ? 1.0f : 4.0f * k;
+            float tg2 = IsZoomed(g_hwnd) ? 1.0f : TAB_TOPGAP;
             float tabmid = g_web_ui ? sy + LEAF_TAB_H * 0.5f              // pastille centree dans la bande
                                     : sy + (tg2 + (LEAF_TAB_H - 1.0f)) * 0.5f;
             if (chov)   // pastille 29x23 r8 (mesure validee par le user), centree sur la croix
@@ -10367,19 +10411,24 @@ static int emit_leaf_tabs(const Theme *th, PaneNode *n, int w, int h) {
         // croix, qui n'apparait meme pas sur un onglet inactif non survole. C'est le pendant du
         // clic milieu qui OUVRE un onglet depuis un dossier : le meme geste pose et retire.
         if (g_mclick && thov) { g_tabclose_leaf = n; g_tabclose_pos = i; g_mclick = 0; }
+        if (growing) {   // contenu en fondu, un peu en retard sur la largeur
+            Shape *d = (Shape *)(g_frame_arena.base + ink0);
+            for (size_t q = 0, nq = (g_frame_arena.pos - ink0) / sizeof(Shape); q < nq; q++) d[q].a *= grow * grow;
+        }
     }
 
     // Bouton "+" (nouvel onglet dans CE panneau). CLAMPE avant les boutons fenetre : si le
     // minimum de largeur d'onglet (60px) deborde quand meme, le "+" reste utilisable.
-    float px = sx + (float)n->tabvis * tw + 4.0f * k;
+    float px = gx + TAB_PLUS_GAP;   // suit l'onglet qui s'elargit ; centre du "+" a ~20 px de son bord
+    float pmid = sy + LEAF_TAB_H * 0.5f;
     { float pxmax = sx + sw - winbtn_reserve - 24.0f * k; if (px > pxmax) px = pxmax; }
     int phov = (g_mouse_x >= px && g_mouse_x < px + 22.0f * k && g_mouse_y >= sy && g_mouse_y < sy + LEAF_TAB_H);
-    if (phov)    // pastille 29x26 r8 (mesure validee par le user), centree sur le + et la bande
-        count += push_rect(&g_frame_arena, px + 11.0f * k - 14.5f * k, sy + (LEAF_TAB_H - 26.0f * k) * 0.5f, 29.0f * k, 26.0f * k,
-                           COL(theme_hover_fill(th)), 8 * k, sx, sy, sw, LEAF_TAB_H);
+    if (phov)    // pastille 25x22 r7, centree sur le "+" (29x26 paraissait trop grande a cote de l'onglet)
+        count += push_rect(&g_frame_arena, px + 11.0f * k - 12.5f * k, floorf(pmid - 11.0f * k + 0.5f), 25.0f * k, 22.0f * k,
+                           COL(theme_hover_fill(th)), 7 * k, sx, sy, sw, LEAF_TAB_H);
     // "+" dessine a la main (2 barres) pour controler l'EPAISSEUR (le glyphe d'icone est trop fin).
     {
-        float pcx = px + 11.0f * k, pcy = sy + LEAF_TAB_H * 0.5f, ps = 11.0f * k, pt = 2.0f * k;
+        float pcx = px + 11.0f * k, pcy = pmid, ps = 11.0f * k, pt = 2.0f * k;
         count += push_rect(&g_frame_arena, pcx - pt * 0.5f, pcy - ps * 0.5f, pt, ps, COL(th->text_faint), 0.5f * k, px, sy, 22.0f * k, LEAF_TAB_H);
         count += push_rect(&g_frame_arena, pcx - ps * 0.5f, pcy - pt * 0.5f, ps, pt, COL(th->text_faint), 0.5f * k, px, sy, 22.0f * k, LEAF_TAB_H);
     }
@@ -13783,7 +13832,11 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
 
     // Popup "Aller a..." (Go To) : dessine dans g_small_arena/g_menu_font (meme taille que la
     // liste fichiers/dossiers) -> bande auto-comptee, on N'AJOUTE PAS a count. Apres la liste.
+    static PopupGhost gh_goto, gh_cmd, gh_opt;   // leur image qui s'efface apres la fermeture
+    size_t gm = g_small_arena.pos;
     draw_goto_popup(th, w, h);
+    popup_open_apply(&g_small_arena, gm, w, h);
+    popup_ghost(&gh_goto, &g_small_arena, gm, w, h, g_menu_font.flushes);
     {   // menu du bouton "Nouveau" de la version web
         int pick;
         webui_draw_new(th, w, h, &pick);
@@ -13791,8 +13844,14 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
         else if (pick == 2 && !P->search_mode && !(P->dir[0] == ':' && P->dir[1] == ':')) g_new_request = 2;
         if (pick) g_dirty = 1;
     }
+    gm = g_small_arena.pos;
     draw_cmd_popup(th, w, h);   // palette de commandes (meme bande/police)
+    popup_open_apply(&g_small_arena, gm, w, h);
+    popup_ghost(&gh_cmd, &g_small_arena, gm, w, h, g_menu_font.flushes);
+    gm = g_small_arena.pos;
     draw_options_popup(th, w, h);   // reglages persistants (hamburger -> Options, Ctrl+,)
+    popup_open_apply(&g_small_arena, gm, w, h);
+    popup_ghost(&gh_opt, &g_small_arena, gm, w, h, g_menu_font.flushes);
     ctxedit_draw(th, w, h);         // editeur du menu d'un element (meme bande que les Options)
     draw_tabmenu(th, w, h);         // menu contextuel des onglets (clic droit sur la bande)
     draw_colrm(th, w, h);           // menu du clic droit sur une collection de la barre
@@ -13832,11 +13891,7 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 if (bp->back_n > 0) {
                     char nm[260]; dnd_disp_name(bp->back[bp->back_n - 1], nm, sizeof(nm));
                     snprintf(l1, sizeof(l1), tr(STR_DND_BACK_TO), nm);
-    static PopupGhost gh_goto, gh_cmd, gh_opt;   // leur image qui s'efface apres la fermeture
-    size_t gm = g_small_arena.pos;
                 }
-    popup_open_apply(&g_small_arena, gm, w, h);
-    popup_ghost(&gh_goto, &g_small_arena, gm, w, h, g_menu_font.flushes);
             }
         }
         if (g_drag_springs > 0) {
@@ -13844,14 +13899,8 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             char nm[260]; dnd_disp_name(g_spring_from[fi], nm, sizeof(nm));
             snprintf(l2, sizeof(l2), tr(STR_DND_BACK_TO), nm);
         }
-    gm = g_small_arena.pos;
         if (l1[0] || l2[0]) {
-    popup_open_apply(&g_small_arena, gm, w, h);
-    popup_ghost(&gh_cmd, &g_small_arena, gm, w, h, g_menu_font.flushes);
-    gm = g_small_arena.pos;
             const char *kb = tr(STR_DND_KEY_BACK), *ke = tr(STR_DND_KEY_ESC), *kc = tr(STR_DND_CANCEL);
-    popup_open_apply(&g_small_arena, gm, w, h);
-    popup_ghost(&gh_opt, &g_small_arena, gm, w, h, g_menu_font.flushes);
             float cappad = 14.0f * bdpi, kgap = 6.0f * bdpi, ksep = 14.0f * bdpi;
             float bw1 = l1[0] ? font_text_width(bfnt, l1) : 0.0f;
             float bw2 = l2[0] ? (font_text_width(bfnt, kb) + cappad) + kgap + font_text_width(bfnt, l2)
@@ -14784,6 +14833,7 @@ static void render_frame(HWND hwnd) {
     // Un resultat de scan worker est-il pret ? Si oui, on l'adopte.
     double _t_a = now_ms();
     prof_add(PROF_PRE, _t_a - _t_frame);
+    scan_wait_fresh(g_active, appwin_frame_period_ms(hwnd));   // un dossier local : pas d'image vide avant lui
     consume_scan_result();
     if (sort_pump()) g_dirty = 1;   // tris voulus, faits en fond, arrives
     menu_shell_pump(w, h);   // verbes du shell arrives pour le menu d'element ouvert
@@ -14852,7 +14902,6 @@ static void render_frame(HWND hwnd) {
             for (int i = 0; i < fcs; i++) if (flt[i] == sel_e) { pn->selected = i; break; }
         pn->anchor = pn->selected;
     }
-    scan_wait_fresh(g_active, appwin_frame_period_ms(hwnd));   // un dossier local : pas d'image vide avant lui
     // Des lots de recherche recursive sont-ils arrivees ? On les agrege.
     consume_search_results();
     grepop_tick();   // recherche dans le contenu : ensemble, passe, fusion (cf. app/grepop.h)

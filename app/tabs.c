@@ -195,6 +195,8 @@ PaneNode *node_alloc(void) {   // non-static : extern dans app.h (utilise par se
             *n = (PaneNode){0};
             n->used  = 1;
             n->ratio = 0.5f;
+            n->nseen = -1;      // barre jamais dessinee : ses onglets ne sont pas "neufs"
+            n->grow_tab = -1;
             return n;
         }
     return NULL;
