@@ -1231,7 +1231,7 @@ static void texp_finish_now(void) {
         tree_collapse_path(&g_tabs[g_texp_pane], g_texp_path);
     g_texp_path[0] = 0; g_texp_pane = -1; g_texp_t = 0.0f;
 }
-static int g_scroll_to_sel = 0;  // demande d'amener la selection a l'ecran
+static int g_scroll_to_sel = 0;  // demande d'amener la selection a l'ecran (2 = en glissant)
 static int g_page_rows = 0;      // nb de lignes visibles (mis a jour a chaque frame)
 static int g_grid_cols = 0;      // nb de colonnes de la grille du panneau ACTIF (0 = mode liste) ; pour le clavier
 static float g_content_left = 0; // x du bord gauche de la zone des panneaux (= bord droit sidebar)
@@ -3451,7 +3451,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
                 }
                 if (sel >= 0 && sel < n) {
                     apply_selection(P, sel, 0, shift);   // Maj = etendre la plage
-                    g_scroll_to_sel = 1;
+                    g_scroll_to_sel = (wparam == VK_NEXT || wparam == VK_PRIOR || wparam == VK_HOME || wparam == VK_END) ? 2 : 1;
                 }
             }
             g_dirty = 1;
@@ -5763,9 +5763,12 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         int gn = pane_fcount(pane);
         if (active) { g_grid_cols = 0; g_page_rows = (int)(rows_h / mrow_h); if (g_page_rows < 1) g_page_rows = 1; }
         if (active && g_scroll_to_sel && pane->selected >= 0) {
-            pane->scroll_y = ui_scroll_to_reveal(pane->scroll_y, rows_h, mrow_h, pane->selected);
+            scroll_glide_to(&pane->glide, &pane->scroll_y,
+                            ui_scroll_to_reveal(scroll_glide_base(&pane->glide, pane->scroll_y), rows_h, mrow_h, pane->selected),
+                            rows_h, g_scroll_to_sel == 2);
             g_scroll_to_sel = 0;
         }
+        scroll_glide_step(&pane->glide, &pane->scroll_y, (float)gn * mrow_h, rows_h);
         pane->scroll_y = ui_clamp_scroll(pane->scroll_y, (float)gn * mrow_h, rows_h);
         pane->vis_first = (int)(pane->scroll_y / mrow_h); pane->vis_n = (int)(rows_h / mrow_h) + 2;
         dnd_reg_view(pane, list_x, list_y, inner_w, list_h);
@@ -5864,8 +5867,10 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         if (active && g_scroll_to_sel && pane->selected >= 0) {
             int sr = pane->selected / cols;
             float top = grows_top(&gr, sr), bot = grows_top(&gr, sr + 1);
-            if (top < pane->scroll_y)                 pane->scroll_y = top;            // au-dessus -> remonter
-            else if (bot > pane->scroll_y + list_h)   pane->scroll_y = bot - list_h;   // en-dessous -> descendre
+            float sy = scroll_glide_base(&pane->glide, pane->scroll_y);
+            if (top < sy)                 sy = top;            // au-dessus -> remonter
+            else if (bot > sy + list_h)   sy = bot - list_h;   // en-dessous -> descendre
+            scroll_glide_to(&pane->glide, &pane->scroll_y, sy, list_h, g_scroll_to_sel == 2);
             g_scroll_to_sel = 0;
         }
 
@@ -5880,6 +5885,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
         float eff_content_h = content_h + overscroll;
         // Barre COLLEE au bord droit du panneau (bord ecran en plein ecran) ; le decalage est
         // borne ici a chaque frame, quoi qui l'ait pousse (molette, piste, auto-defilement).
+        scroll_glide_step(&pane->glide, &pane->scroll_y, eff_content_h, list_h);
         scroll_layout(&pane->sv, &SCROLL_PANE, &pane->scroll_y, list_x, list_y, inner_w + PAD, list_h, eff_content_h);
         scroll_input(&pane->sv, &SCROLL_PANE);   // glisser du curseur, clic sur la piste
         int   has_bar = pane->sv.has_bar;
@@ -6273,7 +6279,9 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     }
 
     if (active && g_scroll_to_sel && pane->selected >= 0) {
-        pane->scroll_y = ui_scroll_to_reveal(pane->scroll_y, list_h, row_h, pane->selected);
+        scroll_glide_to(&pane->glide, &pane->scroll_y,
+                        ui_scroll_to_reveal(scroll_glide_base(&pane->glide, pane->scroll_y), list_h, row_h, pane->selected),
+                        list_h, g_scroll_to_sel == 2);
         g_scroll_to_sel = 0;
     }
 
@@ -6292,6 +6300,7 @@ static void pane_build(UiContext *ui, const Theme *th, Pane *pane, PaneNode *lea
     }
     float eff_content_h = content_h + overscroll;
     // Barre COLLEE au bord droit du panneau (bord ecran en plein ecran).
+    scroll_glide_step(&pane->glide, &pane->scroll_y, eff_content_h, list_h);
     scroll_layout(&pane->sv, &SCROLL_PANE, &pane->scroll_y, list_x, list_y, inner_w + PAD, list_h, eff_content_h);
     scroll_input(&pane->sv, &SCROLL_PANE);   // glisser du curseur, clic sur la piste (page)
     int on_bar = scroll_bar_at(&pane->sv, &SCROLL_PANE, (float)g_mouse_x, (float)g_mouse_y);
@@ -13823,7 +13832,11 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
                 if (bp->back_n > 0) {
                     char nm[260]; dnd_disp_name(bp->back[bp->back_n - 1], nm, sizeof(nm));
                     snprintf(l1, sizeof(l1), tr(STR_DND_BACK_TO), nm);
+    static PopupGhost gh_goto, gh_cmd, gh_opt;   // leur image qui s'efface apres la fermeture
+    size_t gm = g_small_arena.pos;
                 }
+    popup_open_apply(&g_small_arena, gm, w, h);
+    popup_ghost(&gh_goto, &g_small_arena, gm, w, h, g_menu_font.flushes);
             }
         }
         if (g_drag_springs > 0) {
@@ -13831,8 +13844,14 @@ static Shape *build_frame_ui(int w, int h, int *out_count) {
             char nm[260]; dnd_disp_name(g_spring_from[fi], nm, sizeof(nm));
             snprintf(l2, sizeof(l2), tr(STR_DND_BACK_TO), nm);
         }
+    gm = g_small_arena.pos;
         if (l1[0] || l2[0]) {
+    popup_open_apply(&g_small_arena, gm, w, h);
+    popup_ghost(&gh_cmd, &g_small_arena, gm, w, h, g_menu_font.flushes);
+    gm = g_small_arena.pos;
             const char *kb = tr(STR_DND_KEY_BACK), *ke = tr(STR_DND_KEY_ESC), *kc = tr(STR_DND_CANCEL);
+    popup_open_apply(&g_small_arena, gm, w, h);
+    popup_ghost(&gh_opt, &g_small_arena, gm, w, h, g_menu_font.flushes);
             float cappad = 14.0f * bdpi, kgap = 6.0f * bdpi, ksep = 14.0f * bdpi;
             float bw1 = l1[0] ? font_text_width(bfnt, l1) : 0.0f;
             float bw2 = l2[0] ? (font_text_width(bfnt, kb) + cappad) + kgap + font_text_width(bfnt, l2)

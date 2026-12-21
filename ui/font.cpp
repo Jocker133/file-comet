@@ -281,6 +281,7 @@ static void font_atlas_flush(Font *f) {
     memset(f->astral_key, 0, sizeof(f->astral_key));   // 0 = case libre (cf. astral_slot)
     memset(f->shaped_key, 0, sizeof(f->shaped_key));   // idem (cf. shaped_slot)
     f->glyph_count = 0;
+    f->flushes++;
     f->icon_count  = 0;
     f->pen_x = f->pen_y = f->row_h = 0;
     f->flushed = 1;   // la boucle de rendu redessinera une frame propre

@@ -99,6 +99,7 @@ typedef struct Font {
     void  *shape_cache;                    // chaines deja shapees (font.cpp), cree a la demande
     Glyph  glyphs[FONT_MAX_GLYPHS];
     int    glyph_count;
+    unsigned flushes;                   // fois ou l'atlas a ete vide : des coordonnees gardees d'avant ne valent plus
 
     // 1 si l'atlas a ete VIDE pendant cette frame (plein -> flush + repack a la demande).
     // Les shapes emises avant le flush referencent des UV perimees : la boucle de rendu

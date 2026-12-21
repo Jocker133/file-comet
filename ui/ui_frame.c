@@ -56,6 +56,14 @@ int ui_anim(float *v, float target, float speed, float snap) {
     return 1;
 }
 
+int ui_anim_start(float *v, float target, float speed, float snap) {
+    float dt = g_anim_dt;
+    if (dt <= 0.0f || dt > 1.0f / 60.0f) g_anim_dt = 1.0f / 60.0f;
+    int r = ui_anim(v, target, speed, snap);
+    g_anim_dt = dt;
+    return r;
+}
+
 #define UI_MODAL_FIELDS 4   // un popup peut avoir plusieurs zones de texte (phrase, masque, apercu)
 static float s_modal[UI_MODAL_FIELDS][4];
 static int   s_modal_n;

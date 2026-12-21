@@ -65,6 +65,10 @@ double ui_wake_due_ms(double now_ms);
 // accroche la cible. Animations coupees : saut immediat. Renvoie 1 tant que ca bouge -- poser
 // alors g_dirty pour que la frame suivante continue.
 int ui_anim(float *v, float target, float speed, float snap);
+// Le meme, pour le PREMIER pas d'une animation qui part du repos : le delta contient alors tout le
+// temps ou rien ne bougeait (jusqu'a 0,1 s), et une animation courte serait finie avant d'etre vue.
+// Il est ramene a une image de 60 Hz.
+int ui_anim_start(float *v, float target, float speed, float snap);
 
 // --- Journal ---
 // Le kit n'a pas de journal a lui : l'application y branche le sien. NULL = silence.

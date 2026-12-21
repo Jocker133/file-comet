@@ -872,7 +872,6 @@ void draw_options_popup(const Theme *th, int w, int h) {
     // bas bouge -- recentree, elle sauterait vers le milieu a chaque lettre.
     float py = ((float)h - max_ph) * 0.5f; if (py < 32.0f * dpi) py = 32.0f * dpi;
 
-    float slide;
     if (g_opt_open_t <= 0.0f) {   // ouverture : les interrupteurs se posent sans glisser, la
         for (int i = 0; i < OPT_N; i++) {                         // carte a sa taille d'emblee
             g_opt_sw_t[i] = g_opt_sw_g[i] = -1.0f;
@@ -885,8 +884,7 @@ void draw_options_popup(const Theme *th, int w, int h) {
         g_dirty = 1;
     }
     float ph = g_opt_ph_a;
-    float ao = popup_open_anim(&g_opt_open_t, &slide);   // fondu + glissement (cf. popup_open_anim)
-    py += slide;
+    float ao = popup_open_anim(&g_opt_open_t, px, py, pw, ph);   // fondu + agrandissement (cf. popup_open_anim)
     g_opt_rx = px; g_opt_ry = py; g_opt_rw = pw; g_opt_rh = ph;
 
     if (web)   // le reste de la fenetre passe au second plan

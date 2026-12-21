@@ -3,6 +3,8 @@
 #include "popup.h"
 #include "ui_frame.h"   // g_dirty, g_dpi_scale, ui_anim
 #include "metrics.h"    // UI_POPUP_MARGIN
+#include <stdlib.h>
+#include <string.h>
 
 #define POPUP_MAX 32   // popups declares (le masque de la bande de titre tient sur 32 bits)
 
@@ -130,13 +132,76 @@ void popup_place(float *x, float *y, float w, float h, float win_w, float win_h,
     if (*y < m) *y = m;
 }
 
-// Vitesse : la meme allure qu'un pas de 22 % par image a 60 Hz -- mais exprimee en temps, si bien
-// qu'une dalle a 165 Hz ne l'accelere plus (2,75 fois plus vite avant).
-#define POPUP_OPEN_SPEED 15.0f
-float popup_open_anim(float *t, float *dy) {
-    if (ui_anim(t, 1.0f, POPUP_OPEN_SPEED, 0.001f)) g_dirty = 1;
-    *dy = (1.0f - *t) * 16.0f * g_dpi_scale;   // demarre 16 px plus bas, remonte a sa place
+// Ouverture : 95 % du chemin en ~120 ms. A 15 (200 ms), une carte qu'on ouvre vingt fois par heure
+// se faisait attendre. Fermeture plus vive encore : on regarde deja ce qu'il y a dessous.
+#define POPUP_OPEN_SPEED  25.0f
+#define POPUP_CLOSE_SPEED 40.0f
+#define POPUP_OPEN_FROM 0.92f   // taille de depart
+#define POPUP_OPEN_AT   0.10f   // hauteur du point fixe, depuis le haut de la carte
+
+static float s_open_t = -1.0f, s_open_ox, s_open_oy;   // la carte qui vient d'appeler popup_open_anim
+
+float popup_open_anim(float *t, float x, float y, float w, float h) {
+    int moving = *t <= 0.0f ? ui_anim_start(t, 1.0f, POPUP_OPEN_SPEED, 0.001f) : ui_anim(t, 1.0f, POPUP_OPEN_SPEED, 0.001f);
+    if (moving) g_dirty = 1;
+    s_open_t = *t; s_open_ox = x + w * 0.5f; s_open_oy = y + h * POPUP_OPEN_AT;
     return *t;
+}
+
+void shapes_scale(Shape *d, int n, float s, float ox, float oy) {
+    for (int i = 0; i < n; i++, d++) {
+        int kind = (int)(d->use_texture + 0.5f);
+        d->x = ox + (d->x - ox) * s; d->y = oy + (d->y - oy) * s; d->w *= s; d->h *= s;
+        d->clip_x = ox + (d->clip_x - ox) * s; d->clip_y = oy + (d->clip_y - oy) * s;
+        d->clip_w *= s; d->clip_h *= s;
+        if (kind == 6) {             // segment : extremites en pixels, demi-epaisseur
+            d->radius_tl = ox + (d->radius_tl - ox) * s; d->radius_tr = oy + (d->radius_tr - oy) * s;
+            d->radius_br = ox + (d->radius_br - ox) * s; d->radius_bl = oy + (d->radius_bl - oy) * s;
+            d->tex_u0 *= s; d->tex_u1 *= s;
+        } else if (kind != 8) {      // coins (8 : ce sont les bornes de la vignette)
+            d->radius_tl *= s; d->radius_tr *= s; d->radius_br *= s; d->radius_bl *= s;
+            if (kind == 3) d->tex_u0 *= s;   // flou de l'ombre
+        }
+    }
+}
+
+void popup_open_apply(Arena *a, size_t mark, int win_w, int win_h) {
+    float t = s_open_t;
+    s_open_t = -1.0f;
+    size_t sz = a->pos - mark;
+    if (t < 0.0f || t >= 1.0f || sz < sizeof(Shape) || sz % sizeof(Shape) != 0) return;
+    float s = POPUP_OPEN_FROM + (1.0f - POPUP_OPEN_FROM) * t;
+    Shape *d = (Shape *)(a->base + mark);
+    int n = (int)(sz / sizeof(Shape));
+    for (int i = 0; i < n; i++) {
+        // Un voile sur toute la fenetre (theme web) reste ou il est : agrandi, il decouvrirait les bords.
+        if (d[i].x <= 0.0f && d[i].y <= 0.0f && d[i].w >= (float)win_w && d[i].h >= (float)win_h) continue;
+        shapes_scale(&d[i], 1, s, s_open_ox, s_open_oy);
+    }
+}
+
+void popup_ghost(PopupGhost *g, Arena *a, size_t mark, int w, int h, unsigned stamp) {
+    size_t sz = a->pos - mark;
+    if (sz >= sizeof(Shape)) {               // dessine cette fois : copie a jour
+        g->n = 0;
+        if (sz % sizeof(Shape) != 0) return; // pas un tableau de Shape d'un seul tenant
+        int n = (int)(sz / sizeof(Shape));
+        if (n > g->cap) {
+            Shape *s = (Shape *)realloc(g->s, (size_t)n * sizeof(Shape));
+            if (!s) return;
+            g->s = s; g->cap = n;
+        }
+        memcpy(g->s, a->base + mark, sz);
+        g->n = n; g->t = 1.0f; g->w = w; g->h = h; g->stamp = stamp;
+        return;
+    }
+    if (!g->n) return;
+    int moving = g->t >= 1.0f ? ui_anim_start(&g->t, 0.0f, POPUP_CLOSE_SPEED, 0.01f)
+                              : ui_anim(&g->t, 0.0f, POPUP_CLOSE_SPEED, 0.01f);
+    if (!moving || w != g->w || h != g->h || stamp != g->stamp) { g->n = 0; g_dirty = 1; return; }
+    Shape *d = arena_push_array(a, Shape, (size_t)g->n);
+    for (int i = 0; i < g->n; i++) { d[i] = g->s[i]; d[i].a *= g->t; }
+    g_dirty = 1;
 }
 
 int popup_char(unsigned c) {

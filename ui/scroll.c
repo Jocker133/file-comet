@@ -3,6 +3,7 @@
 #include "scroll.h"
 #include "ui.h"         // push_rect
 #include "ui_frame.h"   // g_mouse_x/y, g_click, g_dpi_scale
+#include <math.h>
 
 // PANNEAU : la barre des listes de fichiers, telle qu'elle etait (14 px, piste, collee au bord ;
 // le curseur fonce quand on le survole ou le tire).
@@ -151,3 +152,30 @@ float scroll_reveal(float off, float vh, float top, float h) {
 int  scroll_dragging(void)                   { return s_drag != NULL; }
 int  scroll_is_dragging(const ScrollView *s) { return s_drag == s; }
 void scroll_release(void)                    { s_drag = NULL; }
+
+// --- Defilement glisse ---
+#define GLIDE_SPEED  33.0f   // une page en ~200 ms
+#define GLIDE_VIEWS  2.0f    // ecrans parcourus au plus
+
+float scroll_glide_base(const ScrollGlide *g, float y) { return (g->on && y == g->set) ? g->to : y; }
+
+void scroll_glide_to(ScrollGlide *g, float *y, float target, float view_h, int smooth) {
+    int live = g->on && *y == g->set;
+    if (!g_anim_enabled || (!smooth && !live)) { *y = target; g->on = 0; return; }
+    if (!live) { g->pos = *y; g->on = 2; }
+    float far_ = view_h * GLIDE_VIEWS;
+    if (g->pos < target - far_) g->pos = target - far_;
+    if (g->pos > target + far_) g->pos = target + far_;
+    g->to = target;
+    *y = g->set = floorf(g->pos + 0.5f);
+}
+
+void scroll_glide_step(ScrollGlide *g, float *y, float content_h, float view_h) {
+    if (!g->on) return;
+    if (*y != g->set) { g->on = 0; return; }
+    g->to = ui_clamp_scroll(g->to, content_h, view_h);
+    int moving = g->on == 2 ? ui_anim_start(&g->pos, g->to, GLIDE_SPEED, 0.5f) : ui_anim(&g->pos, g->to, GLIDE_SPEED, 0.5f);
+    if (moving) { g->on = 1; *y = g->set = floorf(g->pos + 0.5f); }
+    else        { g->on = 0; *y = g->to; }
+    g_dirty = 1;
+}

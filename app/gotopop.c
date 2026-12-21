@@ -454,9 +454,7 @@ int draw_goto_popup(const Theme *th, int w, int h) {
     float ph = g_goto_h;
 
     // --- Animation d'OUVERTURE : fondu + glissement vers le haut (cf. popup_open_anim). ---
-    float slide;
-    float ao = popup_open_anim(&g_goto_open_t, &slide);   // multiplicateur d'alpha (fondu)
-    py += slide;
+    float ao = popup_open_anim(&g_goto_open_t, px, py, pw, ph);   // fondu + agrandissement (cf. popup_open_anim)
 
     g_goto_rx = px; g_goto_ry = py; g_goto_rw = pw; g_goto_rh = ph;
 

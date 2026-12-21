@@ -474,9 +474,7 @@ int draw_cmd_popup(const Theme *th, int w, int h) {
     float ph = g_cmd_h;
 
     // Animation d'ouverture (fondu + glissement).
-    float slide;
-    float ao = popup_open_anim(&g_cmd_open_t, &slide);
-    py += slide;
+    float ao = popup_open_anim(&g_cmd_open_t, px, py, pw, ph);   // fondu + agrandissement (cf. popup_open_anim)
     g_cmd_rx = px; g_cmd_ry = py; g_cmd_rw = pw; g_cmd_rh = ph;
 
     if (web)   // le reste de la fenetre passe au second plan

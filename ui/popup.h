@@ -1,6 +1,9 @@
 #ifndef POPUP_H
 #define POPUP_H
 
+#include "arena.h"
+#include "renderer.h"   // Shape (image gardee a la fermeture)
+
 // COMPORTEMENT COMMUN DES POPUPS : menus, listes deroulantes, palettes, dialogues. Chacun
 // recopiait sa facon de se fermer, de bloquer ce qui est dessous et de traiter Echap -- avec
 // des variantes qui etaient autant de defauts (deux menus ouverts a la fois, Echap qui fermait
@@ -64,9 +67,29 @@ int  popup_char(unsigned c);
 // haut de l'ancre ; < 0 = pas de bascule, il remonte simplement.
 void popup_place(float *x, float *y, float w, float h, float win_w, float win_h, float above_y);
 
-// Animation d'OUVERTURE : fondu + leger glissement vers le haut (le popup "monte" en place).
-// `*t` : progression, a remettre a 0 a l'ouverture. Renvoie l'opacite ; *dy recoit le decalage
-// vertical a ajouter. Meme allure a toute cadence ; instantanee si les animations sont coupees.
-float popup_open_anim(float *t, float *dy);
+// Animation d'OUVERTURE : fondu, et la carte (x, y, w, h) s'agrandit SUR PLACE de 92 a 100 %,
+// depuis un point proche de son haut -- c'est surtout son bas qui s'etend. `*t` : progression, a
+// remettre a 0 a l'ouverture. Renvoie l'opacite. Meme allure a toute cadence ; instantanee si les
+// animations sont coupees. L'agrandissement s'applique APRES le dessin, a tout ce qu'il a emis :
+// popup_open_apply(arene, position de l'arene avant le dessin).
+float popup_open_anim(float *t, float x, float y, float w, float h);
+void  popup_open_apply(Arena *a, size_t mark, int win_w, int win_h);
+// Agrandit (facteur `s`, centre (ox, oy)) les formes [first, first + n) : rectangles, coins, ombres,
+// decoupes, segments. Ce qui n'est pas une geometrie (coordonnees de vignette) n'est pas touche.
+void  shapes_scale(Shape *first, int n, float s, float ox, float oy);
+
+// FERMETURE : le popup est ferme tout de suite (clavier et souris repassent dessous), et sa
+// derniere image s'efface en fondu par-dessus. A appeler a CHAQUE frame juste apres son dessin :
+// `mark` = position de l'arene avant celui-ci. S'il a emis quelque chose, on en garde copie ; s'il
+// n'emet plus rien, on rejoue la copie. `stamp` : numero de l'atlas de la police -- vide entre-temps,
+// la copie viserait d'autres lettres, elle est jetee ; de meme si la fenetre change de taille.
+typedef struct {
+    Shape   *s;
+    int      n, cap;
+    float    t;          // opacite restante (1 -> 0)
+    int      w, h;
+    unsigned stamp;
+} PopupGhost;
+void popup_ghost(PopupGhost *g, Arena *a, size_t mark, int w, int h, unsigned stamp);
 
 #endif // POPUP_H

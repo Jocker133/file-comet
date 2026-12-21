@@ -211,6 +211,108 @@ static void test_anim_tick(void) {
     g_anim_enabled = 1; g_anim_dt = 0.0f;
 }
 
+// Defilement glisse (ui/scroll.c) : il part, arrive pile, et s'efface des qu'on touche a la position.
+static void test_scroll_glide(void) {
+    ScrollGlide g = { 0 };
+    float y = 0.0f;
+    g_anim_enabled = 1; g_anim_dt = 0.1f;                // longue pause avant la touche
+    scroll_glide_to(&g, &y, 100.0f, 100.0f, 1);
+    CHECK(y == 0.0f && scroll_glide_base(&g, y) == 100.0f);
+    scroll_glide_step(&g, &y, 1000.0f, 100.0f);
+    CHECK(y > 20.0f && y < 60.0f);                       // premier pas borne : pas deja arrive
+    g_anim_dt = 1.0f / 60.0f;
+    for (int i = 0; i < 40; i++) { scroll_glide_step(&g, &y, 1000.0f, 100.0f); CHECK(y == (float)(int)y); }
+    CHECK(y == 100.0f && !g.on);
+    scroll_glide_to(&g, &y, 900.0f, 100.0f, 1);          // long trajet : les deux derniers ecrans
+    CHECK(y == 700.0f);
+    scroll_glide_to(&g, &y, 880.0f, 100.0f, 0);          // une fleche pendant le glissement le suit
+    CHECK(g.on && scroll_glide_base(&g, y) == 880.0f);
+    y += 60.0f;                                          // la molette : elle a le dernier mot
+    float w = y;
+    CHECK(scroll_glide_base(&g, y) == w);
+    scroll_glide_step(&g, &y, 1000.0f, 100.0f);
+    CHECK(y == w && !g.on);
+    scroll_glide_to(&g, &y, 5000.0f, 100.0f, 1);         // contenu raccourci en route : borne
+    for (int i = 0; i < 60; i++) scroll_glide_step(&g, &y, 1000.0f, 100.0f);
+    CHECK(y == 900.0f);
+    scroll_glide_to(&g, &y, 0.0f, 100.0f, 0);            // sans glisser
+    CHECK(y == 0.0f && !g.on);
+    g_anim_enabled = 0;
+    scroll_glide_to(&g, &y, 300.0f, 100.0f, 1);          // animations coupees : saut
+    CHECK(y == 300.0f && !g.on);
+    g_anim_enabled = 1; g_anim_dt = 0.0f;
+}
+
+// Ouverture d'un popup (ui/popup.c) : il grandit depuis un point pres de son haut.
+static void test_popup_open_scale(void) {
+    Shape r; memset(&r, 0, sizeof(r));
+    r.x = 100; r.y = 100; r.w = 200; r.h = 100; r.radius_tl = 10; r.clip_x = 100; r.clip_y = 100; r.clip_w = 200; r.clip_h = 100;
+    shapes_scale(&r, 1, 0.5f, 200.0f, 100.0f);           // centre : milieu du bord haut
+    CHECK(r.x == 150.0f && r.y == 100.0f && r.w == 100.0f && r.h == 50.0f && r.radius_tl == 5.0f);
+    CHECK(r.clip_x == 150.0f && r.clip_w == 100.0f);
+    Shape th; memset(&th, 0, sizeof(th));
+    th.use_texture = 8.0f; th.radius_tl = 0.25f; th.radius_br = 0.75f;   // vignette : bornes d'UV
+    shapes_scale(&th, 1, 0.5f, 0.0f, 0.0f);
+    CHECK(th.radius_tl == 0.25f && th.radius_br == 0.75f);
+    Shape sg; memset(&sg, 0, sizeof(sg));
+    sg.use_texture = 6.0f; sg.radius_tl = 10; sg.radius_tr = 20; sg.tex_u0 = sg.tex_u1 = 2;
+    shapes_scale(&sg, 1, 0.5f, 0.0f, 0.0f);
+    CHECK(sg.radius_tl == 5.0f && sg.radius_tr == 10.0f && sg.tex_u0 == 1.0f);
+    Arena a = arena_create(1024 * 1024);                 // la carte entiere, a mi-chemin
+    g_anim_enabled = 1; g_anim_dt = 1.0f / 60.0f;
+    float t = 0.0f;
+    size_t m = a.pos;
+    float al = popup_open_anim(&t, 100.0f, 100.0f, 400.0f, 300.0f);
+    CHECK(al > 0.0f && al < 1.0f);
+    Shape *c = arena_push_array(&a, Shape, 2); memset(c, 0, 2 * sizeof(Shape));
+    c[0].x = 100; c[0].y = 100; c[0].w = 400; c[0].h = 300;
+    c[1].w = 800; c[1].h = 600;                          // voile de toute la fenetre : intact
+    popup_open_apply(&a, m, 800, 600);
+    CHECK(c[0].w < 400.0f && c[0].w > 0.92f * 400.0f - 0.01f);
+    CHECK(c[0].y > 100.0f && c[0].y < 105.0f);           // le haut bouge a peine...
+    CHECK(c[0].y + c[0].h < 400.0f);                     // ...le bas, lui, remonte
+    CHECK(c[1].w == 800.0f && c[1].x == 0.0f);
+    popup_open_apply(&a, m, 800, 600);                   // une seule fois par appel a popup_open_anim
+    CHECK(c[0].w < 400.0f && c[0].w > 0.92f * 400.0f - 0.01f);
+    arena_destroy(&a);
+    g_anim_dt = 0.0f;
+}
+
+// Fermeture d'un popup (ui/popup.c) : sa derniere image s'efface, puis plus rien.
+static void test_popup_ghost(void) {
+    Arena a = arena_create(1024 * 1024);
+    PopupGhost g = { 0 };
+    g_anim_enabled = 1; g_anim_dt = 1.0f / 60.0f;
+    size_t m = a.pos;
+    popup_ghost(&g, &a, m, 800, 600, 1);
+    CHECK(a.pos == m);                                   // jamais ouvert : rien
+    Shape *s = arena_push_array(&a, Shape, 3);
+    memset(s, 0, 3 * sizeof(Shape));
+    for (int i = 0; i < 3; i++) { s[i].x = (float)i; s[i].a = 0.8f; }
+    popup_ghost(&g, &a, m, 800, 600, 1);
+    CHECK_EQ((int)((a.pos - m) / sizeof(Shape)), 3);     // ouvert : rien d'ajoute
+    float prev = 0.8f;
+    int frames = 0;
+    for (; frames < 100; frames++) {
+        arena_reset(&a); m = a.pos;
+        popup_ghost(&g, &a, m, 800, 600, 1);
+        if (a.pos == m) break;
+        Shape *d = (Shape *)(a.base + m);
+        CHECK_EQ((int)((a.pos - m) / sizeof(Shape)), 3);
+        CHECK(d[2].x == 2.0f && d[2].a < prev);
+        prev = d[2].a;
+    }
+    CHECK(frames > 5 && frames < 20);
+    s = arena_push_array(&a, Shape, 1); memset(s, 0, sizeof(Shape));
+    popup_ghost(&g, &a, m, 800, 600, 1);
+    arena_reset(&a); m = a.pos;
+    popup_ghost(&g, &a, m, 800, 600, 2);                 // atlas vide entre-temps : jetee
+    CHECK(a.pos == m && g.n == 0);
+    free(g.s);
+    arena_destroy(&a);
+    g_anim_dt = 0.0f;
+}
+
 // Zone defilante (ui/scroll.c), echelle 1 : contenu de 300 dans une zone de 100.
 static void test_scroll(void) {
     float off = 500.0f;
@@ -5892,6 +5994,9 @@ int main(int argc, char **argv) {
     RUN_TEST(test_reset_reuses_memory);
     RUN_TEST(test_shape_stream);
     RUN_TEST(test_popup);
+    RUN_TEST(test_popup_ghost);
+    RUN_TEST(test_popup_open_scale);
+    RUN_TEST(test_scroll_glide);
     RUN_TEST(test_anim_tick);
     RUN_TEST(test_scroll);
     RUN_TEST(test_pop_to);

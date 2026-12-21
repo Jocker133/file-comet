@@ -73,4 +73,22 @@ int   scroll_dragging(void);                   // un glisser est en cours (captu
 int   scroll_is_dragging(const ScrollView *s);
 void  scroll_release(void);                    // fin du glisser
 
+// --- Defilement GLISSE ---
+// Page Haut/Bas, Debut, Fin : la liste glisse vers sa nouvelle place au lieu d'y sauter, l'oeil garde
+// le fil. `y` reste LA position de la liste, celle que tout le monde lit ; le glissement ne fait que
+// la faire avancer (au pixel entier : pas de texte flou en route). Des que quelqu'un d'autre la
+// modifie -- molette, barre, changement de dossier --, il s'efface.
+typedef struct {
+    float pos, to;       // position exacte, arrivee
+    float set;           // derniere valeur ecrite dans `y` : differente = quelqu'un l'a changee
+    int   on;            // 0 = arrete, 2 = vient de partir, 1 = en cours
+} ScrollGlide;
+// D'ou calculer un nouveau deplacement : l'arrivee prevue si la liste glisse, sinon `y`.
+float scroll_glide_base(const ScrollGlide *g, float y);
+// Va vers `target`. `smooth` = 0 : saut, sauf si la liste glisse deja. Un long trajet ne parcourt que
+// ses derniers ecrans : le reste ne se lirait pas, et chaque ligne traversee chargerait son icone.
+void scroll_glide_to(ScrollGlide *g, float *y, float target, float view_h, int smooth);
+// Un pas, une fois par frame, avant de borner `y`.
+void scroll_glide_step(ScrollGlide *g, float *y, float content_h, float view_h);
+
 #endif // SCROLL_H

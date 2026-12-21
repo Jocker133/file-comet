@@ -73,6 +73,7 @@ typedef struct Pane {
     FileList files;               // contenu du dossier scanne
     float    scroll_y;            // defilement de la liste (px)
     ScrollView sv;                // sa barre : geometrie de la frame, glisser (cf. ui/scroll.h)
+    ScrollGlide glide;            // defilement glisse en cours (Page, Debut, Fin)
     char     filter[128];         // filtre applique
     char     filter_input[128];   // filtre en cours de frappe
     int     *filtered;            // indices (dans files) qui matchent
