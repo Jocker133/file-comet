@@ -456,6 +456,9 @@ static int screen_hz(HWND hwnd) {
     return hz;
 }
 
+static double frame_period_ms(HWND hwnd);
+double appwin_frame_period_ms(HWND hwnd) { return frame_period_ms(hwnd); }
+
 static double frame_period_ms(HWND hwnd) {
     int hz = g_fps_cap;
     if (hz <= 0) {
@@ -517,7 +520,12 @@ int appwin_run(HWND hwnd) {
         } else if (s_app.busy && s_app.busy()) {
             render_now(hwnd);   // anime (phase basee sur le temps), ~33 images/s
             last_render = now;
-            Sleep(30);
+            // Attente INTERROMPUE par ce qu'on attend justement : le resultat d'un travail (message
+            // poste), une touche, un clic. Un Sleep(30) le laissait patienter jusqu'a 30 ms -- un
+            // dossier lu en une demi-milliseconde s'affichait ainsi 40 ms apres la touche, derriere
+            // une image vide. Les mouvements de souris, eux, ne reveillent pas : ils s'accumulent
+            // et la frame suivante prend la derniere position.
+            MsgWaitForMultipleObjectsEx(0, NULL, 30, QS_ALLPOSTMESSAGE | QS_SENDMESSAGE | QS_KEY | QS_MOUSEBUTTON, 0);
         } else {
             if (s_app.idle) s_app.idle(hwnd);
             // On dort jusqu'au prochain evenement, 2 s au plus : un reveil de garde, pour que

@@ -103,4 +103,7 @@ extern int g_vsync_on;           // preference vsync ; retablie apres un glisser
 extern int g_fps_cap;            // plafond d'images/s ; 0 = Auto (la dalle sous la fenetre)
 extern int g_fps_screen;         // dernier taux de dalle detecte
 
+// Duree d'une image a la cadence de l'ecran (ou du plafond choisi), en ms.
+double appwin_frame_period_ms(HWND hwnd);
+
 #endif // APPWIN_H

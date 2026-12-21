@@ -14833,6 +14833,7 @@ static void render_frame(HWND hwnd) {
             for (int i = 0; i < fcs; i++) if (flt[i] == sel_e) { pn->selected = i; break; }
         pn->anchor = pn->selected;
     }
+    scan_wait_fresh(g_active, appwin_frame_period_ms(hwnd));   // un dossier local : pas d'image vide avant lui
     // Des lots de recherche recursive sont-ils arrivees ? On les agrege.
     consume_search_results();
     grepop_tick();   // recherche dans le contenu : ensemble, passe, fusion (cf. app/grepop.h)

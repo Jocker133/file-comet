@@ -30,6 +30,11 @@
 
 // --- Boite aux lettres worker -> UI (verrou Initialize/Delete dans main()) ---
 CRITICAL_SECTION g_mailbox_lock;
+// Lecture lancee par une NAVIGATION : quand, pour quel panneau, et le signal de sa fin (cf.
+// scan_wait_fresh). Ecrits par le fil de l'interface, le signal leve par le fil de lecture.
+static HANDLE s_scan_ready = NULL;
+static double s_kick_ms = 0.0;
+static int    s_kick_pane = -1;
 ScanSlot g_mailbox[MAX_TABS];
 
 void crumb_apply_dead(Pane *pane) {
@@ -448,6 +453,7 @@ void CALLBACK scan_work(PTP_CALLBACK_INSTANCE inst, void *ctx, PTP_WORK work) {
     LeaveCriticalSection(&g_mailbox_lock);
 
     scanreq_free(req);
+    if (s_scan_ready) SetEvent(s_scan_ready);
     PostMessageA(g_hwnd, WM_APP, 0, 0);   // reveille la boucle UI
     CloseThreadpoolWork(work);
 }
@@ -802,7 +808,21 @@ void kick_scan(Pane *pane, int idx, const char *path) {
         pane->pf_revalidate = 0;
         if (!req->items && prefetch_take(pane, idx)) { scanreq_free(req); return; }
     }
+    if (!s_scan_ready) s_scan_ready = CreateEventW(NULL, FALSE, FALSE, NULL);   // auto : un signal, une attente
+    if (s_scan_ready) ResetEvent(s_scan_ready);   // un signal d'une lecture precedente ne compte pas
+    s_kick_ms = now_ms(); s_kick_pane = idx;
     pool_submit_interactive(scan_work, req);   // un geste : jamais derriere le travail de fond
+}
+
+// Un dossier local se lit en moins d'une milliseconde, mais l'image qui suit la touche part
+// AVANT : elle montrait la liste vide le temps d'un rafraichissement, un eclair a chaque
+// navigation. L'image attend donc la lecture qui vient d'etre lancee pour le panneau `idx` --
+// au plus jusqu'a une periode d'ecran apres son lancement. Au-dela (reseau, disque en veille),
+// l'attente est reelle et le chargement se montre, comme avant.
+void scan_wait_fresh(int idx, double frame_ms) {
+    if (!s_scan_ready || idx != s_kick_pane || idx < 0 || idx >= MAX_TABS || !g_tabs[idx].scanning) return;
+    double left = s_kick_ms + frame_ms - now_ms();
+    if (left >= 1.0) WaitForSingleObject(s_scan_ready, (DWORD)left);
 }
 
 // Sur le thread UI : change de dossier de l'onglet ACTIF et lance un scan (non bloquant).

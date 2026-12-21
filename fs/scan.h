@@ -76,6 +76,7 @@ void       kick_scan(Pane *pane, int idx, const char *path);  // lance un scan p
 // `pane`), pour qu'y entrer soit immediat. Ignore ceux deja lus ou en lecture ; borne.
 void       prefetch_dirs(Pane *pane, const char *const *paths, int n);
 void       request_scan(const char *path);         // scan de l'onglet ACTIF vers `path`
+void       scan_wait_fresh(int idx, double frame_ms);   // l'image attend une lecture a peine lancee (cf. scan.c)
 void       navigate_to(const char *path);          // navigation neuve (empile back, vide fwd)
 void       navigate_back(void);
 void       navigate_forward(void);
